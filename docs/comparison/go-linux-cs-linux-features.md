@@ -22,7 +22,7 @@
 | 機能 | go-linux | cs-linux |
 | --- | --- | --- |
 | ブロックデバイス | ✅ `/dev/wda` から最大 16 台 | ✅ `Disks`、`--disk` / `--disk-ro` |
-| ディストリビューションのイメージ（erofs/ext4、kwroot ラベル） | ✅ `Image`、`OpenImageFile` | 🟡 ディスクとして渡せるが、API は用意していない |
+| ディストリビューションのイメージ（erofs/ext4、kwroot ラベル） | ✅ `Image`、`OpenImageFile` | ✅ `MachineConfig.Image = DistroImage.Open(path)`、CLI `--distro`。マウント、ホストプログラム、スナップショットも使える。`Image` は `MachineImage`（`DistroImage` と `OciImage` の基底） |
 | ゲストのファイル操作 API | ✅ `vm.FS(ctx)`（書き込み可能な `io/fs.FS`） | ✅ `Machine` の非同期メソッド（`StatAsync`、`ReadDirectoryAsync`、`ReadLinkAsync`、`ReadFileAsync`/`WriteFileAsync`、`CreateDirectoryAsync`、`DeleteAsync`、`MoveAsync`、`CreateSymbolicLinkAsync`/`CreateHardLinkAsync`、`SetModeAsync`、`SetOwnerAsync`、`SetTimesAsync`、`ExistsAsync`）。`io/fs.FS` のような開いたままのファイルはなく、時刻は秒単位 |
 | tar でのコピー | ✅ `CopyTo` / `CopyFrom` | ✅ `CopyToAsync` / `CopyFromAsync`、CLI `--put` / `--get` |
 | ホストのディレクトリのマウント | ✅ `Mount`、`OpenHostDir`（9P、`os.Root` で閉じ込める）。任意の `io/fs.FS` もマウントできる | ✅ `MachineConfig.Mounts`（`Mount(hostPath, guestPath, readOnly)`）、CLI `-v <host>:<guest>[:ro]`。9P、パスを 1 要素ずつたどり symlink を通らないことで閉じ込める。ホストのディレクトリのみ（`io/fs.FS` 相当はなし） |
@@ -47,7 +47,7 @@
 | ゲストからの外向き通信 | ✅ ユーザーモードの TCP/IP、許可リストで制御 | ✅ 同じ（`MachineConfig.Network` の `Allow`/`Deny`/`Permit`、CLI `--allow`/`--deny`/`--allow-private-ip`）。`Connect` フック（接続先を差し替える）はなし |
 | ゲストのポートへ接続 | ✅ `vm.Dial`（ネットワークなしでも可） | 🟡 `DialAsync`（TCP のみ、ネットワークなしでも可） |
 | ポート公開 | ✅ `vm.Publish`、CLI `-p` | 🟡 `Publish`、CLI `-p`（TCP のみ） |
-| 複数マシンのネットワーク | ✅ `linux.Network` | ✅ `MachineNetwork`（`NetworkConfig.Join`/`Name`/`Aliases`/`Disconnected`）。名前とエイリアスで TCP、`Listen` でこのプロセスのサーバーを置く、`DialAsync`、`Connect`/`Disconnect` |
+| 複数マシンのネットワーク | ✅ `linux.Network` | ✅ `MachineNetwork`（`NetworkConfig.Join`/`Name`/`Aliases`/`Disconnected`）。名前とエイリアスで TCP、`Listen` でこのプロセスのサーバーを置く、`DialAsync`、`Connect`/`Disconnect`。ゲストのホスト名はネットワーク上の名前になる |
 | vsock | ✅ `Dial`、ホスト側の待ち受け | ✅ `DialVsockAsync`、`ListenVsock` |
 
 ## スナップショットと性能

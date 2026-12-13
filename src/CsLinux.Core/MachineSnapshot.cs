@@ -75,7 +75,7 @@ public sealed class MachineSnapshot
     /// <summary>Tells one image from another without reading all of it: its size and the SHA-256 of its first bytes.</summary>
     internal sealed record ImageIdentity(long Size, string Head)
     {
-        public static ImageIdentity? Of(Oci.OciImage? image)
+        public static ImageIdentity? Of(MachineImage? image)
         {
             if (image is null) return null;
             using var fs = image.OpenFileSystem();

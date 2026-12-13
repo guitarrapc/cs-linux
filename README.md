@@ -42,6 +42,7 @@ out/cslinux                            # interactive busybox shell; Ctrl-] stops
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
+| `--distro <file>` | boot a distribution image (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) as the root, under an overlay kept in memory |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
 | `-- <program> [args...]` | run a program in the guest the same way |
@@ -90,7 +91,8 @@ an address of 198.18.0.0/15, and a TCP connection to it arrives at the same port
 machine's loopback. The network carries nothing else, and what a machine reaches outside is
 still what its rules say. `MachineNetwork.Listen("name:port")` puts a server of this process on
 the network, `DialAsync("name:port")` connects this process to a member, and
-`Disconnect`/`Connect` take a machine off it for a while.
+`Disconnect`/`Connect` take a machine off it for a while. A machine's host name is its name on
+the network.
 
 ## Library
 
@@ -138,6 +140,13 @@ that fails fails that first `ExecAsync` or `StartProcessAsync`. The guest sees e
 owned by uid 1000. Nothing in a mount leads outside the host directory: paths are walked one
 name at a time and a symbolic link on the way is refused, so a link is only ever resolved by
 the guest, inside its own tree.
+
+A distribution image (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes
+them) boots as the machine's root with `MachineConfig.Image = DistroImage.Open(path)` (CLI
+`--distro`). The base system's init mounts it under an overlay kept in memory and runs the
+distribution's init, which starts the session service (`/usr/bin/kwbox tty serve`). Mounts,
+host programs and snapshots work in it; the guest's own tools (`mount`, `mountpoint`, `nc`, ...)
+are the distribution's.
 
 OCI images run with `MachineConfig.Image = await OciImage.PullAsync("alpine")` or
 `OciImage.Load(path)` (CLI `--image`). A pull takes a docker-style reference and supports
@@ -301,13 +310,20 @@ TCP/IP スタック（go-linux の `internal/netstack` の移植）がゲスト�
 docker ネットワーク上のコンテナのように名前で通信できます。名前は 198.18.0.0/15 のアドレスに
 解決され、そこへの TCP 接続は相手のマシンのループバックの同じポートに届きます。外向きの通信は
 各マシンの規則のままです。`MachineNetwork.Listen("name:port")` でこのプロセスのサーバーも
-ネットワークに置け、`DialAsync("name:port")` でこのプロセスから接続できます。
+ネットワークに置け、`DialAsync("name:port")` でこのプロセスから接続できます。ゲストの
+ホスト名はネットワーク上の名前になります。
 
 `-v <host>:<guest>[:ro]`（API では `MachineConfig.Mounts`）はホストのディレクトリを
 ゲストにマウントします。ホストが vsock 564 番で 9P2000.L サーバーを動かし、起動後、
 最初のコマンドの前にゲストの root が `kwbox 9p` でマウントします。ゲストからはすべて
 uid 1000 の所有に見えます。パスは 1 要素ずつたどり、途中の symlink は拒否するので、
 マウントからホストのディレクトリの外へは出られません。
+
+`--distro <ファイル>`（API では `MachineConfig.Image = DistroImage.Open(path)`）は、kwroot
+ラベルの erofs または ext4 のディストリビューションのイメージ（unkernel が配布する形式）を
+root として起動します。ベースの init がメモリ上の overlay の下にマウントしてディストリビュー
+ションの init を実行し、その init がセッションサービス（`/usr/bin/kwbox tty serve`）を起動
+します。マウント、ホストプログラム、スナップショットも使えます。
 
 `--image <イメージ>`（API では `MachineConfig.Image = await OciImage.PullAsync("alpine")`
 または `OciImage.Load(path)`）で linux/arm64 の OCI イメージの中でコマンドを実行します。

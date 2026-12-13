@@ -28,6 +28,8 @@ const string Usage = """
                               or a tar of one), a docker save archive, or a converted image.
                               The cache is CSLINUX_IMAGE_CACHE, or the user's cache directory;
                               CSLINUX_REGISTRY_USER and CSLINUX_REGISTRY_PASSWORD log in to pull
+          --distro <file>     boot a distribution image (erofs or ext4 labelled kwroot, as unkernel
+                              publishes them) as the root, under an overlay kept in memory
       -v, --volume <host>:<guest>[:ro]
                               mount a host directory at a guest path (repeatable; :ro for read-only)
       -c, --command <text>    run <text> with sh -c in the guest
@@ -141,6 +143,7 @@ try
             case "--disk": config.Disks.Add(new Disk(File.Open(Next(), FileMode.Open, FileAccess.ReadWrite))); break;
             case "--disk-ro": config.Disks.Add(new Disk(File.OpenRead(Next()), readOnly: true)); break;
             case "--image": config.Image = OpenImage(Next()); break;
+            case "--distro": config.Image = DistroImage.Open(Next()); break;
             case "-v" or "--volume": config.Mounts.Add(ParseVolume(Next())); break;
             case "-c" or "--command": program = ["sh", "-c", Next()]; break;
             case "-e" or "--env": env.Add(Next()); break;
@@ -170,14 +173,14 @@ try
     }
     if (runMode)
     {
-        if (config.Image is null || runArgs is null) throw new ArgumentException("run needs an image");
+        if (config.Image is not CsLinux.Oci.OciImage runImage || runArgs is null) throw new ArgumentException("run needs an image");
         if (program != null) throw new ArgumentException("run takes the program after the image, not -c");
-        var c = config.Image.Config;
+        var c = runImage.Config;
         program = entrypoint != null ? [entrypoint, .. runArgs] : [.. c.Entrypoint, .. runArgs.Length > 0 ? runArgs : c.Cmd];
         if (program.Length == 0) throw new ArgumentException("the image names no program (no Entrypoint or Cmd): give one after the image");
     }
     if (program is { Length: 0 }) throw new ArgumentException("no program after --");
-    if (program == null && config.Image is { } image)
+    if (program == null && config.Image is CsLinux.Oci.OciImage image)
     {
         var c = image.Config;
         program = [.. c.Entrypoint, .. c.Cmd];
@@ -218,7 +221,7 @@ if (program != null)
         Env = env, Dir = workdir, User = user,
         Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
     };
-    string stopSignal = config.Image?.Config.StopSignalName ?? "TERM";
+    string stopSignal = (config.Image as CsLinux.Oci.OciImage)?.Config.StopSignalName ?? "TERM";
     return await RunProgram(machine, command, puts, gets, publish, tty, stopSignal, stop.Token, cts.Token);
 }
 
