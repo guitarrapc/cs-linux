@@ -7,6 +7,7 @@ const string Usage = """
            cslinux save -o <file> <image>
            cslinux images
            cslinux rmi <image>...
+           cslinux dockerd [-H <address>]
            cslinux [options]
            cslinux [options] -c <command>
            cslinux [options] -- <program> [args...]
@@ -59,6 +60,9 @@ const string Usage = """
       save      write an image to a file in the converted form, which --image and run take
       images    list the images of the cache
       rmi       remove images from the cache
+      dockerd   serve the Docker Engine API, for the docker command and its libraries: each
+                container is a machine of this process. -H is tcp://HOST:PORT or unix://PATH
+                (default tcp://127.0.0.1:2375); use it with DOCKER_HOST set to the same
     """;
 
 if (args.Length > 0 && args[0] is "pull" or "save" or "images" or "rmi")
@@ -74,6 +78,39 @@ if (args.Length > 0 && args[0] is "pull" or "save" or "images" or "rmi")
         if (e is ArgumentException) Console.Error.WriteLine(Usage);
         return e is ArgumentException ? 2 : 1;
     }
+}
+if (args.Length > 0 && args[0] == "dockerd")
+{
+    string address = "tcp://127.0.0.1:2375";
+    for (int i = 1; i < args.Length; i++)
+    {
+        if (args[i] is "-H" or "--host" && i + 1 < args.Length) address = args[++i];
+        else
+        {
+            Console.Error.WriteLine($"cslinux: dockerd: unexpected argument {args[i]}");
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
+    }
+    CsLinux.Engine.DockerDaemon daemon;
+    try
+    {
+        daemon = CsLinux.Engine.DockerDaemon.Listen(address, new CsLinux.Engine.EngineOptions { Images = ImageOptions() });
+    }
+    catch (Exception e) when (e is ArgumentException or FormatException or System.Net.Sockets.SocketException)
+    {
+        Console.Error.WriteLine("cslinux: " + e.Message);
+        return e is System.Net.Sockets.SocketException ? 1 : 2;
+    }
+    using (daemon)
+    {
+        var done = new TaskCompletionSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; done.TrySetResult(); };
+        using var term = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, c => { c.Cancel = true; done.TrySetResult(); });
+        Console.Error.WriteLine($"cslinux: serving the Docker Engine API; use it with DOCKER_HOST={daemon.Host}");
+        await done.Task;
+    }
+    return 0;
 }
 bool runMode = args.Length > 0 && args[0] == "run";
 
