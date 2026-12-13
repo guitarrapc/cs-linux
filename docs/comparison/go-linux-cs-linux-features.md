@@ -26,7 +26,7 @@
 | ゲストのファイル操作 API | ✅ `vm.FS(ctx)`（書き込み可能な `io/fs.FS`） | ✅ `Machine` の非同期メソッド（`StatAsync`、`ReadDirectoryAsync`、`ReadLinkAsync`、`ReadFileAsync`/`WriteFileAsync`、`CreateDirectoryAsync`、`DeleteAsync`、`MoveAsync`、`CreateSymbolicLinkAsync`/`CreateHardLinkAsync`、`SetModeAsync`、`SetOwnerAsync`、`SetTimesAsync`、`ExistsAsync`）。`io/fs.FS` のような開いたままのファイルはなく、時刻は秒単位 |
 | tar でのコピー | ✅ `CopyTo` / `CopyFrom` | ✅ `CopyToAsync` / `CopyFromAsync`、CLI `--put` / `--get` |
 | ホストのディレクトリのマウント | ✅ `Mount`、`OpenHostDir`（9P、`os.Root` で閉じ込める）。任意の `io/fs.FS` もマウントできる | ✅ `MachineConfig.Mounts`（`Mount(hostPath, guestPath, readOnly)`）、CLI `-v <host>:<guest>[:ro]`。9P、パスを 1 要素ずつたどり symlink を通らないことで閉じ込める。ホストのディレクトリのみ（`io/fs.FS` 相当はなし） |
-| ホストの関数をゲストのプログラムとして実行 | ✅ `Program` | ❌ |
+| ホストの関数をゲストのプログラムとして実行 | ✅ `Program`（`Process` でゲストのファイル、子プロセス、パイプ、`Dial`。`Limits.MaxHostPrograms`） | ✅ `MachineConfig.Programs`（`HostProgram(path, async (process, ct) => exitCode)`）。`HostProgramProcess` で引数・環境変数・stdin/stdout/stderr（`Stream`）、ファイル操作、ディレクトリ一覧、`CreatePipeAsync`、`StartAsync`（子プロセス、`WaitAsync`/`SignalAsync`）、`DialAsync`。`MaxHostPrograms`（既定 32）。ゲスト側は go-linux のヘルパーをそのまま使う。スナップショットがないので復元時の扱いはなし |
 
 ## コンテナと OCI
 

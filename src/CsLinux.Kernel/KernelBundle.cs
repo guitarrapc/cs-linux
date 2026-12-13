@@ -9,6 +9,12 @@ public static class KernelBundle
     /// <summary>The base initramfs (busybox and unkernel's init scripts), a cpio archive.</summary>
     public static byte[] Initrd => s_initrd.Value;
 
+    /// <summary>
+    /// The guest's end of host programs: go-linux's internal/hostprog/guest (MIT, Copyright (c)
+    /// Masaaki Goshima), an arm64 Linux executable.
+    /// </summary>
+    public static byte[] HostProgramGuestEnd => Read("hostprog");
+
     /// <summary>The kernel command line the module was built with.</summary>
     public static string Cmdline => s_cmdline.Value;
 

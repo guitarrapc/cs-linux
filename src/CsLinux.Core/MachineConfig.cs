@@ -93,6 +93,20 @@ public sealed class MachineConfig
     public IList<Mount> Mounts { get; } = [];
 
     /// <summary>
+    /// Programs of the host the guest runs as its own (go-linux's Program): each has an executable
+    /// file in the guest, installed after boot with the guest's end of host programs, and each
+    /// process that executes it runs the program's delegate on the host. Like the mounts, they are
+    /// in place before the first program the host starts proceeds.
+    /// </summary>
+    public IList<HostProgram> Programs { get; } = [];
+
+    /// <summary>
+    /// How many processes may run a host program at once; one more ends at once with exit code
+    /// 126. 0 is <see cref="Machine.DefaultMaxHostPrograms"/>.
+    /// </summary>
+    public int MaxHostPrograms { get; set; }
+
+    /// <summary>
     /// What the guest may reach on the network. The default allows nothing, and the guest has no
     /// network interface; see <see cref="NetworkConfig"/>.
     /// </summary>
