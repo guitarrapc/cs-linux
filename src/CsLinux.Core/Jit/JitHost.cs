@@ -1,29 +1,93 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using Wasm2Cs.Runtime;
 
 namespace CsLinux.Jit;
 
 /// <summary>A compiled function as the kernel's table holds it: the code and the machine it runs in.</summary>
-internal sealed unsafe class JitCode(JitEntry entry, Machine machine)
+internal sealed unsafe class JitCode
 {
-    private readonly JitEntry _entry = entry;
-    private readonly Machine _machine = machine;
+    private readonly Machine? _machine;
+    private readonly Func<long, long, long, long, long> _fn;
 
-    /// <summary>What the table calls: the type of kwemu's stubs, (x, cpu, irqp, jl) -> i64.</summary>
-    public static long Call(object self, long x, long cpu, long irqp, long jl)
+    /// <summary>Binds compiled code to the machine it runs in.</summary>
+    [RequiresDynamicCode("binds compiled code")]
+    public JitCode(DynamicMethod method, Machine? machine)
     {
-        var code = Unsafe.As<JitCode>(self);
-        return code._entry(code, (nint)code._machine.Memory.Base, x, cpu, irqp, jl);
+        _machine = machine;
+        // A delegate closed over this object calls the method with this object first, as the
+        // kernel's table calls its functions with their instance first: its entry point can go in
+        // the table as is.
+        _fn = method.CreateDelegate<Func<long, long, long, long, long>>(this);
+        Entry = s_direct ? DirectEntry(_fn) : (nint)(delegate*<object, long, long, long, long, long>)&Call;
     }
+
+    /// <summary>What the table calls with this object first: the method itself, or <see cref="Call"/>.</summary>
+    public nint Entry { get; }
+
+    /// <summary>Runs the code, as the table would.</summary>
+    public long Invoke(long x, long cpu, long irqp, long jl) => _fn(x, cpu, irqp, jl);
+
+    /// <summary>Calls the method through its delegate: where its entry point cannot be had.</summary>
+    private static long Call(object self, long x, long cpu, long irqp, long jl) => Unsafe.As<JitCode>(self)._fn(x, cpu, irqp, jl);
 
     /// <summary>
     /// Runs each time compiled code has spent its loop budget: a machine that has stopped unwinds
     /// the kernel's stack here, even from a loop that never ends.
     /// </summary>
-    public static void Yield(JitCode self)
+    public static void Yield(object self)
     {
-        if (self?._machine.Exited == true) throw StackDropped.Instance;
+        if (Unsafe.As<JitCode>(self)?._machine?.Exited == true) throw StackDropped.Instance;
+    }
+
+    private static readonly FieldInfo? s_methodPtr = typeof(Delegate).GetField("_methodPtr", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    /// <summary>
+    /// The entry point a delegate closed over its first argument calls (the runtime's own field: no
+    /// API gives a dynamic method's). <see cref="s_direct"/> checks it once, by calling through it.
+    /// </summary>
+    private static nint DirectEntry(Delegate d) => (nint)s_methodPtr!.GetValue(d)!;
+
+    private static readonly bool s_direct = CheckDirect();
+
+    /// <summary>Whether the table calls compiled code directly, not through <see cref="Call"/>.</summary>
+    internal static bool Direct => s_direct;
+
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only where dynamic code runs.")]
+    private static bool CheckDirect()
+    {
+        if (!RuntimeFeature.IsDynamicCodeSupported || s_methodPtr == null) return false;
+        try
+        {
+            var dm = new DynamicMethod("jit.check", typeof(long), [typeof(object), typeof(long), typeof(long), typeof(long), typeof(long)], typeof(JitCode).Module, skipVisibility: true);
+            var il = dm.GetILGenerator();
+            // (self == this ? 1 : 0) + x * 3 + jl
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, typeof(string));
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Cgt_Un);
+            il.Emit(OpCodes.Conv_I8);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldc_I8, 3L);
+            il.Emit(OpCodes.Mul);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Ldarg, (short)4);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Ret);
+            const string target = "target";
+            var d = dm.CreateDelegate<Func<long, long, long, long, long>>(target);
+            nint p = DirectEntry(d);
+            long r = ((delegate*<object, long, long, long, long, long>)p)(target, 5, 0, 0, 7);
+            GC.KeepAlive(d);
+            return r == 1 + 15 + 7;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 }
 
@@ -49,6 +113,10 @@ internal sealed unsafe class JitHost(Machine machine, bool requested)
     internal const int SlotsEnd = 8622;
 
     private readonly Dictionary<int, (FuncRef Stub, JitCode Code)> _slots = [];
+
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only where dynamic code runs.")]
+    private JitCode Bind(DynamicMethod method) => new(method, machine);
+
     private GuestJitStats _stats = new(requested && RuntimeFeature.IsDynamicCodeSupported, 0, 0, 0, 0, 0, TimeSpan.Zero);
 
     public GuestJitStats Stats => _stats;
@@ -66,12 +134,12 @@ internal sealed unsafe class JitHost(Machine machine, bool requested)
         if (!SlotUsable(slot, out var stub)) return Refuse();
         // A copy: what is compiled is what was validated.
         var module = new ReadOnlySpan<byte>(memory.Base + ptr, (int)n).ToArray();
-        JitCode code;
         if (!RuntimeFeature.IsDynamicCodeSupported) return Refuse();
+        JitCode code;
         try
         {
             var f = JitModule.Parse(module, size);
-            code = new JitCode(JitCompiler.Compile(f, size, memory.Guarded ? 4UL << 30 : 0, "kwemu.slot" + slot), machine);
+            code = Bind(JitCompiler.Compile(f, size, memory.Guarded ? 4UL << 30 : 0, (nint)memory.Base, "kwemu.region"));
         }
         catch (JitRefusedException)
         {
@@ -79,7 +147,7 @@ internal sealed unsafe class JitHost(Machine machine, bool requested)
         }
         bool replaced = _slots.ContainsKey(slot);
         _slots[slot] = (stub, code);
-        Table().Set((uint)slot, new FuncRef((nint)(delegate*<object, long, long, long, long, long>)&JitCode.Call, code, stub.TypeId, "jit.slot" + slot));
+        Table().Set((uint)slot, new FuncRef(code.Entry, code, stub.TypeId, "jit.slot" + slot));
         _stats = _stats with
         {
             Compiled = _stats.Compiled + 1,

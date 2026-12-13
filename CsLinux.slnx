@@ -8,6 +8,9 @@
     <Project Path="src/CsLinux.Core/CsLinux.Core.csproj" />
     <Project Path="src/CsLinux.Cli/CsLinux.Cli.csproj" />
   </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/CsLinux.Bench/CsLinux.Bench.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/CsLinux.Tests/CsLinux.Tests.csproj" />
   </Folder>

@@ -55,7 +55,7 @@
 | 機能 | go-linux | cs-linux |
 | --- | --- | --- |
 | スナップショット・復元 | ✅（復元 2–3 ms） | ✅ `Machine.SnapshotAsync()` → `MachineSnapshot`（`WriteTo`/`Read` でファイルに保存）、`Machine.Restore(snapshot, config)`。動いていたプロセスもそのまま続く。1 つのスナップショットから何台でも復元でき、復元したマシンからもスナップショットを取れる。同じカーネルのビルドとイメージが必要。保存は約 30 ms（起動直後で使用中のページ 14 MiB）、復元から最初のコマンドの応答まで約 60 ms（JIT 実行時） |
-| ゲスト用 JIT | ✅ RegionJIT（2.1–6 倍）、BasicBlockJIT（4–13 倍）。arm64 の Linux/macOS のみ | 🟡 RegionJIT 相当：`MachineConfig.Jit = GuestJit.Region`（CLI `--jit`）。kwemu が出す wasm を IL（`DynamicMethod`）にコンパイルし、.NET の JIT がネイティブコードにする。x64 / arm64 どちらでも動く（Native AOT では無効）。CPU 負荷の高い処理で約 1.3–1.5 倍（ReadyToRun の CLI、x64）。`Machine.JitStats` で統計。BasicBlockJIT はなし |
+| ゲスト用 JIT | ✅ RegionJIT（2.1–6 倍）、BasicBlockJIT（4–13 倍）。arm64 の Linux/macOS のみ | 🟡 RegionJIT 相当：`MachineConfig.Jit = GuestJit.Region`（CLI `--jit`）。kwemu が出す wasm を IL（`DynamicMethod`）にコンパイルし、.NET の JIT がネイティブコードにする。x64 / arm64 どちらでも動く（Native AOT では無効）。go-linux の `BenchmarkGuest` と同じスクリプトをウォームアップ後に測ると（x64、`bench/CsLinux.Bench`）、シェルのループ 2.3 倍・sort 1.9–2.0 倍・sha256sum 6–6.9 倍で go-linux の RegionJIT の公称値（arm64）以上。プロセス生成は新しい領域のコンパイルで 0.85–0.9 倍に遅くなる。`Machine.JitStats` で統計。BasicBlockJIT はなし |
 | 1 回の Exec | 0.9 ms と README に記載 | 約 4 ms（起動済みのマシンで `true` を 20 回） |
 | 起動時間（シェルの準備まで） | 約 23 ms と README に記載（スナップショットを含む計測） | 約 0.1–1 s（事前コンパイルの有無による） |
 | ゲストの速度（JIT なし、同じカーネル） | シェルのループ 2.5 s、`dd 8M \| sha256sum` 1.3 s | ReadyToRun で 2.2 s / 1.0 s、JIT のみで 3.5 s / 1.8 s（アウトライン化したカーネルでは 3.8 s / 1.2 s） |

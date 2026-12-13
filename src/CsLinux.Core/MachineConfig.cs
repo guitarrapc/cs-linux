@@ -80,10 +80,11 @@ public enum GuestJit
     /// <summary>
     /// The guest CPU (kwemu) translates hot regions of the guest's code (a block that has run 2^17
     /// instructions, with the hot blocks it branches to) to WebAssembly, and the host compiles that
-    /// to IL, which .NET compiles to native code. Each memory access is checked against the guest's
-    /// memory and each loop yields to the host now and then; what the host refuses (floating point,
-    /// and regions too big for .NET to optimize) is interpreted. CPU-bound programs run about 1.3 to
-    /// 1.5 times as fast once their code is compiled. Needs a runtime that can generate code: under
+    /// to IL, which .NET compiles to native code. Memory accesses stay inside the guest's memory and
+    /// its guard region, and each loop yields to the host now and then; what the host refuses
+    /// (floating point, and regions too big for .NET to optimize) is interpreted. Once warmed up,
+    /// CPU-bound programs run about 2 to 7 times as fast on x64; process spawning is a little
+    /// slower, as .NET compiles each new region. Needs a runtime that can generate code: under
     /// Native AOT the guest CPU interprets.
     /// </summary>
     Region,

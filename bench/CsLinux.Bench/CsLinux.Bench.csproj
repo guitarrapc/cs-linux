@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- go-linux's BenchmarkGuest: the guest's speed, with and without the guest JIT.
+       Publish it with a runtime id (ReadyToRun), then run CsLinux.Bench, or CsLinux.Bench with the jit option. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CsLinux.Core/CsLinux.Core.csproj" />
+  </ItemGroup>
+</Project>
