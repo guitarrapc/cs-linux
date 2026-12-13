@@ -26,7 +26,7 @@
 | `proc_exit` | 停止またはパニック | 同じ（253 はパニック） |
 | `wasm_switch_to` | 下の「タスク切り替え」を参照 | 下の「タスク切り替え」を参照 |
 | ブロックデバイス | 同期処理。`submit` で全部済ませ、`reap` は 0 | 同じ方式 |
-| ネットワーク（`net_*`） | 実装あり（下の「ネットワーク」） | `net_init` が -1（デバイスなし） |
+| ネットワーク（`net_*`） | 実装あり（下の「ネットワーク」） | 同じ。ゲスト宛てフレームは最大 4,096 のキューに積み、空から非空になったときだけ IRQ 2 を上げる。`net_send` はゲストのメモリを借りたままスタックに渡し、残すものだけコピーする |
 | vsock（`vsock_*`） | `internal/vsock`：virtio-vsock のパケット（44 バイトのヘッダ）、クレジット制御（256 KiB の窓）、shutdown/reset | `Vsock.cs`：go-linux の移植。ゲスト宛てのパケットはキューに積み IRQ 6 を上げる |
 | ゲストのポートへ接続・ポート公開 | `Dial` はゲストに自前の転送プログラムを置き、vsock 1018 越しにゲスト内の TCP ポートへつなぐ。`Publish` はホストで待ち受け、接続ごとに `Dial` してつなぐ | 転送プログラムは置かず、セッションサービスでゲストの BusyBox `nc -v host port` を起動し、stderr の「open」を待って接続とみなす。`GuestConnection`（`Stream`）は nc の stdout/stdin で、`ShutdownWrite` は stdin を閉じる。`PublishedPort` は `TcpListener` で受け、接続ごとに `DialAsync` して双方向にコピーする（片側クローズ付き）。UDP は BusyBox `nc -u` が閉じないので未対応 |
 | `snapshot_point` | 実装あり | EBUSY |
@@ -45,7 +45,7 @@
 | 境界チェック | ガードページ（フォールトを trap に変換） | `--no-bounds-checks` とガード領域（フォールトはプロセスの終了） |
 | コンソール | WASI の fd 0/1/2 | WASI の fd 0/1/2、CLI が stty で raw 端末にする |
 | コマンド実行 | ホストが vsock 1022 の `kwtty` に枠付きプロトコルで接続する（OPEN、DATA、EXIT、SIGNAL など）。拒否されたら 2 ms ごとに再接続 | 同じ（`GuestProcess.cs` が `internal/session` の移植）。pipes モードのみ |
-| ネットワーク | 自前のユーザーモード TCP/IP（ARP、DHCP、DNS、10.0.2.0/24）。ゲストの TCP/UDP を終端し、ポリシーを確認してからホストのソケットで接続する | なし |
+| ネットワーク | 自前のユーザーモード TCP/IP（ARP、DHCP、DNS、10.0.2.0/24）。ゲストの TCP/UDP を終端し、ポリシーを確認してからホストのソケットで接続する | `internal/netstack`・`netrule`・`egress` の移植（`Net/NetStack*.cs`、`Net/Egress.cs`）。同じアドレス割り当て、TCP（MSS とウィンドウスケール、64 KiB〜2 MiB の送信リング、再送、ゼロウィンドウ probe）、UDP フロー（256 本、60 秒で失効）、A レコードだけの DNS。ゴルーチンと sync.Cond の代わりに、接続ごとに読み書き 2 本の非同期タスクと `SemaphoreSlim` の合図を使う。フレームのプールはしない。名前の規則は「ゲストに返したアドレス」を覚えて判定する点も同じ。ゲストは起動時に base initramfs の DHCP で eth0 を設定する |
 | ホストとのファイル共有 | vsock 564 上の 9P2000.L サーバー（msize 128 KiB、fid 65,536・開いたファイル 1,024 まで、所有者は uid/gid 1000）。`os.Root` でホストのディレクトリに閉じ込め、inode 番号とリンク数はホストのもの。起動後にゲストの root が `kwbox 9p fsN <path> [ro]` でマウントする | 同じサーバーの移植（`P9Server.cs`）。接続ごとに専用スレッドで応答する。`HostDirFs.cs` は `os.Root` の代わりにパスを 1 要素ずつたどって symlink を拒否し、Linux では開いたファイルを `/proc/self/fd` で確かめる。.NET に inode 番号の API がないので qid はパスのハッシュ、リンク数は 1。rename と hard link は libc を P/Invoke。マウントは最初の `StartProcessAsync` の前に 1 度だけ行う |
 | ファイルのコピー | 埋め込みのゲスト用ヘルパー（Go の arm64 バイナリ）を入れ、その `copy` 役を session で実行する | ゲストの busybox `tar` と `cat` を session で実行する（ヘルパー不要） |
 | pty | session の OPEN で窓の大きさと TERM を渡す。RESIZE フレーム | 同じ。CLI はホストの stdin が尽きたら Ctrl-D を送る |
