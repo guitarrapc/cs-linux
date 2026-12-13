@@ -43,7 +43,7 @@ out/cslinux                            # interactive busybox shell; Ctrl-] stops
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
 | `--distro <file>` | boot a distribution image (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) as the root, under an overlay kept in memory |
-| `--jit` | compile the guest's hot code to .NET code (the guest CPU's region JIT, `MachineConfig.Jit = GuestJit.Region`); without it the guest CPU interprets |
+| `--jit`, `--jit=block` | compile the guest's hot code to .NET code: `--jit` (or `--jit=region`) the guest CPU's region JIT (`MachineConfig.Jit = GuestJit.Region`), `--jit=block` the guest's arm64 basic blocks (`GuestJit.BasicBlock`); without it the guest CPU interprets |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
 | `-- <program> [args...]` | run a program in the guest the same way |
@@ -263,23 +263,41 @@ so a stopped machine can unwind. Modules with floating point, and regions too bi
 optimize (its MinOpts limits), are refused and interpreted. `Machine.JitStats` counts what it
 did. It needs dynamic code, so it is off under NativeAOT.
 
+`MachineConfig.Jit = GuestJit.BasicBlock` (`--jit=block`) is go-linux's BasicBlockJIT: the host
+takes over kwemu's `kw_run` (wasm2cs's `--table-calls` routes the kernel's calls to it through
+function table slots) and translates each guest arm64 basic block that has run 16 times into a
+`DynamicMethod` of its own, guest registers in IL locals and flags computed only where they are
+read. Loads and stores go through a software TLB, checked inline (a miss walks the guest's page
+tables). A block branching to translated code tail-calls it through a jump cache; a store into a
+code page drops its translations. What the translator does not know (floating point, system
+instructions, pair exclusives) runs on kwemu in stretches, kwemu also taking every fault and
+syscall. Exclusive loads and stores run translated when they sit in one block with only register
+work between, else on kwemu with its own monitor. Translations stay valid across processes: a
+page's blocks are checked again (by walking the page tables) after a flush, not dropped. The blocks
+are compiled on threads of the pool, the busiest first; kwemu runs a block until its code is ready.
+`CSLINUX_BBJIT_VERIFY=1` runs each store-free block on both and compares.
+
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over and over in one machine,
 as Go's `b.Loop()` does (`dotnet publish bench/CsLinux.Bench -c Release -r linux-x64`, then run
-it with or without `--jit`). On x64, once warmed up (process spawning and files: medians of
-repeated runs):
+it with no option, `--jit` or `--jit=block`). On x64 (4 cores), once warmed up (process spawning
+and files: means of repeated runs):
 
-| | interpreter | `--jit` | speedup | go-linux RegionJIT (arm64, its README) |
+| | interpreter | `--jit` (region) | `--jit=block` | go-linux (arm64, its README): RegionJIT / BasicBlockJIT |
 | --- | --- | --- | --- | --- |
-| shell loop, 100,000 iterations | 11.2 s | 4.65 s | 2.4× | 2.1× |
-| `/proc/uptime` read, 20,000 times | 2.93 s | 1.38 s | 2.1× | |
-| `seq 100000 \| sort -r` | 4.2 s | 2.26 s | 1.9× | 1.7× |
-| `dd 16M \| sha256sum` | 1.94 s | 0.29–0.32 s | 6–6.7× | 6× |
-| `dd 32M` to a file, `cat`, `rm` | 18.6 ms | 14.0 ms | 1.3× | |
-| `/bin/true` 300 times | 265 ms | 329 ms | 0.8× | |
+| shell loop, 100,000 iterations | 11.5 s | 4.57 s (2.5×) | 2.11 s (5.4×) | 2.1× / 12.8× |
+| `/proc/uptime` read, 20,000 times | 3.0 s | 1.33 s (2.3×) | 0.63 s (4.8×) | |
+| `seq 100000 \| sort -r` | 4.26 s | 2.22 s (1.9×) | 1.80 s (2.4×) | 1.7× / 4.1× |
+| `dd 16M \| sha256sum` | 2.01 s | 0.30 s (6.6×) | 0.33 s (6.2×) | 6× / 12× |
+| `dd 32M` to a file, `cat`, `rm` | 15.5 ms | 19.4 ms (0.8×) | 15.6 ms (1.0×) | — / 1.1× |
+| `/bin/true` 300 times | 276 ms | 315 ms (0.9×) | 232 ms (1.2×) | — / 1.4× |
+
+The basic blocks' remaining gap to go-linux's arm64 figures is mostly the cost of leaving
+translated code (to the dispatcher, kwemu or the kernel), which go-linux's machine code pays less
+of, and floating point (sort) left to kwemu.
 
 kwemu keeps forming regions as processes come and go (a few to twenty-odd per run here), and
 .NET takes tens of milliseconds over each. So .NET compiles them on a thread of the pool, and
-kwemu interprets a region until its code is ready. Process spawning still runs at 0.8 times
+kwemu interprets a region until its code is ready. Process spawning still runs at 0.9 times
 the interpreter's speed: kwemu does more work for each process with the JIT on, and .NET's own
 tiering lags behind while new code keeps coming. go-linux's figures are from its README; its
 JIT runs only on arm64 and was not measured here. Ours is IL, so it runs on x64 and arm64 hosts
@@ -417,22 +435,38 @@ wasm モジュールにし、ホストがそれを IL（`DynamicMethod`）にコ
 大きさ（MinOpts）のものは拒否して解釈実行します。統計は `Machine.JitStats` です。NativeAOT では
 動的コード生成ができないので無効です。
 
+`MachineConfig.Jit = GuestJit.BasicBlock`（CLI は `--jit=block`）は go-linux の BasicBlockJIT
+相当です。カーネルが呼ぶ kwemu の `kw_run` をホストが引き受け（wasm2cs の `--table-calls` で関数
+テーブルのスロット経由にしています）、16 回実行されたゲストの arm64 の基本ブロックを 1 つずつ
+`DynamicMethod` に変換します。ゲストのレジスタは IL のローカル、フラグは読む所でだけ計算します。
+ロード・ストアはソフトウェア TLB を IL の中で引き、外れたらゲストのページテーブルを引きます。変換済みの
+ブロックへの分岐はジャンプキャッシュを通して末尾呼び出しで続け、コードのページへのストアはその変換を
+捨てます。変換しない命令（浮動小数点、システム命令、ペアの排他アクセスなど）と例外・システムコールは
+kwemu が実行します。排他ロード・ストアは、間がレジスタの計算だけで 1 つのブロックに収まるときは変換し、
+それ以外は kwemu 自身のモニタで実行します。変換はプロセスをまたいで使い、フラッシュの後はページ
+テーブルを引き直して確かめます。コンパイルはスレッドプールでよく使われるものから行い、できるまでは
+kwemu が実行します。`CSLINUX_BBJIT_VERIFY=1` でストアのないブロックを両方で実行して比べます。
+
 `bench/CsLinux.Bench` は go-linux の `BenchmarkGuest` と同じスクリプトを、Go の `b.Loop()` と同じく
 1 つのマシンで繰り返し実行します（`dotnet publish bench/CsLinux.Bench -c Release -r linux-x64` の後、
-`--jit` あり・なしで実行）。x64 でウォームアップ後（プロセス生成とファイルは繰り返し測った中央値）：
+オプションなし・`--jit`・`--jit=block` で実行）。x64（4 コア）でウォームアップ後（プロセス生成と
+ファイルは繰り返し測った平均）：
 
-| | インタプリタ | `--jit` | 倍率 | go-linux RegionJIT（arm64、README の値） |
+| | インタプリタ | `--jit`（領域） | `--jit=block` | go-linux（arm64、README の値）RegionJIT / BasicBlockJIT |
 | --- | --- | --- | --- | --- |
-| シェルのループ 10 万回 | 11.2 秒 | 4.65 秒 | 2.4 倍 | 2.1 倍 |
-| `/proc/uptime` の読み込み 2 万回 | 2.93 秒 | 1.38 秒 | 2.1 倍 | |
-| `seq 100000 \| sort -r` | 4.2 秒 | 2.26 秒 | 1.9 倍 | 1.7 倍 |
-| `dd 16M \| sha256sum` | 1.94 秒 | 0.29–0.32 秒 | 6–6.7 倍 | 6 倍 |
-| `dd 32M` でファイルに書き `cat`・`rm` | 18.6 ms | 14.0 ms | 1.3 倍 | |
-| `/bin/true` 300 回 | 265 ms | 329 ms | 0.8 倍 | |
+| シェルのループ 10 万回 | 11.5 秒 | 4.57 秒（2.5 倍） | 2.11 秒（5.4 倍） | 2.1 倍 / 12.8 倍 |
+| `/proc/uptime` の読み込み 2 万回 | 3.0 秒 | 1.33 秒（2.3 倍） | 0.63 秒（4.8 倍） | |
+| `seq 100000 \| sort -r` | 4.26 秒 | 2.22 秒（1.9 倍） | 1.80 秒（2.4 倍） | 1.7 倍 / 4.1 倍 |
+| `dd 16M \| sha256sum` | 2.01 秒 | 0.30 秒（6.6 倍） | 0.33 秒（6.2 倍） | 6 倍 / 12 倍 |
+| `dd 32M` でファイルに書き `cat`・`rm` | 15.5 ms | 19.4 ms（0.8 倍） | 15.6 ms（1.0 倍） | — / 1.1 倍 |
+| `/bin/true` 300 回 | 276 ms | 315 ms（0.9 倍） | 232 ms（1.2 倍） | — / 1.4 倍 |
+
+基本ブロックの go-linux（arm64）との差は、主に変換したコードから出る（ディスパッチャ・kwemu・カーネルへ）
+コストで、機械語を出す go-linux はこれが小さいこと、sort では浮動小数点を kwemu に任せていることによります。
 
 kwemu はプロセスの出入りに合わせて領域を作り続け（ここでは 1 回あたり数個〜20 個ほど）、.NET は
 1 つに数十 ms かかります。そこで .NET のコンパイルはスレッドプールで行い、コードができるまで kwemu は
-その領域を解釈実行します。それでもプロセス生成はインタプリタの 0.8 倍の速さです。JIT を有効にすると
+その領域を解釈実行します。それでもプロセス生成はインタプリタの 0.9 倍の速さです。JIT を有効にすると
 kwemu がプロセスごとにする仕事が増えること、新しいコードが続く間は .NET 自身の段階的コンパイルが
 遅れることによります。go-linux の値は README のもので、go-linux の JIT は arm64 でしか動かないため
 ここでは測っていません。こちらは IL なので x64 と arm64 のどちらのホストでも動きます。

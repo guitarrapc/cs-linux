@@ -16,6 +16,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         ("awk", "awk 'BEGIN { s = 0; for (i = 0; i < 100000; i++) { s = (s + i * i) % 2147483647; if (i % 10 == 0) x = x i % 10 } print s, length(x) }'"),
         ("gzip", "seq 1 50000 | gzip -c | gzip -dc | md5sum; seq 1 50000 | gzip -c | wc -c"),
         ("text", "seq 1 20000 | sed 's/1/one/g' | grep -c one; seq 1 5000 | tr '0-9' 'a-j' | sort -r | head -3 | od -c | md5sum"),
+        ("processes", "i=0; while [ $i -lt 40 ]; do sh -c 'exit 3'; s=$((s+$?)); i=$((i+1)); done; echo $s"),
         ("files", "mkdir -p /tmp/d && i=0; while [ $i -lt 200 ]; do echo $i > /tmp/d/f$i; i=$((i+1)); done; cat /tmp/d/* | sort -n | tail -1; ls /tmp/d | wc -l; rm -r /tmp/d"),
     ];
 
@@ -55,6 +56,37 @@ public sealed class GuestJitTests(ITestOutputHelper output)
             Assert.Equal(want[i].ExitCode, got[i].ExitCode);
             Assert.Equal(want[i].Stdout, got[i].Stdout);
         }
+    }
+
+    [Fact]
+    public async Task BasicBlocksPrintWhatTheInterpreterPrints()
+    {
+        var (want, _, _) = await RunAsync(GuestJit.None);
+        var (got, stats, _) = await RunAsync(GuestJit.BasicBlock);
+        output.WriteLine($"{stats}");
+        Assert.True(stats.Enabled);
+        Assert.True(stats.Compiled > 0, "no block was compiled");
+        Assert.True(stats.NativeInstructions > stats.InterpretedInstructions, $"{stats}");
+        for (int i = 0; i < want.Count; i++)
+        {
+            Assert.True(want[i].ExitCode == 0 && want[i].Stdout != "", $"{s_workloads[i].Name}: {want[i].ExitCode} {want[i].Stderr}");
+            Assert.Equal(want[i].ExitCode, got[i].ExitCode);
+            Assert.Equal(want[i].Stdout, got[i].Stdout);
+        }
+    }
+
+    [Fact]
+    public async Task BasicBlocksRunLoopsOfProcesses()
+    {
+        // Each process starts from code translated for an earlier one; the shells' locks (exclusive
+        // loads and stores) run in translated code and on kwemu.
+        using var m = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock });
+        _ = m.RunAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c",
+            "for k in 1 2 3; do sh -c 'i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $i'; done"), cts.Token);
+        Assert.Equal(0, r.ExitCode);
+        Assert.Equal("20000\n20000\n20000\n", r.Stdout);
     }
 
     [Fact]

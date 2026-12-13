@@ -21,7 +21,8 @@ for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
-        case "--jit": jit = GuestJit.Region; break;
+        case "--jit" or "--jit=region": jit = GuestJit.Region; break;
+        case "--jit=block": jit = GuestJit.BasicBlock; break;
         case "--seconds": seconds = double.Parse(args[++i]); break;
         default: only.Add(args[i]); break;
     }
@@ -63,4 +64,4 @@ foreach (var (name, script) in benchmarks)
     Console.WriteLine($"{name,-8} {total.TotalMilliseconds / n,10:F1} ms/op  (first {first.TotalMilliseconds:F0} ms, {n} runs{(after.Enabled ? $", {(after.Compiled - before.Compiled) / (double)n:F1} compiles/op, .NET JIT {(System.Runtime.JitInfo.GetCompilationTime() - jitTime).TotalMilliseconds / n:F0} ms/op" : "")}, GC {(GC.CollectionCount(0) - gen0) / (double)n:F1} gen0 {(GC.CollectionCount(2) - gen2) / (double)n:F2} gen2 /op)");
 }
 var s = m.JitStats;
-if (s.Enabled) Console.WriteLine($"jit: {s}");
+if (s.Enabled) Console.WriteLine($"jit: {s} guest insns {s.GuestInstructions}, native {s.NativeInstructions}, interpreted {s.InterpretedInstructions}");

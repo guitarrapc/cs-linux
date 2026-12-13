@@ -30,8 +30,10 @@ const string Usage = """
                               CSLINUX_REGISTRY_USER and CSLINUX_REGISTRY_PASSWORD log in to pull
           --distro <file>     boot a distribution image (erofs or ext4 labelled kwroot, as unkernel
                               publishes them) as the root, under an overlay kept in memory
-          --jit               compile the guest's hot code to .NET code (the guest CPU's region
-                              JIT); without it the guest CPU interprets
+          --jit[=region|block]
+                              compile the guest's code to .NET code: region (the default) compiles
+                              hot regions through the guest CPU's JIT, block translates each basic
+                              block; without it the guest CPU interprets
       -v, --volume <host>:<guest>[:ro]
                               mount a host directory at a guest path (repeatable; :ro for read-only)
       -c, --command <text>    run <text> with sh -c in the guest
@@ -146,7 +148,8 @@ try
             case "--disk-ro": config.Disks.Add(new Disk(File.OpenRead(Next()), readOnly: true)); break;
             case "--image": config.Image = OpenImage(Next()); break;
             case "--distro": config.Image = DistroImage.Open(Next()); break;
-            case "--jit": config.Jit = GuestJit.Region; break;
+            case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
+            case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "-v" or "--volume": config.Mounts.Add(ParseVolume(Next())); break;
             case "-c" or "--command": program = ["sh", "-c", Next()]; break;
             case "-e" or "--env": env.Add(Next()); break;
