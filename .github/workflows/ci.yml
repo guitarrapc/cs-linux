@@ -19,7 +19,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true
+          persist-credentials: false
+      # wasm2cs is private: a fine-grained token with read access to its contents, kept in the
+      # repository secret WASM2CS_TOKEN, fetches the submodule.
+      - name: Fetch wasm2cs (submodule)
+        env:
+          WASM2CS_TOKEN: ${{ secrets.WASM2CS_TOKEN }}
+        run: |
+          if [ -z "$WASM2CS_TOKEN" ]; then
+            echo "::error::the repository secret WASM2CS_TOKEN (read access to guitarrapc/wasm2cs) is not set"
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$WASM2CS_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" submodule update --init --depth 1
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "11.0.x"
