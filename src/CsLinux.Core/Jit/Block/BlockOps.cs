@@ -1,0 +1,317 @@
+using System.Runtime.Intrinsics;
+using System.Buffers.Binary;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
+namespace CsLinux.Jit.Block;
+
+/// <summary>
+/// The memory translated blocks run on (<see cref="BlockCpu"/>'s state): the guest's general
+/// registers, flags and TPIDR_EL0, the instruction budget, why a block returned, and the TLB.
+/// </summary>
+internal static class StateLayout
+{
+    /// <summary>x0-x30, then sp: the layout of struct kw_regs's first 32 words.</summary>
+    public const int X = 0;
+    /// <summary>NZCV in bits 31-28 (a 32-bit word).</summary>
+    public const int Nzcv = 256;
+    public const int Tpidr = 264;
+    /// <summary>Instructions left: a block charges its own on entry and returns if they do not fit.</summary>
+    public const int Budget = 272;
+    /// <summary>Why the block returned (<see cref="Exit"/>; 0 for a branch), a 32-bit word.</summary>
+    public const int Reason = 280;
+    /// <summary>The host address of the interrupt word.</summary>
+    public const int Irq = 288;
+    /// <summary>The host address of struct kw_regs's V registers.</summary>
+    public const int VRegs = 296;
+    /// <summary>A GC handle of the <see cref="BlockCpu"/>, for <see cref="BlockCpu.Miss"/>.</summary>
+    public const int Self = 304;
+    /// <summary>A zero word: the interrupt word when the CPU has none.</summary>
+    public const int Zero = 312;
+    /// <summary>The host address of the jump cache: {tag, entry point} pairs, the tag the guest pc XOR <see cref="Epoch"/>.</summary>
+    public const int Jump = 320;
+    /// <summary>The jump cache's epoch, in bits 48-63: a new one empties it.</summary>
+    public const int Epoch = 328;
+    public const int JumpBits = 16;
+    /// <summary>
+    /// What set the flags, when <see cref="Nzcv"/> does not hold them yet (a 32-bit word): 0 for
+    /// NZCV, else <see cref="BlockOps.FlagKind"/>: a subtraction or addition of FlagA and FlagB,
+    /// or a logical result in FlagA, of 64 or 32 bits.
+    /// </summary>
+    public const int FlagKind = 336;
+    public const int FlagA = 344;
+    public const int FlagB = 352;
+    /// <summary>The exclusive monitor of translated code: the address its last load-exclusive read (~0: none), and the value.</summary>
+    public const int ExAddr = 360;
+    public const int ExVal = 368;
+    /// <summary>The flush generation: a jump cache entry runs while its page's cell holds it.</summary>
+    public const int Gen = 376;
+
+    /// <summary>
+    /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
+    /// by the virtual page number of an access's first byte and tagged with that of its last (an
+    /// access across two pages misses); page is the host address of the guest page. A second way
+    /// follows, which only the miss path looks at.
+    /// </summary>
+    public const int Tlb = 1024;
+    public const int TlbBits = 10;
+    public const int TlbSets = 1 << TlbBits;
+    public const int TlbEntry = 32;
+    public const int Tlb2 = Tlb + TlbSets * TlbEntry;
+    public const int Size = Tlb2 + TlbSets * TlbEntry;
+}
+
+/// <summary>Why a block returned.</summary>
+internal static class Exit
+{
+    /// <summary>A branch: the block returns the guest pc to continue at.</summary>
+    public const int Next = 0;
+    /// <summary>The block's instructions do not fit the budget: it ran none, and returns its own pc.</summary>
+    public const int Budget = 1;
+    /// <summary>A load or store the TLB could not serve: kwemu runs the instruction at the pc returned.</summary>
+    public const int Kwemu = 2;
+    /// <summary>An SVC retired: the pc past it.</summary>
+    public const int Syscall = 3;
+}
+
+/// <summary>Operations translated blocks call, where IL has no instruction for them.</summary>
+internal static unsafe class BlockOps
+{
+    /// <summary>The code of what set the flags: sub, add or logic (0, 1, 2), 64 or 32 bits.</summary>
+    public static int FlagKind(int op, bool is64) => 1 + 2 * op + (is64 ? 0 : 1);
+
+    /// <summary>Makes the state's flags NZCV, and returns them.</summary>
+    public static int LoadFlags(nint state)
+    {
+        byte* s = (byte*)state;
+        int kind = *(int*)(s + StateLayout.FlagKind);
+        if (kind != 0)
+        {
+            *(uint*)(s + StateLayout.Nzcv) = Nzcv(kind, *(ulong*)(s + StateLayout.FlagA), *(ulong*)(s + StateLayout.FlagB));
+            *(int*)(s + StateLayout.FlagKind) = 0;
+        }
+        return *(int*)(s + StateLayout.Nzcv);
+    }
+
+    private static uint Nzcv(int kind, ulong a, ulong b)
+    {
+        int op = (kind - 1) >> 1;
+        bool is64 = (kind & 1) == 1;
+        int top = is64 ? 63 : 31;
+        ulong r = op switch { 0 => a - b, 1 => a + b, _ => a };
+        uint n = (uint)(r >> top) & 1;
+        uint z = (is64 ? r : (uint)r) == 0 ? 1u : 0u;
+        uint c = 0, v = 0;
+        if (op == 0)
+        {
+            c = a >= b ? 1u : 0u;
+            v = (uint)(((a ^ b) & (a ^ r)) >> top) & 1;
+        }
+        else if (op == 1)
+        {
+            c = is64 ? (r < a ? 1u : 0u) : (uint)(r >> 32) & 1;
+            v = (uint)((~(a ^ b) & (a ^ r)) >> top) & 1;
+        }
+        return n << 31 | z << 30 | c << 29 | v << 28;
+    }
+
+    // ---- SIMD: the V registers in struct kw_regs, 16 bytes each -------------------
+
+    private static ulong* V(nint v, int r) => (ulong*)(v + 16 * r);
+
+    public static void DupGen(nint v, int d, ulong x, int esize, bool q)
+    {
+        ulong r = esize switch
+        {
+            1 => (byte)x * 0x0101010101010101UL,
+            2 => (ushort)x * 0x0001000100010001UL,
+            4 => (uint)x * 0x0000000100000001UL,
+            _ => x,
+        };
+        var p = V(v, d);
+        p[0] = r;
+        p[1] = q ? r : 0;
+    }
+
+    public static void MovImm(nint v, int d, ulong imm, bool q, int mode)
+    {
+        var p = V(v, d);
+        switch (mode)
+        {
+            case 0:
+                p[0] = imm;
+                p[1] = q ? imm : 0;
+                break;
+            case 1:
+                p[0] |= imm;
+                p[1] = q ? p[1] | imm : 0;
+                break;
+            default:
+                p[0] &= ~imm;
+                p[1] = q ? p[1] & ~imm : 0;
+                break;
+        }
+    }
+
+    public static ulong Umov(nint v, int n, int index, int esize)
+    {
+        byte* p = (byte*)(v + 16 * n + index * esize);
+        return esize switch { 1 => *p, 2 => *(ushort*)p, 4 => *(uint*)p, _ => *(ulong*)p };
+    }
+
+    public static void InsGen(nint v, int d, int index, int esize, ulong x)
+    {
+        byte* p = (byte*)(v + 16 * d + index * esize);
+        switch (esize)
+        {
+            case 1: *p = (byte)x; break;
+            case 2: *(ushort*)p = (ushort)x; break;
+            case 4: *(uint*)p = (uint)x; break;
+            default: *(ulong*)p = x; break;
+        }
+    }
+
+    public static void Logic(nint v, int d, int n, int m, int op, bool q)
+    {
+        ulong* pd = V(v, d), pn = V(v, n), pm = V(v, m);
+        for (int k = 0; k < 2; k++)
+        {
+            ulong a = pn[k], b = pm[k], c = pd[k];
+            pd[k] = op switch
+            {
+                0 => a & b,
+                1 => a & ~b,
+                2 => a | b,
+                3 => a | ~b,
+                4 => a ^ b,
+                5 => (c & a) | (~c & b),
+                6 => (c & ~b) | (a & b),
+                _ => (c & b) | (a & ~b),
+            };
+        }
+        if (!q) pd[1] = 0;
+    }
+
+    public static void CmEq(nint v, int d, int n, int m, int esize, bool q, bool zero)
+    {
+        var a = *(System.Runtime.Intrinsics.Vector128<byte>*)V(v, n);
+        var b = zero ? default : *(System.Runtime.Intrinsics.Vector128<byte>*)V(v, m);
+        var r = esize switch
+        {
+            1 => System.Runtime.Intrinsics.Vector128.Equals(a, b),
+            2 => System.Runtime.Intrinsics.Vector128.Equals(a.AsUInt16(), b.AsUInt16()).AsByte(),
+            4 => System.Runtime.Intrinsics.Vector128.Equals(a.AsUInt32(), b.AsUInt32()).AsByte(),
+            _ => System.Runtime.Intrinsics.Vector128.Equals(a.AsUInt64(), b.AsUInt64()).AsByte(),
+        };
+        *(System.Runtime.Intrinsics.Vector128<byte>*)V(v, d) = r;
+        if (!q) V(v, d)[1] = 0;
+    }
+
+    /// <summary>FMOV Dd/Sd/Vd.D[1], Rn: Dd and Sd clear the rest of the register.</summary>
+    public static void FmovTo(nint v, int d, ulong x, int esize, int index)
+    {
+        var p = V(v, d);
+        if (index == 1)
+        {
+            p[1] = x;
+            return;
+        }
+        p[0] = esize == 4 ? (uint)x : x;
+        p[1] = 0;
+    }
+
+    public static ulong FmovFrom(nint v, int n, int esize, int index)
+    {
+        var p = V(v, n);
+        return index == 1 ? p[1] : esize == 4 ? (uint)p[0] : p[0];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Udiv(ulong a, ulong b) => b == 0 ? 0 : a / b;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Sdiv64(ulong a, ulong b) => b == 0 ? 0 : (long)b == -1 ? 0 - a : (ulong)((long)a / (long)b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Sdiv32(ulong a, ulong b) => (uint)b == 0 ? 0 : (int)b == -1 ? (uint)(0 - (uint)a) : (uint)((int)a / (int)b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Ror64(ulong a, ulong b) => BitOperations.RotateRight(a, (int)(b & 63));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Ror32(ulong a, ulong b) => BitOperations.RotateRight((uint)a, (int)(b & 31));
+
+    public static ulong Rbit64(ulong v)
+    {
+        v = (v >> 1 & 0x5555555555555555) | (v & 0x5555555555555555) << 1;
+        v = (v >> 2 & 0x3333333333333333) | (v & 0x3333333333333333) << 2;
+        v = (v >> 4 & 0x0f0f0f0f0f0f0f0f) | (v & 0x0f0f0f0f0f0f0f0f) << 4;
+        return BinaryPrimitives.ReverseEndianness(v);
+    }
+
+    public static ulong Rbit32(ulong v) => Rbit64(v) >> 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Rev16(ulong v) => (v >> 8 & 0x00ff00ff00ff00ff) | (v & 0x00ff00ff00ff00ff) << 8;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Rev32x(ulong v) => BitOperations.RotateRight(BinaryPrimitives.ReverseEndianness(v), 32);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Rev32(ulong v) => BinaryPrimitives.ReverseEndianness((uint)v);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Rev64(ulong v) => BinaryPrimitives.ReverseEndianness(v);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Clz64(ulong v) => (ulong)BitOperations.LeadingZeroCount(v);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Clz32(ulong v) => (ulong)BitOperations.LeadingZeroCount((uint)v);
+
+    /// <summary>CLS: the bits after the sign bit that equal it (the leading zeros of x&lt;63:1&gt; ^ x&lt;62:0&gt;).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Cls64(ulong v) => (ulong)BitOperations.LeadingZeroCount(v ^ v << 1 | 1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Cls32(ulong v)
+    {
+        uint x = (uint)v;
+        return (ulong)BitOperations.LeadingZeroCount(x ^ x << 1 | 1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Smulh(ulong a, ulong b) => (ulong)Math.BigMul((long)a, (long)b, out _);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong Umulh(ulong a, ulong b) => Math.BigMul(a, b, out _);
+
+    /// <summary>The architecture's AddWithCarry, for ADCS and SBCS (b already inverted for SBCS): the result, and NZCV.</summary>
+    public static ulong AddWithCarry(ulong a, ulong b, int nzcvIn, bool is64, ref int nzcv)
+    {
+        ulong c = (ulong)((uint)nzcvIn >> 29 & 1);
+        ulong r;
+        uint n, z, cf, v;
+        if (is64)
+        {
+            r = a + b + c;
+            cf = r < a || c == 1 && r == a ? 1u : 0u;
+            v = (uint)((~(a ^ b) & (a ^ r)) >> 63);
+            n = (uint)(r >> 63);
+            z = r == 0 ? 1u : 0u;
+        }
+        else
+        {
+            a = (uint)a;
+            b = (uint)b;
+            ulong s = a + b + c;
+            r = (uint)s;
+            cf = (uint)(s >> 32) & 1;
+            v = (uint)((~(a ^ b) & (a ^ r)) >> 31) & 1;
+            n = (uint)(r >> 31);
+            z = r == 0 ? 1u : 0u;
+        }
+        nzcv = (int)(n << 31 | z << 30 | cf << 29 | v << 28);
+        return r;
+    }
+}

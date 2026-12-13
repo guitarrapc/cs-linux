@@ -30,6 +30,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly Queue<byte[]> _toGuest = new();
     private int _started;
     private readonly Jit.JitHost _jit;
+    private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
     private int _pendingIrqs;
     private Exception? _fault;
 
@@ -67,6 +68,7 @@ public sealed unsafe partial class Machine : IDisposable
         });
         if (_memory.Grow(pages - KernelImagePages) < 0)
             throw new OutOfMemoryException($"cannot give the guest {pages * PageSize} bytes of memory");
+        if (_config.Jit == GuestJit.BasicBlock) _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
         if (snapshot != null) ApplySnapshot(snapshot);
     }
 
@@ -77,7 +79,9 @@ public sealed unsafe partial class Machine : IDisposable
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>
-    public GuestJitStats JitStats => _jit.Stats;
+    public GuestJitStats JitStats => _config.Jit == GuestJit.BasicBlock
+        ? _blocks?.Stats(true) ?? new GuestJitStats(false, 0, 0, 0, 0, 0, TimeSpan.Zero)
+        : _jit.Stats;
     internal IReadOnlyList<Disk> Disks => _disks;
     internal VsockHost Vsock => _vsock;
     internal Tasks Tasks => _tasks;
@@ -199,6 +203,9 @@ public sealed unsafe partial class Machine : IDisposable
         // Every kernel thread leaves kernel code at its next entry into the host. Only then can
         // the memory go: a thread still in kernel code would fault.
         if (_tasks.Join(TimeSpan.FromSeconds(5)))
+        {
+            _blocks?.Free();
             _memory.Dispose();
+        }
     }
 }

@@ -1,0 +1,1164 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Wasm2Cs.Runtime;
+using L = CsLinux.Jit.Block.StateLayout;
+
+namespace CsLinux.Jit.Block;
+
+/// <summary>
+/// The guest CPU with basic blocks translated to IL (go-linux's internal/translate, its
+/// BasicBlockJIT): <see cref="Run"/> takes kwemu's kw_run in the kernel's function table, and
+/// the TLB hooks follow kw_set_pgd, kw_flush_tlb_all and kw_flush_tlb_range. A block (straight-line
+/// code up to a branch) that has started <see cref="Threshold"/> times is translated to IL, which
+/// .NET compiles on a thread of the pool; until then, and for what the translator does not take,
+/// kwemu runs the guest's code.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The kernel has one CPU and calls these from one task at a time. Translated code reads and
+/// writes guest memory through a TLB of its own, filled from the guest's page tables with kwemu's
+/// permission checks; it never holds a write entry for a page that holds translated code, so that
+/// a store into code goes to kwemu, after the page's translations are dropped. kwemu's own stores
+/// are checked before it runs them (<see cref="InvalidateStoreTarget"/>). A page whose code may
+/// have changed without a store the CPU saw (written by the kernel, or mapped again after a flush)
+/// is compared with what its translations were made from before they run again.
+/// </para>
+/// </remarks>
+internal sealed unsafe class BlockCpu
+{
+    // The kernel's function table: kwslots (wasm2cs --table-calls) put these four functions there.
+    public const int KwRunSlot = 8622, KwSetPgdSlot = 8623, KwFlushTlbAllSlot = 8624, KwFlushTlbRangeSlot = 8625;
+
+    // struct kw_cpu (public fields) and struct kw_regs.
+    private const ulong CpuPhysBase = 0, CpuPgd = 8, CpuIrq = 16, CpuBudget = 24, CpuICount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;
+    private const ulong RegsPC = 256, RegsNzcv = 264, RegsTpidr = 280, RegsV = 288;
+
+    private const int EvBudget = 0, EvSyscall = 1, EvInterrupt = 6;
+
+    /// <summary>The most instructions translated code runs before the dispatcher looks at the machine.</summary>
+    private const long MaxRun = 1 << 16;
+
+    private const int MaxBlock = 64, PageSize = 4096;
+
+    /// <summary>How many times a block starts on kwemu before it is translated.</summary>
+    public const int Threshold = 16;
+
+    /// <summary>Blocks before every translation is dropped (their methods are collected).</summary>
+    private const int MaxBlocks = 1 << 16;
+
+    private const ulong InvalidTag = ulong.MaxValue;
+
+    private const int JumpBits = L.JumpBits, CountBits = 16, FetchEntries = 1024;
+
+    private readonly Machine _machine;
+    private readonly byte* _base;
+    private readonly ulong _size;
+    private readonly byte* _s;
+    /// <summary>The jump cache translated code reads: {tag, entry point} of the blocks in <see cref="_jump"/> that are ready.</summary>
+    private readonly ulong* _native;
+    private GCHandle _self;
+
+    private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
+
+    private readonly Dictionary<ulong, Block> _byPc = [];
+    private readonly Dictionary<ulong, CodePage> _pages = [];
+    private readonly Dictionary<ulong, VPage> _vpages = [];
+    private readonly JumpEntry[] _jump = new JumpEntry[1 << JumpBits];
+    private ulong _epoch = 1UL << 48;
+    private readonly FetchWalk[] _fetch = new FetchWalk[FetchEntries];
+    private readonly byte[] _counts = new byte[1 << CountBits];
+    private readonly List<ushort> _filled = [];
+    private ulong _gen = 1, _flushes = 1;
+
+    /// <summary>The struct kw_cpu of the current run, and the guest pc.</summary>
+    private ulong _cpu, _pc;
+
+    private readonly ConcurrentQueue<Block> _queue = new();
+    /// <summary>Blocks the guest keeps reaching while they wait: compiled first.</summary>
+    private readonly ConcurrentQueue<Block> _hot = new();
+    private int _working;
+    private long _compileTicks;
+
+    private Counters _c;
+
+    private struct Counters
+    {
+        public int Translated, Refused, Dropped, Resets, Misses;
+        public long GuestInsns, Native, Kwemu;
+        public long Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+    }
+
+    private struct JumpEntry
+    {
+        public ulong Tag;
+        public Block? Block;
+    }
+
+    private struct FetchWalk
+    {
+        public ulong Vpn, Lin, Flushes;
+    }
+
+    private sealed class CodePage(byte[] copy, ulong flushes)
+    {
+        public readonly List<Block> Blocks = [];
+        public readonly byte[] Copy = copy;
+        public ulong Checked = flushes;
+    }
+
+    /// <summary>The translation of the code at a pc.</summary>
+    /// <summary>The blocks of a virtual page, and the linear page it was last found to map and when.</summary>
+    private sealed class VPage(ulong* cell)
+    {
+        public readonly List<Block> Blocks = [];
+        /// <summary>Unmanaged, for translated code: <see cref="Gen"/>.</summary>
+        public readonly ulong* Cell = cell;
+        /// <summary>The flush generation <see cref="Lin"/> was checked in (0: none): its blocks from Lin run until the next.</summary>
+        public ulong Gen { get => *Cell; set => *Cell = value; }
+        public ulong Lin;
+    }
+
+    // The cells of the pages: one that a page no longer uses can be in jump cache entries until the
+    // next epoch; then it is used again.
+    private const int CellChunk = 4096;
+    private readonly List<nint> _cellChunks = [];
+    private readonly Stack<nint> _freeCells = [], _retiredCells = [];
+    private int _cellsUsed = CellChunk;
+
+    private ulong* NewCell()
+    {
+        if (_freeCells.TryPop(out nint c)) return (ulong*)c;
+        if (_cellsUsed == CellChunk)
+        {
+            _cellChunks.Add((nint)NativeMemory.AllocZeroed(CellChunk * sizeof(ulong)));
+            _cellsUsed = 0;
+        }
+        return (ulong*)_cellChunks[^1] + _cellsUsed++;
+    }
+
+    private void RetireCell(VPage vp)
+    {
+        vp.Gen = 0;
+        _retiredCells.Push((nint)vp.Cell);
+    }
+
+    private sealed class Block(ulong pc, ulong lin, Insn[]? code)
+    {
+        public readonly ulong Pc = pc;
+        /// <summary>The linear address of the page the code is in.</summary>
+        public readonly ulong Lin = lin;
+        /// <summary>Its instructions; null: kwemu runs the first.</summary>
+        public Insn[]? Code = code;
+        public readonly int N = code?.Length ?? 0;
+        /// <summary><see cref="Dead"/> once dropped.</summary>
+        public ulong Gen;
+        public VPage? VP;
+        public volatile bool Ready;
+        /// <summary>1 once a thread compiles it (it may be in both queues).</summary>
+        public int Claimed;
+        /// <summary>Times it was found not ready.</summary>
+        public int Waits;
+        public nint Fn;
+        public object? Target;
+        public Func<nint, ulong>? Del;
+        /// <summary>No instruction writes memory or ends in an SVC (<see cref="Verify"/> can check it).</summary>
+        public bool Pure = code != null && Array.TrueForAll(code, i => !i.Stores && i.Op != Op.Svc);
+        public uint[]? Words;
+    }
+
+    private const ulong Dead = ulong.MaxValue;
+
+    private BlockCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange)
+    {
+        _machine = machine;
+        _base = machine.Memory.Base;
+        _size = machine.Memory.Size;
+        _run = run;
+        _setPgd = setPgd;
+        _flushAll = flushAll;
+        _flushRange = flushRange;
+        _s = (byte*)NativeMemory.AlignedAlloc(L.Size, 64);
+        NativeMemory.Clear(_s, L.Size);
+        _native = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
+        for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
+        *(ulong*)(_s + L.Gen) = _gen;
+        *(nint*)(_s + L.Jump) = (nint)_native;
+        *(ulong*)(_s + L.Epoch) = _epoch;
+        _self = GCHandle.Alloc(this, GCHandleType.Weak);
+        *(nint*)(_s + L.Self) = GCHandle.ToIntPtr(_self);
+        ClearTlb();
+    }
+
+    /// <summary>
+    /// Puts the CPU in the kernel's table, in place of kwemu's functions; null where the kernel has
+    /// no such slots or this runtime cannot generate code.
+    /// </summary>
+    public static BlockCpu? Install(Machine machine)
+    {
+        if (!RuntimeFeature.IsDynamicCodeSupported) return null;
+        var table = machine.Kernel.__indirect_function_table;
+        if (table.Size <= KwFlushTlbRangeSlot) return null;
+        FuncRef? Slot(int slot, string name) => table.Get((uint)slot) is FuncRef f && f.Name == name ? f : null;
+        var run = Slot(KwRunSlot, "kw_run");
+        var setPgd = Slot(KwSetPgdSlot, "kw_set_pgd");
+        var flushAll = Slot(KwFlushTlbAllSlot, "kw_flush_tlb_all");
+        var flushRange = Slot(KwFlushTlbRangeSlot, "kw_flush_tlb_range");
+        if (run == null || setPgd == null || flushAll == null || flushRange == null) return null;
+        var cpu = new BlockCpu(machine, run, setPgd, flushAll, flushRange);
+        table.Set(KwRunSlot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "bbjit.kw_run"));
+        table.Set(KwSetPgdSlot, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "bbjit.kw_set_pgd"));
+        table.Set(KwFlushTlbAllSlot, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "bbjit.kw_flush_tlb_all"));
+        table.Set(KwFlushTlbRangeSlot, new FuncRef((nint)(delegate*<object, long, long, long, void>)&FlushRangeEntry, cpu, flushRange.TypeId, "bbjit.kw_flush_tlb_range"));
+        return cpu;
+    }
+
+    /// <summary>Gives back the state's memory; the CPU must not run again.</summary>
+    public void Free()
+    {
+        if (s_trace)
+            foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(25))
+                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(FetchPage(_cpu, pc, out var lin) ? string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (pc & 0xfff) + 4 * (ulong)k).ToString("x8"))) : "?")}]");
+        if (s_trace) Console.Error.WriteLine($"bbjit: calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} misses {_c.Misses} translated {_c.Translated}");
+        if (_self.IsAllocated) _self.Free();
+        NativeMemory.AlignedFree(_s);
+        NativeMemory.AlignedFree(_native);
+        foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
+        _cellChunks.Clear();
+    }
+
+    public GuestJitStats Stats(bool enabled) => new(
+        enabled,
+        _c.Translated,
+        _byPc.Count,
+        _c.Dropped,
+        _c.Refused,
+        0,
+        TimeSpan.FromTicks(Interlocked.Read(ref _compileTicks)))
+    {
+        GuestInstructions = _c.GuestInsns,
+        NativeInstructions = _c.Native,
+        InterpretedInstructions = _c.Kwemu,
+    };
+
+    // ---- the table's entries ---------------------------------------------------
+
+    private static int RunEntry(object self, long cpu, long regs) => (int)Unsafe.As<BlockCpu>(self).Run((ulong)cpu, (ulong)regs);
+
+    private static void SetPgdEntry(object self, long pgd)
+    {
+        var c = Unsafe.As<BlockCpu>(self);
+        ((delegate*<object, long, void>)c._setPgd.Fn)(c._setPgd.Instance, pgd);
+        c.FlushAll();
+    }
+
+    private static void FlushAllEntry(object self)
+    {
+        var c = Unsafe.As<BlockCpu>(self);
+        ((delegate*<object, void>)c._flushAll.Fn)(c._flushAll.Instance);
+        c.FlushAll();
+    }
+
+    private static void FlushRangeEntry(object self, long cpu, long start, long end)
+    {
+        var c = Unsafe.As<BlockCpu>(self);
+        ((delegate*<object, long, long, long, void>)c._flushRange.Fn)(c._flushRange.Instance, cpu, start, end);
+        c.FlushRange((ulong)start, (ulong)end);
+    }
+
+    private int Kwemu(ulong cpu, ulong regs) => ((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+
+    // ---- memory ------------------------------------------------------------------
+
+    private ulong Le64(ulong a) => *(ulong*)(_base + a);
+    private uint Le32(ulong a) => *(uint*)(_base + a);
+    private void Put64(ulong a, ulong v) => *(ulong*)(_base + a) = v;
+    private void Put32(ulong a, uint v) => *(uint*)(_base + a) = v;
+
+    private ref long Budget => ref *(long*)(_s + L.Budget);
+    private ref int Reason => ref *(int*)(_s + L.Reason);
+    private ulong* X => (ulong*)(_s + L.X);
+
+    // ---- the run loop --------------------------------------------------------------
+
+    /// <summary>kw_run(cpu, regs): runs guest code from regs until an event, and returns its kind.</summary>
+    public uint Run(ulong cpu, ulong regs)
+    {
+        if (cpu > _size - 64 || regs > _size - (RegsV + 512) || (regs & 15) != 0)
+            throw new InvalidOperationException($"bbjit: struct kw_cpu at {cpu:x} or kw_regs at {regs:x} is outside the memory");
+        _cpu = cpu;
+        ulong left = Le64(cpu + CpuBudget);
+        if (left == 0) return Event(cpu, EvBudget, 0);
+        int* irq = IrqWord(cpu);
+        if (*irq != 0) return Event(cpu, EvInterrupt, left);
+        *(nint*)(_s + L.Irq) = (nint)irq;
+        *(nint*)(_s + L.VRegs) = (nint)(_base + regs + RegsV);
+        LoadRegs(regs);
+        int turns = 0;
+        while (true)
+        {
+            if (left == 0)
+            {
+                StoreRegs(regs);
+                return Event(cpu, EvBudget, 0);
+            }
+            if ((++turns & 255) == 0 && _machine.Exited) throw StackDropped.Instance;
+            if (s_trace && (++_watch & ((1 << 22) - 1)) == 0) Console.Error.WriteLine($"bbjit: watch pc {_pc:x} cold {_c.ColdCalls} kwemu {_c.KwemuCalls} calls {_c.Calls} exits {_c.ExitKwemu} native {_c.Native}");
+            var b = Lookup(cpu, _pc);
+            if (b == null || !b.Ready)
+            {
+                if (b != null && b.N > 0 && ++b.Waits == Impatient) Enqueue(b, hot: true);
+                if (!Cold(cpu, regs, ref left, out uint ev)) return ev;
+                continue;
+            }
+            if (s_verify && b.Pure)
+            {
+                if (!Verify(b, cpu, regs, ref left)) return Le32(cpu + CpuEvKind);
+                if (*irq != 0)
+                {
+                    StoreRegs(regs);
+                    return Event(cpu, EvInterrupt, left);
+                }
+                continue;
+            }
+            int ji = JumpIndex(_pc);
+            if (_native[4 * ji] != (_pc ^ _epoch) && b.Fn != 0) CacheNative(b, ji);
+            long lim = (long)Math.Min(left, (ulong)MaxRun);
+            Budget = lim;
+            ulong next = JitCode.Direct ? ((delegate*<object, nint, ulong>)b.Fn)(b.Target!, (nint)_s) : b.Del!((nint)_s);
+            int reason = Reason;
+            Reason = 0;
+            _c.Calls++;
+            if (reason == Exit.Kwemu) _c.ExitKwemu++; else if (reason == Exit.Budget) _c.ExitBudget++; else if (reason == Exit.Next) _c.ExitNext++;
+            ulong ran = (ulong)(lim - Budget);
+            left -= ran;
+            _c.Native += (long)ran;
+            Put64(cpu + CpuICount, Le64(cpu + CpuICount) + ran);
+            _pc = next;
+            switch (reason)
+            {
+                case Exit.Next:
+                    if (*irq != 0)
+                    {
+                        StoreRegs(regs);
+                        return Event(cpu, EvInterrupt, left);
+                    }
+                    break;
+                case Exit.Budget:
+                    // The block is longer than the budget left: kwemu runs what fits.
+                    if (left != 0 && left < (ulong)b.N && !Cold(cpu, regs, ref left, out uint ev)) return ev;
+                    break;
+                case Exit.Syscall:
+                    StoreRegs(regs);
+                    return Event(cpu, EvSyscall, left);
+                case Exit.Kwemu:
+                    if (!KwemuRun(cpu, regs, ref left, ExclusiveRun(cpu), out ev)) return ev;
+                    break;
+                default:
+                    throw new InvalidOperationException("bbjit: exit reason " + reason);
+            }
+        }
+    }
+
+    /// <summary>*cpu->irq_pending, or a zero word when there is none.</summary>
+    private int* IrqWord(ulong cpu)
+    {
+        ulong p = Le64(cpu + CpuIrq);
+        if (p == 0 || p > _size - 4 || (p & 3) != 0) return (int*)(_s + L.Zero);
+        return (int*)(_base + p);
+    }
+
+    private uint Event(ulong cpu, uint kind, ulong left)
+    {
+        Put64(cpu + CpuBudget, left);
+        Put32(cpu + CpuEvKind, kind);
+        Put32(cpu + CpuEvAccess, 0);
+        Put64(cpu + CpuEvAddr, 0);
+        Put64(cpu + CpuEvInsn, 0);
+        return kind;
+    }
+
+    private void LoadRegs(ulong regs)
+    {
+        Buffer.MemoryCopy(_base + regs, _s + L.X, 256, 256);
+        _pc = Le64(regs + RegsPC);
+        *(uint*)(_s + L.Nzcv) = Le32(regs + RegsNzcv);
+        *(int*)(_s + L.FlagKind) = 0;
+        // kwemu may have run anything since: the translated code's monitor is clear.
+        *(ulong*)(_s + L.ExAddr) = ulong.MaxValue;
+        *(ulong*)(_s + L.Tpidr) = Le64(regs + RegsTpidr);
+    }
+
+    private void StoreRegs(ulong regs)
+    {
+        Buffer.MemoryCopy(_s + L.X, _base + regs, 256, 256);
+        BlockOps.LoadFlags((nint)_s);
+        Put64(regs + RegsPC, _pc);
+        Put32(regs + RegsNzcv, *(uint*)(_s + L.Nzcv) & 0xf0000000);
+        Put64(regs + RegsTpidr, *(ulong*)(_s + L.Tpidr));
+    }
+
+    /// <summary>
+    /// Runs the block at pc, which has no translation (yet), on kwemu: up to the end of the block as
+    /// it would be translated, in stretches that end before each instruction that may store (whose
+    /// target is known only once the instructions before it ran). False: that ended in an event.
+    /// </summary>
+    private bool Cold(ulong cpu, ulong regs, ref ulong left, out uint ev)
+    {
+        _c.ColdCalls++;
+        if (s_trace) { ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out _); cc++; }
+        if ((_pc & 3) != 0 || !FetchPage(cpu, _pc, out ulong lin)) return KwemuRun(cpu, regs, ref left, 1, out ev);
+        uint* code = (uint*)(_base + lin + (_pc & 0xfff));
+        int n = (int)Math.Min((PageSize - (_pc & 0xfff)) / 4, MaxBlock);
+        int k = 0;
+        while (k < n)
+        {
+            int j = k;
+            while (true)
+            {
+                uint w = code[j++];
+                if (j == n || A64.BranchOrSvc(w))
+                {
+                    n = j;
+                    break;
+                }
+                if (MayStore(code[j])) break;
+            }
+            if (!KwemuRun(cpu, regs, ref left, j - k, out ev)) return false;
+            k = j;
+        }
+        ev = 0;
+        return true;
+    }
+
+    /// <summary>Has kwemu run n instructions from pc (fewer if the budget ends first). False: that ended in an event.</summary>
+    private bool KwemuRun(ulong cpu, ulong regs, ref ulong left, int n, out uint ev)
+    {
+        ev = 0;
+        ulong m = Math.Min((ulong)n, left);
+        if (m == 0) return true;
+        _c.KwemuCalls++;
+        StoreRegs(regs);
+        InvalidateStoreTarget(cpu);
+        Put64(cpu + CpuBudget, m);
+        ev = (uint)Kwemu(cpu, regs);
+        ulong retired = m - Le64(cpu + CpuBudget);
+        left -= retired;
+        _c.Kwemu += (long)retired;
+        if (ev != EvBudget || retired != m)
+        {
+            Put64(cpu + CpuBudget, left);
+            return false;
+        }
+        LoadRegs(regs);
+        return true;
+    }
+
+    // ---- page tables -------------------------------------------------------------
+
+    private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128;
+    private const int AccRead = 0, AccWrite = 1, AccExec = 2;
+
+    /// <summary>
+    /// Translates va for an access as kwemu's page walker does: the linear address of its page, or
+    /// false where kwemu would fault (or the tables are outside memory): kwemu runs the access.
+    /// </summary>
+    private bool Walk(ulong cpu, ulong va, int access, out ulong lin)
+    {
+        lin = 0;
+        if (va >> 48 != 0) return false;
+        ulong physBase = Le64(cpu + CpuPhysBase), table = Le64(cpu + CpuPgd), pte = 0;
+        for (int level = 3; ; level--)
+        {
+            ulong idx = va >> (12 + 9 * level) & 511;
+            ulong a = physBase + table + idx * 8;
+            if (a < physBase || a > _size - 8) return false;
+            ulong e = Le64(a);
+            if ((e & PteV) == 0) return false;
+            if ((e & (PteR | PteW | PteX)) != 0)
+            {
+                if (level != 0) return false;
+                pte = e;
+                break;
+            }
+            if (level == 0) return false;
+            table = (e >> 10 & ((1UL << 44) - 1)) << 12;
+        }
+        ulong need = access switch
+        {
+            AccRead => PteR | PteU | PteA,
+            AccWrite => PteW | PteU | PteA | PteD,
+            _ => PteX | PteU | PteA,
+        };
+        if ((pte & need) != need || (pte & (PteW | PteR)) == PteW) return false;
+        lin = physBase + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
+        if (((ulong)_base | lin) % PageSize != 0) return false;
+        if (lin < physBase || lin > _size - PageSize) return false;
+        return true;
+    }
+
+    /// <summary>A TLB miss of translated code: the host address of the access, or 0 to have kwemu run the instruction.</summary>
+    internal static nint Miss(nint state, ulong va, int info)
+    {
+        var c = Unsafe.As<BlockCpu>(GCHandle.FromIntPtr(*(nint*)(state + L.Self)).Target!);
+        return c.Fill(va, info & 0xffff, info >> 16 != 0);
+    }
+
+    private nint Fill(ulong va, int bytes, bool write)
+    {
+        ulong vpn = va >> 12;
+        if ((va + (ulong)bytes - 1) >> 12 != vpn) return 0;
+        int set = (int)(vpn & (L.TlbSets - 1)), h = write ? 16 : 0;
+        ulong* first = (ulong*)(_s + L.Tlb + set * L.TlbEntry + h);
+        ulong* second = (ulong*)(_s + L.Tlb2 + set * L.TlbEntry + h);
+        if (second[0] == vpn)
+        {
+            (first[0], first[1], second[0], second[1]) = (second[0], second[1], first[0], first[1]);
+            return (nint)(first[1] + (va & 0xfff));
+        }
+        _c.Misses++;
+        if (!Walk(_cpu, va, write ? AccWrite : AccRead, out ulong lin)) return 0;
+        if (write && _pages.ContainsKey(lin))
+        {
+            // A store into translated code: its translations go, and kwemu makes the store.
+            DropPage(lin);
+            return 0;
+        }
+        SetTlb(vpn, (ulong)_base + lin, write);
+        return (nint)(_base + lin + (va & 0xfff));
+    }
+
+    private void SetTlb(ulong vpn, ulong page, bool write)
+    {
+        int set = (int)(vpn & (L.TlbSets - 1)), h = write ? 16 : 0;
+        if (_filled.Count <= L.TlbSets / 8) _filled.Add((ushort)set);
+        ulong* first = (ulong*)(_s + L.Tlb + set * L.TlbEntry + h);
+        ulong* second = (ulong*)(_s + L.Tlb2 + set * L.TlbEntry + h);
+        if (first[0] != InvalidTag && first[0] != vpn)
+        {
+            second[0] = first[0];
+            second[1] = first[1];
+        }
+        first[0] = vpn;
+        first[1] = page;
+    }
+
+    private void ClearSet(int set)
+    {
+        foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
+        {
+            ulong* e = (ulong*)(_s + way + set * L.TlbEntry);
+            e[0] = InvalidTag;
+            e[1] = 0;
+            e[2] = InvalidTag;
+            e[3] = 0;
+        }
+    }
+
+    private void ClearTlb()
+    {
+        for (int i = 0; i < L.TlbSets; i++) ClearSet(i);
+        _filled.Clear();
+    }
+
+    /// <summary>Follows kw_set_pgd and kw_flush_tlb_all.</summary>
+    private void FlushAll()
+    {
+        if (_filled.Count > L.TlbSets / 8)
+        {
+            ClearTlb();
+        }
+        else
+        {
+            foreach (ushort i in _filled) ClearSet(i);
+            _filled.Clear();
+        }
+        // A new generation: the blocks of each page are checked again before they run (Lookup).
+        *(ulong*)(_s + L.Gen) = ++_gen;
+        _flushes++;
+    }
+
+    /// <summary>Follows kw_flush_tlb_range(start, end).</summary>
+    private void FlushRange(ulong start, ulong end)
+    {
+        if (end <= start) return;
+        ulong first = start >> 12, last = (end - 1) >> 12;
+        if (last - first >= L.TlbSets)
+        {
+            FlushAll();
+            return;
+        }
+        for (ulong vpn = first; ; vpn++)
+        {
+            int set = (int)(vpn & (L.TlbSets - 1));
+            foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
+            {
+                ulong* e = (ulong*)(_s + way + set * L.TlbEntry);
+                if (e[0] == vpn) (e[0], e[1]) = (InvalidTag, 0);
+                if (e[2] == vpn) (e[2], e[3]) = (InvalidTag, 0);
+            }
+            // The blocks of a page whose mapping changed are checked again before they run (Lookup): one
+            // unmapped here may be freed, filled again and mapped again without a flush.
+            // A flush follows each change of a valid entry (break-before-make): one that finds the
+            // page mapped as it was (an access flag set, say) leaves them as they are.
+            if (_vpages.TryGetValue(vpn, out var vp) && vp.Gen == _gen
+                && !(Walk(_cpu, vpn << 12, AccExec, out ulong lin) && lin == vp.Lin))
+                vp.Gen = 0;
+            if (vpn == last) break;
+        }
+        _flushes++;
+    }
+
+    /// <summary>Drops the write entries of a page that now holds translated code.</summary>
+    private void Protect(ulong lin)
+    {
+        ulong host = (ulong)_base + lin;
+        foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
+        {
+            for (int i = 0; i < L.TlbSets; i++)
+            {
+                ulong* e = (ulong*)(_s + way + i * L.TlbEntry);
+                if (e[2] != InvalidTag && e[3] == host) (e[2], e[3]) = (InvalidTag, 0);
+            }
+        }
+    }
+
+    // ---- blocks --------------------------------------------------------------------
+
+    private void NewEpoch()
+    {
+        _epoch += 1UL << 48;
+        if (_epoch == 0)
+        {
+            Array.Clear(_jump);
+            for (int i = 0; i < 1 << JumpBits; i++) _native[4 * i] = InvalidTag;
+            _epoch = 1UL << 48;
+        }
+        *(ulong*)(_s + L.Epoch) = _epoch;
+        while (_retiredCells.TryPop(out nint c)) _freeCells.Push(c);
+    }
+
+    private static int JumpIndex(ulong pc) => (int)((pc ^ pc >> JumpBits) >> 2) & ((1 << JumpBits) - 1);
+
+    private void Cache(Block b)
+    {
+        int i = JumpIndex(b.Pc);
+        ref var e = ref _jump[i];
+        e.Tag = b.Pc ^ _epoch;
+        e.Block = b;
+        _native[4 * i] = InvalidTag;
+        if (b.Ready && b.Fn != 0) CacheNative(b, i);
+    }
+
+    /// <summary>Puts a block that is ready in the jump cache translated code reads.</summary>
+    private void CacheNative(Block b, int i)
+    {
+        if (s_verify) return; // Verify runs one block at a time.
+        _native[4 * i + 1] = (ulong)b.Fn;
+        _native[4 * i + 2] = (ulong)b.VP!.Cell;
+        _native[4 * i] = b.Pc ^ _epoch;
+    }
+
+    /// <summary>exec walks that found their page, until the next flush.</summary>
+    private bool FetchPage(ulong cpu, ulong pc, out ulong lin)
+    {
+        ulong vpn = pc >> 12;
+        ref var f = ref _fetch[vpn & (FetchEntries - 1)];
+        if (f.Flushes == _flushes && f.Vpn == vpn)
+        {
+            lin = f.Lin;
+            return true;
+        }
+        if (!Walk(cpu, pc, AccExec, out lin)) return false;
+        f = new FetchWalk { Vpn = vpn, Lin = lin, Flushes = _flushes };
+        return true;
+    }
+
+    /// <summary>
+    /// The translation of the code at pc, translating it once it has started often enough; null
+    /// while it has not, or where the fetch would fault (kwemu raises the fault).
+    /// </summary>
+    private Block? Lookup(ulong cpu, ulong pc)
+    {
+        ref var e = ref _jump[JumpIndex(pc)];
+        if (e.Tag == (pc ^ _epoch) && e.Block!.VP!.Gen == _gen) return e.Block;
+        bool known = _byPc.TryGetValue(pc, out var b);
+        if (known && b!.VP!.Gen == _gen && b.VP.Lin == b.Lin)
+        {
+            Cache(b);
+            return b;
+        }
+        if ((pc & 3) != 0 || !FetchPage(cpu, pc, out ulong lin)) return null;
+        if (known && b!.Lin == lin && Unchanged(lin))
+        {
+            // The page is as it was translated: its blocks mapped at this virtual page run again.
+            (b.VP!.Gen, b.VP.Lin) = (_gen, lin);
+            Cache(b);
+            return b;
+        }
+        known = _byPc.TryGetValue(pc, out b);
+        if (!known)
+        {
+            ref byte count = ref _counts[(int)((pc * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))];
+            if (count < Threshold - 1)
+            {
+                count++;
+                return null;
+            }
+            count = 0;
+        }
+        if (_byPc.Count >= MaxBlocks)
+        {
+            Reset();
+            known = false;
+        }
+        var code = Translate(pc, lin);
+        if (s_trace2) Console.Error.WriteLine($"bbjit: translate {pc:x} lin {lin:x} n {code?.Length ?? 0}");
+        var nb = new Block(pc, lin, code);
+        if (s_verify && code != null) nb.Words = new ReadOnlySpan<uint>(_base + lin + (pc & 0xfff), code.Length).ToArray();
+        if (code != null)
+        {
+            if (_pages.TryGetValue(lin, out var p) && !Unchanged(lin))
+            {
+                p = null;
+                known = _byPc.ContainsKey(pc);
+            }
+            if (p == null)
+            {
+                p = new CodePage(new ReadOnlySpan<byte>(_base + lin, PageSize).ToArray(), _flushes);
+                _pages[lin] = p;
+                Protect(lin);
+            }
+            p.Blocks.Add(nb);
+            _c.Translated++;
+            _c.GuestInsns += code.Length;
+            Enqueue(nb);
+        }
+        if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
+        ref var page = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, pc >> 12, out _);
+        page ??= new VPage(NewCell());
+        page.Blocks.Add(nb);
+        (page.Gen, page.Lin) = (_gen, lin);
+        nb.VP = page;
+        _byPc[pc] = nb;
+        Cache(nb);
+        return nb;
+    }
+
+    /// <summary>The instructions of the block at pc, in page lin: null where kwemu runs the first.</summary>
+    private Insn[]? Translate(ulong pc, ulong lin)
+    {
+        uint* words = (uint*)(_base + lin + (pc & 0xfff));
+        int n = (int)Math.Min((PageSize - (pc & 0xfff)) / 4, MaxBlock);
+        Span<Insn> buf = stackalloc Insn[MaxBlock];
+        int k = 0;
+        while (k < n)
+        {
+            var i = A64.Decode(words[k]);
+            if (i.Op == Op.LoadStore && i.Excl == 1 && (!i.Load || !Rerunnable(words + k, n - k)))
+                i.Op = Op.Fallback; // kwemu runs it, with its own monitor
+            if (i.Op == Op.Fallback)
+            {
+                if (s_trace2) Console.Error.WriteLine($"bbjit: fallback {words[k]:x8} at {pc + 4 * (ulong)k:x} k {k}");
+                break;
+            }
+            buf[k++] = i;
+            if (i.EndsBlock) break;
+            if (i.Op == Op.LoadStore && i.Excl == 1 && i.Load) // its store and the register work between follow
+            {
+                for (; ; )
+                {
+                    var j = A64.Decode(words[k]);
+                    if (j.Op == Op.LoadStore && j.Excl == 1)
+                    {
+                        buf[k++] = j;
+                        break;
+                    }
+                    buf[k++] = j;
+                }
+            }
+        }
+        return k == 0 ? null : buf[..k].ToArray();
+    }
+
+    /// <summary>
+    /// The instructions kwemu runs for an exit at pc: 1, or, at an exclusive load (whose store could
+    /// not be made in its block), the sequence through the store, which a code page it writes drops.
+    /// </summary>
+    private int ExclusiveRun(ulong cpu)
+    {
+        if (!FetchPage(cpu, _pc, out ulong lin)) return 1;
+        uint* words = (uint*)(_base + lin + (_pc & 0xfff));
+        int n = (int)((PageSize - (_pc & 0xfff)) / 4);
+        var ld = A64.Decode(words[0]);
+        if (ld.Op != Op.LoadStore || ld.Excl != 1 || !ld.Load || !Rerunnable(words, n)) return 1;
+        int k = 1;
+        while (!(A64.Decode(words[k]) is { Op: Op.LoadStore, Excl: 1 })) k++;
+        ulong pc = _pc;
+        _pc += 4 * (ulong)k;
+        InvalidateStoreTarget(cpu);
+        _pc = pc;
+        return k + 1;
+    }
+
+    /// <summary>
+    /// Whether the exclusive load at words[0] is followed, within n words, by an exclusive store with
+    /// only register work and conditional branches out between, that can run again from the load: none
+    /// reads a register (or the flags) that it or a later one writes before the load or an earlier one
+    /// has written it. Where the store cannot be made in the block, kwemu runs the sequence again.
+    /// </summary>
+    private static bool Rerunnable(uint* words, int n)
+    {
+        const ulong Flags = 1UL << 32;
+        var ld = A64.Decode(words[0]);
+        if (ld.Rn == ld.Rt) return false;
+        ulong written = 1UL << ld.Rt, readFirst = 1UL << ld.Rn;
+        for (int k = 1; k < n && k < 16; k++)
+        {
+            var i = A64.Decode(words[k]);
+            uint w = i.W;
+            ulong reads, writes = 0;
+            if (i.Op == Op.LoadStore && i.Excl == 1)
+            {
+                if (i.Load || i.Size != ld.Size) return false;
+                reads = 1UL << i.Rt | 1UL << i.Rn;
+                readFirst |= reads & ~written;
+                return (readFirst & written & ~(1UL << ld.Rt)) == 0;
+            }
+            switch (i.Op)
+            {
+                case Op.Nop:
+                    continue;
+                case Op.BCond:
+                    reads = Flags;
+                    break;
+                case Op.CB or Op.TB:
+                    reads = 1UL << (int)(w & 31);
+                    break;
+                case Op.AddSubImm or Op.LogicImm or Op.Bitfield or Op.Extract or Op.LogicReg or Op.AddSubReg
+                    or Op.AddSubExt or Op.DataProc1 or Op.DataProc2 or Op.DataProc3 or Op.MovWide or Op.Adr:
+                    reads = 1UL << (int)(w >> 5 & 31) | 1UL << (int)(w >> 16 & 31) | 1UL << (int)(w >> 10 & 31);
+                    if (i.Op == Op.MovWide) reads |= 1UL << (int)(w & 31); // MOVK
+                    writes = 1UL << (int)(w & 31);
+                    if (i.Op is Op.AddSubImm or Op.AddSubReg or Op.AddSubExt or Op.LogicImm or Op.LogicReg) writes |= Flags;
+                    break;
+                default:
+                    return false;
+            }
+            readFirst |= reads & ~written;
+            written |= writes;
+        }
+        return false;
+    }
+
+    /// <summary>Whether the code page lin holds what its translations were made from; if not, they are dropped.</summary>
+    private bool Unchanged(ulong lin)
+    {
+        if (!_pages.TryGetValue(lin, out var p)) return false;
+        if (p.Checked == _flushes) return true;
+        if (!new ReadOnlySpan<byte>(_base + lin, PageSize).SequenceEqual(p.Copy))
+        {
+            DropPage(lin);
+            return false;
+        }
+        p.Checked = _flushes;
+        return true;
+    }
+
+    /// <summary>Forgets the translations of the code in page lin.</summary>
+    private void DropPage(ulong lin)
+    {
+        if (!_pages.Remove(lin, out var p)) return;
+        _c.Dropped++;
+        foreach (var b in p.Blocks)
+        {
+            if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b)
+            {
+                _byPc.Remove(b.Pc);
+                Forget(b);
+            }
+        }
+        NewEpoch();
+    }
+
+    /// <summary>Forgets the blocks of virtual page vpn translated from linear page lin.</summary>
+    private void DropVPage(ulong vpn, ulong lin)
+    {
+        if (!_vpages.TryGetValue(vpn, out var vp)) return;
+        foreach (var b in vp.Blocks.ToArray())
+        {
+            if (b.Lin != lin) continue;
+            if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b) _byPc.Remove(b.Pc);
+            Forget(b);
+        }
+        NewEpoch();
+    }
+
+    private void Forget(Block b)
+    {
+        ulong vpn = b.Pc >> 12;
+        if (_vpages.TryGetValue(vpn, out var vp))
+        {
+            vp.Blocks.Remove(b);
+            if (vp.Blocks.Count == 0)
+            {
+                _vpages.Remove(vpn);
+                RetireCell(vp);
+            }
+        }
+        b.Gen = Dead;
+    }
+
+    private void Reset()
+    {
+        _c.Resets++;
+        _byPc.Clear();
+        _pages.Clear();
+        foreach (var vp in _vpages.Values) RetireCell(vp);
+        _vpages.Clear();
+        Array.Clear(_jump);
+        NewEpoch();
+    }
+
+    // ---- compiling ------------------------------------------------------------------
+
+    /// <summary>Threads of the pool that compile at once.</summary>
+    private static readonly int s_workers = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+
+    /// <summary>Times a block is found not ready yet before it goes to the front of the compile queue.</summary>
+    private const int Impatient = 32;
+
+    private void Enqueue(Block b, bool hot = false)
+    {
+        (hot ? _hot : _queue).Enqueue(b);
+        StartWorker();
+    }
+
+    private void StartWorker()
+    {
+        int n = Volatile.Read(ref _working);
+        while (n < s_workers)
+        {
+            int seen = Interlocked.CompareExchange(ref _working, n + 1, n);
+            if (seen == n)
+            {
+                ThreadPool.UnsafeQueueUserWorkItem(static c => c.Work(), this, preferLocal: false);
+                return;
+            }
+            n = seen;
+        }
+    }
+
+    private void Work()
+    {
+        while (true)
+        {
+            while (_hot.TryDequeue(out var b) || _queue.TryDequeue(out b))
+            {
+                if (b.Gen == Dead || _machine.Exited || Interlocked.Exchange(ref b.Claimed, 1) != 0) continue;
+                long start = Stopwatch.GetTimestamp();
+                try
+                {
+                    Compile(b);
+                }
+                catch (Exception e)
+                {
+                    Interlocked.Increment(ref _c.Refused);
+                    if (s_trace) Console.Error.WriteLine($"bbjit: {b.Pc:x}: {e.Message}");
+                }
+                Interlocked.Add(ref _compileTicks, Stopwatch.GetElapsedTime(start).Ticks);
+            }
+            Interlocked.Decrement(ref _working);
+            // Queued after the queues were seen empty, before this worker left: take it if no other does.
+            if (_hot.IsEmpty && _queue.IsEmpty) return;
+            int n = Volatile.Read(ref _working);
+            if (n >= s_workers || Interlocked.CompareExchange(ref _working, n + 1, n) != n) return;
+        }
+    }
+
+    private static readonly bool s_verify = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_VERIFY") == "1";
+
+    /// <summary>
+    /// Runs a block that writes no memory as translated, then the same instructions on kwemu from
+    /// the same registers, and reports where they differ (CSLINUX_BBJIT_VERIFY=1); kwemu's result
+    /// stands. False: kwemu ended in an event.
+    /// </summary>
+    private bool Verify(Block b, ulong cpu, ulong regs, ref ulong left)
+    {
+        var x0 = new ReadOnlySpan<byte>(_s, 256).ToArray();
+        BlockOps.LoadFlags((nint)_s);
+        uint nzcv0 = *(uint*)(_s + L.Nzcv);
+        ulong tpidr0 = *(ulong*)(_s + L.Tpidr), pc0 = _pc;
+        var v0 = new ReadOnlySpan<byte>(_base + regs + RegsV, 512).ToArray();
+        long lim = (long)Math.Min(left, (ulong)MaxRun);
+        Budget = lim;
+        ulong next = b.Del!((nint)_s);
+        int reason = Reason;
+        Reason = 0;
+        ulong ran = (ulong)(lim - Budget);
+        var xt = new ReadOnlySpan<byte>(_s, 256).ToArray();
+        BlockOps.LoadFlags((nint)_s);
+        uint nzcvt = *(uint*)(_s + L.Nzcv) & 0xf0000000;
+        ulong tpidrt = *(ulong*)(_s + L.Tpidr);
+        var vt = new ReadOnlySpan<byte>(_base + regs + RegsV, 512).ToArray();
+        // Back to where the block started, and kwemu runs as many instructions.
+        x0.CopyTo(new Span<byte>(_s, 256));
+        *(uint*)(_s + L.Nzcv) = nzcv0;
+        *(int*)(_s + L.FlagKind) = 0;
+        *(ulong*)(_s + L.Tpidr) = tpidr0;
+        v0.CopyTo(new Span<byte>(_base + regs + RegsV, 512));
+        _pc = pc0;
+        if (ran == 0)
+        {
+            if (reason == Exit.Kwemu) return KwemuRun(cpu, regs, ref left, 1, out _);
+            return Cold(cpu, regs, ref left, out _);
+        }
+        StoreRegs(regs);
+        Put64(cpu + CpuBudget, ran);
+        uint ev = (uint)Kwemu(cpu, regs);
+        ulong retired = ran - Le64(cpu + CpuBudget);
+        left -= retired;
+        _c.Kwemu += (long)retired;
+        var diff = new System.Text.StringBuilder();
+        if (ev != EvBudget || retired != ran) diff.Append($" kwemu stopped with event {ev} after {retired} of {ran}");
+        LoadRegs(regs);
+        for (int r = 0; r < 32; r++)
+        {
+            ulong t = BinaryPrimitives.ReadUInt64LittleEndian(xt.AsSpan(8 * r)), k = X[r];
+            if (t != k) diff.Append($" x{r}: {t:x} kwemu {k:x} (was {BinaryPrimitives.ReadUInt64LittleEndian(x0.AsSpan(8 * r)):x});");
+        }
+        if (next != _pc && ev == EvBudget) diff.Append($" pc: {next:x} kwemu {_pc:x};");
+        if (nzcvt != (*(uint*)(_s + L.Nzcv) & 0xf0000000)) diff.Append($" nzcv: {nzcvt:x} kwemu {*(uint*)(_s + L.Nzcv):x} (was {nzcv0:x});");
+        if (tpidrt != *(ulong*)(_s + L.Tpidr)) diff.Append(" tpidr;");
+        if (!vt.AsSpan().SequenceEqual(new ReadOnlySpan<byte>(_base + regs + RegsV, 512))) diff.Append(" V registers;");
+        if (diff.Length > 0)
+            Console.Error.WriteLine($"bbjit verify: block {b.Pc:x} [{string.Join(' ', b.Words!.Select(w => w.ToString("x8")))}] ran {ran} reason {reason}:{diff}");
+        if (ev != EvBudget || retired != ran)
+        {
+            Put64(cpu + CpuBudget, left);
+            return false;
+        }
+        return true;
+    }
+
+    private readonly Dictionary<ulong, int> _coldHist = [];
+    private long _watch;
+    private static readonly bool s_trace2 = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "2";
+    private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
+
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Install checks that dynamic code runs.")]
+    private static void Compile(Block b)
+    {
+        DynamicMethod method = new BlockEmitter(b.Pc, b.Code!).Emit();
+        // Compiled now, on this thread: with no object first, the method returns at once.
+        method.CreateDelegate<Func<object?, nint, ulong>>()(null, 0);
+        var del = method.CreateDelegate<Func<nint, ulong>>(b);
+        b.Target = b;
+        b.Del = del;
+        b.Fn = JitCode.Direct ? JitCode.DirectEntry(del) : 0;
+        b.Code = null;
+        b.Ready = true;
+    }
+
+    // ---- stores of kwemu ---------------------------------------------------------------
+
+    /// <summary>Whether w writes memory (or says code changed, IC IVAU): what <see cref="InvalidateStoreTarget"/> looks at.</summary>
+    private bool MayStore(uint w)
+    {
+        if (A64.IsIcIvau(w)) return true;
+        if ((w & 0x0a000000) != 0x08000000 && (w & 0xffffffe0) != 0xd50b7420) return false;
+        return StoreRange(w, out _, out _);
+    }
+
+    /// <summary>
+    /// Drops the translations a store kwemu is about to make could change: for a store or DC ZVA,
+    /// the pages it may write; for IC IVAU, the page of its address.
+    /// </summary>
+    private void InvalidateStoreTarget(ulong cpu)
+    {
+        if (_pages.Count == 0 || !FetchPage(cpu, _pc, out ulong lin) || (_pc & 3) != 0) return;
+        uint w = Le32(lin + (_pc & 0xfff));
+        if (A64.IsIcIvau(w))
+        {
+            int g = (int)(w & 31);
+            if (g == 31) return;
+            if ((Walk(cpu, X[g], AccRead, out ulong page) || Walk(cpu, X[g], AccExec, out page)) && _pages.ContainsKey(page)) DropPage(page);
+            return;
+        }
+        if (!StoreRange(w, out ulong lo, out ulong hi)) return;
+        for (ulong va = lo & ~0xfffUL; va < hi; va += PageSize)
+        {
+            if (Walk(cpu, va, AccWrite, out ulong page) && _pages.ContainsKey(page)) DropPage(page);
+            if (va + PageSize < va) break;
+        }
+    }
+
+    /// <summary>The guest addresses the instruction w may write, from the current registers.</summary>
+    private bool StoreRange(uint w, out ulong lo, out ulong hi)
+    {
+        lo = hi = 0;
+        ulong Xz(uint g) => g == 31 ? 0 : X[g];
+        if ((w & 0xffffffe0) == 0xd50b7420)
+        {
+            lo = Xz(w & 31) & ~63UL;
+            hi = lo + 64;
+            return true;
+        }
+        if ((w & 0x0a000000) != 0x08000000) return false;
+        ulong b = X[A64.Bits(w, 9, 5)];
+        bool simd = A64.Bits(w, 26, 26) == 1;
+        if ((w & 0x3f000000) == 0x08000000)
+        {
+            if (A64.Bits(w, 22, 22) == 1 && A64.Bits(w, 21, 21) == 0 && A64.Bits(w, 23, 23) == 0) return false;
+            (lo, hi) = (b, b + 16);
+            return true;
+        }
+        if ((w & 0xbe000000) == 0x0c000000)
+        {
+            if (A64.Bits(w, 22, 22) == 1) return false;
+            (lo, hi) = (b, b + 64);
+            return true;
+        }
+        if ((w & 0x3b000000) == 0x18000000) return false;
+        if ((w & 0x38000000) == 0x28000000)
+        {
+            if (A64.Bits(w, 22, 22) == 1) return false;
+            uint opc = A64.Bits(w, 31, 30);
+            int scale = simd ? 2 + (int)opc : opc == 2 ? 3 : 2;
+            ulong va = A64.Bits(w, 25, 23) == 1 ? b : b + (ulong)(A64.Sext(A64.Bits(w, 21, 15), 7) << scale);
+            (lo, hi) = (va, va + (2UL << scale));
+            return true;
+        }
+        if ((w & 0x38000000) == 0x38000000)
+        {
+            if (A64.Bits(w, 24, 24) == 0 && A64.Bits(w, 21, 21) == 1 && A64.Bits(w, 11, 10) == 0)
+            {
+                (lo, hi) = (b, b + 8);
+                return true;
+            }
+            uint size = A64.Bits(w, 31, 30), opc = A64.Bits(w, 23, 22);
+            int scale = (int)size;
+            if (simd)
+            {
+                if ((opc & 1) == 1) return false;
+                if (opc >= 2) scale = 4;
+            }
+            else if (opc != 0)
+            {
+                return false;
+            }
+            ulong va;
+            if (A64.Bits(w, 24, 24) == 1) va = b + ((ulong)A64.Bits(w, 21, 10) << scale);
+            else if (A64.Bits(w, 21, 21) == 1) va = b + A64.ExtendReg(Xz(A64.Bits(w, 20, 16)), (int)A64.Bits(w, 15, 13), A64.Bits(w, 12, 12) == 1 ? scale : 0);
+            else if (A64.Bits(w, 11, 10) == 1) va = b;
+            else va = b + (ulong)A64.Sext(A64.Bits(w, 20, 12), 9);
+            (lo, hi) = (va, va + (1UL << scale));
+            return true;
+        }
+        return false;
+    }
+}

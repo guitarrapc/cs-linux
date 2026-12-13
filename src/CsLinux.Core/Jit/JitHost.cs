@@ -58,7 +58,7 @@ internal sealed unsafe class JitCode
     /// The entry point a delegate closed over its first argument calls (the runtime's own field: no
     /// API gives a dynamic method's). <see cref="s_direct"/> checks it once, by calling through it.
     /// </summary>
-    private static nint DirectEntry(Delegate d) => (nint)s_methodPtr!.GetValue(d)!;
+    internal static nint DirectEntry(Delegate d) => (nint)s_methodPtr!.GetValue(d)!;
 
     private static readonly bool s_direct = CheckDirect();
 

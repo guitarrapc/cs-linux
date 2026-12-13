@@ -57,6 +57,7 @@ dotnet "$wasm2cs/src/Wasm2Cs.Cli/bin/Release/net11.0/Wasm2Cs.Cli.dll" \
 	-n CsLinux.Kernel -c Kernel \
 	--no-bounds-checks --data resource \
 	--outline "${WASM2CS_OUTLINE:-0}" \
+	--table-calls kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range \
 	--custom-section unkernel.initrd="$out/initrd.cpio" \
 	--custom-section unkernel.cmdline="$out/cmdline"
 echo "$UNKERNEL_SHA256" > "$out/kernel.sha256"

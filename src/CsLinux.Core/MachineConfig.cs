@@ -89,6 +89,17 @@ public enum GuestJit
     /// Native AOT the guest CPU interprets.
     /// </summary>
     Region,
+
+    /// <summary>
+    /// The host translates each basic block of the guest's code (straight-line code up to a
+    /// branch) to IL once it has started four times, in place of kwemu's interpreter (go-linux's
+    /// BasicBlockJIT); .NET compiles it off the guest's thread. Its loads and stores go through a
+    /// TLB of its own, filled from the guest's page tables with the guest CPU's permission checks;
+    /// what it does not translate (floating point, SIMD arithmetic, atomics) the guest CPU
+    /// interprets, an instruction or a block at a time. Needs a runtime that can generate code:
+    /// under Native AOT the guest CPU interprets.
+    /// </summary>
+    BasicBlock,
 }
 
 /// <summary>What the guest JIT has done; see <see cref="Machine.JitStats"/>.</summary>
@@ -99,7 +110,22 @@ public enum GuestJit
 /// <param name="Refused">Modules refused (the guest's CPU interprets those regions), and refused frees.</param>
 /// <param name="WasmBytes">Size of the compiled modules.</param>
 /// <param name="CompileTime">Time spent compiling them: to IL on the guest's thread, then to native code off it.</param>
-public readonly record struct GuestJitStats(bool Enabled, int Compiled, int Live, int Freed, int Refused, long WasmBytes, TimeSpan CompileTime);
+/// <remarks>
+/// With <see cref="GuestJit.BasicBlock"/>, Compiled counts translated blocks, Live the blocks known
+/// now, Freed the code pages whose translations were dropped, and Refused translations that failed;
+/// the instruction counts say who ran the guest's instructions.
+/// </remarks>
+public readonly record struct GuestJitStats(bool Enabled, int Compiled, int Live, int Freed, int Refused, long WasmBytes, TimeSpan CompileTime)
+{
+    /// <summary><see cref="GuestJit.BasicBlock"/>: guest instructions in the translated blocks.</summary>
+    public long GuestInstructions { get; init; }
+
+    /// <summary><see cref="GuestJit.BasicBlock"/>: instructions translated code retired.</summary>
+    public long NativeInstructions { get; init; }
+
+    /// <summary><see cref="GuestJit.BasicBlock"/>: instructions the guest CPU's interpreter retired.</summary>
+    public long InterpretedInstructions { get; init; }
+}
 
 /// <summary>Describes one machine: its memory, command line, initramfs, disks and console.</summary>
 public sealed class MachineConfig
