@@ -1,0 +1,995 @@
+// A port of go-linux's internal/p9/server.go (MIT, Copyright (c) goccy): a 9P2000.L file
+// server that answers the guest kernel's 9p client from file systems the host defines. A mount
+// in the guest is one connection to the server, attached to one export.
+//
+// The message layout and the guest's mount options follow the unkernel project's host (MIT,
+// Copyright (C) 2026 Pooya Parsa): the guest's mount helper connects to vsock port 564 and
+// mounts with trans=fd, cache=readahead, access=client and an msize of 128 KiB.
+using System.Buffers.Binary;
+using System.Text;
+
+namespace CsLinux;
+
+/// <summary>Offers file systems to the guest, each under an attach name the server makes up.</summary>
+internal sealed class P9Server
+{
+    /// <summary>The server's vsock port: the one the guest's mount helper connects to.</summary>
+    public const uint Port = 564;
+
+    /// <summary>The msize the server offers: the largest message, header included. The guest's mount helper asks for the same.</summary>
+    internal const int MaxMessage = 128 << 10;
+    internal const int MinMessage = 4096;
+    private const string VersionName = "9P2000.L";
+    internal const int HeaderSize = 7;
+
+    /// <summary>
+    /// MaxFids bounds the paths a guest holds on one mount, and MaxOpenFiles the files it has
+    /// open there: each open file may be a descriptor of the host. One more is answered ENFILE.
+    /// </summary>
+    internal const int MaxFids = 1 << 16, MaxOpenFiles = 1024;
+
+    /// <summary>
+    /// The uid and gid every file shows: the distribution images' user, so that the guest's
+    /// default user may write where the permission bits let the owner. Host and guest ids mean
+    /// different users, so the host's are not shown and the guest's chown is accepted and ignored.
+    /// </summary>
+    public const uint DefaultOwner = 1000;
+
+    // Message types of 9P2000.L. A reply is the request's type plus one.
+    internal const byte Rlerror = 7, Tstatfs = 8, Tlopen = 12, Tlcreate = 14, Tsymlink = 16, Tmknod = 18,
+        Trename = 20, Treadlink = 22, Tgetattr = 24, Tsetattr = 26, Txattrwalk = 30, Txattrcreate = 32,
+        Treaddir = 40, Tfsync = 50, Tlock = 52, Tgetlock = 54, Tlink = 70, Tmkdir = 72, Trenameat = 74,
+        Tunlinkat = 76, Tversion = 100, Tauth = 102, Tattach = 104, Tflush = 108, Twalk = 110, Tread = 116,
+        Twrite = 118, Tclunk = 120, Tremove = 122;
+
+    internal const byte QidDir = 0x80, QidSymlink = 0x02, QidFile = 0;
+    private const uint ModeDir = 0x4000, ModeRegular = 0x8000, ModeSymlink = 0xA000; // 0o040000, 0o100000, 0o120000
+    private const byte DirentDir = 4, DirentRegular = 8, DirentSymlink = 10;
+    private const uint UnlinkRemoveDir = 0x200;
+    internal const uint OpenAccessMask = 3, OpenWriteOnly = 1, OpenExclusive = 0x80, OpenTruncate = 0x200, OpenAppend = 0x400; // 0o200, 0o1000, 0o2000
+    private const ulong GetattrBasic = 0x7ff;
+    private const uint FsMagic = 0x01021997;
+    private const uint SetattrMode = 1, SetattrSize = 8, SetattrATime = 16, SetattrMTime = 32, SetattrATimeSet = 128, SetattrMTimeSet = 256;
+    private const byte LockUnlocked = 2;
+
+    private readonly object _lock = new();
+    private readonly Dictionary<string, Export> _exports = [];
+    private int _next = 1;
+
+    /// <summary>
+    /// One file system the server offers. The first connection that attaches to it owns it; any
+    /// other is refused, so an export is one mount.
+    /// </summary>
+    internal sealed class Export(P9Server server, string name, IP9FileSystem fs, bool readOnly)
+    {
+        public string Name => name;
+        public IP9FileSystem Fs => fs;
+        public bool ReadOnly => readOnly;
+        /// <summary>
+        /// Resets the connection that attached; it stays set after the connection ended, so the
+        /// export is never attached again.
+        /// </summary>
+        internal Action? Conn;
+
+        /// <summary>Stops offering the export and resets its connection.</summary>
+        public void Remove()
+        {
+            Action? conn;
+            lock (server._lock)
+            {
+                server._exports.Remove(name);
+                conn = Conn;
+            }
+            conn?.Invoke();
+        }
+    }
+
+    /// <summary>Offers fs. A read-only export answers every change with EROFS.</summary>
+    public Export Add(IP9FileSystem fs, bool readOnly)
+    {
+        lock (_lock)
+        {
+            var e = new Export(this, "fs" + _next, fs, readOnly);
+            _next++;
+            _exports[e.Name] = e;
+            return e;
+        }
+    }
+
+    /// <summary>Binds the export named name to the connection reset by conn.</summary>
+    private Export Attach(string name, Action conn)
+    {
+        lock (_lock)
+        {
+            if (!_exports.TryGetValue(name, out var e)) throw P9Errno.ENOENT.Ex();
+            if (e.Conn is not null) throw P9Errno.EBUSY.Ex();
+            e.Conn = conn;
+            return e;
+        }
+    }
+
+    /// <summary>
+    /// Answers one guest connection until it ends. Requests are answered one at a time, in the
+    /// order they arrive. reset ends the connection at once.
+    /// </summary>
+    public void Serve(Stream conn, Action reset)
+    {
+        var c = new Session(this, reset);
+        var request = new byte[MaxMessage];
+        var reply = new Writer();
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    conn.ReadExactly(request, 0, 4);
+                }
+                catch (Exception e) when (e is IOException or ObjectDisposedException)
+                {
+                    return;
+                }
+                uint size = BinaryPrimitives.ReadUInt32LittleEndian(request);
+                if (size < HeaderSize || size > MaxMessage)
+                {
+                    reset();
+                    return;
+                }
+                try
+                {
+                    conn.ReadExactly(request, 4, (int)size - 4);
+                }
+                catch (Exception e) when (e is IOException or ObjectDisposedException)
+                {
+                    return;
+                }
+                byte typ = request[4];
+                ushort tag = BinaryPrimitives.ReadUInt16LittleEndian(request.AsSpan(5));
+                var r = new Reader(request, (int)size);
+                reply.Reset();
+                P9Errno err;
+                try
+                {
+                    c.Handle(typ, r, reply);
+                    err = r.Err;
+                }
+                catch (Exception e)
+                {
+                    err = P9Errors.Of(e);
+                }
+                if (err != P9Errno.None)
+                {
+                    reply.Reset();
+                    reply.U32((uint)err);
+                    typ = Rlerror - 1;
+                }
+                try
+                {
+                    conn.Write(reply.Finish((byte)(typ + 1), tag));
+                }
+                catch (Exception e) when (e is IOException or ObjectDisposedException)
+                {
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            c.CloseFiles();
+        }
+    }
+
+    // --- Encoding ---------------------------------------------------------------
+
+    internal readonly record struct Qid(byte Type, uint Version, ulong Path);
+
+    internal sealed class Writer
+    {
+        private byte[] _buf = new byte[MinMessage];
+        public int Length;
+
+        public void Reset() => Length = HeaderSize;
+
+        private Span<byte> Take(int n)
+        {
+            if (_buf.Length - Length < n) Array.Resize(ref _buf, Math.Max(_buf.Length * 2, Length + n));
+            var s = _buf.AsSpan(Length, n);
+            Length += n;
+            return s;
+        }
+
+        public void U8(byte v) => Take(1)[0] = v;
+        public void U16(ushort v) => BinaryPrimitives.WriteUInt16LittleEndian(Take(2), v);
+        public void U32(uint v) => BinaryPrimitives.WriteUInt32LittleEndian(Take(4), v);
+        public void U64(ulong v) => BinaryPrimitives.WriteUInt64LittleEndian(Take(8), v);
+
+        public void Str(string s)
+        {
+            int n = Encoding.UTF8.GetByteCount(s);
+            U16((ushort)n);
+            Encoding.UTF8.GetBytes(s, Take(n));
+        }
+
+        public void Str(byte[] s)
+        {
+            U16((ushort)s.Length);
+            s.CopyTo(Take(s.Length));
+        }
+
+        public void Qid(Qid q)
+        {
+            U8(q.Type);
+            U32(q.Version);
+            U64(q.Path);
+        }
+
+        public void Time(DateTime t)
+        {
+            var (sec, nsec) = UnixTime(t);
+            U64((ulong)sec);
+            U64((ulong)nsec);
+        }
+
+        /// <summary>Adds n bytes and returns them for the caller to fill.</summary>
+        public Span<byte> Grow(int n) => Take(n);
+
+        /// <summary>Cuts the message back to n bytes.</summary>
+        public void Truncate(int n) => Length = n;
+
+        public void PutU32At(int at, uint v) => BinaryPrimitives.WriteUInt32LittleEndian(_buf.AsSpan(at), v);
+
+        public ReadOnlySpan<byte> Finish(byte typ, ushort tag)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(_buf, (uint)Length);
+            _buf[4] = typ;
+            BinaryPrimitives.WriteUInt16LittleEndian(_buf.AsSpan(5), tag);
+            return _buf.AsSpan(0, Length);
+        }
+    }
+
+    /// <summary>Seconds and nanoseconds since the Unix epoch, as Go's Unix() and Nanosecond().</summary>
+    internal static (long Sec, long Nsec) UnixTime(DateTime t)
+    {
+        long ticks = t.Ticks - DateTime.UnixEpoch.Ticks;
+        long sec = Math.DivRem(ticks, TimeSpan.TicksPerSecond, out long rem);
+        if (rem < 0)
+        {
+            sec--;
+            rem += TimeSpan.TicksPerSecond;
+        }
+        return (sec, rem * 100);
+    }
+
+    /// <summary>
+    /// Decodes a request. A field beyond the message sets Err, and every later field reads as
+    /// zero.
+    /// </summary>
+    internal sealed class Reader(byte[] buf, int length)
+    {
+        private int _at = HeaderSize;
+        public P9Errno Err;
+        public byte[] Buf => buf;
+        public int Length => length;
+
+        public ReadOnlySpan<byte> Bytes(int n)
+        {
+            if (Err != P9Errno.None || n < 0 || _at + n > length)
+            {
+                if (Err == P9Errno.None) Err = P9Errno.EPROTO;
+                return default;
+            }
+            var b = buf.AsSpan(_at, n);
+            _at += n;
+            return b;
+        }
+
+        public byte U8() => Bytes(1) is { Length: 1 } b ? b[0] : (byte)0;
+        public ushort U16() => Bytes(2) is { Length: 2 } b ? BinaryPrimitives.ReadUInt16LittleEndian(b) : (ushort)0;
+        public uint U32() => Bytes(4) is { Length: 4 } b ? BinaryPrimitives.ReadUInt32LittleEndian(b) : 0;
+        public ulong U64() => Bytes(8) is { Length: 8 } b ? BinaryPrimitives.ReadUInt64LittleEndian(b) : 0;
+
+        /// <summary>A string where bytes that are not UTF-8 do no harm (user and attach names).</summary>
+        public byte[] Str() => Bytes(U16()).ToArray();
+
+        private static readonly UTF8Encoding s_strict = new(false, true);
+
+        /// <summary>A link target: it must be UTF-8.</summary>
+        public string Text()
+        {
+            var b = Str();
+            if (Err != P9Errno.None) return "";
+            try
+            {
+                return s_strict.GetString(b);
+            }
+            catch (DecoderFallbackException)
+            {
+                Err = P9Errno.EILSEQ;
+                return "";
+            }
+        }
+
+        /// <summary>One file name: UTF-8, so that two names cannot alias, and a single path element.</summary>
+        public string Name()
+        {
+            var s = Text();
+            if (Err == P9Errno.None && NameErrno(s) is var errno and not P9Errno.None) Err = errno;
+            return s;
+        }
+
+        /// <summary>Throws the decoding error, if any.</summary>
+        public void Check()
+        {
+            if (Err != P9Errno.None) throw Err.Ex();
+        }
+    }
+
+    /// <summary>Why s cannot name an entry of a directory, or None.</summary>
+    internal static P9Errno NameErrno(string s)
+    {
+        if (s is "" or "." or ".." || s.AsSpan().IndexOfAny('/', '\0') >= 0) return P9Errno.EINVAL;
+        if (Encoding.UTF8.GetByteCount(s) > 255) return P9Errno.ENAMETOOLONG;
+        return P9Errno.None;
+    }
+
+    // --- Paths and identities ------------------------------------------------------
+
+    internal static string Join(string dir, string name) => dir == "/" ? "/" + name : dir + "/" + name;
+
+    internal static string Parent(string path)
+    {
+        int i = path.LastIndexOf('/');
+        return i <= 0 ? "/" : path[..i];
+    }
+
+    /// <summary>Whether path is prefix or inside it.</summary>
+    internal static bool Under(string path, string prefix)
+        => prefix == "/" || path == prefix || (path.StartsWith(prefix, StringComparison.Ordinal) && path.Length > prefix.Length && path[prefix.Length] == '/');
+
+    /// <summary>A file's qid path: the file system's (dev, ino), else a hash of the path with the top bit set (FNV-1a).</summary>
+    internal static ulong Inode(string path, ulong ino, ulong dev)
+    {
+        if (ino != 0) return dev << 40 ^ ino;
+        ulong h = 0xcbf29ce484222325;
+        Span<byte> buf = path.Length <= 256 ? stackalloc byte[Encoding.UTF8.GetMaxByteCount(path.Length)] : new byte[Encoding.UTF8.GetMaxByteCount(path.Length)];
+        int n = Encoding.UTF8.GetBytes(path, buf);
+        foreach (byte b in buf[..n]) h = (h ^ b) * 0x100000001b3;
+        return h | 1UL << 63;
+    }
+
+    internal static byte QidType(P9FileType t) => t switch
+    {
+        P9FileType.Dir => QidDir,
+        P9FileType.Symlink => QidSymlink,
+        _ => QidFile,
+    };
+
+    /// <summary>
+    /// A file's qid. Its version changes when the content does (the guest drops its cached pages
+    /// then): it is made of the modification time and the size, and never 0, which would mean the
+    /// guest must not cache the file at all.
+    /// </summary>
+    internal static Qid QidOf(string path, in P9Attr a)
+    {
+        long micro = (a.MTime.Ticks - DateTime.UnixEpoch.Ticks) / 10;
+        uint version = (uint)micro ^ unchecked((uint)a.Size * 0x9e3779b1);
+        if (version == 0) version = 1;
+        return new Qid(QidType(a.Type), version, Inode(path, a.Ino, a.Dev));
+    }
+
+    private static P9OpenFlags OpenFlags(uint flags) => new(
+        Read: (flags & OpenAccessMask) != OpenWriteOnly,
+        Write: (flags & OpenAccessMask) != 0,
+        Truncate: (flags & OpenTruncate) != 0,
+        Append: (flags & OpenAppend) != 0);
+
+    /// <summary>Whether a request of this type changes the file system. An open is decided by its flags, and Tremove apart.</summary>
+    private static bool Changes(byte typ) => typ is Tlcreate or Tsymlink or Tmknod or Trename or Tsetattr or Txattrcreate
+        or Tlink or Tmkdir or Trenameat or Tunlinkat or Twrite;
+
+    // --- A session ----------------------------------------------------------------
+
+    /// <summary>The guest's handle on a path.</summary>
+    private sealed class Fid(string path, P9FileType type)
+    {
+        public string Path = path;
+        public P9FileType Type = type;
+        /// <summary>The open file of a fid opened as a regular file.</summary>
+        public IP9File? File;
+        /// <summary>The listing taken when the directory was read from its start, "." and ".." included.</summary>
+        public List<P9DirEntry>? Dir;
+    }
+
+    /// <summary>The state of one connection.</summary>
+    private sealed class Session(P9Server server, Action conn)
+    {
+        private uint _msize = MaxMessage;
+        private Export? _export;
+        private readonly Dictionary<uint, Fid> _fids = [];
+        /// <summary>The fids with an open file.</summary>
+        private int _open;
+
+        /// <summary>Closes the session's open files as it ends: no client is left to tell a file's failure to close.</summary>
+        public void CloseFiles()
+        {
+            foreach (var f in _fids.Values)
+            {
+                try { CloseFile(f); } catch (Exception) { }
+            }
+            _fids.Clear();
+        }
+
+        /// <summary>Closes the open file of f, if it has one; a failure to close is thrown.</summary>
+        private void CloseFile(Fid f)
+        {
+            if (f.File is null) return;
+            var file = f.File;
+            f.File = null;
+            _open--;
+            file.Dispose();
+        }
+
+        private void CloseFileQuietly(Fid f)
+        {
+            try { CloseFile(f); } catch (Exception) { }
+        }
+
+        /// <summary>Makes file the open file of f, in place of the one it has.</summary>
+        private void SetFile(Fid f, IP9File file)
+        {
+            CloseFileQuietly(f);
+            f.File = file;
+            _open++;
+        }
+
+        /// <summary>Binds n to a path, in place of the fid it names now (whose open file is closed).</summary>
+        private void NewFid(uint n, string path, P9FileType type)
+        {
+            if (_fids.TryGetValue(n, out var old)) CloseFileQuietly(old);
+            else if (_fids.Count >= MaxFids) throw P9Errno.ENFILE.Ex();
+            _fids[n] = new Fid(path, type);
+        }
+
+        private Fid? GetFid(uint n, out P9Errno err)
+        {
+            if (_fids.TryGetValue(n, out var f))
+            {
+                err = P9Errno.None;
+                return f;
+            }
+            err = P9Errno.EBADF;
+            return null;
+        }
+
+        /// <summary>A fid that must be a directory: names are made below it.</summary>
+        private Fid? DirFid(uint n, out P9Errno err)
+        {
+            var f = GetFid(n, out err);
+            if (f is not null && f.Type != P9FileType.Dir)
+            {
+                err = P9Errno.ENOTDIR;
+                return null;
+            }
+            return f;
+        }
+
+        private static void Fail(P9Errno err)
+        {
+            if (err != P9Errno.None) throw err.Ex();
+        }
+
+        public void Handle(byte typ, Reader r, Writer w)
+        {
+            if (typ == Tflush)
+            {
+                // Every request before this one was answered already.
+                return;
+            }
+            if (typ == Tversion)
+            {
+                // A (new) session on this connection.
+                uint msize = r.U32();
+                var version = r.Str();
+                r.Check();
+                // The answer's msize is no larger than the client's, as 9P has it; a client's
+                // below the server's least it cannot work with.
+                if (msize < MinMessage) throw P9Errno.EINVAL.Ex();
+                _msize = Math.Min(msize, MaxMessage);
+                CloseFiles();
+                w.U32(_msize);
+                w.Str(version.AsSpan().StartsWith(Encoding.ASCII.GetBytes(VersionName)) ? VersionName : "unknown");
+                return;
+            }
+            if (typ == Tauth) throw P9Errno.EOPNOTSUPP.Ex();
+            if (typ == Tattach)
+            {
+                // The guest attaches once per user it acts as (access=client), each time to the
+                // same file system.
+                uint n = r.U32();
+                r.U32();
+                r.Str();
+                string name = Encoding.UTF8.GetString(r.Str());
+                r.Check();
+                if (_export is null) _export = server.Attach(name, conn);
+                else if (name != _export.Name) throw P9Errno.ENOENT.Ex();
+                var a = _export.Fs.Stat("/");
+                if (a.Type != P9FileType.Dir) throw P9Errno.ENOTDIR.Ex();
+                NewFid(n, "/", P9FileType.Dir);
+                w.Qid(QidOf("/", a));
+                return;
+            }
+            if (_export is null) throw P9Errno.EBADF.Ex();
+            var fs = _export.Fs;
+
+            if (_export.ReadOnly)
+            {
+                if (Changes(typ)) throw P9Errno.EROFS.Ex();
+                if (typ == Tlopen)
+                {
+                    if (r.Length >= HeaderSize + 8)
+                    {
+                        uint flags = BinaryPrimitives.ReadUInt32LittleEndian(r.Buf.AsSpan(HeaderSize + 4));
+                        if ((flags & OpenAccessMask) != 0 || (flags & OpenTruncate) != 0) throw P9Errno.EROFS.Ex();
+                    }
+                }
+                else if (typ == Tremove)
+                {
+                    // The fid goes away as Tremove's does, and nothing is removed.
+                    uint n = r.U32();
+                    if (_fids.Remove(n, out var f)) CloseFileQuietly(f);
+                    throw P9Errno.EROFS.Ex();
+                }
+            }
+
+            switch (typ)
+            {
+                case Twalk:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    uint newfid = r.U32();
+                    int count = r.U16();
+                    Fail(err);
+                    string path = f!.Path;
+                    var ftype = f.Type;
+                    var qids = new List<Qid>(count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        P9Attr a;
+                        string next;
+                        try
+                        {
+                            (a, next) = Step(path, ftype, r);
+                        }
+                        catch (Exception) when (i > 0)
+                        {
+                            break;
+                        }
+                        path = next;
+                        ftype = a.Type;
+                        qids.Add(QidOf(path, a));
+                    }
+                    if (qids.Count == count)
+                    {
+                        // A fid replaced here (newfid in use, or walked in place) closes its open file.
+                        NewFid(newfid, path, ftype);
+                    }
+                    w.U16((ushort)qids.Count);
+                    foreach (var q in qids) w.Qid(q);
+                    return;
+                }
+
+                case Tclunk or Tremove:
+                {
+                    uint n = r.U32();
+                    var f = GetFid(n, out var err);
+                    Fail(err);
+                    _fids.Remove(n);
+                    Exception? closeErr = null;
+                    try { CloseFile(f!); } catch (Exception e) { closeErr = e; }
+                    if (typ == Tremove)
+                    {
+                        if (f!.Path == "/") throw P9Errno.EBUSY.Ex();
+                        // Tremove's answer is the removal's: a file that is gone is not reported
+                        // as a failure for its close.
+                        fs.Remove(f.Path, f.Type == P9FileType.Dir);
+                        return;
+                    }
+                    if (closeErr is not null) throw closeErr;
+                    return;
+                }
+
+                case Tstatfs:
+                {
+                    GetFid(r.U32(), out var err);
+                    Fail(err);
+                    var s = fs.StatFs();
+                    if (s.BlockSize == 0) s.BlockSize = 4096;
+                    w.U32(FsMagic);
+                    w.U32(s.BlockSize);
+                    w.U64(s.Blocks);
+                    w.U64(s.BlocksFree);
+                    w.U64(s.BlocksAvailable);
+                    w.U64(s.Files);
+                    w.U64(s.FilesFree);
+                    w.U64(0);   // fsid
+                    w.U32(255); // longest name
+                    return;
+                }
+
+                case Tlopen:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    uint flags = r.U32();
+                    Fail(err);
+                    r.Check();
+                    var a = fs.Stat(f!.Path);
+                    // A fid is a directory from its walk on, or never: a name that changed
+                    // between the two was changed on the host.
+                    if ((a.Type == P9FileType.Dir) != (f.Type == P9FileType.Dir)) throw P9Errno.ESTALE.Ex();
+                    f.Type = a.Type;
+                    if (a.Type == P9FileType.File)
+                    {
+                        if (_open >= MaxOpenFiles && f.File is null) throw P9Errno.ENFILE.Ex();
+                        var file = fs.Open(f.Path, OpenFlags(flags));
+                        SetFile(f, file);
+                        if ((flags & OpenTruncate) != 0) a = file.Stat();
+                    }
+                    f.Dir = null;
+                    w.Qid(QidOf(f.Path, a));
+                    w.U32(0); // iounit: the message size bounds a read or write
+                    return;
+                }
+
+                case Tlcreate:
+                {
+                    var f = DirFid(r.U32(), out var err);
+                    string name = r.Name();
+                    uint flags = r.U32(), mode = r.U32();
+                    Fail(err);
+                    r.Check();
+                    if (_open >= MaxOpenFiles) throw P9Errno.ENFILE.Ex();
+                    string path = Join(f!.Path, name);
+                    IP9File file;
+                    try
+                    {
+                        file = fs.Create(path, mode & 0xFFF);
+                    }
+                    catch (Exception e) when ((flags & OpenExclusive) == 0 && P9Errors.Of(e) == P9Errno.EEXIST)
+                    {
+                        // The guest sends Tlcreate for a name it believes missing; if it exists
+                        // now (the host made it meanwhile), an open that is not exclusive opens
+                        // it, as on a local file system.
+                        var existing = fs.Stat(path);
+                        if (existing.Type == P9FileType.Dir) throw P9Errno.EISDIR.Ex();
+                        if (existing.Type == P9FileType.Symlink) throw P9Errno.EEXIST.Ex();
+                        file = fs.Open(path, OpenFlags(flags) with { Write = true });
+                    }
+                    P9Attr a;
+                    try
+                    {
+                        a = file.Stat();
+                    }
+                    catch (Exception)
+                    {
+                        try { file.Dispose(); } catch (Exception) { }
+                        throw;
+                    }
+                    f.Path = path;
+                    f.Type = P9FileType.File;
+                    f.Dir = null;
+                    SetFile(f, file);
+                    w.Qid(QidOf(path, a));
+                    w.U32(0);
+                    return;
+                }
+
+                case Tmkdir or Tsymlink:
+                {
+                    var f = DirFid(r.U32(), out var err);
+                    string name = r.Name();
+                    Fail(err);
+                    string path = Join(f!.Path, name);
+                    if (typ == Tmkdir)
+                    {
+                        uint mode = r.U32();
+                        r.Check();
+                        fs.Mkdir(path, mode & 0xFFF);
+                    }
+                    else
+                    {
+                        string target = r.Text();
+                        r.Check();
+                        fs.Symlink(path, target);
+                    }
+                    var a = fs.Stat(path);
+                    w.Qid(QidOf(path, a));
+                    return;
+                }
+
+                case Tlink:
+                {
+                    // Tlink dfid fid name: a new name in the directory dfid for the file fid.
+                    // Regular files only: a hard link to a symbolic link is one that some hosts
+                    // follow.
+                    var d = DirFid(r.U32(), out var err);
+                    Fail(err);
+                    var f = GetFid(r.U32(), out err);
+                    string name = r.Name();
+                    Fail(err);
+                    r.Check();
+                    if (f!.Type != P9FileType.File) throw P9Errno.EPERM.Ex();
+                    fs.Link(f.Path, Join(d!.Path, name));
+                    return;
+                }
+
+                case Tunlinkat:
+                {
+                    var f = DirFid(r.U32(), out var err);
+                    string name = r.Name();
+                    uint flags = r.U32();
+                    Fail(err);
+                    r.Check();
+                    fs.Remove(Join(f!.Path, name), (flags & UnlinkRemoveDir) != 0);
+                    return;
+                }
+
+                case Trenameat or Trename:
+                {
+                    string from, to;
+                    if (typ == Trenameat)
+                    {
+                        var od = DirFid(r.U32(), out var err);
+                        string oldName = r.Name();
+                        Fail(err);
+                        var nd = DirFid(r.U32(), out err);
+                        string newName = r.Name();
+                        Fail(err);
+                        from = Join(od!.Path, oldName);
+                        to = Join(nd!.Path, newName);
+                    }
+                    else
+                    {
+                        var f = GetFid(r.U32(), out var err);
+                        Fail(err);
+                        var d = DirFid(r.U32(), out err);
+                        string name = r.Name();
+                        Fail(err);
+                        from = f!.Path;
+                        to = Join(d!.Path, name);
+                    }
+                    r.Check();
+                    if (from == "/") throw P9Errno.EBUSY.Ex();
+                    if (from == to) return;
+                    if (Under(to, from)) throw P9Errno.EINVAL.Ex();
+                    fs.Rename(from, to);
+                    // The fids below the old name follow it.
+                    foreach (var f in _fids.Values)
+                    {
+                        if (Under(f.Path, from)) f.Path = to + f.Path[from.Length..];
+                    }
+                    return;
+                }
+
+                case Treadlink:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    Fail(err);
+                    w.Str(fs.Readlink(f!.Path));
+                    return;
+                }
+
+                case Tgetattr:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    Fail(err);
+                    var a = f!.File is not null ? f.File.Stat() : fs.Stat(f.Path);
+                    uint format = ModeRegular;
+                    ulong nlink = 1;
+                    switch (a.Type)
+                    {
+                        case P9FileType.Dir: format = ModeDir; nlink = 2; break;
+                        case P9FileType.Symlink: format = ModeSymlink; break;
+                    }
+                    if (a.Nlink != 0) nlink = a.Nlink;
+                    var atime = a.ATime == default ? a.MTime : a.ATime;
+                    var ctime = a.CTime == default ? a.MTime : a.CTime;
+                    w.U64(GetattrBasic);
+                    w.Qid(QidOf(f.Path, a));
+                    w.U32(format | a.Mode & 0xFFF);
+                    w.U32(DefaultOwner);
+                    w.U32(DefaultOwner);
+                    w.U64(nlink);
+                    w.U64(0); // rdev
+                    w.U64(a.Size);
+                    w.U64(4096); // block size
+                    w.U64((a.Size + 511) / 512);
+                    w.Time(atime);
+                    w.Time(a.MTime);
+                    w.Time(ctime);
+                    w.U64(0); // creation time
+                    w.U64(0);
+                    w.U64(0); // generation
+                    w.U64(0); // data version
+                    return;
+                }
+
+                case Tsetattr:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    uint valid = r.U32(), mode = r.U32();
+                    r.U32(); // uid
+                    r.U32(); // gid
+                    ulong size = r.U64();
+                    ulong atimeSec = r.U64(), atimeNsec = r.U64(), mtimeSec = r.U64(), mtimeNsec = r.U64();
+                    Fail(err);
+                    r.Check();
+                    var attr = new P9SetAttr();
+                    if ((valid & SetattrMode) != 0) attr.Mode = mode & 0xFFF;
+                    if ((valid & SetattrSize) != 0) attr.Size = size;
+                    var now = DateTime.UtcNow;
+                    if ((valid & SetattrATime) != 0) attr.ATime = (valid & SetattrATimeSet) != 0 ? FromUnix(atimeSec, atimeNsec) : now;
+                    if ((valid & SetattrMTime) != 0) attr.MTime = (valid & SetattrMTimeSet) != 0 ? FromUnix(mtimeSec, mtimeNsec) : now;
+                    if (attr.IsEmpty) return;
+                    if (f!.File is not null && attr.Size is ulong sz)
+                    {
+                        // An open file's size is set through its handle, which works after the
+                        // name is gone.
+                        f.File.Truncate(sz);
+                        attr.Size = null;
+                        if (attr.IsEmpty) return;
+                    }
+                    fs.SetAttr(f.Path, attr);
+                    return;
+                }
+
+                case Treaddir:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    ulong offset = r.U64();
+                    uint count = r.U32();
+                    Fail(err);
+                    r.Check();
+                    if (f!.Type != P9FileType.Dir) throw P9Errno.ENOTDIR.Ex();
+                    if (offset == 0 || f.Dir is null)
+                    {
+                        var list = fs.ReadDir(f.Path);
+                        // "." and ".." have the inodes Tgetattr gives their directories.
+                        var dot = fs.Stat(f.Path);
+                        var dotdot = fs.Stat(Parent(f.Path));
+                        var dir = new List<P9DirEntry>(list.Count + 2)
+                        {
+                            new(".", P9FileType.Dir, dot.Ino, dot.Dev),
+                            new("..", P9FileType.Dir, dotdot.Ino, dotdot.Dev),
+                        };
+                        dir.AddRange(list);
+                        f.Dir = dir;
+                    }
+                    int limit = (int)Math.Min(count, _msize - HeaderSize - 4);
+                    w.U32(0);
+                    int start = w.Length;
+                    for (ulong i = offset; i < (ulong)f.Dir.Count; i++)
+                    {
+                        var e = f.Dir[(int)i];
+                        int nameLen = Encoding.UTF8.GetByteCount(e.Name);
+                        if (w.Length - start + 24 + nameLen > limit) break;
+                        string path = e.Name switch
+                        {
+                            "." => f.Path,
+                            ".." => Parent(f.Path),
+                            _ => Join(f.Path, e.Name),
+                        };
+                        byte kind = e.Type switch
+                        {
+                            P9FileType.Dir => DirentDir,
+                            P9FileType.Symlink => DirentSymlink,
+                            _ => DirentRegular,
+                        };
+                        w.Qid(new Qid(QidType(e.Type), 0, Inode(path, e.Ino, e.Dev)));
+                        w.U64(i + 1);
+                        w.U8(kind);
+                        w.Str(e.Name);
+                    }
+                    w.PutU32At(HeaderSize, (uint)(w.Length - start));
+                    return;
+                }
+
+                case Tread:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    ulong offset = r.U64();
+                    uint count = r.U32();
+                    Fail(err);
+                    r.Check();
+                    if (f!.File is null) throw (f.Type == P9FileType.Dir ? P9Errno.EISDIR : P9Errno.EBADF).Ex();
+                    if (offset > long.MaxValue) throw P9Errno.EINVAL.Ex();
+                    count = Math.Min(count, _msize - HeaderSize - 4);
+                    w.U32(0);
+                    int at = w.Length;
+                    int n = f.File.ReadAt(w.Grow((int)count), (long)offset);
+                    w.Truncate(at + n);
+                    w.PutU32At(HeaderSize, (uint)n);
+                    return;
+                }
+
+                case Twrite:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    ulong offset = r.U64();
+                    uint count = r.U32();
+                    var data = r.Bytes((int)Math.Min(count, int.MaxValue));
+                    Fail(err);
+                    r.Check();
+                    if (f!.File is null) throw (f.Type == P9FileType.Dir ? P9Errno.EISDIR : P9Errno.EBADF).Ex();
+                    if (offset > long.MaxValue) throw P9Errno.EINVAL.Ex();
+                    int n = f.File.WriteAt(data, (long)offset);
+                    w.U32((uint)n);
+                    return;
+                }
+
+                case Tfsync:
+                {
+                    var f = GetFid(r.U32(), out var err);
+                    Fail(err);
+                    f!.File?.Sync();
+                    return;
+                }
+
+                case Tlock:
+                {
+                    // Locks are the guest's own: its kernel finds conflicts before it asks.
+                    GetFid(r.U32(), out var err);
+                    Fail(err);
+                    w.U8(0);
+                    return;
+                }
+
+                case Tgetlock:
+                {
+                    GetFid(r.U32(), out var err);
+                    r.U8();
+                    ulong start = r.U64(), length = r.U64();
+                    uint proc = r.U32();
+                    var client = r.Str();
+                    Fail(err);
+                    r.Check();
+                    w.U8(LockUnlocked);
+                    w.U64(start);
+                    w.U64(length);
+                    w.U32(proc);
+                    w.Str(client);
+                    return;
+                }
+            }
+            // Device nodes, extended attributes (the guest mounts with noxattr) and anything unknown.
+            throw P9Errno.EOPNOTSUPP.Ex();
+        }
+
+        /// <summary>Walks one name from path, which is of type type, and returns what is there.</summary>
+        private (P9Attr, string) Step(string path, P9FileType type, Reader r)
+        {
+            // ".." is the one name that is not a plain path element.
+            string raw = r.Text();
+            r.Check();
+            if (type != P9FileType.Dir) throw P9Errno.ENOTDIR.Ex();
+            string next = Parent(path);
+            if (raw != "..")
+            {
+                if (NameErrno(raw) is var errno and not P9Errno.None) throw errno.Ex();
+                next = Join(path, raw);
+            }
+            return (_export!.Fs.Stat(next), next);
+        }
+
+        private static DateTime FromUnix(ulong sec, ulong nsec)
+        {
+            try
+            {
+                return DateTime.UnixEpoch.AddTicks(checked((long)sec * TimeSpan.TicksPerSecond + (long)(nsec / 100)));
+            }
+            catch (Exception e) when (e is OverflowException or ArgumentOutOfRangeException)
+            {
+                throw P9Errno.EINVAL.Ex();
+            }
+        }
+    }
+}

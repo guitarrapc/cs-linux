@@ -1,0 +1,195 @@
+# cs-linux
+
+cs-linux boots a Linux machine inside a .NET process, the way
+[go-linux](https://github.com/goccy/go-linux) does for Go. It takes
+[unkernel](https://github.com/pithings/unkernel)'s Linux kernel, an arm64 Linux with an
+emulated CPU built as WebAssembly, and translates it into C# with
+[wasm2cs](https://github.com/guitarrapc/wasm2cs). Nothing is interpreted and no code is
+generated at run time.
+
+The command is `cslinux`, after go-linux's `golinux`.
+
+```
+$ cslinux -c 'uname -a'
+Linux unkernel 7.3.8+ #a9be400c86b1 Sun Dec  6 00:19:17 UTC 2026 aarch64 Linux
+```
+
+日本語の説明は[下](#日本語)にあります。
+
+## Requirements
+
+- .NET 11 SDK
+- Linux, macOS or Windows on x64 or arm64. Guest memory is reserved with mmap or
+  VirtualAlloc.
+
+## Build
+
+wasm2cs is a git submodule (`external/wasm2cs`): its runtime is a dependency, and its
+translator generates the kernel.
+
+```
+git clone --recursive https://github.com/guitarrapc/cs-linux   # or: git submodule update --init
+scripts/gen-kernel.sh                  # download unkernel (sha256 pinned), translate into src/CsLinux.Kernel/Generated
+dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -o out
+out/cslinux                            # interactive busybox shell; Ctrl-] stops the machine
+```
+
+## cslinux
+
+| option | meaning |
+| --- | --- |
+| `-m <MiB>` | guest memory (default 256) |
+| `--cmdline <text>` | kernel command line (default from the kernel bundle) |
+| `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
+| `--disk <file>` / `--disk-ro <file>` | attach a block device |
+| `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
+| `-- <program> [args...]` | run a program in the guest the same way |
+| `-e KEY=VALUE` / `-w <dir>` / `-u <user>` | environment, working directory and user of the command |
+| `-t, --tty` | run the command on a terminal (pty) of the guest |
+| `-v, --volume <host>:<guest>[:ro]` | mount a host directory at a guest path, read-only with `:ro` (repeatable) |
+| `--put <host>:<dir>` / `--get <path>:<host>` | copy a host file or directory into the guest before the command, or out of it afterwards |
+| `-p, --publish [<ip>:]<host port>:<guest port>` | carry TCP connections to a host port (127.0.0.1 unless `<ip>` is given) to a guest port (repeatable) |
+| `--console` | with a command, also show the guest's console (boot log) on stderr |
+| `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
+
+```
+cslinux -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
+cslinux -p 8080:80 -c 'httpd -f -p 80'
+```
+
+## Library
+
+The library `src/CsLinux.Core` (namespace `CsLinux`: `Machine`, `MachineConfig`) can be
+used directly:
+
+```csharp
+using CsLinux;
+
+using var machine = new Machine(new MachineConfig());
+var run = machine.RunAsync();                       // boots; completes when the machine stops
+
+var r = await machine.ExecAsync("uname", "-a");     // ExecResult(Stdout, Stderr, ExitCode, Signal)
+Console.Write(r.Stdout);
+
+// Streaming: stdin, stdout and stderr of a running program.
+await using var p = await machine.StartProcessAsync(new GuestCommand("sh", "-c", "cat | wc -c") { Env = ["FOO=bar"], Dir = "/tmp" });
+p.WriteStdin("hello"u8);
+p.CloseStdin();
+Console.Write(await new StreamReader(p.Stdout).ReadToEndAsync());
+var status = await p.Exited;                        // GuestExitStatus(ExitCode, Signal)
+
+// A TCP connection to a port inside the guest (no network device needed).
+await using var conn = await machine.DialAsync("tcp", "127.0.0.1:8080");
+```
+
+Files go in and out as tar archives (`CopyToAsync`, `CopyFromAsync`), or one at a time
+(`WriteFileAsync`, `ReadFileAsync`). `MachineConfig.ExecTimeout` and `MaxExecOutputBytes`
+bound what `ExecAsync` runs. `GuestCommand.Terminal` runs a program on a pty.
+`Machine.Publish` listens on a host port and carries each connection to a guest port.
+
+Host directories are mounted with `MachineConfig.Mounts`
+(`new Mount(hostPath, guestPath, readOnly)`, CLI `-v`). The host serves each one over
+9P2000.L on vsock port 564 (a port of go-linux's `internal/p9` and `internal/hostfs`), and
+the guest mounts it as root after boot, before the first program the host starts. A mount
+that fails fails that first `ExecAsync` or `StartProcessAsync`. The guest sees every file as
+owned by uid 1000. Nothing in a mount leads outside the host directory: paths are walked one
+name at a time and a symbolic link on the way is refused, so a link is only ever resolved by
+the guest, inside its own tree.
+
+Commands go to the session service of the base system (kwtty, AF_VSOCK port 1022) over a
+host-side virtio-vsock implementation, as in go-linux.
+
+## Host side
+
+The host implements the kernel's imports, the same ABI that go-linux implements:
+
+- A WASI subset: console, clock, random, the initrd file, and idle poll.
+- Context switches: one .NET thread per kernel stack, with a semaphore handoff in
+  `wasm_switch_to`.
+- An IRQ word that the host ORs bits into.
+- Block devices.
+- vsock: the host end of virtio-vsock, which carries the session protocol for commands.
+- Absent devices answer `ENODEV`.
+
+## Performance
+
+The kernel is 15,395 wasm functions, about 53 MB of C#. Roslyn compiles it in about 75
+seconds.
+
+Use `dotnet publish` (ReadyToRun) rather than `dotnet run`. The emulator's
+dispatch functions are very large, and the JIT compiles methods over its size limits
+without optimization (MinOpts). ReadyToRun compiles them ahead of time with full
+optimization. NativeAOT also works and produces a single binary of about 20 MB:
+
+```
+dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -p:PublishAot=true -o out-aot
+```
+
+wasm2cs can also split large blocks and loops of a function into methods of their own
+(`--outline <bytes>`, off by default), so that no method reaches the JIT's limits.
+`WASM2CS_OUTLINE=16000 scripts/gen-kernel.sh` generates the kernel that way. Each call into
+an outlined region copies the variables it uses in and out of a frame struct, which costs
+more than it saves once the code is compiled ahead of time (the shell loop takes 3.8 s
+with ReadyToRun), so the published build does not use it.
+
+Times measured inside the guest:
+
+| | shell loop, 20,000 iterations | `dd 8M \| sha256sum` |
+| --- | --- | --- |
+| cslinux, `dotnet run` (JIT) | 3.5 s | 1.8 s |
+| cslinux, JIT, kernel generated with `WASM2CS_OUTLINE=16000` | 3.8 s | 1.2 s |
+| cslinux, published (ReadyToRun) | 2.2 s | 1.0 s |
+| cslinux, NativeAOT (`-p:PublishAot=true`) | 2.3 s | 1.0 s |
+| go-linux (wasm2go, same kernel) | 2.5 s | 1.3 s |
+
+## Comparison with go-linux
+
+Feature and implementation tables (in Japanese) are in [docs/comparison](docs/comparison/README.md). They are updated together with the code.
+
+## Layout
+
+| path | contents |
+| --- | --- |
+| `external/wasm2cs` | wasm2cs (submodule): the translator and the runtime the generated code uses |
+| `src/CsLinux.Kernel` | the translated kernel (generated by `scripts/gen-kernel.sh`) |
+| `src/CsLinux.Core` | host: devices, tasks, `Machine` (namespace `CsLinux`) |
+| `src/CsLinux.Cli` | `cslinux` command |
+| `scripts/smoke-test.sh` | boots the machine and checks commands, files, volumes, ttys and published ports |
+
+---
+
+## 日本語
+
+cs-linux は [go-linux](https://github.com/goccy/go-linux) の .NET 版です。
+[unkernel](https://github.com/pithings/unkernel) の Linux カーネル（arm64 の CPU
+エミュレータ込みの wasm）を [wasm2cs](https://github.com/guitarrapc/wasm2cs) で C# に
+変換し、.NET プロセスの中で起動します。コマンド名は go-linux の `golinux` にならって
+`cslinux` です。
+
+### 使い方
+
+```
+git clone --recursive https://github.com/guitarrapc/cs-linux   # wasm2cs はサブモジュール
+scripts/gen-kernel.sh            # カーネル wasm を取得（sha256 固定）して C# に変換
+dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -o out
+out/cslinux                      # busybox シェル。Ctrl-] で停止
+out/cslinux -c 'uname -a'        # コマンドを実行して終了（stdout/stderr/終了コードを返す）
+echo hi | out/cslinux -- wc -c
+out/cslinux -v ./src:/work -v ./data:/data:ro -c 'ls /work /data'   # ホストのディレクトリをマウント（:ro で読み取り専用）
+out/cslinux -p 8080:80 -c 'httpd -f -p 80'   # ホストの 127.0.0.1:8080 をゲストの TCP 80 番へつなぐ
+```
+
+`-v <host>:<guest>[:ro]`（API では `MachineConfig.Mounts`）はホストのディレクトリを
+ゲストにマウントします。ホストが vsock 564 番で 9P2000.L サーバーを動かし、起動後、
+最初のコマンドの前にゲストの root が `kwbox 9p` でマウントします。ゲストからはすべて
+uid 1000 の所有に見えます。パスは 1 要素ずつたどり、途中の symlink は拒否するので、
+マウントからホストのディレクトリの外へは出られません。
+
+性能を出すには `dotnet publish`（ReadyToRun）を使ってください。エミュレータの命令
+デコード関数は巨大で、JIT はサイズ上限を超えたメソッドを最適化なし（MinOpts）で
+コンパイルします。ReadyToRun なら事前コンパイル時に完全に最適化されます。この
+構成では go-linux より速く動きます（上の表を参照）。
+
+### go-linux との対比
+
+機能対比表と実装対比表を [docs/comparison](docs/comparison/README.md) に置いています。実装を進めるたびに更新します。

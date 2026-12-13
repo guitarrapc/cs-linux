@@ -1,0 +1,3 @@
+[submodule "external/wasm2cs"]
+	path = external/wasm2cs
+	url = https://github.com/guitarrapc/wasm2cs

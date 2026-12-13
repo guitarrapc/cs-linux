@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>cslinux</AssemblyName>
+    <PackageId>CsLinux.Cli</PackageId>
+    <RootNamespace>CsLinux.Cli</RootNamespace>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <!-- Precompiled code keeps the huge emulator functions fully optimized: the JIT compiles
+         methods past its size limits with MinOpts. Applies to dotnet publish with a runtime id. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CsLinux.Core/CsLinux.Core.csproj" />
+  </ItemGroup>
+</Project>
