@@ -244,6 +244,18 @@ public sealed class OciImageTests(OciImageFixture fixture) : IClassFixture<OciIm
     }
 
     [Fact]
+    public async Task KillImageProgramsEndsTheOnesLeftRunning()
+    {
+        var started = await _m.ExecAsync(new GuestCommand("sh", "-c", "sleep 300 >/dev/null 2>&1 </dev/null & echo $!"));
+        string pid = started.Stdout.Trim();
+        Assert.Equal(0, (await _m.ExecAsync(new GuestCommand("sh", "-c", "kill -0 " + pid))).ExitCode);
+        await _m.KillImageProgramsAsync();
+        Assert.NotEqual(0, (await _m.ExecAsync(new GuestCommand("sh", "-c", "kill -0 " + pid))).ExitCode);
+        // Programs start in the image as before.
+        Assert.Equal("hi\n", (await _m.ExecAsync(new GuestCommand("echo", "hi"))).Stdout);
+    }
+
+    [Fact]
     public async Task HostProgramsAreInTheImage()
     {
         var r = await _m.ExecAsync(new GuestCommand("hostprog") { Env = ["PATH=/usr/local/bin:/bin"] });

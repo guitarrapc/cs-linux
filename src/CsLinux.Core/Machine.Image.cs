@@ -13,6 +13,7 @@ public sealed partial class Machine
 
     private const string GuestEnter = "/usr/lib/cs-linux/enter";
     private const string GuestInit = "/usr/lib/cs-linux/init";
+    private const string GuestKillAll = "/usr/lib/cs-linux/killall";
     private const string DefaultTerm = "xterm-256color";
 
     /// <summary>
@@ -122,5 +123,18 @@ public sealed partial class Machine
             if (r.ExitCode == 0 && r.Signal == 0) return;
             await Task.Delay(50, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Ends every program running in the image's root with SIGKILL, as the end of a docker
+    /// container's first process ends its others. A machine without an image has none.
+    /// </summary>
+    public async Task KillImageProgramsAsync(CancellationToken cancellationToken = default)
+    {
+        if (_config.Image is null) return;
+        await PrepareAsync(cancellationToken).ConfigureAwait(false);
+        await RunFileCommandAsync("kill the image's programs",
+            new GuestCommand(GuestKillAll, ImageRoot) { User = "root", Dir = "/", Scope = GuestScope.System },
+            null, null, cancellationToken).ConfigureAwait(false);
     }
 }
