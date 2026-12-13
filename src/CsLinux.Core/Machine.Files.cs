@@ -13,7 +13,7 @@ public sealed partial class Machine
     {
         CheckPath(guestDir);
         return RunFileCommandAsync($"copy to {guestDir}",
-            new GuestCommand("sh", "-c", "mkdir -p -- \"$1\" && exec tar -x -f - -C \"$1\"", "sh", guestDir) { User = "root" },
+            new GuestCommand("sh", "-c", "mkdir -p -- \"$1\" && exec tar -x -f - -C \"$1\"", "sh", guestDir) { User = "root", Scope = GuestScope.Root },
             tarArchive, null, cancellationToken);
     }
 
@@ -25,7 +25,7 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         return RunFileCommandAsync($"copy from {guestPath}",
-            new GuestCommand("sh", "-c", "[ -e \"$1\" ] || [ -L \"$1\" ] || { echo \"$1: No such file or directory\" >&2; exit 2; }; exec tar -c -f - -C \"$(dirname -- \"$1\")\" -- \"$(basename -- \"$1\")\"", "sh", guestPath) { User = "root" },
+            new GuestCommand("sh", "-c", "[ -e \"$1\" ] || [ -L \"$1\" ] || { echo \"$1: No such file or directory\" >&2; exit 2; }; exec tar -c -f - -C \"$(dirname -- \"$1\")\" -- \"$(basename -- \"$1\")\"", "sh", guestPath) { User = "root", Scope = GuestScope.Root },
             null, tarArchive, cancellationToken);
     }
 
@@ -34,7 +34,7 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         return RunFileCommandAsync($"write {guestPath}",
-            new GuestCommand("sh", "-c", "mkdir -p -- \"$(dirname -- \"$1\")\" && exec cat > \"$1\"", "sh", guestPath) { User = "root" },
+            new GuestCommand("sh", "-c", "mkdir -p -- \"$(dirname -- \"$1\")\" && exec cat > \"$1\"", "sh", guestPath) { User = "root", Scope = GuestScope.Root },
             content, null, cancellationToken);
     }
 
@@ -48,7 +48,7 @@ public sealed partial class Machine
         CheckPath(guestPath);
         var content = new MemoryStream();
         await RunFileCommandAsync($"read {guestPath}",
-            new GuestCommand("cat", "--", guestPath) { User = "root" }, null, content, cancellationToken).ConfigureAwait(false);
+            new GuestCommand("cat", "--", guestPath) { User = "root", Scope = GuestScope.Root }, null, content, cancellationToken).ConfigureAwait(false);
         return content.ToArray();
     }
 

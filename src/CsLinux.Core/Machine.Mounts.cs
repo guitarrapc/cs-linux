@@ -38,7 +38,7 @@ public sealed partial class Machine
         Task prepare;
         lock (_prepareLock)
         {
-            prepare = _prepare ??= _mounts.Length == 0 && _programs.Count == 0 ? Task.CompletedTask : Task.Run(PrepareAllAsync, CancellationToken.None);
+            prepare = _prepare ??= _mounts.Length == 0 && _programs.Count == 0 && _config.Image is null ? Task.CompletedTask : Task.Run(PrepareAllAsync, CancellationToken.None);
         }
         return prepare.IsCompleted ? prepare : prepare.WaitAsync(ct);
     }
@@ -46,6 +46,10 @@ public sealed partial class Machine
     private async Task PrepareAllAsync()
     {
         _preparing.Value = true;
+        // The order: the guest's end, which an image's root needs; the root; and in it the mounts
+        // and the programs' files.
+        if (_config.Image is not null || _programs.Count > 0) await InstallGuestEndAsync().ConfigureAwait(false);
+        if (_config.Image is not null) await EnterImageAsync().ConfigureAwait(false);
         if (_mounts.Length > 0) await MountAllAsync().ConfigureAwait(false);
         await InstallProgramsAsync().ConfigureAwait(false);
     }
@@ -62,9 +66,10 @@ public sealed partial class Machine
         foreach (var (m, fs) in _mounts)
         {
             var export = server.Add(fs, m.ReadOnly);
-            string[] args = m.ReadOnly ? ["9p", export.Name, m.GuestPath, "ro"] : ["9p", export.Name, m.GuestPath];
+            string at = ImageRootPrefix + m.GuestPath;
+            string[] args = m.ReadOnly ? ["9p", export.Name, at, "ro"] : ["9p", export.Name, at];
             await RunFileCommandAsync($"mount {m.HostPath} at {m.GuestPath}",
-                new GuestCommand(MountHelper, args) { User = "root", Dir = "/" }, null, null, _done.Token).ConfigureAwait(false);
+                new GuestCommand(MountHelper, args) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
         }
     }
 }

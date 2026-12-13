@@ -40,7 +40,7 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         string[] args = followLinks ? ["stat", "-L", "-c", StatFormat, "--", guestPath] : ["stat", "-c", StatFormat, "--", guestPath];
-        string line = await FsTextAsync($"stat {guestPath}", new GuestCommand(args[0], args[1..]) { User = "root" }, cancellationToken).ConfigureAwait(false);
+        string line = await FsTextAsync($"stat {guestPath}", new GuestCommand(args[0], args[1..]) { User = "root", Scope = GuestScope.Root }, cancellationToken).ConfigureAwait(false);
         return ParseStat(guestPath, line.TrimEnd('\n'));
     }
 
@@ -48,7 +48,7 @@ public sealed partial class Machine
     public async Task<bool> ExistsAsync(string guestPath, CancellationToken cancellationToken = default)
     {
         CheckPath(guestPath);
-        var r = await ExecAsync(new GuestCommand("sh", "-c", "[ -e \"$1\" ] || [ -L \"$1\" ]", "sh", guestPath) { User = "root" }, cancellationToken).ConfigureAwait(false);
+        var r = await ExecAsync(new GuestCommand("sh", "-c", "[ -e \"$1\" ] || [ -L \"$1\" ]", "sh", guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken).ConfigureAwait(false);
         return r.ExitCode == 0;
     }
 
@@ -59,7 +59,7 @@ public sealed partial class Machine
         // Per entry: its stat line, then its path ending in NUL (a name may hold a newline).
         var cmd = new GuestCommand("sh", "-c",
             "[ -d \"$1\" ] || { if [ -e \"$1\" ]; then echo \"$1: Not a directory\"; else echo \"$1: No such file or directory\"; fi >&2; exit 1; }; " +
-            "exec find \"$1\"/ -mindepth 1 -maxdepth 1 -exec stat -c \"$2\" {} \\; -print0", "sh", guestPath, StatFormat) { User = "root" };
+            "exec find \"$1\"/ -mindepth 1 -maxdepth 1 -exec stat -c \"$2\" {} \\; -print0", "sh", guestPath, StatFormat) { User = "root", Scope = GuestScope.Root };
         string text = await FsTextAsync($"list {guestPath}", cmd, cancellationToken).ConfigureAwait(false);
         var list = new List<GuestFileInfo>();
         string dir = guestPath.TrimEnd('/');
@@ -82,7 +82,7 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         var cmd = new GuestCommand("sh", "-c",
-            "[ -L \"$1\" ] || { if [ -e \"$1\" ]; then echo \"$1: Not a symbolic link\"; else echo \"$1: No such file or directory\"; fi >&2; exit 1; }; exec readlink -- \"$1\"", "sh", guestPath) { User = "root" };
+            "[ -L \"$1\" ] || { if [ -e \"$1\" ]; then echo \"$1: Not a symbolic link\"; else echo \"$1: No such file or directory\"; fi >&2; exit 1; }; exec readlink -- \"$1\"", "sh", guestPath) { User = "root", Scope = GuestScope.Root };
         string s = await FsTextAsync($"readlink {guestPath}", cmd, cancellationToken).ConfigureAwait(false);
         return s.EndsWith('\n') ? s[..^1] : s;
     }
@@ -95,7 +95,7 @@ public sealed partial class Machine
         if (parents) args.Add("-p");
         if (mode is { } m) args.AddRange(["-m", Octal(m)]);
         args.AddRange(["--", guestPath]);
-        return FsAsync($"mkdir {guestPath}", new GuestCommand("mkdir", args.Skip(1)) { User = "root" }, cancellationToken);
+        return FsAsync($"mkdir {guestPath}", new GuestCommand("mkdir", args.Skip(1)) { User = "root", Scope = GuestScope.Root }, cancellationToken);
     }
 
     /// <summary>
@@ -106,8 +106,8 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         var cmd = recursive
-            ? new GuestCommand("rm", "-rf", "--", guestPath) { User = "root" }
-            : new GuestCommand("sh", "-c", "if [ -d \"$1\" ] && [ ! -L \"$1\" ]; then exec rmdir -- \"$1\"; else exec rm -- \"$1\"; fi", "sh", guestPath) { User = "root" };
+            ? new GuestCommand("rm", "-rf", "--", guestPath) { User = "root", Scope = GuestScope.Root }
+            : new GuestCommand("sh", "-c", "if [ -d \"$1\" ] && [ ! -L \"$1\" ]; then exec rmdir -- \"$1\"; else exec rm -- \"$1\"; fi", "sh", guestPath) { User = "root", Scope = GuestScope.Root };
         return FsAsync($"delete {guestPath}", cmd, cancellationToken);
     }
 
@@ -119,7 +119,7 @@ public sealed partial class Machine
         // mv into a directory at the new path would move it inside: refuse that, as rename(2) does.
         var cmd = new GuestCommand("sh", "-c",
             "if [ -d \"$2\" ] && [ ! -L \"$2\" ] && ! [ -d \"$1\" ]; then echo \"$2: Is a directory\" >&2; exit 1; fi; " +
-            "if [ -d \"$2\" ] && [ ! -L \"$2\" ]; then rmdir -- \"$2\" || exit 1; fi; exec mv -f -- \"$1\" \"$2\"", "sh", guestPath, newGuestPath) { User = "root" };
+            "if [ -d \"$2\" ] && [ ! -L \"$2\" ]; then rmdir -- \"$2\" || exit 1; fi; exec mv -f -- \"$1\" \"$2\"", "sh", guestPath, newGuestPath) { User = "root", Scope = GuestScope.Root };
         return FsAsync($"move {guestPath}", cmd, cancellationToken);
     }
 
@@ -128,7 +128,7 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         CheckPath(target);
-        return FsAsync($"symlink {guestPath}", new GuestCommand("ln", "-s", "--", target, guestPath) { User = "root" }, cancellationToken);
+        return FsAsync($"symlink {guestPath}", new GuestCommand("ln", "-s", "--", target, guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken);
     }
 
     /// <summary>Makes <paramref name="guestPath"/> a hard link to the file at <paramref name="existingGuestPath"/>.</summary>
@@ -136,21 +136,21 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         CheckPath(existingGuestPath);
-        return FsAsync($"link {guestPath}", new GuestCommand("ln", "--", existingGuestPath, guestPath) { User = "root" }, cancellationToken);
+        return FsAsync($"link {guestPath}", new GuestCommand("ln", "--", existingGuestPath, guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken);
     }
 
     /// <summary>Changes a guest file's permission bits (following a symbolic link).</summary>
     public Task SetModeAsync(string guestPath, UnixFileMode mode, CancellationToken cancellationToken = default)
     {
         CheckPath(guestPath);
-        return FsAsync($"chmod {guestPath}", new GuestCommand("chmod", Octal(mode), "--", guestPath) { User = "root" }, cancellationToken);
+        return FsAsync($"chmod {guestPath}", new GuestCommand("chmod", Octal(mode), "--", guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken);
     }
 
     /// <summary>Changes a guest file's owner and group; a symbolic link is changed itself.</summary>
     public Task SetOwnerAsync(string guestPath, int uid, int gid, CancellationToken cancellationToken = default)
     {
         CheckPath(guestPath);
-        return FsAsync($"chown {guestPath}", new GuestCommand("chown", "-h", $"{uid}:{gid}", "--", guestPath) { User = "root" }, cancellationToken);
+        return FsAsync($"chown {guestPath}", new GuestCommand("chown", "-h", $"{uid}:{gid}", "--", guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken);
     }
 
     /// <summary>Sets a guest file's access and modification times (to the second); null leaves one as it is. A symbolic link is changed itself.</summary>
@@ -158,9 +158,9 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         if (accessTime is { } a)
-            await FsAsync($"touch {guestPath}", new GuestCommand("touch", "-c", "-h", "-a", "-d", "@" + a.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), "--", guestPath) { User = "root" }, cancellationToken).ConfigureAwait(false);
+            await FsAsync($"touch {guestPath}", new GuestCommand("touch", "-c", "-h", "-a", "-d", "@" + a.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), "--", guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken).ConfigureAwait(false);
         if (modifiedTime is { } m)
-            await FsAsync($"touch {guestPath}", new GuestCommand("touch", "-c", "-h", "-m", "-d", "@" + m.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), "--", guestPath) { User = "root" }, cancellationToken).ConfigureAwait(false);
+            await FsAsync($"touch {guestPath}", new GuestCommand("touch", "-c", "-h", "-m", "-d", "@" + m.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), "--", guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

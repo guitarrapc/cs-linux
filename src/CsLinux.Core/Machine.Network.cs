@@ -21,7 +21,7 @@ public sealed partial class Machine
             throw new NotSupportedException($"network {network} is not supported (tcp only)");
         var (host, port) = SplitHostPort(address);
         // -v reports the connection on stderr; a refused one ends nc with status 1.
-        var p = await StartProcessAsync(new GuestCommand("nc", "-v", host, port.ToString(System.Globalization.CultureInfo.InvariantCulture)), cancellationToken).ConfigureAwait(false);
+        var p = await StartProcessAsync(new GuestCommand("nc", "-v", host, port.ToString(System.Globalization.CultureInfo.InvariantCulture)) { Scope = GuestScope.System }, cancellationToken).ConfigureAwait(false);
         try
         {
             var report = new StringBuilder();

@@ -8,7 +8,8 @@ const string Usage = """
 
     Boots a Linux machine inside this process. Without a command its console is connected to
     the terminal. With one, the command runs in the guest (through its session service), its
-    output and exit code become cslinux's, and the machine stops.
+    output and exit code become cslinux's, and the machine stops. With --image and no command,
+    the image's entrypoint runs.
 
     options:
       -m, --memory <MiB>      guest memory (default: 256)
@@ -16,6 +17,9 @@ const string Usage = """
           --initrd <file>     initramfs (cpio) in place of the kernel's base one
           --disk <file>       attach a disk image (repeatable; /dev/wda, /dev/wdb, ...)
           --disk-ro <file>    attach a disk image read-only
+          --image <path>      run in a linux/arm64 OCI image: an OCI image layout (a directory
+                              or a tar of one), a docker save archive, or a converted image.
+                              Conversions are cached (CSLINUX_IMAGE_CACHE, or the user's cache)
       -v, --volume <host>:<guest>[:ro]
                               mount a host directory at a guest path (repeatable; :ro for read-only)
       -c, --command <text>    run <text> with sh -c in the guest
@@ -63,6 +67,7 @@ try
             case "--initrd": config.Initrd = File.ReadAllBytes(Next()); break;
             case "--disk": config.Disks.Add(new Disk(File.Open(Next(), FileMode.Open, FileAccess.ReadWrite))); break;
             case "--disk-ro": config.Disks.Add(new Disk(File.OpenRead(Next()), readOnly: true)); break;
+            case "--image": config.Image = OpenImage(Next()); break;
             case "-v" or "--volume": config.Mounts.Add(ParseVolume(Next())); break;
             case "-c" or "--command": program = ["sh", "-c", Next()]; break;
             case "-e" or "--env": env.Add(Next()); break;
@@ -83,12 +88,18 @@ try
         }
     }
     if (program is { Length: 0 }) throw new ArgumentException("no program after --");
+    if (program == null && config.Image is { } image)
+    {
+        var c = image.Config;
+        program = [.. c.Entrypoint, .. c.Cmd];
+        if (program.Length == 0) throw new ArgumentException("the image names no program (no Entrypoint or Cmd): give one with -c or --");
+    }
     foreach (var spec in allow) config.Network.Allow.Add(ParseRule("--allow", spec, allowPrivate));
     foreach (var spec in deny) config.Network.Deny.Add(ParseRule("--deny", spec, false));
     if (allowPrivate && allow.Count == 0) throw new ArgumentException("--allow-private-ip needs --allow");
     if (program == null && (tty || puts.Count > 0 || gets.Count > 0)) throw new ArgumentException("-t, --put and --get need a command (-c or --)");
 }
-catch (Exception e) when (e is ArgumentException or FormatException or IOException)
+catch (Exception e) when (e is ArgumentException or FormatException or IOException or InvalidDataException)
 {
     Console.Error.WriteLine("cslinux: " + e.Message);
     Console.Error.WriteLine(Usage);
@@ -307,6 +318,22 @@ static (string, string) SplitPair(string v)
 }
 
 /// <summary>Copies between host paths and the guest with tar archives.</summary>
+/// <summary>An image from a path: a converted image file, or one to convert (and cache).</summary>
+static CsLinux.Oci.OciImage OpenImage(string path)
+{
+    var options = new CsLinux.Oci.OciOptions { CacheDirectory = Environment.GetEnvironmentVariable("CSLINUX_IMAGE_CACHE") };
+    if (File.Exists(path))
+    {
+        // A converted image is an EROFS file system: its superblock's magic is at 1024.
+        using var f = File.OpenRead(path);
+        var magic = new byte[4];
+        f.Position = 1024;
+        if (f.ReadAtLeast(magic, 4, throwOnEndOfStream: false) == 4 && BitConverter.ToUInt32(magic) == 0xE0F5E1E2)
+            return CsLinux.Oci.OciImage.Read(path);
+    }
+    return CsLinux.Oci.OciImage.Load(path, options);
+}
+
 static class Copy
 {
     public static async Task PutAsync(Machine machine, string hostPath, string guestDir, CancellationToken ct)
@@ -396,3 +423,4 @@ sealed class Published(List<PublishedPort> ports) : IDisposable
         foreach (var p in ports) p.Dispose();
     }
 }
+

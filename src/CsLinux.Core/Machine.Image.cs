@@ -1,0 +1,102 @@
+namespace CsLinux;
+
+// OCI images: the root the machine's programs run in. A port of go-linux's container.go (MIT,
+// Copyright (c) Masaaki Goshima). The guest's end of host programs does the work in the guest:
+// as init it gives the root a PID namespace of its own, and as enter it starts a program there.
+public sealed partial class Machine
+{
+    /// <summary>Where the guest has the image's root.</summary>
+    private const string ImageRoot = "/run/cs-linux/root";
+
+    /// <summary>Where the image's root has the base system's BusyBox, for the file operations.</summary>
+    private const string ImageTools = "/run/cs-linux/bin";
+
+    private const string GuestEnter = "/usr/lib/cs-linux/enter";
+    private const string GuestInit = "/usr/lib/cs-linux/init";
+    private const string DefaultTerm = "xterm-256color";
+
+    /// <summary>
+    /// Makes the image's root: the image under an overlay whose changes are in memory, with the
+    /// kernel's file systems and devices, the base system's name servers, the base system's
+    /// BusyBox at <see cref="ImageTools"/> and an init of its own. $1 is the root, $2 the init and
+    /// $3 the tools' directory.
+    /// </summary>
+    private const string EnterRoot = """
+        set -e
+        image=$1.image changes=$1.changes
+        mkdir -p "$1" "$image" "$changes"
+        mount -t erofs -o ro /dev/wda "$image"
+        mount -t tmpfs -o mode=755,size=80% tmpfs "$changes"
+        mkdir "$changes/upper" "$changes/work"
+        mount -t overlay overlay -o "lowerdir=$image,upperdir=$changes/upper,workdir=$changes/work" "$1"
+        mkdir -p "$1/proc" "$1/sys" "$1/dev" "$1/etc" "$1$3"
+        [ -d "$1/tmp" ] || mkdir -m 1777 "$1/tmp"
+        mount -t sysfs sysfs "$1/sys"
+        mount --rbind /dev "$1/dev"
+        mount --bind /bin "$1$3"
+        [ ! -s /etc/resolv.conf ] || cat /etc/resolv.conf > "$1/etc/resolv.conf"
+        [ -e "$1/etc/hosts" ] || echo '127.0.0.1 localhost' > "$1/etc/hosts"
+        name=$(hostname)
+        echo "$name" > "$1/etc/hostname"
+        echo "127.0.0.1 $name" >> "$1/etc/hosts"
+        "$2" "$1"
+        """;
+
+    /// <summary>The image's root as a prefix of guest paths: empty without an image.</summary>
+    private string ImageRootPrefix => _config.Image is null ? "" : ImageRoot;
+
+    private Task EnterImageAsync()
+        => RunFileCommandAsync("the image's root",
+            new GuestCommand("sh", "-c", EnterRoot, "sh", ImageRoot, GuestInit, ImageTools) { User = "root", Dir = "/", Scope = GuestScope.System },
+            null, null, _done.Token);
+
+    /// <summary>The command that runs a program where its scope says, in a machine with an image.</summary>
+    private GuestCommand InImage(GuestCommand command)
+    {
+        if (_config.Image is not { } image) return command;
+        switch (command.Scope)
+        {
+            case GuestScope.System:
+                return command;
+            case GuestScope.Root:
+                // The base system's BusyBox, in the image's root: the image may have no tools.
+                return new GuestCommand("chroot", [ImageRoot, ImageTools + "/sh", "-c", "cd / && PATH=" + ImageTools + " exec \"$@\"", "sh", .. command.Args])
+                {
+                    User = "root",
+                    Dir = "/",
+                    Env = command.Env,
+                    Terminal = command.Terminal,
+                    Scope = GuestScope.System,
+                };
+            default:
+                var config = image.Config;
+                var env = new List<string>();
+                if (command.Terminal is { } t) env.Add("TERM=" + (t.Term ?? DefaultTerm));
+                env.AddRange(config.Env);
+                env.AddRange(command.Env);
+                string user = command.User ?? config.User;
+                string dir = command.Dir ?? config.WorkingDir;
+                return new GuestCommand(GuestEnter, [ImageRoot, user, dir, env.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), .. env, .. command.Args])
+                {
+                    User = "root",
+                    Dir = "/",
+                    Terminal = command.Terminal,
+                    Scope = GuestScope.System,
+                };
+        }
+    }
+
+    /// <summary>
+    /// The image's own program: its entrypoint, with <paramref name="args"/>, or with the image's
+    /// Cmd when none are given (as <c>docker run IMAGE [ARGS]</c>). Run it with
+    /// <see cref="StartProcessAsync"/> or <see cref="ExecAsync(GuestCommand, CancellationToken)"/>.
+    /// </summary>
+    public GuestCommand EntrypointCommand(params string[] args)
+    {
+        var image = _config.Image ?? throw new InvalidOperationException("the machine has no image");
+        var config = image.Config;
+        string[] program = [.. config.Entrypoint, .. (args.Length > 0 ? args : config.Cmd)];
+        if (program.Length == 0) throw new InvalidOperationException("the image names no program: it has neither Entrypoint nor Cmd");
+        return new GuestCommand(program[0], program[1..]);
+    }
+}

@@ -20,9 +20,9 @@ internal sealed unsafe partial class Host
 
     public int wasm_driver_block_info(KernelModule m, int dev, long info)
     {
-        if (dev < 0 || dev >= config.Disks.Count) return Enodev;
+        if (dev < 0 || dev >= machine.Disks.Count) return Enodev;
         if (!InGuest((ulong)info, 16)) return Eio;
-        var disk = config.Disks[dev];
+        var disk = machine.Disks[dev];
         var o = Bytes((ulong)info, 16);
         BinaryPrimitives.WriteUInt64LittleEndian(o, (ulong)disk.Size);
         BinaryPrimitives.WriteUInt32LittleEndian(o[8..], disk.ReadOnly ? 1u : 0u);
@@ -42,8 +42,8 @@ internal sealed unsafe partial class Host
         ulong sector = BinaryPrimitives.ReadUInt64LittleEndian(req[ReqSector..]);
         ulong length = BinaryPrimitives.ReadUInt64LittleEndian(req[ReqBytes..]);
         uint segs = BinaryPrimitives.ReadUInt32LittleEndian(req[ReqSegs..]);
-        if (dev >= (uint)config.Disks.Count) return Enodev;
-        var disk = config.Disks[(int)dev];
+        if (dev >= (uint)machine.Disks.Count) return Enodev;
+        var disk = machine.Disks[(int)dev];
         if (op == OpFlush)
         {
             if (!disk.ReadOnly) lock (disk) disk.Stream.Flush();
