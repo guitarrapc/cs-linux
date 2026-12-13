@@ -1,0 +1,11 @@
+<Solution>
+  <!-- Needs src/CsLinux.Kernel/Generated: run scripts/gen-kernel.sh first. -->
+  <Folder Name="/external/">
+    <Project Path="external/wasm2cs/src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/CsLinux.Kernel/CsLinux.Kernel.csproj" />
+    <Project Path="src/CsLinux.Core/CsLinux.Core.csproj" />
+    <Project Path="src/CsLinux.Cli/CsLinux.Cli.csproj" />
+  </Folder>
+</Solution>

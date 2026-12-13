@@ -1,0 +1,64 @@
+namespace CsLinux;
+
+// Host directories in the guest: a 9P2000.L server on vsock port 564, and the guest's mount
+// helper run as root after boot. A port of go-linux's mount.go (MIT, Copyright (c) goccy).
+public sealed partial class Machine
+{
+    /// <summary>The guest's tool box: <c>kwbox 9p NAME PATH [ro]</c> connects to the host's file server and mounts the export NAME.</summary>
+    private const string MountHelper = "/usr/bin/kwbox";
+
+    private readonly object _prepareLock = new();
+    private Task? _prepare;
+    /// <summary>Set while the machine's own preparation runs programs: they must not wait for it.</summary>
+    private readonly AsyncLocal<bool> _preparing = new();
+    private (Mount Mount, HostDirFs Fs)[] _mounts = [];
+    private IDisposable? _p9Listener;
+
+    /// <summary>Checks the configured mounts before anything boots.</summary>
+    private void ResolveMounts()
+    {
+        var resolved = new List<(Mount, HostDirFs)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var m in _config.Mounts)
+        {
+            ArgumentNullException.ThrowIfNull(m);
+            if (!seen.Add(m.GuestPath)) throw new ArgumentException($"mount path {m.GuestPath}: mounted twice");
+            resolved.Add((m, new HostDirFs(m.HostPath)));
+        }
+        _mounts = [.. resolved];
+    }
+
+    /// <summary>
+    /// Waits for the machine's preparation after boot (the mounts), started by the first program
+    /// the host runs. A failure fails every program after it too.
+    /// </summary>
+    private Task PrepareAsync(CancellationToken ct)
+    {
+        if (_preparing.Value) return Task.CompletedTask;
+        Task prepare;
+        lock (_prepareLock)
+        {
+            prepare = _prepare ??= _mounts.Length == 0 ? Task.CompletedTask : Task.Run(MountAllAsync, CancellationToken.None);
+        }
+        return prepare.IsCompleted ? prepare : prepare.WaitAsync(ct);
+    }
+
+    private async Task MountAllAsync()
+    {
+        _preparing.Value = true;
+        var server = new P9Server();
+        _p9Listener = ListenVsock(P9Server.Port, conn =>
+        {
+            // Each mount is one connection, answered on its own thread until it ends.
+            var thread = new Thread(() => server.Serve(conn, conn.Reset)) { IsBackground = true, Name = "9p server" };
+            thread.Start();
+        });
+        foreach (var (m, fs) in _mounts)
+        {
+            var export = server.Add(fs, m.ReadOnly);
+            string[] args = m.ReadOnly ? ["9p", export.Name, m.GuestPath, "ro"] : ["9p", export.Name, m.GuestPath];
+            await RunFileCommandAsync($"mount {m.HostPath} at {m.GuestPath}",
+                new GuestCommand(MountHelper, args) { User = "root", Dir = "/" }, null, null, _done.Token).ConfigureAwait(false);
+        }
+    }
+}

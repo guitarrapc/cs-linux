@@ -1,0 +1,56 @@
+# go-linux と cs-linux の実装対比
+
+仕組みの比較です。何ができるかは [go-linux-cs-linux-features.md](go-linux-cs-linux-features.md) を参照してください。基準の版は [README](README.md) にあります。
+
+## カーネルの用意
+
+| 項目 | go-linux | cs-linux |
+| --- | --- | --- |
+| 元の wasm | unkernel `unkernel-up.wasm` v0.3.0-261207-8a09fc1（SHA-256 で固定） | 同じ |
+| 前処理 | linux-wasm の `kwslots` で `kw_run` や TLB フラッシュを差し替え可能なテーブルスロット（8622–8625）経由に書き換える | なし（そのまま変換） |
+| 変換 | wasm2go v0.7.0 → `github.com/goccy/linuxwasm2go`（p0–p6 の約 480 MB の Go） | `scripts/gen-kernel.sh` で wasm2cs → `src/CsLinux.Kernel/Generated`（約 53 MB の C#、14 ファイル） |
+| 配布 | 生成済みの Go モジュールを依存として取得 | 生成物はリポジトリに入れず、ビルド前に生成する |
+| initramfs とコマンドライン | カスタムセクションから取り出して埋め込む | 同じ（埋め込みリソース） |
+| ビルド時間 | Go コンパイラによる | Roslyn で約 75 s、ReadyToRun 込みの publish で約 2 分 |
+
+## ホスト ABI
+
+| import | go-linux | cs-linux |
+| --- | --- | --- |
+| `fd_write` | fd 1/2 をコンソールへ | fd 1 をコンソールへ、fd 2 はパニック文として保持 |
+| `fd_read` | キューにあるコンソール入力 | 同じ（空なら EAGAIN） |
+| `path_open` など | 読み取り専用の preopen ディレクトリに "initrd" だけを置く | 同じ（fd 3） |
+| `clock_time_get` | 時計、停止点、IRQ 配送点を兼ねる | 時計と IRQ 配送 |
+| `poll_oneoff` | アイドル待ち（タイマー、wake チャネル、done を select） | アイドル待ち（`SemaphoreSlim` をタイムアウト付きで待つ） |
+| `random_get` | crypto/rand | `RandomNumberGenerator` |
+| `proc_exit` | 停止またはパニック | 同じ（253 はパニック） |
+| `wasm_switch_to` | 下の「タスク切り替え」を参照 | 下の「タスク切り替え」を参照 |
+| ブロックデバイス | 同期処理。`submit` で全部済ませ、`reap` は 0 | 同じ方式 |
+| ネットワーク（`net_*`） | 実装あり（下の「ネットワーク」） | `net_init` が -1（デバイスなし） |
+| vsock（`vsock_*`） | `internal/vsock`：virtio-vsock のパケット（44 バイトのヘッダ）、クレジット制御（256 KiB の窓）、shutdown/reset | `Vsock.cs`：go-linux の移植。ゲスト宛てのパケットはキューに積み IRQ 6 を上げる |
+| ゲストのポートへ接続・ポート公開 | `Dial` はゲストに自前の転送プログラムを置き、vsock 1018 越しにゲスト内の TCP ポートへつなぐ。`Publish` はホストで待ち受け、接続ごとに `Dial` してつなぐ | 転送プログラムは置かず、セッションサービスでゲストの BusyBox `nc -v host port` を起動し、stderr の「open」を待って接続とみなす。`GuestConnection`（`Stream`）は nc の stdout/stdin で、`ShutdownWrite` は stdin を閉じる。`PublishedPort` は `TcpListener` で受け、接続ごとに `DialAsync` して双方向にコピーする（片側クローズ付き）。UDP は BusyBox `nc -u` が閉じないので未対応 |
+| `snapshot_point` | 実装あり | EBUSY |
+| `kw_host_jit_*` | RegionJIT の実装 | `caps` が 0（JIT なし） |
+| その他のドライバ | ENODEV | ENODEV |
+
+## 実行の仕組み
+
+| 項目 | go-linux | cs-linux |
+| --- | --- | --- |
+| タスク切り替え | カーネルのスタックごとに `iter.Pull` のコルーチン。ドライバのループが次のスタックを再開する | カーネルのスタックごとに OS スレッド（スタック 256 MB）。`SemaphoreSlim` で実行権を渡す |
+| 新しいタスク | 新しいコルーチンで `RetFromFork` を呼ぶ | 新しいスレッドで `ret_from_fork(prev, next)` を呼ぶ |
+| 停止 | `stackDropped` の panic で各スタックを巻き戻す。ステップ上限（65,536）で割り込む | `StackDropped` 例外で各スレッドを巻き戻す |
+| IRQ | ホストのゴルーチンがアトミック変数に OR し、時計・poll・yield のときにゲストの IRQ ワードへ写す | ホスト側でビットを貯め、カーネルスレッドがゲストの IRQ ワードへ OR する |
+| メモリ | `MemoryBytes` を wasm ページに丸めて予約し、そこまで grow して上限を固定する | 同じ方針（`LinearMemory` を予約サイズで作り、grow する） |
+| 境界チェック | ガードページ（フォールトを trap に変換） | `--no-bounds-checks` とガード領域（フォールトはプロセスの終了） |
+| コンソール | WASI の fd 0/1/2 | WASI の fd 0/1/2、CLI が stty で raw 端末にする |
+| コマンド実行 | ホストが vsock 1022 の `kwtty` に枠付きプロトコルで接続する（OPEN、DATA、EXIT、SIGNAL など）。拒否されたら 2 ms ごとに再接続 | 同じ（`GuestProcess.cs` が `internal/session` の移植）。pipes モードのみ |
+| ネットワーク | 自前のユーザーモード TCP/IP（ARP、DHCP、DNS、10.0.2.0/24）。ゲストの TCP/UDP を終端し、ポリシーを確認してからホストのソケットで接続する | なし |
+| ホストとのファイル共有 | vsock 564 上の 9P2000.L サーバー（msize 128 KiB、fid 65,536・開いたファイル 1,024 まで、所有者は uid/gid 1000）。`os.Root` でホストのディレクトリに閉じ込め、inode 番号とリンク数はホストのもの。起動後にゲストの root が `kwbox 9p fsN <path> [ro]` でマウントする | 同じサーバーの移植（`P9Server.cs`）。接続ごとに専用スレッドで応答する。`HostDirFs.cs` は `os.Root` の代わりにパスを 1 要素ずつたどって symlink を拒否し、Linux では開いたファイルを `/proc/self/fd` で確かめる。.NET に inode 番号の API がないので qid はパスのハッシュ、リンク数は 1。rename と hard link は libc を P/Invoke。マウントは最初の `StartProcessAsync` の前に 1 度だけ行う |
+| ファイルのコピー | 埋め込みのゲスト用ヘルパー（Go の arm64 バイナリ）を入れ、その `copy` 役を session で実行する | ゲストの busybox `tar` と `cat` を session で実行する（ヘルパー不要） |
+| pty | session の OPEN で窓の大きさと TERM を渡す。RESIZE フレーム | 同じ。CLI はホストの stdin が尽きたら Ctrl-D を送る |
+| 実行の上限 | `Limits.ExecTimeout`、`MaxExecOutputBytes`（超えたら切断） | `ExecTimeout`、`MaxExecOutputBytes`（超えたら KILL を送り、出力は読み捨てる） |
+| スナップショット | IRQ でカーネルを停止させ、空きページ表を受け取って使用中のページだけ保存する。復元は新しいインスタンスに書き戻して `kw_resume` から再開する | なし |
+| OCI イメージ | レジストリクライアント、レイヤーを erofs に変換してキャッシュ | なし |
+| ゲスト用 JIT | RegionJIT：kwemu が出す wasm をホストが arm64 にコンパイル。BasicBlockJIT：ゲストの arm64 ブロックをホストの arm64 に変換 | なし |
+| ホスト側コードの最適化 | Go コンパイラ（gcasm でアセンブリとして同梱） | ReadyToRun または NativeAOT。JIT だけだと巨大メソッドが MinOpts になり約 1.6 倍遅い |

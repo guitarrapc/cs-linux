@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The Linux kernel of unkernel (an arm64 Linux with an emulated CPU, built for WebAssembly),
+    translated into C# by wasm2cs. Generated/ is made by scripts/gen-kernel.sh and not committed.
+  -->
+  <PropertyGroup>
+    <RootNamespace>CsLinux.Kernel</RootNamespace>
+    <Nullable>disable</Nullable>
+    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;CS8981</NoWarn>
+    <Optimize>true</Optimize>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../external/wasm2cs/src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Generated/Kernel.data.bin" LogicalName="Kernel.data.bin" />
+    <EmbeddedResource Include="Generated/initrd.cpio" LogicalName="initrd.cpio" />
+    <EmbeddedResource Include="Generated/cmdline" LogicalName="cmdline" />
+  </ItemGroup>
+</Project>
