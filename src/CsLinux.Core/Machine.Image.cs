@@ -44,7 +44,10 @@ public sealed partial class Machine
         """;
 
     /// <summary>The image's root as a prefix of guest paths: empty without an image.</summary>
-    private string ImageRootPrefix => _config.Image is null ? "" : ImageRoot;
+    private string ImageRootPrefix => OciRoot is null ? "" : ImageRoot;
+
+    /// <summary>The OCI image the machine's programs run in; null for the base system or a distribution.</summary>
+    private Oci.OciImage? OciRoot => _config.Image as Oci.OciImage;
 
     private Task EnterImageAsync()
         => RunFileCommandAsync("the image's root",
@@ -54,7 +57,7 @@ public sealed partial class Machine
     /// <summary>The command that runs a program where its scope says, in a machine with an image.</summary>
     private GuestCommand InImage(GuestCommand command)
     {
-        if (_config.Image is not { } image) return command;
+        if (OciRoot is not { } image) return command;
         switch (command.Scope)
         {
             case GuestScope.System:
@@ -94,7 +97,7 @@ public sealed partial class Machine
     /// </summary>
     public GuestCommand EntrypointCommand(params string[] args)
     {
-        var image = _config.Image ?? throw new InvalidOperationException("the machine has no image");
+        var image = OciRoot ?? throw new InvalidOperationException("the machine has no OCI image");
         var config = image.Config;
         string[] program = [.. config.Entrypoint, .. (args.Length > 0 ? args : config.Cmd)];
         if (program.Length == 0) throw new InvalidOperationException("the image names no program: it has neither Entrypoint nor Cmd");
@@ -109,7 +112,7 @@ public sealed partial class Machine
     /// </summary>
     public async Task WaitHealthyAsync(CancellationToken cancellationToken = default)
     {
-        string[]? test = _config.Image?.Config.Healthcheck?.Test.ToArray();
+        string[]? test = OciRoot?.Config.Healthcheck?.Test.ToArray();
         if (test is null || test.Length == 0 || test[0] == "NONE") throw new InvalidOperationException("the machine's image has no health check");
         GuestCommand command = test switch
         {
@@ -131,7 +134,7 @@ public sealed partial class Machine
     /// </summary>
     public async Task KillImageProgramsAsync(CancellationToken cancellationToken = default)
     {
-        if (_config.Image is null) return;
+        if (OciRoot is null) return;
         await PrepareAsync(cancellationToken).ConfigureAwait(false);
         await RunFileCommandAsync("kill the image's programs",
             new GuestCommand(GuestKillAll, ImageRoot) { User = "root", Dir = "/", Scope = GuestScope.System },

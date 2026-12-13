@@ -91,7 +91,7 @@ public sealed unsafe partial class Machine : IDisposable
         bool resume = _restoredFrom != null;
         _tasks.Start(() => Entry(_kernel, resume));
         // Mounts and host programs are put in place as soon as the guest is up.
-        if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || resume) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
+        if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || _config.Network.Name is not null || resume) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
         return _exit.Task;
     }
 

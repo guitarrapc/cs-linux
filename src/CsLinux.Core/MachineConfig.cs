@@ -86,15 +86,20 @@ public sealed class MachineConfig
     public IList<Disk> Disks { get; } = [];
 
     /// <summary>
-    /// An OCI image (<see cref="Oci.OciImage"/>) that the machine's programs run in: the machine
+    /// The machine's root file system (its first disk, /dev/wda), read-only, under an overlay whose
+    /// changes stay in memory. Null boots the base system.
+    /// </summary>
+    /// <remarks>
+    /// A <see cref="DistroImage"/> is a distribution the machine boots: every program runs in it.
+    /// An OCI image (<see cref="Oci.OciImage"/>) is the root the machine's programs run in: the machine
     /// boots its base system, mounts the image (its first disk, /dev/wda) under an overlay whose
     /// changes stay in memory, and runs every program the host starts in the image's root, as the
     /// image's user, with its environment and in its working directory, unless the
     /// <see cref="GuestCommand"/> says otherwise. The image's programs have a PID namespace of their
     /// own, with an init, as with <c>docker run --init</c>. File operations, copies, mounts and host
     /// programs work in the image's root too.
-    /// </summary>
-    public Oci.OciImage? Image { get; set; }
+    /// </remarks>
+    public MachineImage? Image { get; set; }
 
     /// <summary>
     /// Host directories the guest sees, served over 9P2000.L on vsock port 564. They are mounted

@@ -78,7 +78,7 @@ public sealed record CachedImage(string Id, IReadOnlyList<string> References, lo
 /// EROFS image, then a trailer with the configuration) is go-linux's: an image file either
 /// converted opens in the other. Only linux/arm64 images run in the guest.
 /// </remarks>
-public sealed class OciImage : IDisposable
+public sealed class OciImage : MachineImage, IDisposable
 {
     internal const int Conversion = 6;
     private const string TrailerMagic = "go-linux image\n";
@@ -98,7 +98,7 @@ public sealed class OciImage : IDisposable
     }
 
     /// <summary>The size of the file system, in bytes.</summary>
-    public long Size { get; }
+    public override long Size { get; }
     public ImageConfig Config { get; }
     /// <summary>The image's id in the cache, or null for one opened from elsewhere.</summary>
     public string? Id { get; }
@@ -106,7 +106,7 @@ public sealed class OciImage : IDisposable
     public void Dispose() => _file.Dispose();
 
     /// <summary>The file system, read-only, for the machine's first disk.</summary>
-    internal Stream OpenFileSystem() => new WindowStream(new FileStream(_file.Name, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete), Size);
+    internal override Stream OpenFileSystem() => new WindowStream(new FileStream(_file.Name, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete), Size);
 
     /// <summary>Writes the converted image, which <see cref="Read"/> opens again.</summary>
     public void WriteTo(Stream output)
