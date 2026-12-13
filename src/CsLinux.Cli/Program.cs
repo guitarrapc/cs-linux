@@ -193,6 +193,8 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         using var kill = ct.Register(() => { try { p.Signal("KILL"); } catch (IOException) { } });
         var status = await p.Exited.WaitAsync(ct);
         await Task.WhenAll(stdout, stderr);
+        // What the guest sent on published ports just before the command ended still reaches the host.
+        await published.DrainAsync(TimeSpan.FromSeconds(2));
         if (raw) { Terminal.Restore(); raw = false; }
         foreach (var (guest, host) in gets) await Copy.GetAsync(machine, guest, host, ct);
         return status.Signal != 0 ? 128 + status.Signal : status.ExitCode;
@@ -346,6 +348,8 @@ static class Terminal
 
 sealed class Published(List<PublishedPort> ports) : IDisposable
 {
+    public Task DrainAsync(TimeSpan timeout) => Task.WhenAll(ports.Select(p => p.DrainAsync(timeout)));
+
     public void Dispose()
     {
         foreach (var p in ports) p.Dispose();

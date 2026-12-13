@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -144,6 +145,9 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _accepting;
+    /// <summary>The guest-to-host halves of the connections being carried.</summary>
+    private readonly ConcurrentDictionary<Task, byte> _downs = new();
+    private volatile bool _draining;
 
     internal PublishedPort(Machine machine, TcpListener listener, string guestAddress)
     {
@@ -172,7 +176,7 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
             {
                 client = await _listener.AcceptTcpClientAsync(_stop.Token).ConfigureAwait(false);
             }
-            catch (Exception) when (_stop.IsCancellationRequested)
+            catch (Exception) when (_stop.IsCancellationRequested || _draining)
             {
                 return;
             }
@@ -213,7 +217,7 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
                     }
                     try { guest.ShutdownWrite(); } catch (IOException) { }
                 });
-                var down = Task.Run(async () =>
+                Task down = Task.Run(async () =>
                 {
                     try
                     {
@@ -225,8 +229,34 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
                         client.Close();
                     }
                 });
-                await Task.WhenAll(up, down).ConfigureAwait(false);
+                _downs[down] = 0;
+                try
+                {
+                    await Task.WhenAll(up, down).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _downs.TryRemove(down, out _);
+                }
             }
+        }
+    }
+
+    /// <summary>
+    /// Stops taking connections and waits, at most <paramref name="timeout"/>, until what the
+    /// guest has sent on the connections being carried has reached their host ends: what the
+    /// guest wrote just before it stops would otherwise be lost with the machine.
+    /// </summary>
+    public async Task DrainAsync(TimeSpan timeout)
+    {
+        _draining = true;
+        _listener.Stop();
+        try
+        {
+            await Task.WhenAll(_downs.Keys).WaitAsync(timeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
         }
     }
 
