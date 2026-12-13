@@ -2,7 +2,12 @@ using System.Diagnostics;
 using CsLinux;
 
 const string Usage = """
-    usage: cslinux [options]
+    usage: cslinux run [options] <image> [args...]
+           cslinux pull <image>...
+           cslinux save -o <file> <image>
+           cslinux images
+           cslinux rmi <image>...
+           cslinux [options]
            cslinux [options] -c <command>
            cslinux [options] -- <program> [args...]
 
@@ -43,12 +48,40 @@ const string Usage = """
           --allow-private-ip  let --allow rules cover private and loopback addresses too
           --console           also show the guest's console (boot log) on stderr
           --timeout <sec>     stop the machine after this many seconds
+
+    commands (like docker's):
+      run       run an image's program: the options above, then the image, then the arguments
+                to its entrypoint (in place of its Cmd). Also --entrypoint <program>, and -i,
+                which is taken and ignored (stdin is always given to the program). Memory is
+                512 MiB unless -m says otherwise. Ctrl-C sends the image's stop signal, and
+                SIGKILL 10 s later; a second Ctrl-C stops the machine
+      pull      pull images to the cache and print their sizes
+      save      write an image to a file in the converted form, which --image and run take
+      images    list the images of the cache
+      rmi       remove images from the cache
     """;
+
+if (args.Length > 0 && args[0] is "pull" or "save" or "images" or "rmi")
+{
+    try
+    {
+        return ImageCommand(args[0], args[1..]);
+    }
+    catch (Exception e) when (e is ArgumentException or FormatException or IOException or InvalidDataException or UnauthorizedAccessException
+        or CsLinux.Oci.ImageConversionException or CsLinux.Oci.ImagePlatformException)
+    {
+        Console.Error.WriteLine("cslinux: " + e.Message);
+        if (e is ArgumentException) Console.Error.WriteLine(Usage);
+        return e is ArgumentException ? 2 : 1;
+    }
+}
+bool runMode = args.Length > 0 && args[0] == "run";
 
 var config = new MachineConfig();
 string[]? program = null;
 var env = new List<string>();
-string? workdir = null, user = null;
+string? workdir = null, user = null, entrypoint = null;
+string[]? runArgs = null;
 bool showConsole = false, tty = false;
 var puts = new List<(string Host, string Guest)>();
 var gets = new List<(string Guest, string Host)>();
@@ -59,7 +92,8 @@ bool allowPrivate = false;
 double? timeout = null;
 try
 {
-    for (int i = 0; i < args.Length; i++)
+    if (runMode) config.MemoryBytes = 512UL << 20;
+    for (int i = runMode ? 1 : 0; i < args.Length; i++)
     {
         string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
         switch (args[i])
@@ -84,10 +118,26 @@ try
             case "--put": { var (a, b) = SplitPair(Next()); puts.Add((a, b)); break; }
             case "--get": { var (a, b) = SplitPair(Next()); gets.Add((a, b)); break; }
             case "--timeout": timeout = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
-            case "--": program = args[(i + 1)..]; i = args.Length; break;
+            case "--" when !runMode: program = args[(i + 1)..]; i = args.Length; break;
+            case "--entrypoint" when runMode: entrypoint = Next(); break;
+            case "-i" or "--interactive" when runMode: break;
+            case var a when runMode && (!a.StartsWith('-') || (a == "--" && i + 1 < args.Length)):
+                if (a == "--") i++;
+                config.Image = OpenImage(args[i]);
+                runArgs = args[(i + 1)..];
+                i = args.Length;
+                break;
             case "-h" or "--help": Console.WriteLine(Usage); return 0;
             default: throw new ArgumentException($"unknown argument {args[i]}");
         }
+    }
+    if (runMode)
+    {
+        if (config.Image is null || runArgs is null) throw new ArgumentException("run needs an image");
+        if (program != null) throw new ArgumentException("run takes the program after the image, not -c");
+        var c = config.Image.Config;
+        program = entrypoint != null ? [entrypoint, .. runArgs] : [.. c.Entrypoint, .. runArgs.Length > 0 ? runArgs : c.Cmd];
+        if (program.Length == 0) throw new ArgumentException("the image names no program (no Entrypoint or Cmd): give one after the image");
     }
     if (program is { Length: 0 }) throw new ArgumentException("no program after --");
     if (program == null && config.Image is { } image)
@@ -114,7 +164,14 @@ config.Console = program == null ? Console.OpenStandardOutput() : showConsole ? 
 using var machine = new Machine(config);
 using var cts = new CancellationTokenSource();
 if (timeout is double t) cts.CancelAfter(TimeSpan.FromSeconds(t));
-Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+// With a program, the first Ctrl-C stops it as docker stop does; the next stops the machine.
+using var stop = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) =>
+{
+    e.Cancel = true;
+    if (program != null && !stop.IsCancellationRequested) stop.Cancel();
+    else cts.Cancel();
+};
 
 if (program != null)
 {
@@ -124,7 +181,8 @@ if (program != null)
         Env = env, Dir = workdir, User = user,
         Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
     };
-    return await RunProgram(machine, command, puts, gets, publish, tty, cts.Token);
+    string stopSignal = config.Image?.Config.StopSignalName ?? "TERM";
+    return await RunProgram(machine, command, puts, gets, publish, tty, stopSignal, stop.Token, cts.Token);
 }
 
 bool raw = !Console.IsInputRedirected && Terminal.TryEnterRaw();
@@ -177,7 +235,7 @@ finally
 
 /// <summary>Runs one program in the guest with the host's stdin, stdout and stderr; returns its exit code.</summary>
 static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(string Host, string Guest)> puts, List<(string Guest, string Host)> gets,
-    List<(System.Net.IPEndPoint Host, string Guest)> publish, bool tty, CancellationToken ct)
+    List<(System.Net.IPEndPoint Host, string Guest)> publish, bool tty, string stopSignal, CancellationToken stop, CancellationToken ct)
 {
     var run = machine.RunAsync(ct);
     using var published = Publish(machine, publish);
@@ -220,9 +278,16 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         {
             p.CloseStdin();
         }
-        using var kill = ct.Register(() => { try { p.Signal("KILL"); } catch (IOException) { } });
+        using var kill = ct.Register(() => Signal(p, "KILL"));
+        using var stopping = stop.Register(() =>
+        {
+            Signal(p, stopSignal);
+            _ = Task.Delay(TimeSpan.FromSeconds(10), ct).ContinueWith(_ => Signal(p, "KILL"), TaskContinuationOptions.OnlyOnRanToCompletion);
+        });
         var status = await p.Exited.WaitAsync(ct);
         await Task.WhenAll(stdout, stderr);
+        // As a container's other processes end with its first, so do the image's.
+        await machine.KillImageProgramsAsync(ct);
         // What the guest sent on published ports just before the command ended still reaches the host.
         await published.DrainAsync(TimeSpan.FromSeconds(2));
         if (raw) { Terminal.Restore(); raw = false; }
@@ -245,6 +310,96 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         }
         Console.Error.WriteLine("cslinux: " + e.Message);
         return 125;
+    }
+}
+
+static void Signal(GuestProcess p, string name)
+{
+    try
+    {
+        p.Signal(name);
+    }
+    catch (Exception e) when (e is IOException or ObjectDisposedException)
+    {
+    }
+}
+
+/// <summary>pull, save, images and rmi: the commands on the image cache.</summary>
+static int ImageCommand(string name, string[] args)
+{
+    var options = ImageOptions();
+    switch (name)
+    {
+        case "pull":
+            if (args.Length == 0) throw new ArgumentException("pull needs an image");
+            foreach (var reference in args)
+            {
+                using var image = Pull(reference, options);
+                Console.WriteLine($"{reference}: {image.Size / (1024.0 * 1024):F1} MiB");
+            }
+            return 0;
+        case "save":
+        {
+            string? output = null, reference = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] is "-o" or "--output") output = i + 1 < args.Length ? args[++i] : throw new ArgumentException("-o needs a file");
+                else if (reference == null && !args[i].StartsWith('-')) reference = args[i];
+                else throw new ArgumentException($"save: unexpected argument {args[i]}");
+            }
+            if (output == null || reference == null) throw new ArgumentException("save needs -o <file> and an image");
+            using var image = OpenImage(reference);
+            string temp = output + ".tmp";
+            using (var f = File.Create(temp)) image.WriteTo(f);
+            File.Move(temp, output, overwrite: true);
+            return 0;
+        }
+        case "images":
+            if (args.Length != 0) throw new ArgumentException("images takes no arguments");
+            Console.WriteLine($"{"IMAGE ID",-14}{"SIZE",-12}{"CONVERTED",-22}REFERENCES");
+            foreach (var i in CsLinux.Oci.OciImage.List(options))
+            {
+                Console.WriteLine($"{i.Id[..Math.Min(12, i.Id.Length)],-14}{$"{i.Size / (1024.0 * 1024):F1} MiB",-12}{i.Converted.ToLocalTime():yyyy-MM-dd HH:mm:ss}{"",-3}{string.Join(", ", i.References)}");
+            }
+            return 0;
+        default:
+            if (args.Length == 0) throw new ArgumentException("rmi needs an image");
+            int status = 0;
+            foreach (var reference in args)
+            {
+                try
+                {
+                    CsLinux.Oci.OciImage.Remove(reference, options);
+                    Console.WriteLine(reference);
+                }
+                catch (FileNotFoundException e)
+                {
+                    Console.Error.WriteLine("cslinux: " + e.Message);
+                    status = 1;
+                }
+            }
+            return status;
+    }
+}
+
+static CsLinux.Oci.OciOptions ImageOptions() => new()
+{
+    CacheDirectory = Environment.GetEnvironmentVariable("CSLINUX_IMAGE_CACHE"),
+    Username = Environment.GetEnvironmentVariable("CSLINUX_REGISTRY_USER"),
+    Password = Environment.GetEnvironmentVariable("CSLINUX_REGISTRY_PASSWORD"),
+};
+
+/// <summary>Pulls an image from its registry, or loads one from a path.</summary>
+static CsLinux.Oci.OciImage Pull(string reference, CsLinux.Oci.OciOptions options)
+{
+    if (File.Exists(reference) || Directory.Exists(reference)) return OpenImage(reference);
+    try
+    {
+        return CsLinux.Oci.OciImage.PullAsync(reference, options).GetAwaiter().GetResult();
+    }
+    catch (HttpRequestException e)
+    {
+        throw new IOException($"pull {reference}: {e.Message}", e);
     }
 }
 
@@ -320,16 +475,10 @@ static (string, string) SplitPair(string v)
     return (v[..i], v[(i + 1)..]);
 }
 
-/// <summary>Copies between host paths and the guest with tar archives.</summary>
 /// <summary>An image from a path (a converted image file, or one to convert and cache), or a reference (cached, or pulled).</summary>
 static CsLinux.Oci.OciImage OpenImage(string path)
 {
-    var options = new CsLinux.Oci.OciOptions
-    {
-        CacheDirectory = Environment.GetEnvironmentVariable("CSLINUX_IMAGE_CACHE"),
-        Username = Environment.GetEnvironmentVariable("CSLINUX_REGISTRY_USER"),
-        Password = Environment.GetEnvironmentVariable("CSLINUX_REGISTRY_PASSWORD"),
-    };
+    var options = ImageOptions();
     if (!File.Exists(path) && !Directory.Exists(path))
     {
         try
@@ -339,14 +488,7 @@ static CsLinux.Oci.OciImage OpenImage(string path)
         catch (FileNotFoundException)
         {
             Console.Error.WriteLine($"cslinux: pulling {path}");
-            try
-            {
-                return CsLinux.Oci.OciImage.PullAsync(path, options).GetAwaiter().GetResult();
-            }
-            catch (HttpRequestException e)
-            {
-                throw new IOException($"pull {path}: {e.Message}", e);
-            }
+            return Pull(path, options);
         }
     }
     if (File.Exists(path))
@@ -361,6 +503,7 @@ static CsLinux.Oci.OciImage OpenImage(string path)
     return CsLinux.Oci.OciImage.Load(path, options);
 }
 
+/// <summary>Copies between host paths and the guest with tar archives.</summary>
 static class Copy
 {
     public static async Task PutAsync(Machine machine, string hostPath, string guestDir, CancellationToken ct)

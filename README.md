@@ -61,6 +61,7 @@ cslinux -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
 cslinux -p 8080:80 -c 'httpd -f -p 80'
 cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
 cslinux --image alpine -c 'cat /etc/os-release'      # pulled from Docker Hub once, then cached
+cslinux run -p 8080:80 nginx                          # docker-like: run, pull, save -o, images, rmi
 docker save alpine:latest --platform linux/arm64 -o alpine.tar && cslinux --image alpine.tar -c 'cat /etc/os-release'
 ```
 
@@ -140,7 +141,13 @@ under an in-memory overlay, and runs every program in the image's root as the im
 `docker run --init`. `EntrypointCommand(args)` is the image's own program, and
 `WaitHealthyAsync` waits for the image's health check to pass. File operations,
 copies, mounts and host programs work in the image's root as well. The converted form is
-go-linux's, so either can open an image the other converted.
+go-linux's, so either can open an image the other converted. `KillImageProgramsAsync` ends
+the programs left running in the image, as a container's end does.
+
+The CLI also takes docker-like commands: `cslinux run [options] IMAGE [ARG...]` (the options
+above plus `--entrypoint` and `-i`; 512 MiB by default; Ctrl-C sends the image's stop signal
+and SIGKILL 10 s later), `cslinux pull IMAGE...`, `cslinux save -o FILE IMAGE`,
+`cslinux images` and `cslinux rmi IMAGE...`.
 
 Host programs (go-linux's `Program`) are .NET delegates that the guest runs as its own
 programs. `MachineConfig.Programs.Add(new HostProgram("/usr/local/bin/hello", async (p, ct) =>
@@ -239,6 +246,7 @@ out/cslinux -p 8080:80 -c 'httpd -f -p 80'   # ホストの 127.0.0.1:8080 を�
 out/cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'   # 許可した宛先にだけ通信できる
 out/cslinux --image alpine -c 'cat /etc/os-release'   # Docker Hub から一度だけ pull してキャッシュ
 out/cslinux --image alpine.tar -c 'cat /etc/os-release'   # docker save した linux/arm64 のイメージの中で実行
+out/cslinux run -p 8080:80 nginx   # docker 風: run、pull、save -o、images、rmi
 ```
 
 `--allow`（API では `MachineConfig.Network`）を指定すると、ゲストに eth0（DHCP で
@@ -262,6 +270,11 @@ EROFS イメージに変換してキャッシュします。ゲストはベー�
 メモリ上の overlay の下にマウントして、イメージの指定どおり（ユーザー、環境変数、作業
 ディレクトリ）にプログラムを実行します。コマンドを指定しなければイメージの entrypoint を
 実行します。変換結果は go-linux と同じ形式です。
+
+docker 風のサブコマンドもあります。`cslinux run [オプション] IMAGE [引数...]`（上の
+オプションに加えて `--entrypoint` と `-i`。メモリは既定で 512 MiB。Ctrl-C でイメージの停止
+シグナルを送り、10 秒後に SIGKILL。終了後にイメージに残ったプログラムを止める）、
+`cslinux pull IMAGE...`、`cslinux save -o FILE IMAGE`、`cslinux images`、`cslinux rmi IMAGE...`。
 
 `MachineConfig.Programs`（go-linux の `Program`）は .NET のデリゲートをゲストの
 プログラムとして実行させます。指定したパスに実行ファイルが置かれ、ゲストのプロセスが

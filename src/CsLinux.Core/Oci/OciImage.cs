@@ -45,6 +45,9 @@ public sealed record ImageConfig
     public IReadOnlyList<string> Volumes { get; init; } = [];
     /// <summary>The signal that asks the image's program to end; 0 is SIGTERM.</summary>
     public int StopSignal { get; init; }
+    /// <summary>The name of <see cref="StopSignal"/> without "SIG" ("TERM" for 0), as <see cref="GuestProcess.Signal"/> takes it.</summary>
+    public string StopSignalName => Signals.Name(StopSignal == 0 ? 15 : StopSignal);
+
     /// <summary>How the image says to check its program; null when it does not say.</summary>
     public ImageHealthcheck? Healthcheck { get; init; }
 }
@@ -776,6 +779,10 @@ internal static class Signals
         "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH",
         "IO", "PWR", "SYS",
     ];
+
+    /// <summary>A signal's name ("TERM"), or its number as text when it has none here.</summary>
+    public static string Name(int signal)
+        => signal > 0 && signal < Names.Length ? Names[signal] : signal.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>A signal's number from "SIGTERM", "TERM" or "15"; null for none.</summary>
     public static int? Parse(string s)
