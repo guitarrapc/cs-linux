@@ -175,6 +175,7 @@ public sealed unsafe partial class Machine : IDisposable
         _programListener?.Dispose();
         _vsock.Close();
         _net?.Close();
+        _config.Network.Join?.Leave(this);
         WakeIdle();
         _tasks.DropAll();
     }

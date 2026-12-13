@@ -21,7 +21,13 @@ public sealed partial class Machine
     {
         var cfg = _config.Network;
         if (!cfg.Enabled) return;
-        var backend = new EgressBackend(new NetRules(cfg.Allow, cfg.Deny), cfg.Permit);
+        INetBackend backend = new EgressBackend(new NetRules(cfg.Allow, cfg.Deny), cfg.Permit);
+        if (cfg.Join is { } network)
+        {
+            if (string.IsNullOrEmpty(cfg.Name)) throw new ArgumentException("a machine that joins a network needs a Name on it");
+            network.Join(cfg.Name, [.. cfg.Aliases], cfg.Disconnected, this);
+            backend = new MachineNetwork.Backend(network, cfg.Name, backend);
+        }
         _net = new NetStack(backend, DeliverFrames);
     }
 
