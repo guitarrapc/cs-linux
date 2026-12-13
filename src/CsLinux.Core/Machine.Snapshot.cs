@@ -41,7 +41,7 @@ public sealed partial class Machine
                 if (done != request.Task) throw Stopped();
                 var snap = await request.Task.ConfigureAwait(false);
                 return new MachineSnapshot(snap.Kernel, snap.MemoryBytes, snap.Pages, snap.MonotonicNs, snap.Vsock, snap.Network, image,
-                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Keys], OciRoot is not null || _programs.Count > 0 || (_restoredFrom?.GuestEnd ?? false));
+                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Keys], _guestEndInstalled);
             }
             finally
             {

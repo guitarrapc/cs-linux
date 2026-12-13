@@ -114,7 +114,6 @@ internal sealed class CreateRequest
         foreach (var (name, list) in PortBindings)
         {
             var port = ContainerPort.Parse(name);
-            if (port.Protocol == "udp") throw EngineException.BadRequest($"the port {name}: only tcp ports are published");
             foreach (var b in list)
             {
                 if (b.HostPort != "" && !ushort.TryParse(b.HostPort, NumberStyles.None, CultureInfo.InvariantCulture, out _))
@@ -407,7 +406,7 @@ public sealed partial class DockerEngine
 
     /// <summary>
     /// Publishes the container's ports on its machine for a run, as docker's: those the client
-    /// binds, and with -P every tcp port the image or the client exposes, at a free port of the host.
+    /// binds, and with -P every port the image or the client exposes, at a free port of the host.
     /// </summary>
     private (List<PublishedPort>, List<PublishedContainerPort>) Publish(Container c)
     {
@@ -419,7 +418,7 @@ public sealed partial class DockerEngine
             foreach (var name in request.ExposedPorts.Concat(c.Image.Config.ExposedPorts))
             {
                 var port = ContainerPort.Parse(name);
-                if (port.Protocol == "tcp") bindings.TryAdd(port, [new PortBinding("", "")]);
+                bindings.TryAdd(port, [new PortBinding("", "")]);
             }
         }
         var listening = new List<PublishedPort>();
@@ -432,7 +431,7 @@ public sealed partial class DockerEngine
                 int hostPort = b.HostPort == "" ? 0 : int.Parse(b.HostPort, CultureInfo.InvariantCulture);
                 try
                 {
-                    var published = c.Vm!.Publish(new IPEndPoint(IPAddress.Parse(host), hostPort), "127.0.0.1:" + port.Number.ToString(CultureInfo.InvariantCulture));
+                    var published = c.Vm!.Publish(port.Protocol, new IPEndPoint(IPAddress.Parse(host), hostPort), "127.0.0.1:" + port.Number.ToString(CultureInfo.InvariantCulture));
                     listening.Add(published);
                     ports.Add(new PublishedContainerPort(port, host, published.LocalEndPoint.Port));
                 }

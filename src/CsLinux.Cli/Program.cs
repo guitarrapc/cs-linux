@@ -39,9 +39,9 @@ const string Usage = """
       -t, --tty               run the command on a terminal (pty) of the guest
           --put <host>:<dir>  copy a host file or directory into a guest directory first (repeatable)
           --get <path>:<host> copy a guest file or directory into a host directory afterwards (repeatable)
-      -p, --publish [<ip>:]<host port>:<guest port>
+      -p, --publish [<ip>:]<host port>:<guest port>[/udp]
                               carry connections to a host port (on 127.0.0.1 unless <ip> is
-                              given) to a TCP port of the guest (repeatable)
+                              given) to a port of the guest, TCP or with /udp datagrams (repeatable)
           --allow <host>[:<port>]
                               let the guest reach a host: a name, *.suffix, an address, a
                               prefix (10.0.0.0/8) or * for every host (repeatable; default: no
@@ -124,7 +124,7 @@ string[]? runArgs = null;
 bool showConsole = false, tty = false;
 var puts = new List<(string Host, string Guest)>();
 var gets = new List<(string Guest, string Host)>();
-var publish = new List<(System.Net.IPEndPoint Host, string Guest)>();
+var publish = new List<(string Network, System.Net.IPEndPoint Host, string Guest)>();
 var allow = new List<string>();
 var deny = new List<string>();
 bool allowPrivate = false;
@@ -275,7 +275,7 @@ finally
 
 /// <summary>Runs one program in the guest with the host's stdin, stdout and stderr; returns its exit code.</summary>
 static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(string Host, string Guest)> puts, List<(string Guest, string Host)> gets,
-    List<(System.Net.IPEndPoint Host, string Guest)> publish, bool tty, string stopSignal, CancellationToken stop, CancellationToken ct)
+    List<(string Network, System.Net.IPEndPoint Host, string Guest)> publish, bool tty, string stopSignal, CancellationToken stop, CancellationToken ct)
 {
     var run = machine.RunAsync(ct);
     using var published = Publish(machine, publish);
@@ -444,12 +444,12 @@ static CsLinux.Oci.OciImage Pull(string reference, CsLinux.Oci.OciOptions option
 }
 
 /// <summary>Starts the published ports; disposing the result stops them.</summary>
-static Published Publish(Machine machine, List<(System.Net.IPEndPoint Host, string Guest)> publish)
+static Published Publish(Machine machine, List<(string Network, System.Net.IPEndPoint Host, string Guest)> publish)
 {
     var ports = new List<PublishedPort>();
-    foreach (var (host, guest) in publish)
+    foreach (var (network, host, guest) in publish)
     {
-        var port = machine.Publish(host, guest);
+        var port = machine.Publish(network, host, guest);
         port.Failed += e => Console.Error.Write($"\r\ncslinux: {host} -> {guest}: {e.Message}\r\n");
         ports.Add(port);
     }
@@ -481,9 +481,17 @@ static CsLinux.NetworkRule ParseRule(string option, string spec, bool allowPriva
     }
 }
 
-/// <summary>Parses <c>[ip:]hostport:guestport</c>.</summary>
-static (System.Net.IPEndPoint, string) ParsePublish(string v)
+/// <summary>Parses <c>[ip:]hostport:guestport[/udp]</c>.</summary>
+static (string, System.Net.IPEndPoint, string) ParsePublish(string spec)
 {
+    string v = spec, network = "tcp";
+    int slash = v.LastIndexOf('/');
+    if (slash >= 0)
+    {
+        network = v[(slash + 1)..];
+        v = v[..slash];
+        if (network is not ("tcp" or "udp")) throw new ArgumentException($"--publish: {spec}: the protocol is tcp or udp");
+    }
     int i = v.LastIndexOf(':');
     if (i <= 0) throw new ArgumentException($"--publish: expected [ip:]hostport:guestport, got '{v}'");
     string guestPort = v[(i + 1)..], rest = v[..i];
@@ -492,7 +500,7 @@ static (System.Net.IPEndPoint, string) ParsePublish(string v)
     string hostPort = j < 0 ? rest : rest[(j + 1)..];
     if (!ushort.TryParse(guestPort, out ushort gp) || gp == 0 || !ushort.TryParse(hostPort, out ushort hp))
         throw new ArgumentException($"--publish: bad port in '{v}'");
-    return (new System.Net.IPEndPoint(System.Net.IPAddress.Parse(ip), hp), "127.0.0.1:" + gp);
+    return (network, new System.Net.IPEndPoint(System.Net.IPAddress.Parse(ip), hp), "127.0.0.1:" + gp);
 }
 
 /// <summary>Parses <c>host:guest[:ro]</c>; the host path may hold colons itself (C:\dir).</summary>

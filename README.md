@@ -50,7 +50,7 @@ out/cslinux                            # interactive busybox shell; Ctrl-] stops
 | `-t, --tty` | run the command on a terminal (pty) of the guest |
 | `-v, --volume <host>:<guest>[:ro]` | mount a host directory at a guest path, read-only with `:ro` (repeatable) |
 | `--put <host>:<dir>` / `--get <path>:<host>` | copy a host file or directory into the guest before the command, or out of it afterwards |
-| `-p, --publish [<ip>:]<host port>:<guest port>` | carry TCP connections to a host port (127.0.0.1 unless `<ip>` is given) to a guest port (repeatable) |
+| `-p, --publish [<ip>:]<host port>:<guest port>[/udp]` | carry TCP connections, or with `/udp` datagrams, to a host port (127.0.0.1 unless `<ip>` is given) to a guest port (repeatable) |
 | `--allow <host>[:<port>]` | let the guest reach a host: a name, `*.suffix`, an address, a prefix or `*` (repeatable; default: no network) |
 | `--deny <host>[:<port>]` | block a host whatever `--allow` says (repeatable) |
 | `--allow-private-ip` | let the `--allow` rules cover private and loopback addresses too |
@@ -115,14 +115,16 @@ p.CloseStdin();
 Console.Write(await new StreamReader(p.Stdout).ReadToEndAsync());
 var status = await p.Exited;                        // GuestExitStatus(ExitCode, Signal)
 
-// A TCP connection to a port inside the guest (no network device needed).
+// A TCP connection to a port inside the guest (no network device needed); also "unix" and a
+// socket's path, or "udp", where each Write is one datagram and each Read one.
 await using var conn = await machine.DialAsync("tcp", "127.0.0.1:8080");
 ```
 
 Files go in and out as tar archives (`CopyToAsync`, `CopyFromAsync`), or one at a time
 (`WriteFileAsync`, `ReadFileAsync`). `MachineConfig.ExecTimeout` and `MaxExecOutputBytes`
 bound what `ExecAsync` runs. `GuestCommand.Terminal` runs a program on a pty.
-`Machine.Publish` listens on a host port and carries each connection to a guest port, and
+`Machine.Publish` listens on a host port and carries each connection to a guest port
+(`Publish("udp", ...)`: each sender's datagrams are one flow to the guest port), and
 `WaitForAsync` waits until a server of the guest takes connections.
 
 The guest's file system is worked on in place, as root: `StatAsync`, `ReadDirectoryAsync`,
@@ -292,7 +294,7 @@ out/cslinux                      # busybox シェル。Ctrl-] で停止
 out/cslinux -c 'uname -a'        # コマンドを実行して終了（stdout/stderr/終了コードを返す）
 echo hi | out/cslinux -- wc -c
 out/cslinux -v ./src:/work -v ./data:/data:ro -c 'ls /work /data'   # ホストのディレクトリをマウント（:ro で読み取り専用）
-out/cslinux -p 8080:80 -c 'httpd -f -p 80'   # ホストの 127.0.0.1:8080 をゲストの TCP 80 番へつなぐ
+out/cslinux -p 8080:80 -c 'httpd -f -p 80'   # ホストの 127.0.0.1:8080 をゲストの TCP 80 番へつなぐ（UDP は -p 5353:53/udp）
 out/cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'   # 許可した宛先にだけ通信できる
 out/cslinux --image alpine -c 'cat /etc/os-release'   # Docker Hub から一度だけ pull してキャッシュ
 out/cslinux --image alpine.tar -c 'cat /etc/os-release'   # docker save した linux/arm64 のイメージの中で実行

@@ -58,10 +58,16 @@ public sealed partial class Machine
     }
 
     /// <summary>Installs the guest's end of host programs, which also enters an image's root.</summary>
-    private Task InstallGuestEndAsync()
-        => RunFileCommandAsync("install the guest's end of host programs",
+    private async Task InstallGuestEndAsync()
+    {
+        await RunFileCommandAsync("install the guest's end of host programs",
             new GuestCommand("sh", "-c", InstallGuestEnd, "sh", GuestEnd, GuestEndRule, GuestEndRegistration()) { User = "root", Dir = "/", Scope = GuestScope.System },
-            new MemoryStream(KernelBundle.HostProgramGuestEnd, writable: false), null, _done.Token);
+            new MemoryStream(KernelBundle.HostProgramGuestEnd, writable: false), null, _done.Token).ConfigureAwait(false);
+        _guestEndInstalled = true;
+    }
+
+    /// <summary>Whether the guest has the guest's end (installed here, or in the machine a snapshot saved).</summary>
+    private volatile bool _guestEndInstalled;
 
     /// <summary>Installs the programs' files, and serves their processes.</summary>
     private async Task InstallProgramsAsync()
