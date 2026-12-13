@@ -44,7 +44,7 @@
 
 | 機能 | go-linux | cs-linux |
 | --- | --- | --- |
-| ゲストからの外向き通信 | ✅ ユーザーモードの TCP/IP、許可リストで制御 | ✅ 同じ（`MachineConfig.Network` の `Allow`/`Deny`/`Permit`、CLI `--allow`/`--deny`/`--allow-private-ip`）。`Connect` フック（接続先を差し替える）はなし |
+| ゲストからの外向き通信 | ✅ ユーザーモードの TCP/IP、許可リストで制御 | ✅ 同じ（`MachineConfig.Network` の `Allow`/`Deny`/`Permit`、CLI `--allow`/`--deny`/`--allow-private-ip`）。`Connect` フック（`NetworkConfig.Connect`：許可された TCP 接続・UDP フローのホスト側を、別の宛先やこのプロセス内のサーバーへの `Stream` にする）もある |
 | ゲストのポートへ接続 | ✅ `vm.Dial`（ネットワークなしでも可） | ✅ `DialAsync`（tcp、unix、udp。ネットワークなしでも可）。udp は `Write` 1 回が 1 データグラム、`Read` 1 回が 1 データグラム（`IsDatagram`）。unix はテストなし（ゲストに unix ソケットのサーバーがないため。go-linux も同じ） |
 | ポート公開 | ✅ `vm.Publish`、CLI `-p` | ✅ `Publish("tcp"|"udp", ...)`、CLI `-p HOST:GUEST[/udp]`。udp は送信元ごとに 1 本のフローで、1 分やり取りがなければ忘れる |
 | 複数マシンのネットワーク | ✅ `linux.Network` | ✅ `MachineNetwork`（`NetworkConfig.Join`/`Name`/`Aliases`/`Disconnected`）。名前とエイリアスで TCP、`Listen` でこのプロセスのサーバーを置く、`DialAsync`、`Connect`/`Disconnect`。ゲストのホスト名はネットワーク上の名前になる |

@@ -74,7 +74,9 @@ By default the guest has no network. With an allow rule (`MachineConfig.Network.
 `internal/netstack`) terminates the guest's TCP connections and UDP flows and makes each
 one on the host's sockets, if the rules allow it. Deny rules always win. Allow rules do not
 cover private or loopback addresses unless `AllowPrivateIP` is set. `NetworkConfig.Permit`
-decides what no rule decides. A rule for a name permits the addresses the host resolved
+decides what no rule decides, and `NetworkConfig.Connect` makes the host's end of what is
+allowed: a `Stream` to somewhere else, or to a server in this process (for UDP, each write and
+read one datagram). A rule for a name permits the addresses the host resolved
 when the guest asked, so a name cannot resolve one way when it is judged and another way
 when it is used. Nothing comes in from outside but answers: to serve from the guest, use
 `Publish` (`-p`).
@@ -306,7 +308,9 @@ out/cslinux run -p 8080:80 nginx   # docker 風: run、pull、save -o、images�
 TCP/IP スタック（go-linux の `internal/netstack` の移植）がゲストの TCP/UDP を終端し、
 規則が許すものだけホストのソケットで接続します。`--deny` は常に優先し、プライベート
 アドレスとループバックは `--allow-private-ip` がないと許可されません。指定がなければ
-ネットワークはありません。
+ネットワークはありません。API では `NetworkConfig.Permit` が規則の決めない宛先を判定し、
+`NetworkConfig.Connect` で許可された接続の行き先を別の宛先やこのプロセス内のサーバーへの
+`Stream` に差し替えられます（UDP は読み書き 1 回が 1 データグラム）。
 
 `MachineNetwork` に参加したマシン同士（`Network = { Join = backend, Name = "db", Aliases = { "database" } }`）は、
 docker ネットワーク上のコンテナのように名前で通信できます。名前は 198.18.0.0/15 のアドレスに

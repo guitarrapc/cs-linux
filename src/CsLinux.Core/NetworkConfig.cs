@@ -36,6 +36,18 @@ public sealed class NetworkConfig
     public Func<NetworkDestination, CancellationToken, ValueTask<bool>>? Permit { get; set; }
 
     /// <summary>
+    /// Makes the host's end of a TCP connection or UDP flow the rules or <see cref="Permit"/>
+    /// allowed (go-linux's <c>Connect</c>): a connection of the host's network to somewhere else, or
+    /// one to a server in this process. Null connects through the host's sockets to the address the
+    /// guest asked for. A UDP flow's stream has to keep datagrams apart: each write sends one, each
+    /// read returns one. The guest's end of sending reaches a <see cref="System.Net.Sockets.NetworkStream"/>,
+    /// a <see cref="GuestConnection"/> or a <see cref="PipeConnection"/> as a half-close; other streams
+    /// only see the connection's end. Throwing (or returning null) refuses the guest's connection.
+    /// It may be called from several threads at once; the guest's connection waits, 30 s at most.
+    /// </summary>
+    public Func<NetworkDestination, CancellationToken, ValueTask<Stream>>? Connect { get; set; }
+
+    /// <summary>
     /// A network of machines to join: its machines reach each other by their <see cref="Name"/>s
     /// (and <see cref="Aliases"/>), on every TCP port, whatever the rules say of the outside.
     /// </summary>

@@ -283,24 +283,6 @@ public sealed class MachineNetwork
             => MemberAddresses.Contains(to.Address) ? Task.FromException<INetConn>(new DestinationDeniedException()) : outside.DialUdpAsync(to, ct);
     }
 
-    /// <summary>A connection made by a stream of both ways (a guest's, or one inside this process) as the stack's backend end.</summary>
-    private sealed class StreamConn(Stream s) : INetConn
-    {
-        public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct) => s.ReadAsync(buffer, ct);
-        public ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => s.WriteAsync(data, ct);
-
-        public void ShutdownWrite()
-        {
-            switch (s)
-            {
-                case GuestConnection g: g.ShutdownWrite(); break;
-                case PipeConnection p: p.ShutdownWrite(); break;
-            }
-        }
-
-        public void Dispose() => s.Dispose();
-    }
-
     internal static int MaxWaiting => Backlog;
 }
 
