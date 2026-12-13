@@ -15,6 +15,11 @@ public static class KernelBundle
     /// </summary>
     public static byte[] HostProgramGuestEnd => Read("hostprog");
 
+    /// <summary>The SHA-256 of the kernel's wasm: a snapshot's memory belongs to this build only.</summary>
+    public static string KernelDigest => s_digest.Value;
+
+    private static readonly Lazy<string> s_digest = new(() => System.Text.Encoding.ASCII.GetString(Read("kernel.sha256")).Trim());
+
     /// <summary>The kernel command line the module was built with.</summary>
     public static string Cmdline => s_cmdline.Value;
 

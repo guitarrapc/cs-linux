@@ -1,0 +1,197 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace CsLinux;
+
+/// <summary>
+/// A machine saved at one moment (<see cref="Machine.SnapshotAsync"/>): its memory, which holds
+/// every process, every file the machine keeps in memory (the changes over its image, /tmp) and
+/// the kernel itself. <see cref="Machine.Restore"/> continues it in a new machine, any number of
+/// times; each goes its own way.
+/// </summary>
+/// <remarks>
+/// What lies outside the machine is not in it. The image is not copied: a restore needs the same
+/// one. Mounts are not copied: a restore mounts what its config names. Connections do not
+/// survive: a restored machine's network connections are reset, and so are the programs the
+/// host was running in the saved machine (<see cref="Machine.ExecAsync(GuestCommand, CancellationToken)"/>,
+/// <see cref="Machine.StartProcessAsync"/>), whose output had nowhere to go. Programs the guest
+/// runs on its own (in the background) run on. A snapshot is not changed once made and may be
+/// used from several threads. This is go-linux's Snapshot.
+/// </remarks>
+public sealed class MachineSnapshot
+{
+    /// <summary>A run of consecutive guest pages that are not zero.</summary>
+    internal sealed record PageRun(ulong Offset, byte[] Data);
+
+    internal const int GuestPageSize = 4096;
+    private const string Magic = "cs-linux snapshot\n";
+    private const int Version = 1;
+    private const int MaxHeader = 1 << 20;
+    /// <summary>How much of an image its identity covers: where a file system keeps its identifier, creation time and checksum.</summary>
+    private const int ImageHeadBytes = 64 << 10;
+
+    internal MachineSnapshot(string kernel, ulong memoryBytes, IReadOnlyList<PageRun> pages, ulong monotonicNs, VsockState vsock, bool network,
+        ImageIdentity? image, IReadOnlyList<string> mounts, IReadOnlyList<string> programs, bool guestEnd)
+    {
+        Kernel = kernel;
+        MemoryBytes = memoryBytes;
+        Pages = pages;
+        MonotonicNs = monotonicNs;
+        Vsock = vsock;
+        Network = network;
+        Image = image;
+        Mounts = mounts;
+        Programs = programs;
+        GuestEnd = guestEnd;
+    }
+
+    /// <summary>The kernel build the memory belongs to; no other build can resume it.</summary>
+    internal string Kernel { get; }
+    /// <summary>The RAM of the saved machine, which a restored machine has too.</summary>
+    public ulong MemoryBytes { get; }
+    internal IReadOnlyList<PageRun> Pages { get; }
+    /// <summary>The guest's monotonic clock at the snapshot; a restored machine's goes on from it.</summary>
+    internal ulong MonotonicNs { get; }
+    /// <summary>What the kernel's AF_VSOCK driver announced at its start, which a restored kernel does not announce again.</summary>
+    internal VsockState Vsock { get; }
+    /// <summary>Whether the machine had a network device: the kernel keeps the drivers it booted with.</summary>
+    public bool Network { get; }
+    internal ImageIdentity? Image { get; }
+    /// <summary>The guest paths the machine had host directories mounted at.</summary>
+    internal IReadOnlyList<string> Mounts { get; }
+    /// <summary>The guest paths of the files of the machine's host programs.</summary>
+    internal IReadOnlyList<string> Programs { get; }
+    /// <summary>Whether the guest's end of host programs was installed.</summary>
+    internal bool GuestEnd { get; }
+
+    /// <summary>The bytes of memory the snapshot holds (its pages that are not free or zero).</summary>
+    public long StoredBytes => Pages.Sum(p => (long)p.Data.Length);
+
+    internal readonly record struct VsockState(bool Ready, ulong GuestCid, int MaxPacket);
+
+    /// <summary>Tells one image from another without reading all of it: its size and the SHA-256 of its first bytes.</summary>
+    internal sealed record ImageIdentity(long Size, string Head)
+    {
+        public static ImageIdentity? Of(Oci.OciImage? image)
+        {
+            if (image is null) return null;
+            using var fs = image.OpenFileSystem();
+            var head = new byte[(int)Math.Min(fs.Length, ImageHeadBytes)];
+            fs.ReadExactly(head);
+            return new ImageIdentity(fs.Length, Convert.ToHexStringLower(SHA256.HashData(head)));
+        }
+    }
+
+    /// <summary>Reports why a snapshot cannot be a memory of this kernel build: a snapshot may come from a file anyone wrote.</summary>
+    internal void Validate()
+    {
+        if (Kernel != CsLinux.Kernel.KernelBundle.KernelDigest)
+            throw new InvalidDataException($"the snapshot was saved by another kernel build ({Kernel[..Math.Min(12, Kernel.Length)]}, this one is {CsLinux.Kernel.KernelBundle.KernelDigest[..12]})");
+        if (MemoryBytes < Machine.KernelImageBytes || MemoryBytes % 65536 != 0 || MemoryBytes > 1UL << 32)
+            throw new InvalidDataException($"the snapshot's memory size {MemoryBytes} is not one of this kernel");
+        ulong end = 0;
+        foreach (var run in Pages)
+        {
+            ulong size = (ulong)run.Data.Length;
+            if (run.Offset % GuestPageSize != 0 || size == 0 || size % GuestPageSize != 0)
+                throw new InvalidDataException("the snapshot's memory is not made of whole pages");
+            if (run.Offset < end || run.Offset > MemoryBytes || size > MemoryBytes - run.Offset)
+                throw new InvalidDataException("the snapshot's memory runs are out of order or outside the memory");
+            end = run.Offset + size;
+        }
+    }
+
+    /// <summary>Writes the snapshot: a header, then the memory the machine used, uncompressed. <see cref="Read"/> reads it back.</summary>
+    public void WriteTo(Stream output)
+    {
+        var header = JsonSerializer.SerializeToUtf8Bytes(new SnapshotHeader
+        {
+            Version = Version, Kernel = Kernel, MemoryBytes = MemoryBytes, MonotonicNs = MonotonicNs,
+            Vsock = new SnapshotVsock { Ready = Vsock.Ready, GuestCid = Vsock.GuestCid, MaxPacket = Vsock.MaxPacket },
+            Network = Network, Image = Image is null ? null : new SnapshotImage { Size = Image.Size, Head = Image.Head },
+            Mounts = [.. Mounts], Programs = [.. Programs], GuestEnd = GuestEnd, Runs = Pages.Count,
+        }, SnapshotJson.Default.SnapshotHeader);
+        output.Write(Encoding.ASCII.GetBytes(Magic));
+        Span<byte> u = stackalloc byte[16];
+        BinaryPrimitives.WriteUInt32LittleEndian(u, (uint)header.Length);
+        output.Write(u[..4]);
+        output.Write(header);
+        foreach (var run in Pages)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(u, run.Offset);
+            BinaryPrimitives.WriteUInt64LittleEndian(u[8..], (ulong)run.Data.Length);
+            output.Write(u);
+            output.Write(run.Data);
+        }
+    }
+
+    /// <summary>Reads a snapshot <see cref="WriteTo"/> wrote, and checks that this kernel build can resume it.</summary>
+    public static MachineSnapshot Read(Stream input)
+    {
+        var magic = new byte[Magic.Length];
+        input.ReadExactly(magic);
+        if (Encoding.ASCII.GetString(magic) != Magic) throw new InvalidDataException("not a cs-linux snapshot");
+        Span<byte> u = stackalloc byte[16];
+        input.ReadExactly(u[..4]);
+        uint length = BinaryPrimitives.ReadUInt32LittleEndian(u);
+        if (length > MaxHeader) throw new InvalidDataException("the snapshot's header is too large");
+        var bytes = new byte[length];
+        input.ReadExactly(bytes);
+        var h = JsonSerializer.Deserialize(bytes, SnapshotJson.Default.SnapshotHeader) ?? throw new InvalidDataException("the snapshot has no header");
+        if (h.Version != Version) throw new InvalidDataException($"the snapshot is of version {h.Version}; this one reads {Version}");
+        if (h.Runs < 0) throw new InvalidDataException("the snapshot's header is corrupt");
+        var runs = new List<PageRun>();
+        for (int i = 0; i < h.Runs; i++)
+        {
+            input.ReadExactly(u);
+            ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(u), size = BinaryPrimitives.ReadUInt64LittleEndian(u[8..]);
+            if (size == 0 || size > h.MemoryBytes || size > int.MaxValue) throw new InvalidDataException("the snapshot's memory runs are corrupt");
+            var data = new byte[size];
+            input.ReadExactly(data);
+            runs.Add(new PageRun(offset, data));
+        }
+        var s = new MachineSnapshot(h.Kernel ?? "", h.MemoryBytes, runs, h.MonotonicNs,
+            new VsockState(h.Vsock?.Ready ?? false, h.Vsock?.GuestCid ?? 0, h.Vsock?.MaxPacket ?? 0), h.Network,
+            h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], h.Programs ?? [], h.GuestEnd);
+        s.Validate();
+        return s;
+    }
+}
+
+/// <summary>A snapshot the machine gave up because a task of the guest could not be paused (a stopped program, or work in the kernel that waits). The machine runs on; a later try may succeed.</summary>
+public sealed class SnapshotBlockedException(string message) : IOException(message);
+
+internal sealed class SnapshotHeader
+{
+    public int Version { get; set; }
+    public string? Kernel { get; set; }
+    public ulong MemoryBytes { get; set; }
+    public ulong MonotonicNs { get; set; }
+    public SnapshotVsock? Vsock { get; set; }
+    public bool Network { get; set; }
+    public SnapshotImage? Image { get; set; }
+    public List<string>? Mounts { get; set; }
+    public List<string>? Programs { get; set; }
+    public bool GuestEnd { get; set; }
+    public int Runs { get; set; }
+}
+
+internal sealed class SnapshotVsock
+{
+    public bool Ready { get; set; }
+    public ulong GuestCid { get; set; }
+    public int MaxPacket { get; set; }
+}
+
+internal sealed class SnapshotImage
+{
+    public long Size { get; set; }
+    public string? Head { get; set; }
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(SnapshotHeader))]
+internal sealed partial class SnapshotJson : JsonSerializerContext;

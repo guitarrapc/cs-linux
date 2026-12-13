@@ -183,6 +183,22 @@ all carried out by the guest's kernel for that process under its permissions. Th
 is go-linux's `internal/hostprog/guest` helper, registered with binfmt_misc; it talks to the
 host over vsock port 1019. A kill of the process cancels the delegate's token.
 
+A running machine is saved with `SnapshotAsync()` and started again from that point with
+`Machine.Restore(snapshot, config)`, as with go-linux's `Snapshot`/`Restore`. The kernel stops
+its tasks, and the host copies the memory pages in use (about 14 MiB right after boot, taken in
+about 30 ms). The processes that were running go on in the restored machine. One snapshot
+restores into any number of machines, each a copy of its own, and a restored machine takes
+snapshots too. `WriteTo(stream)` and `MachineSnapshot.Read(stream)` keep a snapshot in a file.
+A snapshot restores only with the kernel build and the image it was taken with; the memory
+size and whether the machine has a network device are the snapshot's. The config's mounts and
+host programs replace the snapshot's.
+
+```csharp
+var snapshot = await machine.SnapshotAsync();
+using var copy = Machine.Restore(snapshot, new MachineConfig { Image = image });
+_ = copy.RunAsync();
+```
+
 Commands go to the session service of the base system (kwtty, AF_VSOCK port 1022) over a
 host-side virtio-vsock implementation, as in go-linux.
 
@@ -322,6 +338,15 @@ docker 風のサブコマンドもあります。`cslinux run [オプション] 
 変数、標準入出力、ファイル、子プロセス、パイプ、接続をそのプロセスとして（その権限で）
 扱えます。ゲスト側は go-linux の `internal/hostprog/guest` ヘルパーを binfmt_misc に
 登録して使い、vsock 1019 番でホストとやり取りします。
+
+動いているマシンは `SnapshotAsync()` で保存し、`Machine.Restore(snapshot, config)` で
+その時点から再開できます（go-linux の `Snapshot`/`Restore` と同じ方式）。カーネルがタスクを
+止め、ホストが使用中のメモリページだけをコピーします（起動直後で約 14 MiB、約 30 ms）。
+動いていたプロセスは復元したマシンでもそのまま続きます。1 つのスナップショットから何台でも
+独立したマシンを復元でき、復元したマシンからもスナップショットを取れます。
+`WriteTo(stream)` と `MachineSnapshot.Read(stream)` でファイルに保存できます。復元には同じ
+カーネルのビルドとイメージが必要で、メモリサイズとネットワークデバイスの有無は保存時のままです。
+マウントとホストプログラムは新しい設定のものに置き換わります。
 
 性能を出すには `dotnet publish`（ReadyToRun）を使ってください。エミュレータの命令
 デコード関数は巨大で、JIT はサイズ上限を超えたメソッドを最適化なし（MinOpts）で

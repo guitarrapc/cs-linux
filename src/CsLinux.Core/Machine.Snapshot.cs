@@ -1,0 +1,167 @@
+using System.Runtime.InteropServices;
+using KernelModule = CsLinux.Kernel.Kernel;
+
+namespace CsLinux;
+
+public sealed partial class Machine
+{
+    /// <summary>The kernel's interrupt lines that ask for a snapshot: bring every task to rest, and write back and drop the file cache first.</summary>
+    private const int IrqSnapshot = 8, IrqDropCaches = 11;
+
+    internal const ulong KernelImageBytes = KernelImagePages * PageSize;
+
+    private readonly SemaphoreSlim _snapshotGate = new(1, 1);
+    private TaskCompletionSource<MachineSnapshot>? _snapshotRequest;
+    private readonly MachineSnapshot? _restoredFrom;
+    private ulong _clockOffsetNs;
+
+    /// <summary>
+    /// Saves the machine and lets it run on. The guest is paused for the copy, a few milliseconds;
+    /// a program may see one system call that cannot be restarted (epoll_wait, a socket call with a
+    /// timeout) fail with EINTR. The snapshot holds the memory the guest uses, not the machine's
+    /// whole size, and not the guest's cache of disk files, which it drops for it.
+    /// </summary>
+    /// <exception cref="SnapshotBlockedException">A task of the guest could not be paused within two seconds; try again.</exception>
+    public async Task<MachineSnapshot> SnapshotAsync(CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref _started) == 0) throw new InvalidOperationException("the machine is not running: call RunAsync first");
+        var image = MachineSnapshot.ImageIdentity.Of(_config.Image);
+        // The kernel takes a snapshot request only once it has booted: the session service answering says that it has.
+        (await DialVsockAsync(GuestProcess.Port, cancellationToken).ConfigureAwait(false)).Reset();
+        await PrepareAsync(cancellationToken).ConfigureAwait(false);
+        await _snapshotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var request = new TaskCompletionSource<MachineSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _snapshotRequest, request);
+            RaiseIrqs((1 << IrqSnapshot) | (1 << IrqDropCaches));
+            try
+            {
+                var done = await Task.WhenAny(request.Task, _exit.Task).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (done != request.Task) throw Stopped();
+                var snap = await request.Task.ConfigureAwait(false);
+                return new MachineSnapshot(snap.Kernel, snap.MemoryBytes, snap.Pages, snap.MonotonicNs, snap.Vsock, snap.Network, image,
+                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Keys], _config.Image is not null || _programs.Count > 0 || (_restoredFrom?.GuestEnd ?? false));
+            }
+            finally
+            {
+                // A request the kernel did not take is withdrawn: its cycle still ends at a snapshot point, which is answered that nothing waits.
+                Interlocked.CompareExchange(ref _snapshotRequest, null, request);
+            }
+        }
+        finally
+        {
+            _snapshotGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// The kernel's end of a snapshot cycle (wasm_snapshot_point). With result 0 every task is at
+    /// rest and nothing of their state is on a stack, so the memory, copied now, is the whole
+    /// kernel. Otherwise the cycle failed, and blocker names the task that did not come to rest.
+    /// freeMap has one bit per guest page for the first freeBits pages: a set bit is a page the
+    /// kernel has free, whose content nothing reads.
+    /// </summary>
+    internal unsafe int SnapshotPoint(int result, long blocker, long freeMap, long freeBits)
+    {
+        var request = Interlocked.Exchange(ref _snapshotRequest, null);
+        if (request is null) return Host.Ebusy;
+        ulong size = _memory.Size;
+        if (result != 0)
+        {
+            string task = (ulong)blocker < size ? Marshal.PtrToStringUTF8((nint)(_memory.Base + blocker)) ?? "?" : "?";
+            if (task.Length > 64) task = task[..64];
+            request.TrySetException(new SnapshotBlockedException($"a task of the guest did not come to rest for the snapshot (errno {-result}, task {task})"));
+            return 0;
+        }
+        ulong bits = (ulong)freeBits;
+        if (bits > 0 && ((ulong)freeMap >= size || (bits + 7) / 8 > size - (ulong)freeMap))
+        {
+            request.TrySetException(new InvalidOperationException("the snapshot's map of free pages lies outside the guest's memory"));
+            return 0;
+        }
+        byte* free = _memory.Base + freeMap;
+        var runs = new List<MachineSnapshot.PageRun>();
+        ulong pages = size / MachineSnapshot.GuestPageSize, first = 0, count = 0;
+        void Flush()
+        {
+            if (count == 0) return;
+            var data = new byte[count * MachineSnapshot.GuestPageSize];
+            new ReadOnlySpan<byte>(_memory.Base + first * MachineSnapshot.GuestPageSize, data.Length).CopyTo(data);
+            runs.Add(new MachineSnapshot.PageRun(first * MachineSnapshot.GuestPageSize, data));
+            count = 0;
+        }
+        for (ulong page = 0; page < pages; page++)
+        {
+            bool held = !(page < bits && (free[page / 8] & (1 << (int)(page % 8))) != 0)
+                && new ReadOnlySpan<byte>(_memory.Base + page * MachineSnapshot.GuestPageSize, MachineSnapshot.GuestPageSize).IndexOfAnyExcept((byte)0) >= 0;
+            if (!held)
+            {
+                Flush();
+                continue;
+            }
+            if (count == 0) first = page;
+            count++;
+        }
+        Flush();
+        var (ready, cid, maxPacket) = _vsock.Announced();
+        request.TrySetResult(new MachineSnapshot(CsLinux.Kernel.KernelBundle.KernelDigest, size, runs, MonotonicNs,
+            new MachineSnapshot.VsockState(ready, cid, maxPacket), _net != null, null, [], [], false));
+        return 0;
+    }
+
+    /// <summary>
+    /// A machine that continues a snapshot. The config is the new machine's own, with these ties to
+    /// the saved one: its <see cref="MachineConfig.Image"/> must be the image the saved machine
+    /// booted (null for the base system); its memory is the snapshot's (MemoryBytes is not used);
+    /// and its network may allow something only if the saved machine had a network (the kernel
+    /// cannot gain the device later; one saved with a network keeps its interface, and reaches
+    /// nothing when the config allows nothing). Mounts and host programs are free: the saved
+    /// machine's are taken away and the config's put in place. Call <see cref="RunAsync"/> to
+    /// continue it. Its wall clock is the host's, and its monotonic clock goes on from the snapshot.
+    /// </summary>
+    public static Machine Restore(MachineSnapshot snapshot, MachineConfig? config = null)
+    {
+        snapshot.Validate();
+        config ??= new MachineConfig();
+        var image = MachineSnapshot.ImageIdentity.Of(config.Image);
+        if (snapshot.Image is null && image is not null) throw new ArgumentException("the snapshot's machine booted the base system, the config has an image");
+        if (snapshot.Image is not null && image is null) throw new ArgumentException("the snapshot's machine booted an image, the config has none");
+        if (snapshot.Image is not null && snapshot.Image != image) throw new ArgumentException("the config's image is not the one the snapshot's machine booted");
+        if (config.Network.Enabled && !snapshot.Network) throw new ArgumentException("the snapshot's machine had no network, so the restored one cannot be given one");
+        return new Machine(config, snapshot);
+    }
+
+    /// <summary>Puts a snapshot's memory and host state in place of the new instance's. The kernel image's own memory is cleared first.</summary>
+    private unsafe void ApplySnapshot(MachineSnapshot s)
+    {
+        new Span<byte>(_memory.Base, checked((int)KernelImageBytes)).Clear();
+        foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
+        // Interrupts raised for the saved kernel are gone with their host.
+        *(int*)(_memory.Base + (uint)_kernel.wasm_host_irqs) = 0;
+        if (s.Vsock.Ready) _vsock.GuestReady(s.Vsock.GuestCid, s.Vsock.MaxPacket);
+        _clockOffsetNs = s.MonotonicNs;
+    }
+
+    /// <summary>On a restored machine: takes away the saved machine's mounts and program files, which the config's replace.</summary>
+    private async Task UndoSavedAsync(MachineSnapshot s)
+    {
+        foreach (var path in s.Mounts)
+        {
+            await RunFileCommandAsync($"unmount the saved machine's {path}",
+                new GuestCommand("umount", "-l", ImageRootPrefix + path) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
+        }
+        var stale = s.Programs.Where(p => !_programs.ContainsKey(p)).Select(p => ImageRootPrefix + p).ToArray();
+        if (stale.Length > 0)
+        {
+            await RunFileCommandAsync("remove the saved machine's programs",
+                new GuestCommand("rm", ["-f", "--", .. stale]) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
+        }
+    }
+
+    private static void Entry(KernelModule k, bool resume)
+    {
+        if (resume) k.kw_resume();
+        else k._start();
+    }
+}

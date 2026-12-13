@@ -26,7 +26,7 @@
 | ゲストのファイル操作 API | ✅ `vm.FS(ctx)`（書き込み可能な `io/fs.FS`） | ✅ `Machine` の非同期メソッド（`StatAsync`、`ReadDirectoryAsync`、`ReadLinkAsync`、`ReadFileAsync`/`WriteFileAsync`、`CreateDirectoryAsync`、`DeleteAsync`、`MoveAsync`、`CreateSymbolicLinkAsync`/`CreateHardLinkAsync`、`SetModeAsync`、`SetOwnerAsync`、`SetTimesAsync`、`ExistsAsync`）。`io/fs.FS` のような開いたままのファイルはなく、時刻は秒単位 |
 | tar でのコピー | ✅ `CopyTo` / `CopyFrom` | ✅ `CopyToAsync` / `CopyFromAsync`、CLI `--put` / `--get` |
 | ホストのディレクトリのマウント | ✅ `Mount`、`OpenHostDir`（9P、`os.Root` で閉じ込める）。任意の `io/fs.FS` もマウントできる | ✅ `MachineConfig.Mounts`（`Mount(hostPath, guestPath, readOnly)`）、CLI `-v <host>:<guest>[:ro]`。9P、パスを 1 要素ずつたどり symlink を通らないことで閉じ込める。ホストのディレクトリのみ（`io/fs.FS` 相当はなし） |
-| ホストの関数をゲストのプログラムとして実行 | ✅ `Program`（`Process` でゲストのファイル、子プロセス、パイプ、`Dial`。`Limits.MaxHostPrograms`） | ✅ `MachineConfig.Programs`（`HostProgram(path, async (process, ct) => exitCode)`）。`HostProgramProcess` で引数・環境変数・stdin/stdout/stderr（`Stream`）、ファイル操作、ディレクトリ一覧、`CreatePipeAsync`、`StartAsync`（子プロセス、`WaitAsync`/`SignalAsync`）、`DialAsync`。`MaxHostPrograms`（既定 32）。ゲスト側は go-linux のヘルパーをそのまま使う。スナップショットがないので復元時の扱いはなし |
+| ホストの関数をゲストのプログラムとして実行 | ✅ `Program`（`Process` でゲストのファイル、子プロセス、パイプ、`Dial`。`Limits.MaxHostPrograms`） | ✅ `MachineConfig.Programs`（`HostProgram(path, async (process, ct) => exitCode)`）。`HostProgramProcess` で引数・環境変数・stdin/stdout/stderr（`Stream`）、ファイル操作、ディレクトリ一覧、`CreatePipeAsync`、`StartAsync`（子プロセス、`WaitAsync`/`SignalAsync`）、`DialAsync`。`MaxHostPrograms`（既定 32）。ゲスト側は go-linux のヘルパーをそのまま使う。復元時は保存時のプログラムを消して新しい設定のものを置く |
 
 ## コンテナと OCI
 
@@ -54,7 +54,7 @@
 
 | 機能 | go-linux | cs-linux |
 | --- | --- | --- |
-| スナップショット・復元 | ✅（復元 2–3 ms） | ❌ `snapshot_point` は EBUSY を返す |
+| スナップショット・復元 | ✅（復元 2–3 ms） | ✅ `Machine.SnapshotAsync()` → `MachineSnapshot`（`WriteTo`/`Read` でファイルに保存）、`Machine.Restore(snapshot, config)`。動いていたプロセスもそのまま続く。1 つのスナップショットから何台でも復元でき、復元したマシンからもスナップショットを取れる。同じカーネルのビルドとイメージが必要。保存は約 30 ms（起動直後で使用中のページ 14 MiB）、復元から最初のコマンドの応答まで約 60 ms（JIT 実行時） |
 | ゲスト用 JIT | ✅ RegionJIT（2.1–6 倍）、BasicBlockJIT（4–13 倍）。arm64 の Linux/macOS のみ | ❌ `jit_caps` は 0 を返す |
 | 1 回の Exec | 0.9 ms と README に記載 | 約 4 ms（起動済みのマシンで `true` を 20 回） |
 | 起動時間（シェルの準備まで） | 約 23 ms と README に記載（スナップショットを含む計測） | 約 0.1–1 s（事前コンパイルの有無による） |

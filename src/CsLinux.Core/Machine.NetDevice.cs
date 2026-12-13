@@ -20,7 +20,9 @@ public sealed partial class Machine
     private void StartNetwork()
     {
         var cfg = _config.Network;
-        if (!cfg.Enabled) return;
+        // A restored machine has the device it was saved with, whatever the config says now: one
+        // with nothing allowed reaches nothing through it.
+        if (!(_restoredFrom?.Network ?? cfg.Enabled)) return;
         INetBackend backend = new EgressBackend(new NetRules(cfg.Allow, cfg.Deny), cfg.Permit);
         if (cfg.Join is { } network)
         {

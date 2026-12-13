@@ -32,10 +32,15 @@ public sealed unsafe partial class Machine : IDisposable
     private int _pendingIrqs;
     private Exception? _fault;
 
-    public Machine(MachineConfig? config = null)
+    public Machine(MachineConfig? config = null) : this(config ?? new MachineConfig(), null)
     {
-        _config = config ?? new MachineConfig();
-        ulong pages = (_config.MemoryBytes + PageSize - 1) / PageSize;
+    }
+
+    private Machine(MachineConfig config, MachineSnapshot? snapshot)
+    {
+        _config = config;
+        _restoredFrom = snapshot;
+        ulong pages = ((snapshot?.MemoryBytes ?? _config.MemoryBytes) + PageSize - 1) / PageSize;
         if (pages < KernelImagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({KernelImagePages * PageSize} bytes)");
         if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
         // An image is the first disk (/dev/wda), before the configured ones.
@@ -60,6 +65,7 @@ public sealed unsafe partial class Machine : IDisposable
         });
         if (_memory.Grow(pages - KernelImagePages) < 0)
             throw new OutOfMemoryException($"cannot give the guest {pages * PageSize} bytes of memory");
+        if (snapshot != null) ApplySnapshot(snapshot);
     }
 
     /// <summary>Host interrupt lines: bits of the kernel's wasm_host_irqs word.</summary>
@@ -75,16 +81,17 @@ public sealed unsafe partial class Machine : IDisposable
     public bool Exited => _done.IsCancellationRequested;
 
     /// <summary>Nanoseconds since the machine was made: the kernel's monotonic clock.</summary>
-    internal ulong MonotonicNs => (ulong)(_clock.ElapsedTicks * (1_000_000_000.0 / Stopwatch.Frequency));
+    internal ulong MonotonicNs => _clockOffsetNs + (ulong)(_clock.ElapsedTicks * (1_000_000_000.0 / Stopwatch.Frequency));
 
     /// <summary>Boots the kernel and completes when it powers off, panics or is stopped.</summary>
     public Task<MachineExit> RunAsync(CancellationToken cancellationToken = default)
     {
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("a machine runs once");
         cancellationToken.Register(() => Exit(new MachineExit(ExitKind.Stopped)));
-        _tasks.Start(_kernel._start);
+        bool resume = _restoredFrom != null;
+        _tasks.Start(() => Entry(_kernel, resume));
         // Mounts and host programs are put in place as soon as the guest is up.
-        if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
+        if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || resume) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
         return _exit.Task;
     }
 

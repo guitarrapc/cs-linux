@@ -19,5 +19,6 @@
     <EmbeddedResource Include="Generated/initrd.cpio" LogicalName="initrd.cpio" />
     <EmbeddedResource Include="Generated/cmdline" LogicalName="cmdline" />
     <EmbeddedResource Include="Generated/hostprog" LogicalName="hostprog" />
+    <EmbeddedResource Include="Generated/kernel.sha256" LogicalName="kernel.sha256" />
   </ItemGroup>
 </Project>

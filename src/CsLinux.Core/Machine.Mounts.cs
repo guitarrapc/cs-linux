@@ -38,7 +38,7 @@ public sealed partial class Machine
         Task prepare;
         lock (_prepareLock)
         {
-            prepare = _prepare ??= _mounts.Length == 0 && _programs.Count == 0 && _config.Image is null ? Task.CompletedTask : Task.Run(PrepareAllAsync, CancellationToken.None);
+            prepare = _prepare ??= _mounts.Length == 0 && _programs.Count == 0 && _config.Image is null && _restoredFrom is null ? Task.CompletedTask : Task.Run(PrepareAllAsync, CancellationToken.None);
         }
         return prepare.IsCompleted ? prepare : prepare.WaitAsync(ct);
     }
@@ -48,8 +48,17 @@ public sealed partial class Machine
         _preparing.Value = true;
         // The order: the guest's end, which an image's root needs; the root; and in it the mounts
         // and the programs' files.
-        if (_config.Image is not null || _programs.Count > 0) await InstallGuestEndAsync().ConfigureAwait(false);
-        if (_config.Image is not null) await EnterImageAsync().ConfigureAwait(false);
+        if (_restoredFrom is { } saved)
+        {
+            // A restored guest has its root, and the guest's end if the saved machine had it, as they were saved.
+            await UndoSavedAsync(saved).ConfigureAwait(false);
+            if (!saved.GuestEnd && _programs.Count > 0) await InstallGuestEndAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            if (_config.Image is not null || _programs.Count > 0) await InstallGuestEndAsync().ConfigureAwait(false);
+            if (_config.Image is not null) await EnterImageAsync().ConfigureAwait(false);
+        }
         if (_mounts.Length > 0) await MountAllAsync().ConfigureAwait(false);
         await InstallProgramsAsync().ConfigureAwait(false);
     }
