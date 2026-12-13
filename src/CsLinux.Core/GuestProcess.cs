@@ -21,6 +21,20 @@ public sealed class GuestCommand
     /// errors come as one stream, <see cref="GuestProcess.Stdout"/>, and its input has no end.
     /// </summary>
     public GuestTerminal? Terminal { get; init; }
+
+    /// <summary>Where the program runs when the machine has an image: see <see cref="GuestScope"/>.</summary>
+    internal GuestScope Scope { get; init; }
+}
+
+/// <summary>Where a program runs in a machine with an image.</summary>
+internal enum GuestScope
+{
+    /// <summary>In the image's root, as the image says (a program the host's caller asked for).</summary>
+    User,
+    /// <summary>In the image's root, with the base system's BusyBox (the file operations).</summary>
+    Root,
+    /// <summary>In the base system (the machine's own work: mounts, programs' files, connections).</summary>
+    System,
 }
 
 /// <summary>The terminal a guest program runs on.</summary>

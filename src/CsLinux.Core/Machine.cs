@@ -26,6 +26,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly object _inputLock = new();
     private readonly Queue<byte> _input = new();
     private readonly VsockHost _vsock;
+    private readonly List<Disk> _disks;
     private readonly Queue<byte[]> _toGuest = new();
     private int _started;
     private int _pendingIrqs;
@@ -37,7 +38,9 @@ public sealed unsafe partial class Machine : IDisposable
         ulong pages = (_config.MemoryBytes + PageSize - 1) / PageSize;
         if (pages < KernelImagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({KernelImagePages * PageSize} bytes)");
         if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
-        if (_config.Disks.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks");
+        // An image is the first disk (/dev/wda), before the configured ones.
+        _disks = _config.Image is { } image ? [new Disk(image.OpenFileSystem(), readOnly: true), .. _config.Disks] : [.. _config.Disks];
+        if (_disks.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks, an image's included");
         ResolveMounts();
         ResolvePrograms();
 
@@ -63,6 +66,7 @@ public sealed unsafe partial class Machine : IDisposable
     private const int IrqVsock = 6;
 
     internal LinearMemory Memory => _memory;
+    internal IReadOnlyList<Disk> Disks => _disks;
     internal VsockHost Vsock => _vsock;
     internal Tasks Tasks => _tasks;
     internal KernelModule Kernel => _kernel;
@@ -80,7 +84,7 @@ public sealed unsafe partial class Machine : IDisposable
         cancellationToken.Register(() => Exit(new MachineExit(ExitKind.Stopped)));
         _tasks.Start(_kernel._start);
         // Mounts and host programs are put in place as soon as the guest is up.
-        if (_mounts.Length > 0 || _programs.Count > 0) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
+        if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
         return _exit.Task;
     }
 

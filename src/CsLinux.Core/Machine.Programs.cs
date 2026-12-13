@@ -57,20 +57,23 @@ public sealed partial class Machine
         return $":{GuestEndRule}:M::{mark}::{GuestEnd}:PF";
     }
 
-    /// <summary>Installs the guest's end and the programs' files, and serves their processes.</summary>
+    /// <summary>Installs the guest's end of host programs, which also enters an image's root.</summary>
+    private Task InstallGuestEndAsync()
+        => RunFileCommandAsync("install the guest's end of host programs",
+            new GuestCommand("sh", "-c", InstallGuestEnd, "sh", GuestEnd, GuestEndRule, GuestEndRegistration()) { User = "root", Dir = "/", Scope = GuestScope.System },
+            new MemoryStream(KernelBundle.HostProgramGuestEnd, writable: false), null, _done.Token);
+
+    /// <summary>Installs the programs' files, and serves their processes.</summary>
     private async Task InstallProgramsAsync()
     {
         if (_programs.Count == 0) return;
         int limit = _config.MaxHostPrograms > 0 ? _config.MaxHostPrograms : DefaultMaxHostPrograms;
         _programSlots = new SemaphoreSlim(limit, limit);
         _programListener = ListenVsock(Wire.Port, conn => _ = Task.Run(() => RunProgramAsync(conn)));
-        await RunFileCommandAsync("install the guest's end of host programs",
-            new GuestCommand("sh", "-c", InstallGuestEnd, "sh", GuestEnd, GuestEndRule, GuestEndRegistration()) { User = "root", Dir = "/" },
-            new MemoryStream(KernelBundle.HostProgramGuestEnd, writable: false), null, _done.Token).ConfigureAwait(false);
         foreach (var p in _programs.Values)
         {
             await RunFileCommandAsync($"program {p.Path}",
-                new GuestCommand("sh", "-c", InstallProgramFile, "sh", p.Path) { User = "root", Dir = "/" },
+                new GuestCommand("sh", "-c", InstallProgramFile, "sh", ImageRootPrefix + p.Path) { User = "root", Dir = "/", Scope = GuestScope.System },
                 new MemoryStream(Wire.ProgramFile(p.Path), writable: false), null, _done.Token).ConfigureAwait(false);
         }
     }
