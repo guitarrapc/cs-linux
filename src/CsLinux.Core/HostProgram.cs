@@ -90,7 +90,7 @@ public sealed class GuestErrnoException(LinuxErrno errno, string operation, stri
         };
     }
 
-    private static string Describe(LinuxErrno e) => e switch
+    internal static string Describe(LinuxErrno e) => e switch
     {
         LinuxErrno.EPERM => "operation not permitted", LinuxErrno.ENOENT => "no such file or directory",
         LinuxErrno.ESRCH => "no such process", LinuxErrno.EINTR => "interrupted system call",

@@ -51,6 +51,7 @@ public sealed partial class Machine
         if (_restoredFrom is { } saved)
         {
             // A restored guest has its root, and the guest's end if the saved machine had it, as they were saved.
+            _guestEndInstalled = saved.GuestEnd;
             await UndoSavedAsync(saved).ConfigureAwait(false);
             if (!saved.GuestEnd && _programs.Count > 0) await InstallGuestEndAsync().ConfigureAwait(false);
         }

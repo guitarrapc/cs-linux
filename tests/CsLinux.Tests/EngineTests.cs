@@ -272,6 +272,46 @@ public sealed class EngineTests(EngineFixture fixture) : IClassFixture<EngineFix
     private static JsonArray Strings(string[] list) => [.. list.Select(s => (JsonNode?)JsonValue.Create(s))];
 
     [Fact]
+    public async Task AUdpPortIsPublished()
+    {
+        string id = await CreateAsync(null, "exec /bin/busybox ntpd -n -l", r =>
+        {
+            r["User"] = "root";
+            r["HostConfig"] = new JsonObject { ["PortBindings"] = new JsonObject { ["123/udp"] = new JsonArray(new JsonObject { ["HostIp"] = "127.0.0.1", ["HostPort"] = "" }) } };
+        });
+        await StartAsync(id);
+        try
+        {
+            var binding = (await InspectAsync(id))["NetworkSettings"]!["Ports"]!["123/udp"]![0]!;
+            int port = int.Parse(binding["HostPort"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
+            using var client = new UdpClient();
+            client.Connect(IPAddress.Loopback, port);
+            var request = new byte[48];
+            request[0] = 4 << 3 | 3;
+            // The server may not listen yet: ask again until it answers.
+            for (int i = 0; ; i++)
+            {
+                await client.SendAsync(request);
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                try
+                {
+                    var got = await client.ReceiveAsync(cts.Token);
+                    Assert.Equal(48, got.Buffer.Length);
+                    Assert.Equal(4, got.Buffer[0] & 7);
+                    break;
+                }
+                catch (OperationCanceledException) when (i < 20)
+                {
+                }
+            }
+        }
+        finally
+        {
+            await _http.DeleteAsync($"containers/{id}?force=1");
+        }
+    }
+
+    [Fact]
     public async Task AnAutoRemovedContainerGoesWhenItEnds()
     {
         string id = await CreateAsync(null, "exit 0", r => r["HostConfig"] = new JsonObject { ["AutoRemove"] = true });

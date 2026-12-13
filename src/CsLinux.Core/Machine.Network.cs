@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -7,56 +8,179 @@ namespace CsLinux;
 
 public sealed partial class Machine
 {
+    /// <summary>The guest's end that takes the host's connections, under its go-linux name (a role of the guest's end of host programs).</summary>
+    private const string GuestForward = "/usr/lib/cs-linux/forward";
+
+    /// <summary>The AF_VSOCK port of the guest on which <see cref="GuestForward"/> listens.</summary>
+    private const uint ForwardPort = 1018;
+
+    /// <summary>The largest datagram a connection of datagrams carries.</summary>
+    public const int MaxDatagram = 0xffff;
+
+    private readonly SemaphoreSlim _forwarderStart = new(1, 1);
+
     /// <summary>
     /// Connects to an address inside the machine as a program of the guest would: "tcp" and
-    /// "127.0.0.1:5432" for a server of the guest listening on its port 5432. It needs no network
-    /// device: a program of the guest (BusyBox nc) makes the connection and its input and output
-    /// carry it. The machine must be running.
+    /// "127.0.0.1:5432" for a server of the guest listening on its port 5432, "unix" and the guest
+    /// path of a socket (in the base system's root: a socket of an OCI image is under the image's
+    /// root), or "udp" and an address for datagrams: each <c>Write</c> of the connection is then one
+    /// datagram to the address and each <c>Read</c> one from it, as with a connected UDP socket's
+    /// <see cref="System.Net.Sockets.NetworkStream"/>. It needs no network device: the guest's end
+    /// (go-linux's forwarder, started on first use) makes the connection and carries it over vsock.
+    /// The token bounds the connecting, not the connection.
     /// </summary>
-    /// <exception cref="NotSupportedException">The network is not tcp, tcp4 or tcp6.</exception>
+    /// <exception cref="NotSupportedException">The network is none of tcp, tcp4, tcp6, unix, udp, udp4 and udp6.</exception>
     /// <exception cref="IOException">The guest could not connect; the inner exception is a <see cref="SocketException"/>.</exception>
     public async Task<GuestConnection> DialAsync(string network, string address, CancellationToken cancellationToken = default)
     {
-        if (network is not ("tcp" or "tcp4" or "tcp6"))
-            throw new NotSupportedException($"network {network} is not supported (tcp only)");
-        var (host, port) = SplitHostPort(address);
-        // -v reports the connection on stderr; a refused one ends nc with status 1.
-        var p = await StartProcessAsync(new GuestCommand("nc", "-v", host, port.ToString(System.Globalization.CultureInfo.InvariantCulture)) { Scope = GuestScope.System }, cancellationToken).ConfigureAwait(false);
+        bool datagrams = network switch
+        {
+            "tcp" or "tcp4" or "tcp6" or "unix" => false,
+            "udp" or "udp4" or "udp6" => true,
+            _ => throw new NotSupportedException($"network {network} is not supported (tcp, unix or udp)"),
+        };
+        ArgumentException.ThrowIfNullOrEmpty(address);
+        await PrepareAsync(cancellationToken).ConfigureAwait(false);
+        var conn = await DialForwarderAsync(cancellationToken).ConfigureAwait(false);
+        uint errno;
         try
         {
-            var report = new StringBuilder();
-            var buf = new byte[256];
-            while (true)
+            using var abandon = cancellationToken.Register(conn.Reset);
+            errno = await Task.Run(() =>
             {
-                int n = await p.Stderr.ReadAsync(buf, cancellationToken).ConfigureAwait(false);
-                if (n == 0) break;
-                report.Append(Encoding.UTF8.GetString(buf, 0, n));
-                if (report.ToString().Contains(") open", StringComparison.Ordinal))
-                    return new GuestConnection(p, address);
-            }
-            var status = await p.Exited.WaitAsync(cancellationToken).ConfigureAwait(false);
-            string detail = report.ToString().Trim();
-            throw new IOException($"dial {network} {address}: the guest could not connect (nc exit {status.ExitCode}{(detail.Length > 0 ? ": " + detail : "")})",
-                new SocketException((int)SocketError.ConnectionRefused));
+                // No time limit of the guest's own (0): the token ends the wait by resetting the connection.
+                var request = new WireEncoder().String(network).String(address).U64(0).ToArray();
+                conn.Write(Frame(Wire.Dial, request));
+                Span<byte> header = stackalloc byte[Wire.HeaderBytes];
+                conn.ReadExactly(header);
+                uint op = BinaryPrimitives.ReadUInt32LittleEndian(header);
+                uint size = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
+                if (op != Wire.Reply || size < 4 || size > 64) throw new IOException("the guest's end answered a connection with something else");
+                var payload = new byte[size];
+                conn.ReadExactly(payload);
+                return BinaryPrimitives.ReadUInt32LittleEndian(payload);
+            }, CancellationToken.None).ConfigureAwait(false);
         }
-        catch
+        catch (Exception e)
         {
-            try { p.Signal("KILL"); } catch (IOException) { }
-            await p.DisposeAsync().ConfigureAwait(false);
-            throw;
+            conn.Reset();
+            if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+            if (Exited) throw Stopped();
+            throw new IOException($"dial {network} {address}: {e.Message}", e);
+        }
+        if (errno != 0)
+        {
+            conn.Dispose();
+            var linux = (LinuxErrno)errno;
+            throw new IOException($"dial {network} {address}: {GuestErrnoException.Describe(linux)}", new SocketException((int)SocketErrorOf(linux)));
+        }
+        return new GuestConnection(conn, network, address, datagrams);
+    }
+
+    private static byte[] Frame(uint op, byte[] payload)
+    {
+        var frame = new byte[Wire.HeaderBytes + payload.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(frame, op);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(8), (uint)payload.Length);
+        payload.CopyTo(frame, Wire.HeaderBytes);
+        return frame;
+    }
+
+    private static SocketError SocketErrorOf(LinuxErrno errno) => errno switch
+    {
+        LinuxErrno.ECONNREFUSED => SocketError.ConnectionRefused,
+        LinuxErrno.ETIMEDOUT => SocketError.TimedOut,
+        LinuxErrno.EHOSTUNREACH => SocketError.HostUnreachable,
+        LinuxErrno.ENETUNREACH => SocketError.NetworkUnreachable,
+        LinuxErrno.ENOENT => SocketError.AddressNotAvailable,
+        LinuxErrno.EACCES or LinuxErrno.EPERM => SocketError.AccessDenied,
+        LinuxErrno.EINVAL => SocketError.InvalidArgument,
+        (LinuxErrno)93 => SocketError.ProtocolNotSupported, // EPROTONOSUPPORT
+        _ => SocketError.SocketError,
+    };
+
+    /// <summary>Connects to the guest's end that takes the host's connections, starting it if the guest does not run it.</summary>
+    private async Task<VsockConnection> DialForwarderAsync(CancellationToken ct)
+    {
+        bool started = false;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Exited) throw Stopped();
+            try
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _done.Token);
+                return await _vsock.DialAsync(ForwardPort, linked.Token).ConfigureAwait(false);
+            }
+            catch (VsockException e) when (e.IsRefused)
+            {
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw Stopped();
+            }
+            // Refused: nothing listens yet. A machine restored from a snapshot has the one of the
+            // machine it was saved from.
+            if (!started)
+            {
+                await _forwarderStart.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    if (!_guestEndInstalled) await InstallGuestEndAsync().ConfigureAwait(false);
+                    // A second one finds the port taken and leaves.
+                    await RunFileCommandAsync("start the guest's end for connections",
+                        new GuestCommand("sh", "-c", "setsid \"$1\" < /dev/null > /dev/null 2>&1 &", "sh", GuestForward) { User = "root", Dir = "/", Scope = GuestScope.System },
+                        null, null, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _forwarderStart.Release();
+                }
+                started = true;
+            }
+            await Task.Delay(2, ct).ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// Takes connections on a host address and carries each to an address of the guest (as
+    /// Takes TCP connections on a host address and carries each to an address of the guest (as
     /// <see cref="DialAsync"/> does), until the returned port is disposed. Port 0 picks a free port.
     /// </summary>
-    public PublishedPort Publish(IPEndPoint hostEndPoint, string guestAddress)
+    public PublishedPort Publish(IPEndPoint hostEndPoint, string guestAddress) => Publish("tcp", hostEndPoint, guestAddress);
+
+    /// <summary>
+    /// Makes an address of the guest reachable from outside the machine, as <c>docker run -p</c>
+    /// does: "tcp" takes connections on <paramref name="hostEndPoint"/> and carries each to
+    /// <paramref name="guestAddress"/>; "udp" takes datagrams there, the datagrams of each sender
+    /// being one flow to the guest's address whose answers go back to that sender (a flow without
+    /// datagrams for a minute is forgotten). Port 0 picks a free port.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The network is neither tcp nor udp.</exception>
+    public PublishedPort Publish(string network, IPEndPoint hostEndPoint, string guestAddress)
     {
+        ArgumentNullException.ThrowIfNull(hostEndPoint);
         SplitHostPort(guestAddress);
-        var listener = new TcpListener(hostEndPoint);
-        listener.Start();
-        return new PublishedPort(this, listener, guestAddress);
+        switch (network)
+        {
+            case "tcp":
+                var listener = new TcpListener(hostEndPoint);
+                listener.Start();
+                return new PublishedPort(this, listener, guestAddress);
+            case "udp":
+                var socket = new Socket(hostEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                try
+                {
+                    socket.Bind(hostEndPoint);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+                return new PublishedPort(this, socket, guestAddress);
+            default:
+                throw new NotSupportedException($"network {network} cannot be published (tcp or udp)");
+        }
     }
 
     internal static (string Host, ushort Port) SplitHostPort(string address)
@@ -73,43 +197,77 @@ public sealed partial class Machine
 /// <summary>
 /// A connection to an address of the guest (<see cref="Machine.DialAsync"/>). Disposing it ends
 /// the connection; <see cref="ShutdownWrite"/> ends only the host's sending, as a TCP half-close.
+/// A connection of datagrams (<see cref="IsDatagram"/>) sends each write as one datagram and
+/// reads one datagram at a time; what of a datagram does not fit the buffer is lost.
 /// </summary>
 public sealed class GuestConnection : Stream
 {
-    private readonly GuestProcess _p;
-    private int _disposed;
+    private readonly VsockConnection _conn;
+    private readonly object _readLock = new();
+    private readonly object _writeLock = new();
+    private byte[]? _datagram;
 
-    internal GuestConnection(GuestProcess p, string address)
+    internal GuestConnection(VsockConnection conn, string network, string address, bool datagrams)
     {
-        _p = p;
+        _conn = conn;
+        Network = network;
         RemoteAddress = address;
+        IsDatagram = datagrams;
     }
+
+    /// <summary>The network the connection was made on ("tcp", "unix", "udp", ...).</summary>
+    public string Network { get; }
 
     /// <summary>The guest address the connection was made to.</summary>
     public string RemoteAddress { get; }
 
-    public override int Read(Span<byte> buffer) => _p.Stdout.Read(buffer);
-    public override int Read(byte[] buffer, int offset, int count) => _p.Stdout.Read(buffer, offset, count);
-    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => _p.Stdout.ReadAsync(buffer, cancellationToken);
-    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => _p.Stdout.ReadAsync(buffer, offset, count, cancellationToken);
+    /// <summary>Whether the connection carries datagrams (udp) rather than a stream of bytes.</summary>
+    public bool IsDatagram { get; }
 
-    public override void Write(ReadOnlySpan<byte> buffer) => _p.WriteStdin(buffer);
-    public override void Write(byte[] buffer, int offset, int count) => _p.WriteStdin(buffer.AsSpan(offset, count));
+    public override int Read(Span<byte> buffer)
+    {
+        if (!IsDatagram) return _conn.Read(buffer);
+        lock (_readLock)
+        {
+            Span<byte> length = stackalloc byte[2];
+            int got = _conn.Read(length);
+            if (got == 0) return 0;
+            if (got == 1) _conn.ReadExactly(length[1..]);
+            int n = BinaryPrimitives.ReadUInt16LittleEndian(length);
+            var datagram = _datagram ??= new byte[Machine.MaxDatagram];
+            _conn.ReadExactly(datagram.AsSpan(0, n));
+            int copied = Math.Min(n, buffer.Length);
+            datagram.AsSpan(0, copied).CopyTo(buffer);
+            return copied;
+        }
+    }
 
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        => IsDatagram ? new(Task.Run(() => Read(buffer.Span), cancellationToken)) : _conn.ReadAsync(buffer, cancellationToken);
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        if (!IsDatagram)
+        {
+            _conn.Write(buffer);
+            return;
+        }
+        if (buffer.Length > Machine.MaxDatagram) throw new ArgumentException($"a datagram of {buffer.Length} bytes is larger than {Machine.MaxDatagram}", nameof(buffer));
+        var framed = new byte[2 + buffer.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(framed, (ushort)buffer.Length);
+        buffer.CopyTo(framed.AsSpan(2));
+        lock (_writeLock) _conn.Write(framed);
+    }
+
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
     public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-    {
-        _p.WriteStdin(buffer.Span);
-        return ValueTask.CompletedTask;
-    }
-
-    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-    {
-        _p.WriteStdin(buffer.AsSpan(offset, count));
-        return Task.CompletedTask;
-    }
+        => new(Task.Run(() => Write(buffer.Span), cancellationToken));
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
     /// <summary>Ends the host's side of the connection; the guest's server reads end of file.</summary>
-    public void ShutdownWrite() => _p.CloseStdin();
+    public void ShutdownWrite() => _conn.CloseWrite();
 
     public override void Flush() { }
     public override bool CanRead => true;
@@ -122,27 +280,25 @@ public sealed class GuestConnection : Stream
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) DisposeAsync().AsTask().GetAwaiter().GetResult();
+        if (disposing) _conn.Dispose();
         base.Dispose(disposing);
     }
 
-    public override async ValueTask DisposeAsync()
+    public override ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        if (!_p.Exited.IsCompleted)
-        {
-            try { _p.Signal("KILL"); } catch (IOException) { }
-        }
-        await _p.DisposeAsync().ConfigureAwait(false);
-        GC.SuppressFinalize(this);
+        Dispose();
+        return ValueTask.CompletedTask;
     }
 }
 
 /// <summary>A host port whose connections go to an address of the guest (<see cref="Machine.Publish"/>).</summary>
 public sealed class PublishedPort : IAsyncDisposable, IDisposable
 {
+    private static readonly TimeSpan FlowIdle = TimeSpan.FromMinutes(1);
+
     private readonly Machine _machine;
-    private readonly TcpListener _listener;
+    private readonly TcpListener? _listener;
+    private readonly Socket? _udp;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _accepting;
     /// <summary>The guest-to-host halves of the connections being carried.</summary>
@@ -155,8 +311,22 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
         _listener = listener;
         GuestAddress = guestAddress;
         LocalEndPoint = (IPEndPoint)listener.LocalEndpoint;
+        Network = "tcp";
         _accepting = Task.Run(AcceptAsync);
     }
+
+    internal PublishedPort(Machine machine, Socket udp, string guestAddress)
+    {
+        _machine = machine;
+        _udp = udp;
+        GuestAddress = guestAddress;
+        LocalEndPoint = (IPEndPoint)udp.LocalEndPoint!;
+        Network = "udp";
+        _accepting = Task.Run(CarryDatagramsAsync);
+    }
+
+    /// <summary>"tcp" or "udp".</summary>
+    public string Network { get; }
 
     /// <summary>The host address connections are taken on.</summary>
     public IPEndPoint LocalEndPoint { get; }
@@ -174,7 +344,7 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
             TcpClient client;
             try
             {
-                client = await _listener.AcceptTcpClientAsync(_stop.Token).ConfigureAwait(false);
+                client = await _listener!.AcceptTcpClientAsync(_stop.Token).ConfigureAwait(false);
             }
             catch (Exception) when (_stop.IsCancellationRequested || _draining)
             {
@@ -243,6 +413,103 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
+    /// Carries the datagrams of the published address: each sender's to a connection of its own
+    /// to the guest's address, and that connection's back to the sender.
+    /// </summary>
+    private async Task CarryDatagramsAsync()
+    {
+        var udp = _udp!;
+        var flows = new ConcurrentDictionary<EndPoint, Flow>();
+        var buf = new byte[Machine.MaxDatagram];
+        try
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                SocketReceiveFromResult got;
+                try
+                {
+                    got = await udp.ReceiveFromAsync(buf, new IPEndPoint(LocalEndPoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0), _stop.Token).ConfigureAwait(false);
+                }
+                catch (Exception) when (_stop.IsCancellationRequested || _draining)
+                {
+                    return;
+                }
+                catch (SocketException)
+                {
+                    // An ICMP error of an earlier answer: the socket goes on.
+                    continue;
+                }
+                var sender = got.RemoteEndPoint;
+                if (!flows.TryGetValue(sender, out var flow))
+                {
+                    GuestConnection guest;
+                    try
+                    {
+                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                        guest = await _machine.DialAsync("udp", GuestAddress, timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception e)
+                    {
+                        // The datagram is lost, as datagrams are.
+                        if (!_stop.IsCancellationRequested) Failed?.Invoke(e);
+                        continue;
+                    }
+                    flow = new Flow(guest);
+                    flows[sender] = flow;
+                    _ = Task.Run(() => AnswerAsync(udp, sender, flow, flows));
+                }
+                flow.Touch();
+                try
+                {
+                    // A datagram the guest does not take is lost, as datagrams are.
+                    await flow.Guest.WriteAsync(buf.AsMemory(0, got.ReceivedBytes)).ConfigureAwait(false);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+        finally
+        {
+            foreach (var f in flows.Values) f.Guest.Dispose();
+        }
+    }
+
+    /// <summary>Carries a flow's answers back to its sender, until the flow ends or idles.</summary>
+    private async Task AnswerAsync(Socket udp, EndPoint sender, Flow flow, ConcurrentDictionary<EndPoint, Flow> flows)
+    {
+        using var idle = new Timer(_ => { if (flow.IdleFor > FlowIdle) flow.Guest.Dispose(); }, null, FlowIdle / 4, FlowIdle / 4);
+        var answer = new byte[Machine.MaxDatagram];
+        try
+        {
+            while (true)
+            {
+                int n = await flow.Guest.ReadAsync(answer).ConfigureAwait(false);
+                if (n == 0 && !flow.Guest.IsDatagram) return;
+                flow.Touch();
+                await udp.SendToAsync(answer.AsMemory(0, n), sender).ConfigureAwait(false);
+            }
+        }
+        catch (Exception)
+        {
+        }
+        finally
+        {
+            flows.TryRemove(new KeyValuePair<EndPoint, Flow>(sender, flow));
+            flow.Guest.Dispose();
+        }
+    }
+
+    private sealed class Flow(GuestConnection guest)
+    {
+        private long _last = Environment.TickCount64;
+        public GuestConnection Guest { get; } = guest;
+        public void Touch() => Volatile.Write(ref _last, Environment.TickCount64);
+        public TimeSpan IdleFor => TimeSpan.FromMilliseconds(Environment.TickCount64 - Volatile.Read(ref _last));
+    }
+
+    /// <summary>
     /// Stops taking connections and waits, at most <paramref name="timeout"/>, until what the
     /// guest has sent on the connections being carried has reached their host ends: what the
     /// guest wrote just before it stops would otherwise be lost with the machine.
@@ -250,7 +517,8 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
     public async Task DrainAsync(TimeSpan timeout)
     {
         _draining = true;
-        _listener.Stop();
+        _listener?.Stop();
+        _udp?.Dispose();
         try
         {
             await Task.WhenAll(_downs.Keys).WaitAsync(timeout).ConfigureAwait(false);
@@ -264,7 +532,8 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
     {
         if (_stop.IsCancellationRequested) return;
         _stop.Cancel();
-        _listener.Stop();
+        _listener?.Stop();
+        _udp?.Dispose();
         await _accepting.ConfigureAwait(false);
         _stop.Dispose();
     }
