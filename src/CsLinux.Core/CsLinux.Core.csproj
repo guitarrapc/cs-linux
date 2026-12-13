@@ -4,6 +4,9 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="CsLinux.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../CsLinux.Kernel/CsLinux.Kernel.csproj" />
     <ProjectReference Include="../../external/wasm2cs/src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.csproj" />
   </ItemGroup>

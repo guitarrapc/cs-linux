@@ -101,6 +101,6 @@ public sealed partial class Machine
         await Task.WhenAll(input, output).ConfigureAwait(false);
         string stderr = (await error.ConfigureAwait(false)).Trim();
         if (status.ExitCode != 0 || status.Signal != 0)
-            throw new GuestCommandException(operation, status.Signal != 0 ? 128 + status.Signal : status.ExitCode, stderr);
+            throw MapError(new GuestCommandException(operation, status.Signal != 0 ? 128 + status.Signal : status.ExitCode, stderr));
     }
 }

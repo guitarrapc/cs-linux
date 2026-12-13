@@ -29,6 +29,7 @@
 | ネットワーク（`net_*`） | 実装あり（下の「ネットワーク」） | 同じ。ゲスト宛てフレームは最大 4,096 のキューに積み、空から非空になったときだけ IRQ 2 を上げる。`net_send` はゲストのメモリを借りたままスタックに渡し、残すものだけコピーする |
 | vsock（`vsock_*`） | `internal/vsock`：virtio-vsock のパケット（44 バイトのヘッダ）、クレジット制御（256 KiB の窓）、shutdown/reset | `Vsock.cs`：go-linux の移植。ゲスト宛てのパケットはキューに積み IRQ 6 を上げる |
 | ゲストのポートへ接続・ポート公開 | `Dial` はゲストに自前の転送プログラムを置き、vsock 1018 越しにゲスト内の TCP ポートへつなぐ。`Publish` はホストで待ち受け、接続ごとに `Dial` してつなぐ | 転送プログラムは置かず、セッションサービスでゲストの BusyBox `nc -v host port` を起動し、stderr の「open」を待って接続とみなす。`GuestConnection`（`Stream`）は nc の stdout/stdin で、`ShutdownWrite` は stdin を閉じる。`PublishedPort` は `TcpListener` で受け、接続ごとに `DialAsync` して双方向にコピーする（片側クローズ付き）。UDP は BusyBox `nc -u` が閉じないので未対応 |
+| ゲストのファイル操作 | `FS` はゲストに hostprog のプロセスを 1 つ置き、vsock 越しのやり取りで open/stat/readdir などをゲストのカーネルに直接頼む | ゲスト側の補助プログラムは置かず、操作ごとにセッションサービスで BusyBox の `stat -c`、`find -exec stat … -print0`（改行を含む名前も扱える）、`mkdir`、`rm`/`rmdir`、`mv`、`ln`、`chmod`、`chown -h`、`touch -h -d @秒` を root で実行する。パスはシェルを通さず引数で渡す。1 回あたり Exec 1 回分（約 4 ms、ディレクトリ一覧は項目ごとに `stat` 1 回）かかる。ゲストのエラー文から `FileNotFoundException` などに変換する |
 | `snapshot_point` | 実装あり | EBUSY |
 | `kw_host_jit_*` | RegionJIT の実装 | `caps` が 0（JIT なし） |
 | その他のドライバ | ENODEV | ENODEV |
