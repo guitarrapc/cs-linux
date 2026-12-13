@@ -125,14 +125,23 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         for (int i = 0; i < 15000; i++) body.AddRange([0x20, 0, 0x21, 1]);
         body.AddRange([0x20, 1]);
         var f = JitModule.Parse(Module([0], [.. body]), 64);
-        Assert.Throws<JitRefusedException>(() => JitCompiler.Compile(f, 64, 0, "test"));
+        Assert.Throws<JitRefusedException>(() => JitCompiler.Compile(f, 64, 0, 0, "test"));
     }
 
     private static unsafe long Call(byte[] module, byte[] memory, long x = 0, long cpu = 0, long irqp = 0, long jl = 0)
     {
         var f = JitModule.Parse(module, (ulong)memory.Length);
-        var entry = JitCompiler.Compile(f, (ulong)memory.Length, 0, "test");
-        fixed (byte* p = memory) return entry(null!, (nint)p, x, cpu, irqp, jl);
+        // The code has the memory's address built in: it stays pinned from compile to call.
+        fixed (byte* p = memory)
+        {
+            var code = new JitCode(JitCompiler.Compile(f, (ulong)memory.Length, 0, (nint)p, "test"), null);
+            long viaDelegate = code.Invoke(x, cpu, irqp, jl);
+            // What the kernel's table calls: the entry point, with the code's object first.
+            long viaEntry = ((delegate*<object, long, long, long, long, long>)code.Entry)(code, x, cpu, irqp, jl);
+            Assert.Equal(viaDelegate, viaEntry);
+            Assert.True(JitCode.Direct, "the table calls compiled code through a trampoline");
+            return viaEntry;
+        }
     }
 
     [Fact]
@@ -181,7 +190,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         Assert.Throws<JitRefusedException>(() => JitModule.Parse(Module([0], [0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x1a, 0x42, 0]), 64));
         // An access whose offset reaches past the memory.
         var f = JitModule.Parse(Module([0], [0x20, 0, 0x29, 3, 100]), 1 << 20);
-        Assert.Throws<JitRefusedException>(() => JitCompiler.Compile(f, 64, 0, "test"));
+        Assert.Throws<JitRefusedException>(() => JitCompiler.Compile(f, 64, 0, 0, "test"));
         Assert.Throws<JitRefusedException>(() => JitModule.Parse([0, 1, 2], 64));
     }
 }

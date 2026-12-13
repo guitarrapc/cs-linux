@@ -7,8 +7,6 @@ using Wasm2Cs.Runtime;
 
 namespace CsLinux.Jit;
 
-/// <summary>A compiled function: (the code's own state, the memory's base, x, cpu, irqp, jl) -> i64.</summary>
-internal delegate long JitEntry(JitCode self, nint memory, long x, long cpu, long irqp, long jl);
 
 /// <summary>
 /// Compiles a validated <see cref="JitFunc"/> to IL (a <see cref="DynamicMethod"/>), which the .NET
@@ -46,14 +44,20 @@ internal static class JitCompiler
     /// <summary>IL sizes under .NET's MinOpts limits, with a margin: IL instructions take about 3 bytes each here.</summary>
     internal const int MaxIlBytes = 57_000, MaxIlInstructions = 19_000, MaxBlocks = 1_800, MaxIlLocals = 1_900;
 
-    private static readonly Type[] s_params = [typeof(JitCode), typeof(nint), typeof(long), typeof(long), typeof(long), typeof(long)];
+    /// <summary>
+    /// A compiled function's parameters: those of kwemu's stubs, (x, cpu, irqp, jl) -> i64, after
+    /// the object it is bound to (a <see cref="JitCode"/>), so that the kernel's table calls it as
+    /// it calls any of its functions.
+    /// </summary>
+    private static readonly Type[] s_params = [typeof(object), typeof(long), typeof(long), typeof(long), typeof(long)];
 
     private static MethodInfo M([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.NonPublicMethods)] Type t, string name, params Type[] args)
         => t.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, args, null)
            ?? throw new MissingMethodException(t.Name, name);
 
-    private static readonly MethodInfo s_yield = M(typeof(JitCode), nameof(JitCode.Yield), typeof(JitCode));
+    private static readonly MethodInfo s_yield = M(typeof(JitCode), nameof(JitCode.Yield), typeof(object));
     private static readonly MethodInfo s_unreachable = M(typeof(JitOps), nameof(JitOps.Unreachable));
+    private static readonly MethodInfo s_opaque = M(typeof(JitOps), nameof(JitOps.Opaque), typeof(nint));
     private static readonly MethodInfo s_outOfBounds = M(typeof(JitOps), nameof(JitOps.OutOfBounds));
 
     /// <summary>An <see cref="ILGenerator"/> that counts the instructions it emits.</summary>
@@ -202,17 +206,23 @@ internal static class JitCompiler
     /// address below the memory's end whose access ends in it needs no other check. 0 checks the
     /// whole extent of each access.
     /// </param>
-    public static JitEntry Compile(JitFunc f, ulong memoryBytes, ulong guardBytes, string name)
+    /// <param name="memoryBase">Where the memory is: it never moves, and the code has its address built in.</param>
+    public static DynamicMethod Compile(JitFunc f, ulong memoryBytes, ulong guardBytes, nint memoryBase, string name)
     {
         // Accesses whose offset reaches past this are checked in full: the guard covers any smaller one.
+        // With a guard of 4 GiB after a memory of at most 4 GiB, base + (uint)address + offset
+        // stays in the memory or its guard: an address is cut to 32 bits instead of checked, as the
+        // kernel's own translated code does (kwemu's addresses are into the guest's RAM, which is
+        // below 4 GiB); an access that strays faults in the guard, as one of the kernel's would.
+        bool wrapAll = guardBytes >= 4UL << 30 && memoryBytes <= 4UL << 30;
         guardBytes = Math.Min(guardBytes, 1UL << 30);
         var dm = new DynamicMethod(name, typeof(long), s_params, typeof(JitCompiler).Module, skipVisibility: true);
         var il = new Il(dm.GetILGenerator(f.Code.Length * 8 + 64));
         var locals = new LocalBuilder[f.Locals.Length];
-        for (int i = 0; i < locals.Length; i++) locals[i] = il.DeclareLocal(f.Locals[i] == ValType.I32 ? typeof(int) : typeof(long));
+        for (int i = 0; i < f.Locals.Length; i++) locals[i] = il.DeclareLocal(f.Locals[i] == ValType.I32 ? typeof(int) : typeof(long));
         for (int i = 0; i < JitModule.NumParams; i++)
         {
-            il.Emit(OpCodes.Ldarg, (short)(2 + i));
+            il.Emit(OpCodes.Ldarg, (short)(1 + i));
             il.Emit(OpCodes.Stloc, locals[i]);
         }
         var budget = il.DeclareLocal(typeof(int));
@@ -220,6 +230,39 @@ internal static class JitCompiler
         il.Emit(OpCodes.Stloc, budget);
 
         var e = new Emitter(il, locals);
+        // The access at the address on the evaluation stack: the offset, then the load or store.
+        void EmitAccess(byte op, ulong offset, ulong size, bool load, ValType vt, int ah)
+        {
+            if (offset != 0)
+            {
+                EmitI4(il, (int)offset);
+                il.Emit(OpCodes.Add);
+            }
+            if (load)
+            {
+                if (size > 1) il.Emit(OpCodes.Unaligned, (byte)1);
+                EmitLoad(il, op);
+                e.Pop(1);
+                e.PushStack(vt);
+            }
+            else
+            {
+                e.Load(ah + 1);
+                // An i64 stored narrower is cut first: unaligned. prefixes the store itself.
+                if (op is Op.I64Store8 or Op.I64Store16 or Op.I64Store32) il.Emit(OpCodes.Conv_I4);
+                if (size > 1) il.Emit(OpCodes.Unaligned, (byte)1);
+                EmitStore(il, op);
+                e.Pop(2);
+            }
+        }
+        // The memory's address, in a local the JIT cannot fold into each access's displacement: a
+        // constant per access is a 64-bit immediate the register allocator keeps spilling.
+        var baseLocal = il.DeclareLocal(typeof(nint));
+        il.Emit(OpCodes.Ldc_I8, (long)memoryBase);
+        il.Emit(OpCodes.Conv_I);
+        il.Emit(OpCodes.Call, s_opaque);
+        il.Emit(OpCodes.Stloc, baseLocal);
+        void EmitBase() => il.Emit(OpCodes.Ldloc, baseLocal);
         // What straight-line code knows of wasm locals used as addresses: the largest address proven
         // in bounds, and whether the host address is in the local's pointer.
         var checkedTo = new Dictionary<int, long>();
@@ -480,6 +523,37 @@ internal static class JitCompiler
                         long limit = offset + size <= guardBytes ? (long)(memoryBytes - 1) : (long)(memoryBytes - offset - size);
                         int n = load ? 1 : 2;
                         int ah = e.Height - n;
+                        if (wrapAll && offset + size <= memoryBytes && (load || e.Values[ah + 1].Kind != Kind.Stack))
+                        {
+                            var a = e.Values[ah];
+                            if (a.Kind == Kind.Local)
+                            {
+                                int l = a.Local;
+                                if (!pointerReady.Contains(l))
+                                {
+                                    if (!pointers.TryGetValue(l, out var pl)) pointers[l] = pl = il.DeclareLocal(typeof(nint));
+                                    il.Emit(OpCodes.Ldloc, locals[l]);
+                                    il.Emit(OpCodes.Conv_U4);
+                                    il.Emit(OpCodes.Conv_U);
+                                    EmitBase();
+                                    il.Emit(OpCodes.Add);
+                                    il.Emit(OpCodes.Stloc, pl);
+                                    pointerReady.Add(l);
+                                }
+                                il.Emit(OpCodes.Ldloc, pointers[l]);
+                            }
+                            else
+                            {
+                                // On the evaluation stack (its top: a stored value is not there), or loadable.
+                                if (a.Kind != Kind.Stack) e.Load(ah);
+                                il.Emit(OpCodes.Conv_U4);
+                                il.Emit(OpCodes.Conv_U);
+                                EmitBase();
+                                il.Emit(OpCodes.Add);
+                            }
+                            EmitAccess(op, offset, size, load, vt, ah);
+                            break;
+                        }
                         // An address must be below what it is stored to on the evaluation stack.
                         e.SpillStack(ah);
                         var av = e.Values[ah];
@@ -498,7 +572,7 @@ internal static class JitCompiler
                             if (!pointerReady.Contains(l))
                             {
                                 if (!pointers.TryGetValue(l, out var pl)) pointers[l] = pl = il.DeclareLocal(typeof(nint));
-                                il.Emit(OpCodes.Ldarg_1);
+                                EmitBase();
                                 il.Emit(OpCodes.Ldloc, locals[l]);
                                 il.Emit(OpCodes.Conv_I);
                                 il.Emit(OpCodes.Add);
@@ -512,32 +586,12 @@ internal static class JitCompiler
                             e.ToSlot(ah);
                             e.Load(ah);
                             EmitCheck(limit, stackBelow);
-                            il.Emit(OpCodes.Ldarg_1);
+                            EmitBase();
                             e.Load(ah);
                             il.Emit(OpCodes.Conv_I);
                             il.Emit(OpCodes.Add);
                         }
-                        if (offset != 0)
-                        {
-                            EmitI4(il, (int)offset);
-                            il.Emit(OpCodes.Add);
-                        }
-                        if (load)
-                        {
-                            if (size > 1) il.Emit(OpCodes.Unaligned, (byte)1);
-                            EmitLoad(il, op);
-                            e.Pop(1);
-                            e.PushStack(vt);
-                        }
-                        else
-                        {
-                            e.Load(ah + 1);
-                            // An i64 stored narrower is cut first: unaligned. prefixes the store itself.
-                            if (op is Op.I64Store8 or Op.I64Store16 or Op.I64Store32) il.Emit(OpCodes.Conv_I4);
-                            if (size > 1) il.Emit(OpCodes.Unaligned, (byte)1);
-                            EmitStore(il, op);
-                            e.Pop(2);
-                        }
+                        EmitAccess(op, offset, size, load, vt, ah);
                         break;
                     }
                     Op.NumericSig(op, out _, out var bt, out var res);
@@ -568,7 +622,7 @@ internal static class JitCompiler
         // slower than the guest CPU's interpreter: the guest CPU interprets the region instead.
         if (il.ILOffset > MaxIlBytes || il.Count > MaxIlInstructions || blocks > MaxBlocks || locals.Length + e.Slots + pointers.Count > MaxIlLocals)
             throw new JitRefusedException($"too big to be optimized: {il.ILOffset} bytes and {il.Count} instructions of IL, about {blocks} blocks");
-        return dm.CreateDelegate<JitEntry>();
+        return dm;
     }
 
     /// <summary>An int32 constant in its shortest form.</summary>
@@ -714,6 +768,10 @@ internal static class JitOps
     public static Exception Unreachable() => new WasmTrap(WasmTrap.Unreachable);
 
     public static Exception OutOfBounds() => new WasmTrap(WasmTrap.MemoryOutOfBounds);
+
+    /// <summary>Its argument, which the JIT cannot see through.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static nint Opaque(nint value) => value;
 
     private static WasmTrap DivideByZero() => new(WasmTrap.IntegerDivideByZero);
 
