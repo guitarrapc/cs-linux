@@ -334,7 +334,7 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
         machine.Tasks.SwitchTo(m, prev, next, isNew != 0, prevDead != 0);
 
     /// <summary>No snapshot is ever requested.</summary>
-    public int wasm_snapshot_point(KernelModule m, int result, long blocker, long freeMap, long freeBits) => Ebusy;
+    public int wasm_snapshot_point(KernelModule m, int result, long blocker, long freeMap, long freeBits) => machine.SnapshotPoint(result, blocker, freeMap, freeBits);
 
     public void wasm_dump_stacktrace(KernelModule m, long buf, long max)
     {

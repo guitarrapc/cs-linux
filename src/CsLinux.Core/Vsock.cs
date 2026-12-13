@@ -49,6 +49,12 @@ internal sealed class VsockHost(Action<byte[]> deliver)
 
     internal Action<byte[]> Deliver => deliver;
 
+    /// <summary>What the kernel's driver announced at its start, for a snapshot.</summary>
+    public (bool Ready, ulong GuestCid, int MaxPacket) Announced()
+    {
+        lock (_lock) return (_ready.Task.IsCompleted && !_closed, _guestCid, _maxPayload + HeaderSize);
+    }
+
     /// <summary>Records what the kernel's driver announced at its start.</summary>
     public void GuestReady(ulong guestCid, int maxPacket)
     {
