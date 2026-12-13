@@ -217,7 +217,17 @@ internal static class JitCompiler
         bool wrapAll = guardBytes >= 4UL << 30 && memoryBytes <= 4UL << 30;
         guardBytes = Math.Min(guardBytes, 1UL << 30);
         var dm = new DynamicMethod(name, typeof(long), s_params, typeof(JitCompiler).Module, skipVisibility: true);
-        var il = new Il(dm.GetILGenerator(f.Code.Length * 8 + 64));
+        // At most 16 KiB to start: it doubles to the 64 KiB a method's IL may take, below the large object heap.
+        var il = new Il(dm.GetILGenerator(Math.Min(f.Code.Count * 8 + 64, 16 << 10)));
+        // Called with no object first, the method only returns: JitCode.Prepare has .NET compile it
+        // that way, off the guest's thread. The table always passes its object.
+        var body = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brtrue, body);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(body);
         var locals = new LocalBuilder[f.Locals.Length];
         for (int i = 0; i < f.Locals.Length; i++) locals[i] = il.DeclareLocal(f.Locals[i] == ValType.I32 ? typeof(int) : typeof(long));
         for (int i = 0; i < JitModule.NumParams; i++)
@@ -302,7 +312,7 @@ internal static class JitCompiler
             il.MarkLabel(inBounds);
             blocks += 2;
         }
-        var ctls = new List<Ctl> { new() { Op = Op.Block, Result = ValType.I64, Height = 0, End = il.DefineLabel(), EndAt = f.Code.Length - 1, ElseAt = f.Code.Length - 1 } };
+        var ctls = new List<Ctl> { new() { Op = Op.Block, Result = ValType.I64, Height = 0, End = il.DefineLabel(), EndAt = f.Code.Count - 1, ElseAt = f.Code.Count - 1 } };
 
         // The block's result, if any, into the slot of its height: what a block's end and a branch to it agree on.
         void ResultToSlot(int height, ValType t)
@@ -330,7 +340,7 @@ internal static class JitCompiler
         }
 
         var code = f.Code;
-        for (int i = 0; i < code.Length; i++)
+        for (int i = 0; i < code.Count; i++)
         {
             var inst = code[i];
             byte op = inst.Op;

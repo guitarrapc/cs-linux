@@ -265,20 +265,25 @@ did. It needs dynamic code, so it is off under NativeAOT.
 
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over and over in one machine,
 as Go's `b.Loop()` does (`dotnet publish bench/CsLinux.Bench -c Release -r linux-x64`, then run
-it with or without `--jit`). On x64, once warmed up:
+it with or without `--jit`). On x64, once warmed up (process spawning and files: medians of
+repeated runs):
 
 | | interpreter | `--jit` | speedup | go-linux RegionJIT (arm64, its README) |
 | --- | --- | --- | --- | --- |
-| shell loop, 100,000 iterations | 11.2 s | 4.9 s | 2.3× | 2.1× |
-| `/proc/uptime` read, 20,000 times | 2.95 s | 1.44 s | 2.0× | |
-| `seq 100000 \| sort -r` | 4.3 s | 2.2 s | 1.9–2.0× | 1.7× |
-| `dd 16M \| sha256sum` | 1.9–2.2 s | 0.29–0.32 s | 6–6.9× | 6× |
-| `/bin/true` 300 times | 256 ms | 290 ms | 0.85–0.9× | |
+| shell loop, 100,000 iterations | 11.2 s | 4.65 s | 2.4× | 2.1× |
+| `/proc/uptime` read, 20,000 times | 2.93 s | 1.38 s | 2.1× | |
+| `seq 100000 \| sort -r` | 4.2 s | 2.26 s | 1.9× | 1.7× |
+| `dd 16M \| sha256sum` | 1.94 s | 0.29–0.32 s | 6–6.7× | 6× |
+| `dd 32M` to a file, `cat`, `rm` | 18.6 ms | 14.0 ms | 1.3× | |
+| `/bin/true` 300 times | 265 ms | 329 ms | 0.8× | |
 
-Process spawning gets slower: kwemu keeps forming new regions, and .NET compiles each one (tens
-to hundreds of ms per run). One-off commands gain less for the same reason. go-linux's figures
-are from its README; its JIT runs only on arm64 and was not measured here. Ours is IL, so it
-runs on x64 and arm64 hosts alike.
+kwemu keeps forming regions as processes come and go (a few to twenty-odd per run here), and
+.NET takes tens of milliseconds over each. So .NET compiles them on a thread of the pool, and
+kwemu interprets a region until its code is ready. Process spawning still runs at 0.8 times
+the interpreter's speed: kwemu does more work for each process with the JIT on, and .NET's own
+tiering lags behind while new code keeps coming. go-linux's figures are from its README; its
+JIT runs only on arm64 and was not measured here. Ours is IL, so it runs on x64 and arm64 hosts
+alike.
 
 Times measured inside the guest:
 
@@ -414,20 +419,23 @@ wasm モジュールにし、ホストがそれを IL（`DynamicMethod`）にコ
 
 `bench/CsLinux.Bench` は go-linux の `BenchmarkGuest` と同じスクリプトを、Go の `b.Loop()` と同じく
 1 つのマシンで繰り返し実行します（`dotnet publish bench/CsLinux.Bench -c Release -r linux-x64` の後、
-`--jit` あり・なしで実行）。x64 でウォームアップ後：
+`--jit` あり・なしで実行）。x64 でウォームアップ後（プロセス生成とファイルは繰り返し測った中央値）：
 
 | | インタプリタ | `--jit` | 倍率 | go-linux RegionJIT（arm64、README の値） |
 | --- | --- | --- | --- | --- |
-| シェルのループ 10 万回 | 11.2 秒 | 4.9 秒 | 2.3 倍 | 2.1 倍 |
-| `/proc/uptime` の読み込み 2 万回 | 2.95 秒 | 1.44 秒 | 2.0 倍 | |
-| `seq 100000 \| sort -r` | 4.3 秒 | 2.2 秒 | 1.9–2.0 倍 | 1.7 倍 |
-| `dd 16M \| sha256sum` | 1.9–2.2 秒 | 0.29–0.32 秒 | 6–6.9 倍 | 6 倍 |
-| `/bin/true` 300 回 | 256 ms | 290 ms | 0.85–0.9 倍 | |
+| シェルのループ 10 万回 | 11.2 秒 | 4.65 秒 | 2.4 倍 | 2.1 倍 |
+| `/proc/uptime` の読み込み 2 万回 | 2.93 秒 | 1.38 秒 | 2.1 倍 | |
+| `seq 100000 \| sort -r` | 4.2 秒 | 2.26 秒 | 1.9 倍 | 1.7 倍 |
+| `dd 16M \| sha256sum` | 1.94 秒 | 0.29–0.32 秒 | 6–6.7 倍 | 6 倍 |
+| `dd 32M` でファイルに書き `cat`・`rm` | 18.6 ms | 14.0 ms | 1.3 倍 | |
+| `/bin/true` 300 回 | 265 ms | 329 ms | 0.8 倍 | |
 
-プロセス生成は遅くなります。kwemu が新しい領域を作り続け、.NET がそのたびにコンパイルする
-（1 回あたり数十〜数百 ms）ためです。1 回だけのコマンドも同じ理由で効果が小さくなります。go-linux の
-値は README のもので、go-linux の JIT は arm64 でしか動かないためここでは測っていません。こちらは
-IL なので x64 と arm64 のどちらのホストでも動きます。
+kwemu はプロセスの出入りに合わせて領域を作り続け（ここでは 1 回あたり数個〜20 個ほど）、.NET は
+1 つに数十 ms かかります。そこで .NET のコンパイルはスレッドプールで行い、コードができるまで kwemu は
+その領域を解釈実行します。それでもプロセス生成はインタプリタの 0.8 倍の速さです。JIT を有効にすると
+kwemu がプロセスごとにする仕事が増えること、新しいコードが続く間は .NET 自身の段階的コンパイルが
+遅れることによります。go-linux の値は README のもので、go-linux の JIT は arm64 でしか動かないため
+ここでは測っていません。こちらは IL なので x64 と arm64 のどちらのホストでも動きます。
 
 性能を出すには `dotnet publish`（ReadyToRun）を使ってください。エミュレータの命令
 デコード関数は巨大で、JIT はサイズ上限を超えたメソッドを最適化なし（MinOpts）で

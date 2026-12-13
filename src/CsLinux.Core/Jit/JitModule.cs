@@ -32,10 +32,29 @@ internal struct Inst
 }
 
 /// <summary>A parsed and validated module's function.</summary>
+/// <summary>
+/// A growing array of instructions, kept from one module to the next: a region's thousands of
+/// instructions would otherwise take arrays of the large object heap, and those bring on full
+/// collections.
+/// </summary>
+internal sealed class InstBuffer
+{
+    public Inst[] Items = new Inst[256];
+    public int Count;
+
+    public ref Inst this[int i] => ref Items[i];
+
+    public void Add(in Inst inst)
+    {
+        if (Count == Items.Length) Array.Resize(ref Items, Items.Length * 2);
+        Items[Count++] = inst;
+    }
+}
+
 internal sealed class JitFunc
 {
     public required ValType[] Locals;
-    public required Inst[] Code;
+    public required ArraySegment<Inst> Code;
     public required int MaxHeight;
     public required ulong MinMemoryBytes;
 }
@@ -198,8 +217,14 @@ internal static class JitModule
     /// Decodes and validates a module. <paramref name="memoryBytes"/> is the size of the memory it
     /// imports: a module that needs more is refused, as instantiating it would fail.
     /// </summary>
-    public static JitFunc Parse(byte[] module, ulong memoryBytes)
+    /// <param name="code">
+    /// Where the instructions go, and the function's code stays until the buffer is used again; a
+    /// new one if not given.
+    /// </param>
+    public static JitFunc Parse(byte[] module, ulong memoryBytes, InstBuffer? code = null)
     {
+        code ??= new InstBuffer();
+        code.Count = 0;
         if (module.Length > MaxModuleBytes) throw new JitRefusedException($"module of {module.Length} bytes, above {MaxModuleBytes}");
         var r = new Reader(module, 0, module.Length);
         if (!r.Span(r.Bytes(4)).SequenceEqual("\0asm"u8)) throw new JitRefusedException("no wasm magic");
@@ -231,8 +256,8 @@ internal static class JitModule
                     break;
                 case 10:
                     if (s.U32() != 1) throw new JitRefusedException("not one function body");
-                    var code = s.Bytes(s.U32());
-                    f = ParseBody(new Reader(module, code.Start, code.Start + code.Length), minMemory);
+                    var section = s.Bytes(s.U32());
+                    f = ParseBody(new Reader(module, section.Start, section.Start + section.Length), minMemory, code);
                     break;
             }
             if (s.Pos != s.End) throw new JitRefusedException($"{s.End - s.Pos} bytes left in section {id}");
@@ -314,7 +339,7 @@ internal static class JitModule
     };
 
     /// <summary>Decodes and validates the function body.</summary>
-    private static JitFunc ParseBody(Reader r, ulong minMemory)
+    private static JitFunc ParseBody(Reader r, ulong minMemory, InstBuffer code)
     {
         var locals = new List<ValType> { ValType.I64, ValType.I64, ValType.I64, ValType.I64 };
         uint groups = r.U32();
@@ -329,7 +354,6 @@ internal static class JitModule
         var vals = new List<ValType>();
         var ctrls = new List<Control> { new() { Op = Op.Block, Result = ValType.I64 } };
         var open = new List<(int At, int ElseAt)> { (-1, -1) };
-        var code = new List<Inst>();
         int maxH = 0;
 
         void Push(ValType t)
@@ -428,7 +452,7 @@ internal static class JitModule
                         // The function's end: it must be the last byte.
                         code.Add(inst);
                         if (r.Pos != r.End) throw new JitRefusedException("bytes after the function's end");
-                        return new JitFunc { Locals = [.. locals], Code = [.. code], MaxHeight = maxH, MinMemoryBytes = minMemory };
+                        return new JitFunc { Locals = [.. locals], Code = new ArraySegment<Inst>(code.Items, 0, code.Count), MaxHeight = maxH, MinMemoryBytes = minMemory };
                     }
                     if (c.Result != ValType.None) Push(c.Result);
                     break;
