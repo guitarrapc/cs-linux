@@ -35,8 +35,26 @@ public sealed class NetworkConfig
     /// </summary>
     public Func<NetworkDestination, CancellationToken, ValueTask<bool>>? Permit { get; set; }
 
+    /// <summary>
+    /// A network of machines to join: its machines reach each other by their <see cref="Name"/>s
+    /// (and <see cref="Aliases"/>), on every TCP port, whatever the rules say of the outside.
+    /// </summary>
+    public MachineNetwork? Join { get; set; }
+
+    /// <summary>The machine's name on <see cref="Join"/>: letters, digits, '-', '_' and '.', starting with a letter or a digit.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>More names the machine resolves by on <see cref="Join"/>, as docker's network aliases (several machines may share one).</summary>
+    public IList<string> Aliases { get; } = [];
+
+    /// <summary>
+    /// The machine joins <see cref="Join"/> taken off it, as a docker container that has not
+    /// started yet: <see cref="MachineNetwork.Connect"/> puts it on.
+    /// </summary>
+    public bool Disconnected { get; set; }
+
     /// <summary>Whether the guest gets a network interface at all.</summary>
-    internal bool Enabled => Allow.Count > 0 || Permit != null;
+    internal bool Enabled => Allow.Count > 0 || Permit != null || Join != null;
 }
 
 /// <summary>

@@ -88,7 +88,7 @@ public static class TestImages
         {
             Dir(tar, "bin");
             File(tar, "bin/busybox", busybox, 0x1ED);
-            foreach (var applet in new[] { "sh", "echo", "cat", "id", "pwd", "ls", "env", "ps", "sleep", "stat", "touch", "true" })
+            foreach (var applet in new[] { "sh", "echo", "cat", "id", "pwd", "ls", "env", "ps", "sleep", "stat", "touch", "true", "nc" })
                 Link(tar, "bin/" + applet, "busybox");
             Dir(tar, "etc");
             File(tar, "etc/passwd", Encoding.UTF8.GetBytes("root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000:app:/home/app:/bin/sh\n"));

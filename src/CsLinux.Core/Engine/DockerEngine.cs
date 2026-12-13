@@ -262,10 +262,19 @@ public sealed partial class DockerEngine : IDisposable
     /// <summary>What a container may reach outside.</summary>
     private NetworkConfig Outside()
     {
-        if (_opts.Network is { } n) return n;
-        var all = new NetworkConfig();
-        all.Allow.Add(NetworkRule.Any());
-        return all;
+        // Each machine has a config of its own: a network to join is set on it.
+        var config = new NetworkConfig();
+        if (_opts.Network is { } n)
+        {
+            foreach (var r in n.Allow) config.Allow.Add(r);
+            foreach (var r in n.Deny) config.Deny.Add(r);
+            config.Permit = n.Permit;
+        }
+        else
+        {
+            config.Allow.Add(NetworkRule.Any());
+        }
+        return config;
     }
 
     // Images.

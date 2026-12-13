@@ -379,6 +379,17 @@ public sealed partial class DockerEngine
             Network = request.NetworkMode == "none" ? new NetworkConfig() : Outside(),
         };
         var on = NetworkOf(request);
+        if (on != null)
+        {
+            // As docker's: a container is found on its network while it runs, not when it was only
+            // made (and booted for a copy) or has stopped.
+            config.Network.Join = on.Network;
+            config.Network.Name = c.Name;
+            foreach (var (endpoint, aliases) in request.Endpoints)
+                if (endpoint == on.Name || endpoint == on.Id)
+                    foreach (var a in aliases) config.Network.Aliases.Add(a);
+            config.Network.Disconnected = true;
+        }
         foreach (var text in request.Binds)
         {
             var b = CreateRequest.ParseBind(text);
@@ -496,6 +507,7 @@ public sealed partial class DockerEngine
             }
             // Those who follow the output of a restarted container follow the new run; what it wrote before stays.
             c.Out.Resume();
+            c.Network?.Network.Connect(c.Vm!);
             GuestProcess program;
             try
             {
@@ -506,6 +518,7 @@ public sealed partial class DockerEngine
                 c.Out.End();
                 c.Input = input;
                 Unpublish(listening);
+                DisconnectQuietly(c.Network, c.Vm!);
                 throw e as EngineException ?? new EngineException(500, e.Message);
             }
             var pumps = Task.WhenAll(c.Out.PumpAsync(program.Stdout, Output.Stdout), c.Out.PumpAsync(program.Stderr, Output.Stderr));
@@ -535,6 +548,18 @@ public sealed partial class DockerEngine
                 c.Next = Container.Signal();
             }
             c.Gate.Release();
+        }
+    }
+
+    /// <summary>Takes a machine off its network; a machine that was closed has left it.</summary>
+    private static void DisconnectQuietly(EngineNetwork? on, Machine vm)
+    {
+        try
+        {
+            on?.Network.Disconnect(vm);
+        }
+        catch (InvalidOperationException)
+        {
         }
     }
 
@@ -577,8 +602,9 @@ public sealed partial class DockerEngine
                 {
                 }
             }
-            // A container that does not run holds no port of the host.
+            // A container that does not run holds no port of the host, and is off its network till its next start.
             Unpublish(listening);
+            DisconnectQuietly(c.Network, vm);
             c.State = "exited";
             c.ExitCode = code;
             c.Finished = DateTimeOffset.UtcNow;

@@ -21,8 +21,11 @@ internal sealed class Execution(string id, Container container, string[] cmd, Li
     public int ExitCode;
 }
 
-/// <summary>A network of containers. Its containers do not reach each other yet: a machine has a network of its own.</summary>
-internal sealed record EngineNetwork(string Id, string Name, DateTimeOffset Created);
+/// <summary>A network of containers: a <see cref="MachineNetwork"/>, on which the containers that name it find each other by their names.</summary>
+internal sealed record EngineNetwork(string Id, string Name, DateTimeOffset Created)
+{
+    public MachineNetwork Network { get; } = new();
+}
 
 public sealed partial class DockerEngine
 {

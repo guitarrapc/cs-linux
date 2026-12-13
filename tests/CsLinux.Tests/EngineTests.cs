@@ -245,6 +245,33 @@ public sealed class EngineTests(EngineFixture fixture) : IClassFixture<EngineFix
     }
 
     [Fact]
+    public async Task ContainersOnANetworkReachEachOtherByName()
+    {
+        var created = await _http.PostAsync("networks/create", JsonContent.Create(new JsonObject { ["Name"] = "backend" }));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        void On(JsonObject r, params string[] aliases)
+        {
+            r["HostConfig"] = new JsonObject { ["NetworkMode"] = "backend" };
+            r["NetworkingConfig"] = new JsonObject { ["EndpointsConfig"] = new JsonObject { ["backend"] = new JsonObject { ["Aliases"] = Strings(aliases) } } };
+        }
+        string server = await CreateAsync("server", "echo from-server | nc -l -p 8000", r => On(r, "web"));
+        await StartAsync(server);
+        // The client tries for a while: the server may not listen yet.
+        string client = await CreateAsync("client", "i=0; while [ $i -lt 100 ]; do nc web 8000 </dev/null && exit 0; i=$((i+1)); sleep 0.2; done; exit 1", r => On(r));
+        await StartAsync(client);
+        Assert.Equal(0, await WaitAsync(client));
+        Assert.Equal("from-server\n", Demux(await _http.GetByteArrayAsync($"containers/{client}/logs?stdout=1")).Stdout);
+        var networks = (await InspectAsync(server))["NetworkSettings"]!["Networks"]!["backend"]!;
+        Assert.Equal(["server", "web"], networks["DNSNames"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal(0, await WaitAsync(server));
+        await _http.DeleteAsync($"containers/{client}");
+        await _http.DeleteAsync($"containers/{server}");
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.DeleteAsync("networks/backend")).StatusCode);
+    }
+
+    private static JsonArray Strings(string[] list) => [.. list.Select(s => (JsonNode?)JsonValue.Create(s))];
+
+    [Fact]
     public async Task AnAutoRemovedContainerGoesWhenItEnds()
     {
         string id = await CreateAsync(null, "exit 0", r => r["HostConfig"] = new JsonObject { ["AutoRemove"] = true });

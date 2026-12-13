@@ -84,6 +84,14 @@ config.Network.Allow.Add(new NetworkRule("*.nuget.org", 443));
 config.Network.Deny.Add(new NetworkRule("10.0.0.0/8"));
 ```
 
+Machines on a `MachineNetwork` reach each other by name, as containers on a docker network
+do: `Network = { Join = backend, Name = "db", Aliases = { "database" } }`. A name resolves to
+an address of 198.18.0.0/15, and a TCP connection to it arrives at the same port of the other
+machine's loopback. The network carries nothing else, and what a machine reaches outside is
+still what its rules say. `MachineNetwork.Listen("name:port")` puts a server of this process on
+the network, `DialAsync("name:port")` connects this process to a member, and
+`Disconnect`/`Connect` take a machine off it for a while.
+
 ## Library
 
 The library `src/CsLinux.Core` (namespace `CsLinux`: `Machine`, `MachineConfig`) can be
@@ -162,7 +170,8 @@ It serves images (pull, list, inspect, remove), containers (create, start, attac
 logs, inspect, list, stop, restart, kill, remove, resize), exec, `docker cp` and networks. In
 the library this is `CsLinux.Engine.DockerDaemon.Listen(address)` (or `DockerEngine` on your
 own connections). Containers reach every public host by default (`EngineOptions.Network`).
-Containers on a user-defined network do not reach each other yet. Building images, volumes
+Containers on a user-defined network reach each other by name and alias (compose's services
+do). Building images, volumes
 and events are not served.
 
 Host programs (go-linux's `Program`) are .NET delegates that the guest runs as its own
@@ -272,6 +281,12 @@ TCP/IP スタック（go-linux の `internal/netstack` の移植）がゲスト�
 アドレスとループバックは `--allow-private-ip` がないと許可されません。指定がなければ
 ネットワークはありません。
 
+`MachineNetwork` に参加したマシン同士（`Network = { Join = backend, Name = "db", Aliases = { "database" } }`）は、
+docker ネットワーク上のコンテナのように名前で通信できます。名前は 198.18.0.0/15 のアドレスに
+解決され、そこへの TCP 接続は相手のマシンのループバックの同じポートに届きます。外向きの通信は
+各マシンの規則のままです。`MachineNetwork.Listen("name:port")` でこのプロセスのサーバーも
+ネットワークに置け、`DialAsync("name:port")` でこのプロセスから接続できます。
+
 `-v <host>:<guest>[:ro]`（API では `MachineConfig.Mounts`）はホストのディレクトリを
 ゲストにマウントします。ホストが vsock 564 番で 9P2000.L サーバーを動かし、起動後、
 最初のコマンドの前にゲストの root が `kwbox 9p` でマウントします。ゲストからはすべて
@@ -299,7 +314,7 @@ docker 風のサブコマンドもあります。`cslinux run [オプション] 
 一覧、stop、restart、kill、削除、resize）、exec、`docker cp`、ネットワークに対応します。
 ライブラリでは `CsLinux.Engine.DockerDaemon.Listen(address)`（自前の接続なら `DockerEngine`）。
 コンテナは既定で公開アドレスのすべてに通信できます（`EngineOptions.Network`）。ユーザー定義
-ネットワーク上のコンテナ同士はまだ通信できません。イメージのビルド、ボリューム、イベントは未対応です。
+ネットワーク上のコンテナ同士は名前とエイリアスで通信できます（compose のサービス）。イメージのビルド、ボリューム、イベントは未対応です。
 
 `MachineConfig.Programs`（go-linux の `Program`）は .NET のデリゲートをゲストの
 プログラムとして実行させます。指定したパスに実行ファイルが置かれ、ゲストのプロセスが

@@ -37,7 +37,7 @@
 | イメージの中でのプログラム実行 | ✅ `Config.Image` に `OCIImage`：ユーザー、環境変数、作業ディレクトリをイメージに従わせ、PID 名前空間と init を持たせる（`docker run --init` 相当）。FS、コピー、マウント、Program もイメージのルートで動く | ✅ `MachineConfig.Image`：同じ。`GuestCommand` の `User`/`Dir`/`Env` で上書きできる。ファイル操作 API、`--put`/`--get`、マウント、ホストのプログラムもイメージのルートで動く。`KillImageProgramsAsync` で残ったプログラムを終わらせる |
 | イメージの entrypoint を実行 | ✅ `Entrypoint` | ✅ `EntrypointCommand(args)`（引数がなければ Cmd）。CLI は `--image` だけならそれを実行する |
 | ヘルスチェック・待ち合わせ | ✅ `WaitFor` / `WaitHealthy` | ✅ `WaitForAsync`（ゲストのポートが接続を受けるまで待つ）、`WaitHealthyAsync`（イメージの `CMD`/`CMD-SHELL` を 50 ms ごとに成功するまで実行） |
-| Docker Engine API サーバー | ✅ `engine` パッケージ、`golinux dockerd` | ✅ `CsLinux.Engine`（`DockerEngine`、`DockerDaemon.Listen`）、`cslinux dockerd`（TCP と unix ソケット）。同じ API 1.47 の同じ範囲（イメージ、コンテナ、attach、exec、`docker cp`、ネットワーク）。ユーザー定義ネットワーク上のコンテナ同士の名前解決と通信はなし（複数マシンのネットワークがないため）。UDP ポートの公開はなし |
+| Docker Engine API サーバー | ✅ `engine` パッケージ、`golinux dockerd` | ✅ `CsLinux.Engine`（`DockerEngine`、`DockerDaemon.Listen`）、`cslinux dockerd`（TCP と unix ソケット）。同じ API 1.47 の同じ範囲（イメージ、コンテナ、attach、exec、`docker cp`、ネットワーク）。ユーザー定義ネットワーク上のコンテナは名前とエイリアスで互いに通信できる。UDP ポートの公開はなし |
 | docker 風 CLI | ✅ `golinux run/pull/save/images/rmi` | ✅ `cslinux run/pull/save/images/rmi`（`run` は `-p -v -e -w -u -m --allow --entrypoint -t -i`、既定 512 MiB。Ctrl-C でイメージの停止シグナル、10 秒後に KILL。終了後に残ったプログラムを止める）。従来のオプション形式もそのまま使える |
 
 ## ネットワーク
@@ -47,7 +47,7 @@
 | ゲストからの外向き通信 | ✅ ユーザーモードの TCP/IP、許可リストで制御 | ✅ 同じ（`MachineConfig.Network` の `Allow`/`Deny`/`Permit`、CLI `--allow`/`--deny`/`--allow-private-ip`）。`Connect` フック（接続先を差し替える）はなし |
 | ゲストのポートへ接続 | ✅ `vm.Dial`（ネットワークなしでも可） | 🟡 `DialAsync`（TCP のみ、ネットワークなしでも可） |
 | ポート公開 | ✅ `vm.Publish`、CLI `-p` | 🟡 `Publish`、CLI `-p`（TCP のみ） |
-| 複数マシンのネットワーク | ✅ `linux.Network` | ❌ |
+| 複数マシンのネットワーク | ✅ `linux.Network` | ✅ `MachineNetwork`（`NetworkConfig.Join`/`Name`/`Aliases`/`Disconnected`）。名前とエイリアスで TCP、`Listen` でこのプロセスのサーバーを置く、`DialAsync`、`Connect`/`Disconnect` |
 | vsock | ✅ `Dial`、ホスト側の待ち受け | ✅ `DialVsockAsync`、`ListenVsock` |
 
 ## スナップショットと性能
