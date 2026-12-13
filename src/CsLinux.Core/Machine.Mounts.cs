@@ -29,8 +29,8 @@ public sealed partial class Machine
     }
 
     /// <summary>
-    /// Waits for the machine's preparation after boot (the mounts), started by the first program
-    /// the host runs. A failure fails every program after it too.
+    /// Waits for the machine's preparation after boot (the mounts, then the host programs), started
+    /// when the machine starts running. A failure fails every program after it too.
     /// </summary>
     private Task PrepareAsync(CancellationToken ct)
     {
@@ -38,14 +38,20 @@ public sealed partial class Machine
         Task prepare;
         lock (_prepareLock)
         {
-            prepare = _prepare ??= _mounts.Length == 0 ? Task.CompletedTask : Task.Run(MountAllAsync, CancellationToken.None);
+            prepare = _prepare ??= _mounts.Length == 0 && _programs.Count == 0 ? Task.CompletedTask : Task.Run(PrepareAllAsync, CancellationToken.None);
         }
         return prepare.IsCompleted ? prepare : prepare.WaitAsync(ct);
     }
 
-    private async Task MountAllAsync()
+    private async Task PrepareAllAsync()
     {
         _preparing.Value = true;
+        if (_mounts.Length > 0) await MountAllAsync().ConfigureAwait(false);
+        await InstallProgramsAsync().ConfigureAwait(false);
+    }
+
+    private async Task MountAllAsync()
+    {
         var server = new P9Server();
         _p9Listener = ListenVsock(P9Server.Port, conn =>
         {

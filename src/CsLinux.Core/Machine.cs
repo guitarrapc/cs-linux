@@ -39,6 +39,7 @@ public sealed unsafe partial class Machine : IDisposable
         if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
         if (_config.Disks.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks");
         ResolveMounts();
+        ResolvePrograms();
 
         // The kernel imports its memory: the host decides its size, and the kernel sizes its RAM
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
@@ -78,6 +79,8 @@ public sealed unsafe partial class Machine : IDisposable
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("a machine runs once");
         cancellationToken.Register(() => Exit(new MachineExit(ExitKind.Stopped)));
         _tasks.Start(_kernel._start);
+        // Mounts and host programs are put in place as soon as the guest is up.
+        if (_mounts.Length > 0 || _programs.Count > 0) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
         return _exit.Task;
     }
 
@@ -165,6 +168,7 @@ public sealed unsafe partial class Machine : IDisposable
     {
         _done.Cancel();
         _p9Listener?.Dispose();
+        _programListener?.Dispose();
         _vsock.Close();
         _net?.Close();
         WakeIdle();

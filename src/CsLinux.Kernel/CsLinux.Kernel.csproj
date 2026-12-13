@@ -18,5 +18,6 @@
     <EmbeddedResource Include="Generated/Kernel.data.bin" LogicalName="Kernel.data.bin" />
     <EmbeddedResource Include="Generated/initrd.cpio" LogicalName="initrd.cpio" />
     <EmbeddedResource Include="Generated/cmdline" LogicalName="cmdline" />
+    <EmbeddedResource Include="Generated/hostprog" LogicalName="hostprog" />
   </ItemGroup>
 </Project>
