@@ -341,12 +341,12 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
         if (max > 0) Bytes((ulong)buf, 1)[0] = 0;
     }
 
-    /// <summary>No host JIT: the kernel's guest CPU interprets.</summary>
-    public int kw_host_jit_caps(KernelModule m) => 0;
+    /// <summary>The guest CPU's JIT: see <see cref="Jit.JitHost"/>.</summary>
+    public int kw_host_jit_caps(KernelModule m) => machine.Jit.Caps();
 
-    public void kw_host_jit_free(KernelModule m, int slot) { }
+    public void kw_host_jit_free(KernelModule m, int slot) => machine.Jit.Free(slot);
 
-    public int kw_host_jit_compile(KernelModule m, long ptr, long n, int slot, int flags) => -1;
+    public int kw_host_jit_compile(KernelModule m, long ptr, long n, int slot, int flags) => machine.Jit.Compile(ptr, n, slot);
 
     public int wasm_driver_console_size(KernelModule m) => 0;
 

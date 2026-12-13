@@ -71,6 +71,34 @@ public sealed class Mount
     public override string ToString() => $"{HostPath}:{GuestPath}{(ReadOnly ? ":ro" : "")}";
 }
 
+/// <summary>How the guest's code is compiled to code of the host while it runs (<see cref="MachineConfig.Jit"/>).</summary>
+public enum GuestJit
+{
+    /// <summary>The guest CPU interprets the guest's code.</summary>
+    None,
+
+    /// <summary>
+    /// The guest CPU (kwemu) translates hot regions of the guest's code (a block that has run 2^17
+    /// instructions, with the hot blocks it branches to) to WebAssembly, and the host compiles that
+    /// to IL, which .NET compiles to native code. Each memory access is checked against the guest's
+    /// memory and each loop yields to the host now and then; what the host refuses (floating point,
+    /// and regions too big for .NET to optimize) is interpreted. CPU-bound programs run about 1.3 to
+    /// 1.5 times as fast once their code is compiled. Needs a runtime that can generate code: under
+    /// Native AOT the guest CPU interprets.
+    /// </summary>
+    Region,
+}
+
+/// <summary>What the guest JIT has done; see <see cref="Machine.JitStats"/>.</summary>
+/// <param name="Enabled">The machine offers the JIT: <see cref="MachineConfig.Jit"/> asks for it and this runtime can compile code.</param>
+/// <param name="Compiled">Modules compiled.</param>
+/// <param name="Live">Compiled functions installed now.</param>
+/// <param name="Freed">Compiled functions replaced or dropped by the guest's CPU.</param>
+/// <param name="Refused">Modules refused (the guest's CPU interprets those regions), and refused frees.</param>
+/// <param name="WasmBytes">Size of the compiled modules.</param>
+/// <param name="CompileTime">Time spent parsing and compiling them to IL (the .NET JIT compiles that on its first call).</param>
+public readonly record struct GuestJitStats(bool Enabled, int Compiled, int Live, int Freed, int Refused, long WasmBytes, TimeSpan CompileTime);
+
 /// <summary>Describes one machine: its memory, command line, initramfs, disks and console.</summary>
 public sealed class MachineConfig
 {
@@ -127,6 +155,12 @@ public sealed class MachineConfig
     /// network interface; see <see cref="NetworkConfig"/>.
     /// </summary>
     public NetworkConfig Network { get; set; } = new();
+
+    /// <summary>
+    /// How the guest's code is compiled to code of the host while it runs, if at all (go-linux's
+    /// CPUConfig.JIT). The default interprets it.
+    /// </summary>
+    public GuestJit Jit { get; set; }
 
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
