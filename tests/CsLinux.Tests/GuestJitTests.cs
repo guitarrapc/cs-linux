@@ -19,7 +19,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         ("files", "mkdir -p /tmp/d && i=0; while [ $i -lt 200 ]; do echo $i > /tmp/d/f$i; i=$((i+1)); done; cat /tmp/d/* | sort -n | tail -1; ls /tmp/d | wc -l; rm -r /tmp/d"),
     ];
 
-    private async Task<(List<ExecResult> Results, GuestJitStats Stats)> RunAsync(GuestJit jit)
+    private async Task<(List<ExecResult> Results, GuestJitStats Stats, int Installed)> RunAsync(GuestJit jit)
     {
         using var m = new Machine(new MachineConfig { Jit = jit });
         _ = m.RunAsync();
@@ -32,22 +32,24 @@ public sealed class GuestJitTests(ITestOutputHelper output)
             results.Add(await m.ExecAsync(new GuestCommand("sh", "-c", script), cts.Token));
             output.WriteLine($"{name} ({jit}): {sw.Elapsed.TotalSeconds:F2}s, .NET JIT {(System.Runtime.JitInfo.GetCompilationTime() - jit0).TotalSeconds:F2}s");
         }
-        return (results, m.JitStats);
+        return (results, m.JitStats, m.Jit.Installed);
     }
 
     [Fact]
     public async Task TheJitPrintsWhatTheInterpreterPrints()
     {
-        var (want, off) = await RunAsync(GuestJit.None);
+        var (want, off, _) = await RunAsync(GuestJit.None);
         Assert.False(off.Enabled);
         Assert.Equal(0, off.Compiled);
         for (int i = 0; i < want.Count; i++)
             Assert.True(want[i].ExitCode == 0 && want[i].Stdout != "", $"{s_workloads[i].Name}: {want[i].ExitCode} {want[i].Stderr}");
 
-        var (got, stats) = await RunAsync(GuestJit.Region);
-        output.WriteLine(stats.ToString());
+        var (got, stats, installed) = await RunAsync(GuestJit.Region);
+        output.WriteLine($"{stats}, {installed} installed");
         Assert.True(stats.Enabled);
         Assert.True(stats.Compiled > 0, "the JIT compiled nothing");
+        // Compiled off the guest's thread, the code goes in its slot when the region next runs.
+        Assert.True(installed > 0, "no compiled code ran");
         for (int i = 0; i < want.Count; i++)
         {
             Assert.Equal(want[i].ExitCode, got[i].ExitCode);
