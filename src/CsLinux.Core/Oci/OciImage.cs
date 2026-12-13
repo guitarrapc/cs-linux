@@ -194,6 +194,18 @@ public sealed class OciImage : IDisposable
         File.Delete(Path.Combine(dir, id + ImageSuffix));
     }
 
+    /// <summary>
+    /// The id of the cached image a reference names, however it is spelled ("alpine" is
+    /// "docker.io/library/alpine:latest"), or null. Unlike <see cref="Open"/>, a name is never
+    /// taken for the start of an id.
+    /// </summary>
+    public static string? FindReference(string reference, OciOptions? options = null)
+    {
+        string dir = CacheDir(options);
+        return ImageReference.TryParse(reference, out var parsed) && Records(dir).TryGetValue(RecordPath(dir, parsed.ToString()), out var record)
+            && File.Exists(Path.Combine(dir, record.Image + ImageSuffix)) ? record.Image : null;
+    }
+
     /// <summary>The id of the image a reference or an id (or its start) names.</summary>
     private static string Find(string name, OciOptions? options)
     {
