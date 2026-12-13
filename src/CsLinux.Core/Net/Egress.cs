@@ -137,7 +137,8 @@ internal sealed class NetRules
 /// resolved for a name it may ask for, and its connections go to exactly those addresses, so a
 /// name cannot resolve one way when it is judged and another way when it is used.
 /// </remarks>
-internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, CancellationToken, ValueTask<bool>>? permit) : INetBackend
+internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, CancellationToken, ValueTask<bool>>? permit,
+    Func<NetworkDestination, CancellationToken, ValueTask<Stream>>? connect = null) : INetBackend
 {
     private static readonly TimeSpan DialTimeout = TimeSpan.FromSeconds(30);
     /// <summary>Addresses whose names are remembered; the one resolved longest ago is forgotten first.</summary>
@@ -190,7 +191,7 @@ internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, Can
         names.Add(name);
     }
 
-    private async Task<Socket> OpenAsync(string network, IPEndPoint to, CancellationToken ct)
+    private async Task<INetConn> OpenAsync(string network, IPEndPoint to, CancellationToken ct)
     {
         string[] names;
         lock (_mu) names = _resolved.TryGetValue(to.Address, out var n) ? [.. n] : [];
@@ -203,6 +204,14 @@ internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, Can
                     throw new DestinationDeniedException();
                 break;
         }
+        if (connect is not null)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(DialTimeout);
+            var stream = await connect(new NetworkDestination(network, names, to.Address, to.Port), timeout.Token).ConfigureAwait(false)
+                ?? throw new DestinationDeniedException();
+            return new StreamConn(stream);
+        }
         var s = network == "tcp"
             ? new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true }
             : new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
@@ -211,7 +220,7 @@ internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, Can
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(DialTimeout);
             await s.ConnectAsync(to, timeout.Token).ConfigureAwait(false);
-            return s;
+            return new SocketConn(s);
         }
         catch
         {
@@ -220,9 +229,9 @@ internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, Can
         }
     }
 
-    public async Task<INetConn> DialTcpAsync(IPEndPoint to, CancellationToken ct) => new SocketConn(await OpenAsync("tcp", to, ct).ConfigureAwait(false));
+    public Task<INetConn> DialTcpAsync(IPEndPoint to, CancellationToken ct) => OpenAsync("tcp", to, ct);
 
-    public async Task<INetConn> DialUdpAsync(IPEndPoint to, CancellationToken ct) => new SocketConn(await OpenAsync("udp", to, ct).ConfigureAwait(false));
+    public Task<INetConn> DialUdpAsync(IPEndPoint to, CancellationToken ct) => OpenAsync("udp", to, ct);
 }
 
 /// <summary>A connected host socket as the stack's backend end.</summary>
@@ -245,6 +254,29 @@ internal sealed class SocketConn(Socket s) : INetConn
     }
 
     public void ShutdownWrite() => s.Shutdown(SocketShutdown.Send);
+
+    public void Dispose() => s.Dispose();
+}
+
+/// <summary>
+/// A connection made by a stream of both ways (a guest's, one inside this process, or one a
+/// <see cref="NetworkConfig.Connect"/> made) as the stack's backend end.
+/// </summary>
+internal sealed class StreamConn(Stream s) : INetConn
+{
+    public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct) => s.ReadAsync(buffer, ct);
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => s.WriteAsync(data, ct);
+
+    /// <summary>Passes the guest's end of sending on, where the stream has a way to; otherwise its sending goes on.</summary>
+    public void ShutdownWrite()
+    {
+        switch (s)
+        {
+            case GuestConnection g: g.ShutdownWrite(); break;
+            case PipeConnection p: p.ShutdownWrite(); break;
+            case NetworkStream n: n.Socket.Shutdown(SocketShutdown.Send); break;
+        }
+    }
 
     public void Dispose() => s.Dispose();
 }
