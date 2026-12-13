@@ -29,6 +29,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly List<Disk> _disks;
     private readonly Queue<byte[]> _toGuest = new();
     private int _started;
+    private readonly Jit.JitHost _jit;
     private int _pendingIrqs;
     private Exception? _fault;
 
@@ -56,6 +57,7 @@ public sealed unsafe partial class Machine : IDisposable
         _vsock = new VsockHost(DeliverVsock);
         StartNetwork();
         _host = new Host(this, _config);
+        _jit = new Jit.JitHost(this, _config.Jit == GuestJit.Region);
         _tasks = new Tasks(this);
         _kernel = new KernelModule(new KernelModule.Imports
         {
@@ -72,6 +74,10 @@ public sealed unsafe partial class Machine : IDisposable
     private const int IrqVsock = 6;
 
     internal LinearMemory Memory => _memory;
+    internal Jit.JitHost Jit => _jit;
+
+    /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>
+    public GuestJitStats JitStats => _jit.Stats;
     internal IReadOnlyList<Disk> Disks => _disks;
     internal VsockHost Vsock => _vsock;
     internal Tasks Tasks => _tasks;

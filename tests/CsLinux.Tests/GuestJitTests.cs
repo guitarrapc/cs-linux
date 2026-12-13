@@ -1,0 +1,187 @@
+using System.Diagnostics;
+using CsLinux.Jit;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace CsLinux.Tests;
+
+public sealed class GuestJitTests(ITestOutputHelper output)
+{
+    /// <summary>Programs whose output depends only on themselves (go-linux's guestWorkloads).</summary>
+    private static readonly (string Name, string Script)[] s_workloads =
+    [
+        ("shell arithmetic", "i=0; s=0; while [ $i -lt 20000 ]; do s=$(( (s * 31 + i) % 1000003 )); i=$((i+1)); done; echo $s"),
+        ("sort", "seq 1 30000 | awk '{ print ($1 * 7919) % 100003 }' | sort -n | md5sum"),
+        ("sha256", "dd if=/dev/zero bs=64k count=64 2>/dev/null | tr '\\0' 'a' | sha256sum"),
+        ("awk", "awk 'BEGIN { s = 0; for (i = 0; i < 100000; i++) { s = (s + i * i) % 2147483647; if (i % 10 == 0) x = x i % 10 } print s, length(x) }'"),
+        ("gzip", "seq 1 50000 | gzip -c | gzip -dc | md5sum; seq 1 50000 | gzip -c | wc -c"),
+        ("text", "seq 1 20000 | sed 's/1/one/g' | grep -c one; seq 1 5000 | tr '0-9' 'a-j' | sort -r | head -3 | od -c | md5sum"),
+        ("files", "mkdir -p /tmp/d && i=0; while [ $i -lt 200 ]; do echo $i > /tmp/d/f$i; i=$((i+1)); done; cat /tmp/d/* | sort -n | tail -1; ls /tmp/d | wc -l; rm -r /tmp/d"),
+    ];
+
+    private async Task<(List<ExecResult> Results, GuestJitStats Stats)> RunAsync(GuestJit jit)
+    {
+        using var m = new Machine(new MachineConfig { Jit = jit });
+        _ = m.RunAsync();
+        var results = new List<ExecResult>();
+        foreach (var (name, script) in s_workloads)
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            var sw = Stopwatch.StartNew();
+            var jit0 = System.Runtime.JitInfo.GetCompilationTime();
+            results.Add(await m.ExecAsync(new GuestCommand("sh", "-c", script), cts.Token));
+            output.WriteLine($"{name} ({jit}): {sw.Elapsed.TotalSeconds:F2}s, .NET JIT {(System.Runtime.JitInfo.GetCompilationTime() - jit0).TotalSeconds:F2}s");
+        }
+        return (results, m.JitStats);
+    }
+
+    [Fact]
+    public async Task TheJitPrintsWhatTheInterpreterPrints()
+    {
+        var (want, off) = await RunAsync(GuestJit.None);
+        Assert.False(off.Enabled);
+        Assert.Equal(0, off.Compiled);
+        for (int i = 0; i < want.Count; i++)
+            Assert.True(want[i].ExitCode == 0 && want[i].Stdout != "", $"{s_workloads[i].Name}: {want[i].ExitCode} {want[i].Stderr}");
+
+        var (got, stats) = await RunAsync(GuestJit.Region);
+        output.WriteLine(stats.ToString());
+        Assert.True(stats.Enabled);
+        Assert.True(stats.Compiled > 0, "the JIT compiled nothing");
+        for (int i = 0; i < want.Count; i++)
+        {
+            Assert.Equal(want[i].ExitCode, got[i].ExitCode);
+            Assert.Equal(want[i].Stdout, got[i].Stdout);
+        }
+    }
+
+    [Fact]
+    public async Task ARestoredMachineCompilesAgain()
+    {
+        const string script = "awk 'BEGIN { s = 0; for (i = 0; i < 100000; i++) s = (s + i * i) % 2147483647; print s }'";
+        MachineSnapshot snapshot;
+        string want;
+        using (var m = new Machine(new MachineConfig { Jit = GuestJit.Region }))
+        {
+            _ = m.RunAsync();
+            want = (await m.ExecAsync(new GuestCommand("sh", "-c", script))).Stdout;
+            Assert.True(m.JitStats.Live > 0);
+            // The snapshot holds the guest CPU's record of its compiled regions, not the code.
+            snapshot = await m.SnapshotAsync();
+        }
+        foreach (var jit in new[] { GuestJit.Region, GuestJit.None })
+        {
+            using var r = Machine.Restore(snapshot, new MachineConfig { Jit = jit });
+            _ = r.RunAsync();
+            Assert.Equal(want, (await r.ExecAsync(new GuestCommand("sh", "-c", script))).Stdout);
+            Assert.Equal(jit == GuestJit.Region, r.JitStats.Compiled > 0);
+        }
+    }
+
+    [Fact]
+    public async Task AStoppedMachineLeavesCompiledLoops()
+    {
+        var m = new Machine(new MachineConfig { Jit = GuestJit.Region });
+        var run = m.RunAsync();
+        // A loop that never ends: compiled, it runs in the host's code until the machine stops.
+        _ = m.ExecAsync(new GuestCommand("sh", "-c", "awk 'BEGIN { for (;;) i++ }'"));
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(2);
+        while (m.JitStats.Compiled == 0 && DateTime.UtcNow < deadline) await Task.Delay(100);
+        Assert.True(m.JitStats.Compiled > 0);
+        m.Dispose();
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>A module of the shape kwemu emits: (x, cpu, irqp, jl i64) -> i64 importing env.memory (memory64), exporting "f".</summary>
+    internal static byte[] Module(byte[] locals, byte[] body)
+    {
+        static byte[] Leb(int n)
+        {
+            var b = new List<byte>();
+            do
+            {
+                byte x = (byte)(n & 0x7f);
+                n >>= 7;
+                b.Add(n != 0 ? (byte)(x | 0x80) : x);
+            } while (n != 0);
+            return [.. b];
+        }
+        static byte[] Section(byte id, byte[] content) => [id, .. Leb(content.Length), .. content];
+        byte[] type = [1, 0x60, 4, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7e];
+        byte[] import = [1, 3, (byte)'e', (byte)'n', (byte)'v', 6, (byte)'m', (byte)'e', (byte)'m', (byte)'o', (byte)'r', (byte)'y', 2, 0x04, 0];
+        byte[] func = [1, 0];
+        byte[] export = [1, 1, (byte)'f', 0, 0];
+        byte[] fn = [.. locals, .. body, 0x0b];
+        byte[] code = [1, .. Leb(fn.Length), .. fn];
+        return [0, (byte)'a', (byte)'s', (byte)'m', 1, 0, 0, 0, .. Section(1, type), .. Section(2, import), .. Section(3, func), .. Section(7, export), .. Section(10, code)];
+    }
+
+    [Fact]
+    public void AModuleTooBigToOptimizeIsRefused()
+    {
+        // 15000 times local.get 0; local.set 1 (in a loop, which flushes nothing): too many IL instructions
+        // for .NET to optimize the method, so the guest CPU is better off interpreting it.
+        var body = new List<byte>();
+        for (int i = 0; i < 15000; i++) body.AddRange([0x20, 0, 0x21, 1]);
+        body.AddRange([0x20, 1]);
+        var f = JitModule.Parse(Module([0], [.. body]), 64);
+        Assert.Throws<JitRefusedException>(() => JitCompiler.Compile(f, 64, 0, "test"));
+    }
+
+    private static unsafe long Call(byte[] module, byte[] memory, long x = 0, long cpu = 0, long irqp = 0, long jl = 0)
+    {
+        var f = JitModule.Parse(module, (ulong)memory.Length);
+        var entry = JitCompiler.Compile(f, (ulong)memory.Length, 0, "test");
+        fixed (byte* p = memory) return entry(null!, (nint)p, x, cpu, irqp, jl);
+    }
+
+    [Fact]
+    public void CompiledCodeComputesAsWasmDoes()
+    {
+        var mem = new byte[64];
+        // local.get 0; local.get 1; i64.add; i64.const 3; i64.mul
+        Assert.Equal(21, Call(Module([0], [0x20, 0, 0x20, 1, 0x7c, 0x42, 3, 0x7e]), mem, 3, 4));
+        // i64.store (local.get 1) (local.get 0); i64.load offset=0 (local.get 1)
+        Assert.Equal(-2, Call(Module([0], [0x20, 1, 0x20, 0, 0x37, 3, 0, 0x20, 1, 0x29, 3, 0]), mem, -2, 8));
+        Assert.Equal(-2L, BitConverter.ToInt64(mem, 8));
+        // A loop summing 1..x: (local 4 i64) block loop ... br_if 0 end end local.get 4
+        byte[] sum =
+        [
+            0x02, 0x40, 0x03, 0x40,
+            0x20, 0, 0x50, 0x0d, 1, // br_if 1 when x == 0
+            0x20, 4, 0x20, 0, 0x7c, 0x21, 4, // s += x
+            0x20, 0, 0x42, 1, 0x7d, 0x21, 0, // x--
+            0x0c, 0, // br 0
+            0x0b, 0x0b, 0x20, 4,
+        ];
+        Assert.Equal(5050, Call(Module([1, 1, 0x7e], sum), mem, 100));
+        // i32: (i32.wrap x) >>u 1, rotl, clz, extended back.
+        Assert.Equal(31, Call(Module([0], [0x20, 0, 0xa7, 0x67, 0xad]), mem, 1));
+        Assert.Equal(-1, Call(Module([0], [0x20, 0, 0xa7, 0x41, 1, 0x75, 0xac]), mem, -1));
+    }
+
+    [Fact]
+    public void CompiledCodeTraps()
+    {
+        var mem = new byte[64];
+        // i64.load at x: one past the end traps.
+        var load = Module([0], [0x20, 0, 0x29, 3, 0]);
+        Assert.Equal(0, Call(load, mem, 56));
+        Assert.Throws<Wasm2Cs.Runtime.WasmTrap>(() => Call(load, mem, 57));
+        Assert.Throws<Wasm2Cs.Runtime.WasmTrap>(() => Call(load, mem, -1));
+        // i64.div_s by zero and unreachable.
+        Assert.Throws<Wasm2Cs.Runtime.WasmTrap>(() => Call(Module([0], [0x20, 0, 0x20, 1, 0x7f]), mem, 1, 0));
+        Assert.Throws<Wasm2Cs.Runtime.WasmTrap>(() => Call(Module([0], [0x00]), mem));
+    }
+
+    [Fact]
+    public void ModulesOutsideTheSubsetAreRefused()
+    {
+        // f64.const is not in it.
+        Assert.Throws<JitRefusedException>(() => JitModule.Parse(Module([0], [0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x1a, 0x42, 0]), 64));
+        // An access whose offset reaches past the memory.
+        var f = JitModule.Parse(Module([0], [0x20, 0, 0x29, 3, 100]), 1 << 20);
+        Assert.Throws<JitRefusedException>(() => JitCompiler.Compile(f, 64, 0, "test"));
+        Assert.Throws<JitRefusedException>(() => JitModule.Parse([0, 1, 2], 64));
+    }
+}

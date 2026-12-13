@@ -43,6 +43,7 @@ out/cslinux                            # interactive busybox shell; Ctrl-] stops
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
 | `--distro <file>` | boot a distribution image (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) as the root, under an overlay kept in memory |
+| `--jit` | compile the guest's hot code to .NET code (the guest CPU's region JIT, `MachineConfig.Jit = GuestJit.Region`); without it the guest CPU interprets |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
 | `-- <program> [args...]` | run a program in the guest the same way |
@@ -249,6 +250,20 @@ an outlined region copies the variables it uses in and out of a frame struct, wh
 more than it saves once the code is compiled ahead of time (the shell loop takes 3.8 s
 with ReadyToRun), so the published build does not use it.
 
+### Guest JIT
+
+`MachineConfig.Jit = GuestJit.Region` (`--jit`) is go-linux's RegionJIT: once a block of guest
+code has run 2^17 instructions, the guest CPU (kwemu) translates it with the hot blocks it
+branches to into a small integer-only WebAssembly module, and the host compiles that to IL
+(`System.Reflection.Emit.DynamicMethod`), which .NET's JIT compiles to native code. Each memory
+access is checked against the guest's memory, and loops return to the host now and then so a
+stopped machine can unwind. Modules with floating point, and regions too big for .NET to
+optimize (its MinOpts limits), are refused and interpreted. `Machine.JitStats` counts what it
+did. It needs dynamic code, so it is off under NativeAOT. With the published (ReadyToRun) build
+on x64, a 35-second awk loop and `dd | md5sum` took 24 s with it; shorter commands gain less,
+as .NET's JIT compiles each region first (awk 100,000 iterations: 6.0 s → 4.6 s; the shell
+loop: no change).
+
 Times measured inside the guest:
 
 | | shell loop, 20,000 iterations | `dd 8M \| sha256sum` |
@@ -369,6 +384,16 @@ docker 風のサブコマンドもあります。`cslinux run [オプション] 
 `WriteTo(stream)` と `MachineSnapshot.Read(stream)` でファイルに保存できます。復元には同じ
 カーネルのビルドとイメージが必要で、メモリサイズとネットワークデバイスの有無は保存時のままです。
 マウントとホストプログラムは新しい設定のものに置き換わります。
+
+`MachineConfig.Jit = GuestJit.Region`（CLI は `--jit`）で go-linux の RegionJIT 相当の
+ゲスト用 JIT が有効になります。ゲストの CPU（kwemu）がよく実行されるコードを整数だけの小さな
+wasm モジュールにし、ホストがそれを IL（`DynamicMethod`）にコンパイルして、.NET の JIT が
+ネイティブコードにします。メモリアクセスはすべて範囲を確かめ、ループはときどきホストに戻って
+止まったマシンを巻き戻せるようにしています。浮動小数点を含むものや、.NET が最適化しなくなる
+大きさ（MinOpts）のものは拒否して解釈実行します。統計は `Machine.JitStats` です。NativeAOT では
+動的コード生成ができないので無効です。ReadyToRun の CLI（x64）で 35 秒かかる awk ループと
+`dd | md5sum` が 24 秒になりました。短いコマンドでは .NET の JIT のコンパイル時間があるので
+効果は小さくなります。
 
 性能を出すには `dotnet publish`（ReadyToRun）を使ってください。エミュレータの命令
 デコード関数は巨大で、JIT はサイズ上限を超えたメソッドを最適化なし（MinOpts）で
