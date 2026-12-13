@@ -111,11 +111,39 @@ internal sealed unsafe partial class Host
     public void wasm_driver_shm_detach(KernelModule m, int p0) => Absent<int>(nameof(wasm_driver_shm_detach));
     public void wasm_driver_shm_attach(KernelModule m, int p0, int p1, int p2, long p3, long p4, int p5) => Absent<int>(nameof(wasm_driver_shm_attach));
 
-    /// <summary>A negative answer means no network device.</summary>
-    public long wasm_driver_net_init(KernelModule m, long mac) => -1;
-    public long wasm_driver_net_rx_len(KernelModule m) => 0;
-    public long wasm_driver_net_recv(KernelModule m, long p0, long p1) => 0;
-    public long wasm_driver_net_send(KernelModule m, long p0, long p1) => Absent<long>(nameof(wasm_driver_net_send));
+    // ------------------------------------------------------------------ network (Ethernet frames)
+
+    /// <summary>The driver's probe: the device's hardware address goes to <paramref name="mac"/>; a negative answer means no device.</summary>
+    public long wasm_driver_net_init(KernelModule m, long mac)
+    {
+        if (machine.Net == null || !InGuest((ulong)mac, 6)) return -1;
+        CsLinux.Net.NetStack.GuestMac.CopyTo(Bytes((ulong)mac, 6));
+        return 0;
+    }
+
+    /// <summary>The length of the next frame for the guest, or 0 when none waits.</summary>
+    public long wasm_driver_net_rx_len(KernelModule m) => machine.PeekFrameLength();
+
+    /// <summary>Hands the next frame to the guest: at most <paramref name="max"/> bytes go to <paramref name="buf"/> (none when it is 0); returns its length.</summary>
+    public long wasm_driver_net_recv(KernelModule m, long buf, long max)
+    {
+        var frame = machine.TakeFrame();
+        if (frame == null) return 0;
+        if (buf != 0)
+        {
+            ulong n = Math.Min((ulong)frame.Length, (ulong)max);
+            if (InGuest((ulong)buf, n)) frame.AsSpan(0, (int)n).CopyTo(Bytes((ulong)buf, n));
+        }
+        return frame.Length;
+    }
+
+    /// <summary>Takes one frame from the guest.</summary>
+    public long wasm_driver_net_send(KernelModule m, long buf, long size)
+    {
+        if (machine.Net is { } net && size > 0 && InGuest((ulong)buf, (ulong)size))
+            net.Input(Bytes((ulong)buf, (ulong)size));
+        return size;
+    }
 
     public int wasm_driver_usb_init(KernelModule m) => Enodev;
     public int wasm_driver_usb_port(KernelModule m, int p0) => Absent<int>(nameof(wasm_driver_usb_port));

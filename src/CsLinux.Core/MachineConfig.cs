@@ -92,6 +92,12 @@ public sealed class MachineConfig
     /// </summary>
     public IList<Mount> Mounts { get; } = [];
 
+    /// <summary>
+    /// What the guest may reach on the network. The default allows nothing, and the guest has no
+    /// network interface; see <see cref="NetworkConfig"/>.
+    /// </summary>
+    public NetworkConfig Network { get; set; } = new();
+
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
 

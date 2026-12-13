@@ -28,6 +28,13 @@ const string Usage = """
       -p, --publish [<ip>:]<host port>:<guest port>
                               carry connections to a host port (on 127.0.0.1 unless <ip> is
                               given) to a TCP port of the guest (repeatable)
+          --allow <host>[:<port>]
+                              let the guest reach a host: a name, *.suffix, an address, a
+                              prefix (10.0.0.0/8) or * for every host (repeatable; default: no
+                              network). The guest gets eth0 (10.0.2.15) and a DNS server
+          --deny <host>[:<port>]
+                              block a host whatever --allow says (repeatable)
+          --allow-private-ip  let --allow rules cover private and loopback addresses too
           --console           also show the guest's console (boot log) on stderr
           --timeout <sec>     stop the machine after this many seconds
     """;
@@ -40,6 +47,9 @@ bool showConsole = false, tty = false;
 var puts = new List<(string Host, string Guest)>();
 var gets = new List<(string Guest, string Host)>();
 var publish = new List<(System.Net.IPEndPoint Host, string Guest)>();
+var allow = new List<string>();
+var deny = new List<string>();
+bool allowPrivate = false;
 double? timeout = null;
 try
 {
@@ -59,6 +69,9 @@ try
             case "-w" or "--workdir": workdir = Next(); break;
             case "-u" or "--user": user = Next(); break;
             case "-p" or "--publish": publish.Add(ParsePublish(Next())); break;
+            case "--allow": allow.Add(Next()); break;
+            case "--deny": deny.Add(Next()); break;
+            case "--allow-private-ip": allowPrivate = true; break;
             case "--console": showConsole = true; break;
             case "-t" or "--tty": tty = true; break;
             case "--put": { var (a, b) = SplitPair(Next()); puts.Add((a, b)); break; }
@@ -70,6 +83,9 @@ try
         }
     }
     if (program is { Length: 0 }) throw new ArgumentException("no program after --");
+    foreach (var spec in allow) config.Network.Allow.Add(ParseRule("--allow", spec, allowPrivate));
+    foreach (var spec in deny) config.Network.Deny.Add(ParseRule("--deny", spec, false));
+    if (allowPrivate && allow.Count == 0) throw new ArgumentException("--allow-private-ip needs --allow");
     if (program == null && (tty || puts.Count > 0 || gets.Count > 0)) throw new ArgumentException("-t, --put and --get need a command (-c or --)");
 }
 catch (Exception e) when (e is ArgumentException or FormatException or IOException)
@@ -229,6 +245,31 @@ static Published Publish(Machine machine, List<(System.Net.IPEndPoint Host, stri
         ports.Add(port);
     }
     return new Published(ports);
+}
+
+/// <summary>Parses <c>host[:port]</c> or <c>*</c>; an IPv6 address or prefix goes in brackets with a port.</summary>
+static CsLinux.NetworkRule ParseRule(string option, string spec, bool allowPrivate)
+{
+    string host = spec;
+    int[] ports = [];
+    int colon = spec.LastIndexOf(':');
+    bool bracketed = spec.StartsWith('[');
+    if (colon > 0 && (bracketed ? spec[colon - 1] == ']' : spec.IndexOf(':') == colon))
+    {
+        if (!int.TryParse(spec.AsSpan(colon + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int port) || port is < 1 or > 65535)
+            throw new ArgumentException($"{option} {spec}: want HOST[:PORT] or *");
+        host = spec[..colon];
+        ports = [port];
+    }
+    host = host.Trim('[', ']');
+    try
+    {
+        return new CsLinux.NetworkRule(host, ports) { AllowPrivateIP = allowPrivate };
+    }
+    catch (ArgumentException e)
+    {
+        throw new ArgumentException($"{option} {spec}: {e.Message}");
+    }
 }
 
 /// <summary>Parses <c>[ip:]hostport:guestport</c>.</summary>

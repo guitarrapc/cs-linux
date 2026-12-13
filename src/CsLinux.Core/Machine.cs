@@ -45,6 +45,7 @@ public sealed unsafe partial class Machine : IDisposable
         // grow it further, followed by the guard region the unchecked translation relies on.
         _memory = new LinearMemory(KernelImagePages, 65536, reservePages: pages, guarded: true);
         _vsock = new VsockHost(DeliverVsock);
+        StartNetwork();
         _host = new Host(this, _config);
         _tasks = new Tasks(this);
         _kernel = new KernelModule(new KernelModule.Imports
@@ -165,6 +166,7 @@ public sealed unsafe partial class Machine : IDisposable
         _done.Cancel();
         _p9Listener?.Dispose();
         _vsock.Close();
+        _net?.Close();
         WakeIdle();
         _tasks.DropAll();
     }

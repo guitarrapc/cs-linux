@@ -91,4 +91,35 @@ done
 wait "$pub" || fail "publish: guest exited with $?: $(cat "$tmp/publish.txt")"
 [ "$out" = "$(printf 'published\ngot:hello')" ] || fail "publish: got '$out'"
 
+# Network (--allow): DHCP, a TCP download from a host server, UDP, DNS and the rules. The guest
+# reaches the host on its own non-loopback address, a private one: --allow-private-ip.
+hostip=$(hostname -I 2>/dev/null | awk '{print $1}')
+if [ -n "$hostip" ] && command -v python3 >/dev/null; then
+  mkdir -p "$tmp/www"
+  head -c 2000000 /dev/urandom > "$tmp/www/blob"
+  want=$( (sha256sum "$tmp/www/blob" 2>/dev/null || shasum -a 256 "$tmp/www/blob") | cut -d' ' -f1)
+  httpport=$((20000 + RANDOM % 20000)); udpport=$((httpport + 1))
+  (cd "$tmp/www" && exec python3 -m http.server "$httpport" --bind "$hostip") >/dev/null 2>&1 &
+  httpd=$!
+  python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], int(sys.argv[2])))
+while True:
+    d, a = s.recvfrom(2048)
+    s.sendto(b"echo:" + d, a)' "$hostip" "$udpport" >/dev/null 2>&1 &
+  udpd=$!
+  sleep 1
+  out=$("$bin" --timeout 120 --allow "$hostip" --allow-private-ip -c "
+ip -4 addr show eth0 | grep -o 'inet [0-9./]*'
+wget -q -O- http://$hostip:$httpport/blob | sha256sum | cut -d' ' -f1
+echo ping | nc -u -w 3 $hostip $udpport
+nslookup denied.example 10.0.2.3 >/dev/null 2>&1 || echo nxdomain
+wget -q -T 5 -O /dev/null http://192.0.2.1/ 2>/dev/null || echo refused" 2>&1)
+  kill "$httpd" "$udpd" 2>/dev/null || true
+  [ "$out" = "$(printf 'inet 10.0.2.15/24\n%s\necho:ping\nnxdomain\nrefused' "$want")" ] || fail "network: got '$out'"
+else
+  echo "smoke-test: network check skipped (no host address or python3)"
+fi
+
 echo "smoke-test: ok"

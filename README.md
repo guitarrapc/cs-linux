@@ -49,12 +49,35 @@ out/cslinux                            # interactive busybox shell; Ctrl-] stops
 | `-v, --volume <host>:<guest>[:ro]` | mount a host directory at a guest path, read-only with `:ro` (repeatable) |
 | `--put <host>:<dir>` / `--get <path>:<host>` | copy a host file or directory into the guest before the command, or out of it afterwards |
 | `-p, --publish [<ip>:]<host port>:<guest port>` | carry TCP connections to a host port (127.0.0.1 unless `<ip>` is given) to a guest port (repeatable) |
+| `--allow <host>[:<port>]` | let the guest reach a host: a name, `*.suffix`, an address, a prefix or `*` (repeatable; default: no network) |
+| `--deny <host>[:<port>]` | block a host whatever `--allow` says (repeatable) |
+| `--allow-private-ip` | let the `--allow` rules cover private and loopback addresses too |
 | `--console` | with a command, also show the guest's console (boot log) on stderr |
 | `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
 
 ```
 cslinux -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
 cslinux -p 8080:80 -c 'httpd -f -p 80'
+cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
+```
+
+## Network
+
+By default the guest has no network. With an allow rule (`MachineConfig.Network.Allow`, CLI
+`--allow`) it gets eth0 on a virtual subnet of its own: 10.0.2.15/24 by DHCP, gateway
+10.0.2.2, DNS 10.0.2.3. A user-mode TCP/IP stack on the host (a port of go-linux's
+`internal/netstack`) terminates the guest's TCP connections and UDP flows and makes each
+one on the host's sockets, if the rules allow it. Deny rules always win. Allow rules do not
+cover private or loopback addresses unless `AllowPrivateIP` is set. `NetworkConfig.Permit`
+decides what no rule decides. A rule for a name permits the addresses the host resolved
+when the guest asked, so a name cannot resolve one way when it is judged and another way
+when it is used. Nothing comes in from outside but answers: to serve from the guest, use
+`Publish` (`-p`).
+
+```csharp
+var config = new MachineConfig();
+config.Network.Allow.Add(new NetworkRule("*.nuget.org", 443));
+config.Network.Deny.Add(new NetworkRule("10.0.0.0/8"));
 ```
 
 ## Library
@@ -108,6 +131,7 @@ The host implements the kernel's imports, the same ABI that go-linux implements:
   `wasm_switch_to`.
 - An IRQ word that the host ORs bits into.
 - Block devices.
+- Network: Ethernet frames to and from a user-mode TCP/IP stack (see above).
 - vsock: the host end of virtio-vsock, which carries the session protocol for commands.
 - Absent devices answer `ENODEV`.
 
@@ -177,7 +201,15 @@ out/cslinux -c 'uname -a'        # コマンドを実行して終了（stdout/st
 echo hi | out/cslinux -- wc -c
 out/cslinux -v ./src:/work -v ./data:/data:ro -c 'ls /work /data'   # ホストのディレクトリをマウント（:ro で読み取り専用）
 out/cslinux -p 8080:80 -c 'httpd -f -p 80'   # ホストの 127.0.0.1:8080 をゲストの TCP 80 番へつなぐ
+out/cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'   # 許可した宛先にだけ通信できる
 ```
+
+`--allow`（API では `MachineConfig.Network`）を指定すると、ゲストに eth0（DHCP で
+10.0.2.15/24、ゲートウェイ 10.0.2.2、DNS 10.0.2.3）ができます。ホスト側のユーザーモード
+TCP/IP スタック（go-linux の `internal/netstack` の移植）がゲストの TCP/UDP を終端し、
+規則が許すものだけホストのソケットで接続します。`--deny` は常に優先し、プライベート
+アドレスとループバックは `--allow-private-ip` がないと許可されません。指定がなければ
+ネットワークはありません。
 
 `-v <host>:<guest>[:ro]`（API では `MachineConfig.Mounts`）はホストのディレクトリを
 ゲストにマウントします。ホストが vsock 564 番で 9P2000.L サーバーを動かし、起動後、
