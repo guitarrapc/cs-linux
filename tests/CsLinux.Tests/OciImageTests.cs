@@ -237,6 +237,13 @@ public sealed class OciImageTests(OciImageFixture fixture) : IClassFixture<OciIm
     }
 
     [Fact]
+    public async Task WaitHealthyRunsTheImagesCheck()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await _m.WaitHealthyAsync(cts.Token);
+    }
+
+    [Fact]
     public async Task HostProgramsAreInTheImage()
     {
         var r = await _m.ExecAsync(new GuestCommand("hostprog") { Env = ["PATH=/usr/local/bin:/bin"] });

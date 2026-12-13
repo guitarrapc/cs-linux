@@ -33,10 +33,10 @@
 | 機能 | go-linux | cs-linux |
 | --- | --- | --- |
 | OCI イメージの load / キャッシュ | ✅ `oci.Load`（OCI イメージレイアウトのディレクトリか tar、`docker save` の tar）、`oci.Open`/`List`/`Remove`、`Image.WriteTo` / `oci.Read` | ✅ `OciImage.Load`（同じ 3 形式）、`Open`/`List`/`Remove`、`WriteTo` / `Read`。CLI `--image`。gzip と zstd のレイヤー。変換結果は go-linux と同じ形式（EROFS の中身は構築時刻以外バイト単位で一致、末尾の設定も同じ形式）で、互いに開ける。linux/arm64 のみ |
-| OCI イメージの pull | ✅ `oci.Pull`（レジストリ、認証） | ❌ |
+| OCI イメージの pull | ✅ `oci.Pull`（レジストリ、トークン認証、ユーザー名とパスワード）、参照での `Open`/`Find`/`Remove` | ✅ `OciImage.PullAsync`（同じ。`OciOptions.Username`/`Password`/`HttpClient`）、参照・ID・ID の先頭での `Open`/`Remove`、`List` の `References`。CLI の `--image` は参照も受け、キャッシュになければ pull する（`CSLINUX_REGISTRY_USER`/`PASSWORD`） |
 | イメージの中でのプログラム実行 | ✅ `Config.Image` に `OCIImage`：ユーザー、環境変数、作業ディレクトリをイメージに従わせ、PID 名前空間と init を持たせる（`docker run --init` 相当）。FS、コピー、マウント、Program もイメージのルートで動く | ✅ `MachineConfig.Image`：同じ。`GuestCommand` の `User`/`Dir`/`Env` で上書きできる。ファイル操作 API、`--put`/`--get`、マウント、ホストのプログラムもイメージのルートで動く。`KillImagePrograms` はなし |
 | イメージの entrypoint を実行 | ✅ `Entrypoint` | ✅ `EntrypointCommand(args)`（引数がなければ Cmd）。CLI は `--image` だけならそれを実行する |
-| ヘルスチェック・待ち合わせ | ✅ `WaitFor` / `WaitHealthy` | 🟡 `WaitForAsync`（ゲストのポートが接続を受けるまで待つ）。`WaitHealthy` はイメージがないので未対応 |
+| ヘルスチェック・待ち合わせ | ✅ `WaitFor` / `WaitHealthy` | ✅ `WaitForAsync`（ゲストのポートが接続を受けるまで待つ）、`WaitHealthyAsync`（イメージの `CMD`/`CMD-SHELL` を 50 ms ごとに成功するまで実行） |
 | Docker Engine API サーバー | ✅ `engine` パッケージ、`golinux dockerd` | ❌ |
 | docker 風 CLI | ✅ `golinux run/pull/save/images/rmi` | ❌ |
 

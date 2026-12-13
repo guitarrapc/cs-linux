@@ -99,4 +99,28 @@ public sealed partial class Machine
         if (program.Length == 0) throw new InvalidOperationException("the image names no program: it has neither Entrypoint nor Cmd");
         return new GuestCommand(program[0], program[1..]);
     }
+
+    /// <summary>
+    /// Waits until the image's health check succeeds: runs it (as the image's programs run,
+    /// "CMD" with its program or "CMD-SHELL" with /bin/sh -c) every 50 ms until it exits 0.
+    /// Cancel the token to give up. Fails with <see cref="InvalidOperationException"/> when the
+    /// machine has no image or its image no health check.
+    /// </summary>
+    public async Task WaitHealthyAsync(CancellationToken cancellationToken = default)
+    {
+        string[]? test = _config.Image?.Config.Healthcheck?.Test.ToArray();
+        if (test is null || test.Length == 0 || test[0] == "NONE") throw new InvalidOperationException("the machine's image has no health check");
+        GuestCommand command = test switch
+        {
+            ["CMD", var program, .. var args] => new GuestCommand(program, args),
+            ["CMD-SHELL", var script] => new GuestCommand("/bin/sh", "-c", script),
+            _ => throw new InvalidOperationException($"the image's health check is of no known form: [{string.Join(", ", test)}]"),
+        };
+        while (true)
+        {
+            var r = await ExecAsync(command, cancellationToken).ConfigureAwait(false);
+            if (r.ExitCode == 0 && r.Signal == 0) return;
+            await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+        }
+    }
 }

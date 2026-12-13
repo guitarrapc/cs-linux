@@ -17,6 +17,13 @@ public sealed class OciOptions
     /// <c>%LocalAppData%</c> on Windows).
     /// </summary>
     public string? CacheDirectory { get; init; }
+
+    /// <summary>The account <see cref="OciImage.PullAsync"/> gives a registry's token service; null pulls anonymously.</summary>
+    public string? Username { get; init; }
+    public string? Password { get; init; }
+
+    /// <summary>The client <see cref="OciImage.PullAsync"/> uses; null for a shared one.</summary>
+    public HttpClient? HttpClient { get; init; }
 }
 
 /// <summary>What an OCI image says about the programs run from it.</summary>
@@ -54,7 +61,8 @@ public sealed class ImagePlatformException(string message) : IOException(message
 
 /// <summary>An image of the cache.</summary>
 /// <param name="Id">The image's id: the hex of its digest (an OCI layout's manifest, or the hash of a Docker archive's configuration and layers).</param>
-public sealed record CachedImage(string Id, long Size, DateTimeOffset Converted);
+/// <param name="References">The references it was pulled by (as they were given), sorted.</param>
+public sealed record CachedImage(string Id, IReadOnlyList<string> References, long Size, DateTimeOffset Converted);
 
 /// <summary>
 /// An OCI image converted for a machine: its layers made into one read-only EROFS file system,
@@ -73,7 +81,7 @@ public sealed class OciImage : IDisposable
     private const string TrailerMagic = "go-linux image\n";
     private const string VolumeLabel = "go-linux-root";
     private const int MaxDocument = 8 << 20;
-    private const int MaxIndexDepth = 8;
+    internal const int MaxIndexDepth = 8;
     private static readonly string ImageSuffix = "." + Conversion + ".erofs";
 
     private readonly FileStream _file;
@@ -134,34 +142,159 @@ public sealed class OciImage : IDisposable
         }
     }
 
-    /// <summary>Opens an image of the cache by its id (or a unique prefix of it).</summary>
-    public static OciImage Open(string id, OciOptions? options = null)
+    /// <summary>
+    /// Opens an image of the cache: by a reference it was pulled by ("alpine", "ghcr.io/o/r:tag"),
+    /// or by its id or a unique start of it.
+    /// </summary>
+    public static OciImage Open(string name, OciOptions? options = null)
     {
-        string dir = CacheDir(options);
-        var matches = List(options).Where(i => i.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (matches.Count != 1)
-            throw new FileNotFoundException(matches.Count == 0 ? $"oci: no such image in the cache: {id}" : $"oci: {id} names {matches.Count} images");
-        return OpenCacheFile(Path.Combine(dir, matches[0].Id + ImageSuffix), matches[0].Id);
+        string id = Find(name, options);
+        return OpenCacheFile(Path.Combine(CacheDir(options), id + ImageSuffix), id);
     }
 
     /// <summary>The images of the cache, by id.</summary>
     public static IReadOnlyList<CachedImage> List(OciOptions? options = null)
     {
         string dir = CacheDir(options);
-        return Directory.EnumerateFiles(dir, "*" + ImageSuffix)
-            .Select(f => new FileInfo(f))
-            .Select(f => new CachedImage(f.Name[..^ImageSuffix.Length], f.Length, f.LastWriteTimeUtc))
-            .OrderBy(i => i.Id, StringComparer.Ordinal)
-            .ToList();
+        var known = Records(dir);
+        var images = new List<CachedImage>();
+        foreach (var f in Directory.EnumerateFiles(dir, "*" + ImageSuffix))
+        {
+            var info = new FileInfo(f);
+            if (!info.Exists) continue;
+            string id = info.Name[..^ImageSuffix.Length];
+            var refs = known.Values.Where(r => r.Image == id).Select(r => r.Reference).Order(StringComparer.Ordinal).ToList();
+            images.Add(new CachedImage(id, refs, info.Length, info.LastWriteTimeUtc));
+        }
+        return images.OrderBy(i => i.Id, StringComparer.Ordinal).ToList();
     }
 
-    /// <summary>Removes an image from the cache; false if it was not there. A machine using it keeps it until it ends.</summary>
-    public static bool Remove(string id, OciOptions? options = null)
+    /// <summary>
+    /// Removes a reference from the cache, and the image when no other reference names it; or,
+    /// by id, the image and every reference to it. A machine using the image keeps it until it ends.
+    /// </summary>
+    public static void Remove(string name, OciOptions? options = null)
     {
-        string file = Path.Combine(CacheDir(options), id + ImageSuffix);
-        if (!File.Exists(file)) return false;
-        File.Delete(file);
-        return true;
+        string dir = CacheDir(options);
+        var known = Records(dir);
+        if (ImageReference.TryParse(name, out var parsed) && known.TryGetValue(RecordPath(dir, parsed.ToString()), out var record))
+        {
+            string file = RecordPath(dir, parsed.ToString());
+            File.Delete(file);
+            if (known.Any(k => k.Key != file && k.Value.Image == record.Image)) return;
+            File.Delete(Path.Combine(dir, record.Image + ImageSuffix));
+            return;
+        }
+        string id = Find(name, options);
+        foreach (var (file, r) in known)
+            if (r.Image == id) File.Delete(file);
+        File.Delete(Path.Combine(dir, id + ImageSuffix));
+    }
+
+    /// <summary>The id of the image a reference or an id (or its start) names.</summary>
+    private static string Find(string name, OciOptions? options)
+    {
+        string dir = CacheDir(options);
+        if (ImageReference.TryParse(name, out var parsed) && Records(dir).TryGetValue(RecordPath(dir, parsed.ToString()), out var record)
+            && File.Exists(Path.Combine(dir, record.Image + ImageSuffix)))
+            return record.Image;
+        string start = name.StartsWith("sha256:", StringComparison.Ordinal) ? name[7..] : name;
+        var matches = start.Length == 0 ? [] : List(options).Where(i => i.Id.StartsWith(start, StringComparison.OrdinalIgnoreCase)).ToList();
+        return matches.Count switch
+        {
+            0 => throw new FileNotFoundException($"oci: no such image in the cache: {name}", name),
+            1 => matches[0].Id,
+            _ => throw new ArgumentException($"oci: {name} is the start of the ids of {matches.Count} images"),
+        };
+    }
+
+    /// <summary>
+    /// Pulls an image from a registry, once: a reference as docker takes one ("alpine",
+    /// "alpine:3.20", "ghcr.io/owner/repo:tag", "name@sha256:..."). Docker Hub is the default
+    /// registry. Only the linux/arm64 variant is pulled. The conversion is cached, and the
+    /// reference recorded, so <see cref="Open"/> finds it again without the network. A registry on
+    /// localhost or 127.0.0.1 is spoken to over plain HTTP.
+    /// </summary>
+    public static Task<OciImage> PullAsync(string reference, OciOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var parsed = ImageReference.Parse(reference);
+        return Task.Run(() =>
+        {
+            var registry = new RegistryClient(parsed, options, cancellationToken);
+            var (manifest, key) = registry.Manifest(parsed.Tag, 0);
+            OciImage image;
+            try
+            {
+                image = Cached(key, options, () =>
+                {
+                    if (manifest.Config is null) throw new InvalidDataException("oci: a manifest without a configuration");
+                    byte[] config;
+                    using (var body = registry.Blob(manifest.Config.Digest))
+                        config = ReadDocument(body, "the image's configuration");
+                    var layers = (manifest.Layers ?? []).Select(l => (Func<Stream>)(() => registry.Blob(l.Digest))).ToList();
+                    return new ImageSource(config, layers);
+                });
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or HttpRequestException)
+            {
+                throw new IOException($"oci: {reference}: {e.Message}", e);
+            }
+            Remember(options, parsed, reference, key);
+            return image;
+        }, cancellationToken);
+    }
+
+    internal static byte[] ReadDocument(Stream r, string what)
+    {
+        var ms = new MemoryStream();
+        var buf = new byte[81920];
+        int n;
+        while ((n = r.Read(buf)) > 0)
+        {
+            ms.Write(buf, 0, n);
+            if (ms.Length > MaxDocument) throw new InvalidDataException($"oci: {what} is larger than an image's documents are");
+        }
+        return ms.ToArray();
+    }
+
+    // --- references the cache knows ---
+
+    internal sealed class ReferenceRecord
+    {
+        [JsonPropertyName("reference")] public string Reference { get; set; } = "";
+        [JsonPropertyName("full")] public string Full { get; set; } = "";
+        [JsonPropertyName("image")] public string Image { get; set; } = "";
+    }
+
+    private static string RecordPath(string dir, string full)
+        => Path.Combine(dir, "references", System.Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(full))) + ".json");
+
+    private static void Remember(OciOptions? options, ImageReference parsed, string given, string key)
+    {
+        string dir = CacheDir(options);
+        var raw = JsonSerializer.SerializeToUtf8Bytes(new ReferenceRecord { Reference = given, Full = parsed.ToString(), Image = DigestHex(key) }, OciJson.Default.ReferenceRecord);
+        string path = RecordPath(dir, parsed.ToString());
+        string part = path + "." + Guid.NewGuid().ToString("N") + ".part";
+        File.WriteAllBytes(part, raw);
+        File.Move(part, path, overwrite: true);
+    }
+
+    private static Dictionary<string, ReferenceRecord> Records(string dir)
+    {
+        var known = new Dictionary<string, ReferenceRecord>(StringComparer.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(dir, "references"), "*.json"))
+        {
+            try
+            {
+                var record = JsonSerializer.Deserialize(File.ReadAllBytes(file), OciJson.Default.ReferenceRecord);
+                if (record is { Image.Length: > 0 }) known[file] = record;
+            }
+            catch (Exception e) when (e is IOException or JsonException)
+            {
+                // Removed meanwhile, or not a record.
+            }
+        }
+        return known;
     }
 
     // --- the cache ---
@@ -178,7 +311,7 @@ public sealed class OciImage : IDisposable
                 : Path.Combine(home, ".cache");
             dir = Path.Combine(baseDir, "cs-linux", "images");
         }
-        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(Path.Combine(dir, "references"));
         return dir;
     }
 
@@ -331,16 +464,16 @@ public sealed class OciImage : IDisposable
 
     // --- image files: OCI layouts and Docker archives ---
 
-    private sealed record ImageSource(byte[] Config, List<Func<Stream>> Layers);
+    internal sealed record ImageSource(byte[] Config, List<Func<Stream>> Layers);
 
-    private static string DigestHex(string digest)
+    internal static string DigestHex(string digest)
     {
         if (!digest.StartsWith("sha256:", StringComparison.Ordinal) || digest.Length != 7 + 64 || digest.AsSpan(7).ContainsAnyExcept("0123456789abcdefABCDEF"))
             throw new InvalidDataException($"oci: \"{digest}\" is not a sha256 digest");
         return digest[7..].ToLowerInvariant();
     }
 
-    private static string DigestOf(ReadOnlySpan<byte> b) => "sha256:" + System.Convert.ToHexStringLower(SHA256.HashData(b));
+    internal static string DigestOf(ReadOnlySpan<byte> b) => "sha256:" + System.Convert.ToHexStringLower(SHA256.HashData(b));
 
     private static (ImageSource, string) ArchiveSource(ImageFiles f, string name)
     {
@@ -764,6 +897,7 @@ internal sealed class TrailerConfig
 [JsonSerializable(typeof(List<DockerManifest>), TypeInfoPropertyName = "ListDockerManifest")]
 [JsonSerializable(typeof(ConfigDocument))]
 [JsonSerializable(typeof(TrailerConfig))]
+[JsonSerializable(typeof(OciImage.ReferenceRecord))]
 internal sealed partial class OciJson : JsonSerializerContext
 {
     public System.Text.Json.Serialization.Metadata.JsonTypeInfo<ManifestDocument> Manifest => ManifestDocument;

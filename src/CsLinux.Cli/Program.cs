@@ -17,9 +17,11 @@ const string Usage = """
           --initrd <file>     initramfs (cpio) in place of the kernel's base one
           --disk <file>       attach a disk image (repeatable; /dev/wda, /dev/wdb, ...)
           --disk-ro <file>    attach a disk image read-only
-          --image <path>      run in a linux/arm64 OCI image: an OCI image layout (a directory
+          --image <image>     run in a linux/arm64 OCI image: a reference (alpine, ghcr.io/o/r:tag),
+                              pulled once and cached; or a path: an OCI image layout (a directory
                               or a tar of one), a docker save archive, or a converted image.
-                              Conversions are cached (CSLINUX_IMAGE_CACHE, or the user's cache)
+                              The cache is CSLINUX_IMAGE_CACHE, or the user's cache directory;
+                              CSLINUX_REGISTRY_USER and CSLINUX_REGISTRY_PASSWORD log in to pull
       -v, --volume <host>:<guest>[:ro]
                               mount a host directory at a guest path (repeatable; :ro for read-only)
       -c, --command <text>    run <text> with sh -c in the guest
@@ -102,7 +104,8 @@ try
 catch (Exception e) when (e is ArgumentException or FormatException or IOException or InvalidDataException)
 {
     Console.Error.WriteLine("cslinux: " + e.Message);
-    Console.Error.WriteLine(Usage);
+    // The usage helps with a wrong argument, not with a file or an image that failed.
+    if (e is ArgumentException or FormatException) Console.Error.WriteLine(Usage);
     return 2;
 }
 
@@ -318,10 +321,34 @@ static (string, string) SplitPair(string v)
 }
 
 /// <summary>Copies between host paths and the guest with tar archives.</summary>
-/// <summary>An image from a path: a converted image file, or one to convert (and cache).</summary>
+/// <summary>An image from a path (a converted image file, or one to convert and cache), or a reference (cached, or pulled).</summary>
 static CsLinux.Oci.OciImage OpenImage(string path)
 {
-    var options = new CsLinux.Oci.OciOptions { CacheDirectory = Environment.GetEnvironmentVariable("CSLINUX_IMAGE_CACHE") };
+    var options = new CsLinux.Oci.OciOptions
+    {
+        CacheDirectory = Environment.GetEnvironmentVariable("CSLINUX_IMAGE_CACHE"),
+        Username = Environment.GetEnvironmentVariable("CSLINUX_REGISTRY_USER"),
+        Password = Environment.GetEnvironmentVariable("CSLINUX_REGISTRY_PASSWORD"),
+    };
+    if (!File.Exists(path) && !Directory.Exists(path))
+    {
+        try
+        {
+            return CsLinux.Oci.OciImage.Open(path, options);
+        }
+        catch (FileNotFoundException)
+        {
+            Console.Error.WriteLine($"cslinux: pulling {path}");
+            try
+            {
+                return CsLinux.Oci.OciImage.PullAsync(path, options).GetAwaiter().GetResult();
+            }
+            catch (HttpRequestException e)
+            {
+                throw new IOException($"pull {path}: {e.Message}", e);
+            }
+        }
+    }
     if (File.Exists(path))
     {
         // A converted image is an EROFS file system: its superblock's magic is at 1024.
