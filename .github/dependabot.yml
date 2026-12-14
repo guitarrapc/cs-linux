@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Dependabot also regenerates .github/workflows/actions.lock entries for onboarded workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
