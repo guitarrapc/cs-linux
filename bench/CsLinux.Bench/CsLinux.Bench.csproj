@@ -9,6 +9,12 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <!-- .NET recompiles hot methods only once no new method has run for 100 ms; each region the
+         region JIT compiles counts as one, so with the region JIT the kernel's methods waited in their
+         precompiled and instrumented tiers for seconds. Counting starts at once instead. -->
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/CsLinux.Core/CsLinux.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -5,10 +5,12 @@ namespace CsLinux.Jit;
 // The wasm modules the guest CPU's JIT (kwemu) hands its host: a port of go-linux's
 // internal/jit/wasm.go (MIT, Copyright (c) Masaaki Goshima). The bytes come from the guest
 // kernel's memory, so they are treated as hostile: only a small subset of wasm is accepted, the
-// one kwemu emits for a host without SIMD, shared memory or a function table: one function
-// (x, cpu, irqp, jl i64) -> i64, importing a 64-bit memory and nothing else, with integer locals
-// and integer, memory and structured control instructions. Everything else is refused, and the
-// guest CPU then interprets that block.
+// one kwemu emits for a host without SIMD or shared memory: one function (x, cpu, irqp, jl i64)
+// -> i64, importing a 64-bit memory and, where the host offers it, the kernel's function table
+// (64-bit indices), with integer locals and integer, memory and structured control
+// instructions, and calls through that table of functions of its own type (call_indirect, and
+// return_call_indirect: kwemu's chaining). Everything else is refused, and the guest CPU then
+// interprets that block.
 
 /// <summary>A value type: i32 or i64 (None: a block without a result, or an unknown operand in unreachable code).</summary>
 internal enum ValType : byte { None = 0, I32 = 0x7f, I64 = 0x7e }
@@ -57,12 +59,14 @@ internal sealed class JitFunc
     public required ArraySegment<Inst> Code;
     public required int MaxHeight;
     public required ulong MinMemoryBytes;
+    /// <summary>The module imports the kernel's function table (env.table) and may call through it.</summary>
+    public bool UsesTable;
 }
 
 internal static class Op
 {
     public const byte Unreachable = 0x00, Nop = 0x01, Block = 0x02, Loop = 0x03, If = 0x04, Else = 0x05, End = 0x0b,
-        Br = 0x0c, BrIf = 0x0d, BrTable = 0x0e, Return = 0x0f, Drop = 0x1a, Select = 0x1b,
+        Br = 0x0c, BrIf = 0x0d, BrTable = 0x0e, Return = 0x0f, CallIndirect = 0x11, ReturnCallIndirect = 0x13, Drop = 0x1a, Select = 0x1b,
         LocalGet = 0x20, LocalSet = 0x21, LocalTee = 0x22;
     public const byte I32Load = 0x28, I64Load = 0x29, I32Load8S = 0x2c, I32Load8U = 0x2d, I32Load16S = 0x2e, I32Load16U = 0x2f,
         I64Load8S = 0x30, I64Load8U = 0x31, I64Load16S = 0x32, I64Load16U = 0x33, I64Load32S = 0x34, I64Load32U = 0x35,
@@ -231,6 +235,7 @@ internal static class JitModule
         if (!r.Span(r.Bytes(4)).SequenceEqual(new byte[] { 1, 0, 0, 0 })) throw new JitRefusedException("wasm version");
         bool[] sigs = [];
         ulong minMemory = 0;
+        bool table = false;
         JitFunc? f = null;
         foreach (byte id in new byte[] { 1, 2, 3, 7, 10 })
         {
@@ -244,7 +249,7 @@ internal static class JitModule
                     sigs = ParseTypes(s);
                     break;
                 case 2:
-                    minMemory = ParseImports(s);
+                    minMemory = ParseImports(s, out table);
                     break;
                 case 3:
                     if (s.U32() != 1) throw new JitRefusedException("not one function");
@@ -257,7 +262,7 @@ internal static class JitModule
                 case 10:
                     if (s.U32() != 1) throw new JitRefusedException("not one function body");
                     var section = s.Bytes(s.U32());
-                    f = ParseBody(new Reader(module, section.Start, section.Start + section.Length), minMemory, code);
+                    f = ParseBody(new Reader(module, section.Start, section.Start + section.Length), minMemory, table ? sigs : null, code);
                     break;
             }
             if (s.Pos != s.End) throw new JitRefusedException($"{s.End - s.Pos} bytes left in section {id}");
@@ -299,15 +304,29 @@ internal static class JitModule
         return sigs;
     }
 
-    /// <summary>Accepts env.memory, a 64-bit memory without a maximum, not shared, and nothing else; returns its minimum size.</summary>
-    private static ulong ParseImports(Reader s)
+    /// <summary>
+    /// Accepts env.memory, a 64-bit memory without a maximum, not shared, then optionally env.table,
+    /// a table of functions with 64-bit indices and no maximum, and nothing else; returns the
+    /// memory's minimum size.
+    /// </summary>
+    private static ulong ParseImports(Reader s, out bool table)
     {
-        if (s.U32() != 1) throw new JitRefusedException("not one import");
-        if (s.Name() != "env" || s.Name() != "memory") throw new JitRefusedException("an import other than env.memory");
+        uint n = s.U32();
+        if (n is not (1 or 2)) throw new JitRefusedException($"{n} imports");
+        if (s.Name() != "env" || s.Name() != "memory") throw new JitRefusedException("an import other than env.memory first");
         if (s.Byte() != 0x02) throw new JitRefusedException("an import that is not a memory");
         if (s.Byte() != 0x04) throw new JitRefusedException("memory limits flags");
         ulong pages = s.Uleb(64);
         if (pages > 1UL << 32) throw new JitRefusedException($"memory of {pages} pages");
+        table = n == 2;
+        if (table)
+        {
+            if (s.Name() != "env" || s.Name() != "table") throw new JitRefusedException("an import other than env.table second");
+            if (s.Byte() != 0x01) throw new JitRefusedException("an import that is not a table");
+            if (s.Byte() != 0x70) throw new JitRefusedException("a table of other than functions");
+            if (s.Byte() != 0x04) throw new JitRefusedException("table limits flags");
+            s.Uleb(64);
+        }
         return pages << 16;
     }
 
@@ -339,7 +358,8 @@ internal static class JitModule
     };
 
     /// <summary>Decodes and validates the function body.</summary>
-    private static JitFunc ParseBody(Reader r, ulong minMemory, InstBuffer code)
+    /// <param name="sigs">The module's types, where it imports the function table; else null.</param>
+    private static JitFunc ParseBody(Reader r, ulong minMemory, bool[]? sigs, InstBuffer code)
     {
         var locals = new List<ValType> { ValType.I64, ValType.I64, ValType.I64, ValType.I64 };
         uint groups = r.U32();
@@ -452,7 +472,7 @@ internal static class JitModule
                         // The function's end: it must be the last byte.
                         code.Add(inst);
                         if (r.Pos != r.End) throw new JitRefusedException("bytes after the function's end");
-                        return new JitFunc { Locals = [.. locals], Code = new ArraySegment<Inst>(code.Items, 0, code.Count), MaxHeight = maxH, MinMemoryBytes = minMemory };
+                        return new JitFunc { Locals = [.. locals], Code = new ArraySegment<Inst>(code.Items, 0, code.Count), MaxHeight = maxH, MinMemoryBytes = minMemory, UsesTable = sigs != null };
                     }
                     if (c.Result != ValType.None) Push(c.Result);
                     break;
@@ -494,6 +514,20 @@ internal static class JitModule
                     Pop(ValType.I64);
                     Unreachable();
                     break;
+                case Op.CallIndirect or Op.ReturnCallIndirect:
+                {
+                    // Only of the function's own type, (i64, i64, i64, i64) -> i64, through the
+                    // kernel's table (table 0, 64-bit indices).
+                    if (sigs == null) throw new JitRefusedException("a call through a table the module does not import");
+                    uint t = r.U32();
+                    if (t >= sigs.Length || !sigs[t]) throw new JitRefusedException($"a call of type {t}, which is not (i64, i64, i64, i64) -> i64");
+                    if (r.U32() != 0) throw new JitRefusedException("a call through a table other than 0");
+                    Pop(ValType.I64);
+                    for (int k = 0; k < NumParams; k++) Pop(ValType.I64);
+                    if (op == Op.CallIndirect) Push(ValType.I64);
+                    else Unreachable();
+                    break;
+                }
                 case Op.Drop:
                     Pop(ValType.None);
                     break;

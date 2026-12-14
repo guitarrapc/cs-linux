@@ -126,8 +126,11 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         await run.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
-    /// <summary>A module of the shape kwemu emits: (x, cpu, irqp, jl i64) -> i64 importing env.memory (memory64), exporting "f".</summary>
-    internal static byte[] Module(byte[] locals, byte[] body)
+    /// <summary>
+    /// A module of the shape kwemu emits: (x, cpu, irqp, jl i64) -> i64 importing env.memory
+    /// (memory64) and, with <paramref name="table"/>, env.table (table64), exporting "f".
+    /// </summary>
+    internal static byte[] Module(byte[] locals, byte[] body, bool table = false)
     {
         static byte[] Leb(int n)
         {
@@ -142,7 +145,9 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         }
         static byte[] Section(byte id, byte[] content) => [id, .. Leb(content.Length), .. content];
         byte[] type = [1, 0x60, 4, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7e];
-        byte[] import = [1, 3, (byte)'e', (byte)'n', (byte)'v', 6, (byte)'m', (byte)'e', (byte)'m', (byte)'o', (byte)'r', (byte)'y', 2, 0x04, 0];
+        byte[] memory = [3, (byte)'e', (byte)'n', (byte)'v', 6, (byte)'m', (byte)'e', (byte)'m', (byte)'o', (byte)'r', (byte)'y', 2, 0x04, 0];
+        byte[] tableImport = [3, (byte)'e', (byte)'n', (byte)'v', 5, (byte)'t', (byte)'a', (byte)'b', (byte)'l', (byte)'e', 1, 0x70, 0x04, 0];
+        byte[] import = table ? [2, .. memory, .. tableImport] : [1, .. memory];
         byte[] func = [1, 0];
         byte[] export = [1, 1, (byte)'f', 0, 0];
         byte[] fn = [.. locals, .. body, 0x0b];
@@ -162,13 +167,13 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         Assert.Throws<JitRefusedException>(() => JitCompiler.Compile(f, 64, 0, 0, "test"));
     }
 
-    private static unsafe long Call(byte[] module, byte[] memory, long x = 0, long cpu = 0, long irqp = 0, long jl = 0)
+    private static unsafe long Call(byte[] module, byte[] memory, long x = 0, long cpu = 0, long irqp = 0, long jl = 0, Wasm2Cs.Runtime.Table? table = null)
     {
         var f = JitModule.Parse(module, (ulong)memory.Length);
         // The code has the memory's address built in: it stays pinned from compile to call.
         fixed (byte* p = memory)
         {
-            var code = new JitCode(JitCompiler.Compile(f, (ulong)memory.Length, 0, (nint)p, "test"), null);
+            var code = new JitCode(JitCompiler.Compile(f, (ulong)memory.Length, 0, (nint)p, "test"), null, table);
             long viaDelegate = code.Invoke(x, cpu, irqp, jl);
             // What the kernel's table calls: the entry point, with the code's object first.
             long viaEntry = ((delegate*<object, long, long, long, long, long>)code.Entry)(code, x, cpu, irqp, jl);
@@ -217,6 +222,32 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         Assert.Throws<Wasm2Cs.Runtime.WasmTrap>(() => Call(Module([0], [0x00]), mem));
     }
 
+    private static long Callee(object self, long x, long cpu, long irqp, long jl) => ((string)self).Length * 1000 + x * 100 + cpu * 10 + jl;
+
+    /// <summary>A table with, at index 2, <see cref="Callee"/> as the kernel's table holds a function of type (i64 x 4) -> i64.</summary>
+    private static unsafe Wasm2Cs.Runtime.Table CalleeTable()
+    {
+        var t = new Wasm2Cs.Runtime.Table(4, null);
+        t.Set(2, new Wasm2Cs.Runtime.FuncRef((nint)(delegate*<object, long, long, long, long, long>)&Callee, "self", Wasm2Cs.Runtime.TypeRegistry.Get("llll_l")));
+        return t;
+    }
+
+    [Fact]
+    public void CompiledCodeCallsThroughTheKernelsTable()
+    {
+        var mem = new byte[64];
+        var table = CalleeTable();
+        // call_indirect (type 0, table 0) of entry 2 with (x, cpu, irqp, jl), plus one.
+        byte[] args = [0x20, 0, 0x20, 1, 0x20, 2, 0x20, 3];
+        Assert.Equal(4 * 1000 + 5 * 100 + 6 * 10 + 7 + 1, Call(Module([0], [.. args, 0x42, 2, 0x11, 0, 0, 0x42, 1, 0x7c], table: true), mem, 5, 6, 0, 7, table));
+        // return_call_indirect: what the callee returns is the result.
+        Assert.Equal(4 * 1000 + 5 * 100 + 6 * 10 + 7, Call(Module([0], [.. args, 0x42, 2, 0x13, 0, 0], table: true), mem, 5, 6, 0, 7, table));
+        // An entry with no function, or past the table's end (also past 32 bits), traps.
+        Assert.Throws<Wasm2Cs.Runtime.WasmTrap>(() => Call(Module([0], [.. args, 0x42, 1, 0x13, 0, 0], table: true), mem, table: table));
+        Assert.Throws<Wasm2Cs.Runtime.WasmTrap>(() => Call(Module([0], [.. args, 0x42, 4, 0x13, 0, 0], table: true), mem, table: table));
+        Assert.Throws<Wasm2Cs.Runtime.WasmTrap>(() => Call(Module([0], [.. args, 0x42, 0x82, 0x80, 0x80, 0x80, 0x10, 0x13, 0, 0], table: true), mem, table: table));
+    }
+
     [Fact]
     public void ModulesOutsideTheSubsetAreRefused()
     {
@@ -226,5 +257,9 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         var f = JitModule.Parse(Module([0], [0x20, 0, 0x29, 3, 100]), 1 << 20);
         Assert.Throws<JitRefusedException>(() => JitCompiler.Compile(f, 64, 0, 0, "test"));
         Assert.Throws<JitRefusedException>(() => JitModule.Parse([0, 1, 2], 64));
+        // A call through a table the module does not import, or through a table other than 0.
+        byte[] args = [0x20, 0, 0x20, 1, 0x20, 2, 0x20, 3, 0x42, 2];
+        Assert.Throws<JitRefusedException>(() => JitModule.Parse(Module([0], [.. args, 0x11, 0, 0]), 64));
+        Assert.Throws<JitRefusedException>(() => JitModule.Parse(Module([0], [.. args, 0x11, 0, 1], table: true), 64));
     }
 }
