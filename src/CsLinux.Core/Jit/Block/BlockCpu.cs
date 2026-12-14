@@ -253,6 +253,8 @@ internal sealed unsafe class BlockCpu
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(25))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(FetchPage(_cpu, pc, out var lin) ? string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (pc & 0xfff) + 4 * (ulong)k).ToString("x8"))) : "?")}]");
+        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)}");
+        if (s_trace) Console.Error.WriteLine("bbjit: unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
@@ -621,7 +623,7 @@ internal sealed unsafe class BlockCpu
             _filled.Clear();
         }
         DropStack();
-        Unlink();
+        Unlink("all");
         // A new generation: the blocks of each page are checked again before they run (Lookup).
         *(ulong*)(_s + L.Gen) = ++_gen;
         _flushes++;
@@ -637,8 +639,8 @@ internal sealed unsafe class BlockCpu
             FlushAll();
             return;
         }
-        DropStack();
-        Unlink();
+        ulong stack = *(ulong*)(_s + L.StackVa) >> 12;
+        if (stack >= first && stack <= last) DropStack();
         for (ulong vpn = first; ; vpn++)
         {
             int set = (int)(vpn & (L.TlbSets - 1));
@@ -653,11 +655,19 @@ internal sealed unsafe class BlockCpu
             // A flush follows each change of a valid entry (break-before-make): one that finds the
             // page mapped as it was (an access flag set, say) leaves them as they are.
             bool mapped = Walk(_cpu, vpn << 12, AccExec, out ulong lin);
+            // Native links into what this ends end too (only these: links lead to translated pages).
             if (_vpages.TryGetValue(vpn, out var vp) && vp.Gen == _gen && !(mapped && lin == vp.Lin))
+            {
                 vp.Gen = 0;
+                Unlink("range");
+            }
             if (_extra.TryGetValue(vpn, out var regions))
                 foreach (var b in regions)
-                    if (!mapped || (vpn == b.Pc >> 12 ? b.Lin : Array.Find(b.Pages!, q => q.Vpn == vpn).Lin) != lin) *b.Cell = 0;
+                    if (!mapped || (vpn == b.Pc >> 12 ? b.Lin : Array.Find(b.Pages!, q => q.Vpn == vpn).Lin) != lin)
+                    {
+                        *b.Cell = 0;
+                        Unlink("range");
+                    }
             if (vpn == last) break;
         }
         _flushes++;
@@ -683,9 +693,17 @@ internal sealed unsafe class BlockCpu
     /// <summary>Ends the native code's links (<see cref="L.LinkGen"/>): their targets are looked up again.</summary>
     private void Unlink() => ++*(ulong*)(_s + L.LinkGen);
 
-    private void NewEpoch()
+    private void Unlink(string why)
     {
         Unlink();
+        if (s_trace) _unlinks[why] = _unlinks.GetValueOrDefault(why) + 1;
+    }
+
+    private readonly Dictionary<string, long> _unlinks = [];
+
+    private void NewEpoch()
+    {
+        Unlink("epoch");
         _epoch += 1UL << 48;
         if (_epoch == 0)
         {
@@ -1119,7 +1137,7 @@ internal sealed unsafe class BlockCpu
 
     private void Forget(Block b)
     {
-        Unlink();
+        Unlink("forget");
         ulong vpn = b.Pc >> 12;
         if (_vpages.TryGetValue(vpn, out var vp))
         {

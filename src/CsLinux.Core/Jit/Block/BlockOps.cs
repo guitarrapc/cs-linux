@@ -65,8 +65,6 @@ internal static class StateLayout
     /// equals the one the link was made in; anything that may end a jump cache entry moves it on.
     /// </summary>
     public const int LinkGen = 464;
-    /// <summary>Bytes the native code works in (<see cref="NativeCode.NzcvFromHost"/>).</summary>
-    public const int Scratch = 512;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed

@@ -343,6 +343,7 @@ internal sealed class NativeEmitter
         // Linked: the code the slot holds, if made in this link generation; else through the jump
         // cache, which links it.
         StorePool();
+        Count(0);
         int unlinked = a.NewLabel();
         a.MovImm(R.Rcx, (ulong)slot);
         a.Load(R.Rdx, S(L.LinkGen));
@@ -352,6 +353,7 @@ internal sealed class NativeEmitter
         _cold.Add(() =>
         {
             a.Bind(unlinked);
+            Count(8);
             a.MovImm(R.Rax, pc);
             a.MovImm(R.R11, (ulong)(_jump + 32L * i));
             Link(R.R11, R.Rcx, dynamic: false);
@@ -408,6 +410,7 @@ internal sealed class NativeEmitter
         {
             // One target remembered: {code, link generation, pc}; another one replaces it.
             StorePool();
+            Count(16);
             int other = a.NewLabel();
             a.MovImm(R.Rcx, (ulong)slot);
             a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 16));
@@ -419,6 +422,7 @@ internal sealed class NativeEmitter
             _cold.Add(() =>
             {
                 a.Bind(other);
+                Count(24);
                 JumpEntry(R.R11);
                 Link(R.R11, R.Rcx, dynamic: true);
             });
@@ -426,6 +430,12 @@ internal sealed class NativeEmitter
         }
         JumpEntry(R.Rcx);
         Chain();
+    }
+
+    /// <summary>Counts in the state's trace counters (CSLINUX_BBJIT_TRACE=1): {static exits, relinked; dynamic exits, missed}.</summary>
+    private void Count(int k)
+    {
+        if (BlockEmitter.s_count) _a.AluImm(X64.Add, S(L.Entries + k), 1);
     }
 
     /// <summary>r = the jump cache entry of the pc in rax (uses rdx).</summary>

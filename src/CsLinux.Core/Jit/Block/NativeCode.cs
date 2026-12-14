@@ -20,11 +20,23 @@ namespace CsLinux.Jit.Block;
 /// </remarks>
 internal sealed unsafe class NativeCode : IDisposable
 {
+    private static readonly R[] s_hosts = [R.R12, R.R10, R.Rbx, R.Rbp, R.R13, R.Rsi, R.Rdi, R.R8, R.R9];
+
+    /// <summary>
+    /// The guest registers kept in a host register everywhere (sp, the link register, the first
+    /// argument/result registers, the first callee-saved one and the frame pointer): code passes
+    /// them across regions so often that storing and reloading them at each handoff costs more than
+    /// the pool would give them.
+    /// </summary>
+    private static readonly int[] s_fixed = [31, 30, 0, 1, 19, 29];
+
     /// <summary>The host register of each guest register (31: sp) kept in one everywhere, else none (Rsp).</summary>
     public static readonly R[] Map = MakeMap();
 
     /// <summary>The host registers each region gives to the guest registers it uses most (loaded on entry, stored on exit).</summary>
-    public static readonly R[] Pool = [R.Rbx, R.Rbp, R.R13, R.Rsi, R.Rdi, R.R8, R.R9];
+    public static readonly R[] Pool = MakePool();
+
+    private static R[] MakePool() => s_hosts[s_fixed.Length..];
 
     /// <summary>The instruction budget while translated code runs (the state's from the entry stub, to it in the exit stub).</summary>
     public const R Budget = R.R14;
@@ -33,8 +45,7 @@ internal sealed unsafe class NativeCode : IDisposable
     {
         var map = new R[32];
         Array.Fill(map, R.Rsp);
-        map[30] = R.R10;
-        map[31] = R.R12;
+        for (int i = 0; i < s_fixed.Length; i++) map[s_fixed[i]] = s_hosts[i];
         return map;
     }
 
@@ -170,23 +181,27 @@ internal sealed unsafe class NativeCode : IDisposable
     /// </summary>
     public static void NzcvFromHost(X64 a, int op)
     {
-        // One byte each (N, Z, C, V), then a multiply that moves byte i's bit 0 to bit 31 - i.
-        var s = new Mem(R.R15, L.Scratch);
-        a.SetMem(CC.S, s);
-        a.SetMem(CC.E, s with { Disp = L.Scratch + 1 });
+        // setcc into byte registers, put together with lea and movzx (neither touches the flags).
+        // Not through memory: byte stores read back as a word miss store forwarding.
+        a.Set(CC.S, R.Rcx);
+        a.Set(CC.E, R.Rdx);
+        a.Movzx8(R.Rcx, R.Rcx);
+        a.Movzx8(R.Rdx, R.Rdx);
+        a.Lea(R.Rcx, new Mem(R.Rdx, 0, R.Rcx, 2), false);
         if (op == 2)
         {
-            a.StoreImm(s with { Disp = L.Scratch + 2 }, 0, 2);
+            a.Shift(X64.Shl, R.Rcx, 30, false);
         }
         else
         {
-            a.SetMem(op == 0 ? CC.AE : CC.B, s with { Disp = L.Scratch + 2 });
-            a.SetMem(CC.O, s with { Disp = L.Scratch + 3 });
+            a.Set(op == 0 ? CC.AE : CC.B, R.Rdx);
+            a.Movzx8(R.Rdx, R.Rdx);
+            a.Lea(R.Rcx, new Mem(R.Rdx, 0, R.Rcx, 2), false);
+            a.Set(CC.O, R.Rdx);
+            a.Movzx8(R.Rdx, R.Rdx);
+            a.Lea(R.Rcx, new Mem(R.Rdx, 0, R.Rcx, 2), false);
+            a.Shift(X64.Shl, R.Rcx, 28, false);
         }
-        a.Load(R.Rcx, s, 4);
-        a.MovImm(R.Rdx, (1UL << 31) + (1UL << 22) + (1UL << 13) + (1UL << 4));
-        a.Imul(R.Rcx, R.Rdx);
-        a.AluImm(X64.And, R.Rcx, unchecked((int)0xf0000000), false);
         a.Store(new Mem(R.R15, L.Nzcv), R.Rcx, 4);
         a.StoreImm(new Mem(R.R15, L.FlagKind), 0, 4);
     }
