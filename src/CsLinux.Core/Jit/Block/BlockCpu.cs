@@ -230,7 +230,8 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     public static BlockCpu? Install(Machine machine)
     {
-        if (!RuntimeFeature.IsDynamicCodeSupported) return null;
+        // Under NativeAOT only the x64 machine-code path runs: blocks it refuses stay with the guest CPU.
+        if (!RuntimeFeature.IsDynamicCodeSupported && !NativeCode.Supported) return null;
         var table = machine.Kernel.__indirect_function_table;
         if (table.Size <= KwFlushTlbRangeSlot) return null;
         FuncRef? Slot(int slot, string name) => table.Get((uint)slot) is FuncRef f && f.Name == name ? f : null;
@@ -348,7 +349,7 @@ internal sealed unsafe class BlockCpu
             var b = Lookup(cpu, _pc);
             if (b == null || !b.Ready)
             {
-                if (b != null && b.N > 0 && ++b.Waits == Impatient) Enqueue(b, hot: true);
+                if (b != null && b.N > 0 && ++b.Waits == Impatient && RuntimeFeature.IsDynamicCodeSupported) Enqueue(b, hot: true);
                 if (!Cold(cpu, regs, ref left, out uint ev)) return ev;
                 continue;
             }
@@ -973,7 +974,7 @@ internal sealed unsafe class BlockCpu
             _c.Translated++;
             _c.GuestInsns += code.Length;
             if (nb.More != null) foreach (var (_, c) in nb.More) _c.GuestInsns += c.Length;
-            if (!TryNative(nb)) Enqueue(nb);
+            if (!TryNative(nb) && RuntimeFeature.IsDynamicCodeSupported) Enqueue(nb);
         }
         if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
         ref var page = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, pc >> 12, out _);

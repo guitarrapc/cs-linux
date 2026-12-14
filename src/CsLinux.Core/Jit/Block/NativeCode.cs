@@ -50,8 +50,24 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     /// <summary>Whether this host runs the code: Linux on x64 with LZCNT.</summary>
-    public static bool Supported => OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64 && Lzcnt.X64.IsSupported
+    public static bool Supported => OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt
         && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
+
+    /// <summary>
+    /// The CPU has LZCNT, which the emitted code uses. Asked of CPUID rather than
+    /// <c>Lzcnt.X64.IsSupported</c>: a NativeAOT build targets a baseline without it and reports
+    /// false whatever the CPU, while the emitted code only needs the CPU to have it.
+    /// </summary>
+    private static bool HasLzcnt
+    {
+        get
+        {
+            if (Lzcnt.X64.IsSupported) return true;
+            if (!X86Base.IsSupported) return false;
+            if ((uint)X86Base.CpuId(unchecked((int)0x80000000), 0).Eax < 0x80000001) return false;
+            return (X86Base.CpuId(unchecked((int)0x80000001), 0).Ecx & (1 << 5)) != 0; // ABM: LZCNT
+        }
+    }
 
     private const nuint ArenaSize = 256 << 20;
     private readonly byte* _arena;
