@@ -62,7 +62,7 @@ The price of cs-linux is speed: the guest's processor is emulated, so
 programs compute many times slower than on the host (see Speed).
 
 How each feature compares with go-linux, row by row, is in
-[docs/comparison](docs/comparison/README.md) (in Japanese).
+[docs/comparison](docs/comparison/README.md).
 
 ## Synopsis
 
