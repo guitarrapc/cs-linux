@@ -1,30 +1,30 @@
-# 対比ドキュメント
+# Comparison documents
 
-cs-linux を、手本にしている [goccy/go-linux](https://github.com/goccy/go-linux) と比べた表です。
-実装を進めるたびに更新します。wasm2go と wasm2cs の対比は
-[wasm2cs の docs/comparison](https://github.com/guitarrapc/wasm2cs/tree/main/docs/comparison) にあります。
+Tables comparing cs-linux with [goccy/go-linux](https://github.com/goccy/go-linux), the project it follows.
+They are updated together with the code. The comparison of wasm2go and wasm2cs is in
+[wasm2cs's docs/comparison](https://github.com/guitarrapc/wasm2cs/tree/main/docs/comparison).
 
-| ドキュメント | 内容 |
+| Document | Covers |
 | --- | --- |
-| [go-linux-cs-linux-features.md](go-linux-cs-linux-features.md) | go-linux と cs-linux の機能対比（できること） |
-| [go-linux-cs-linux-implementation.md](go-linux-cs-linux-implementation.md) | go-linux と cs-linux の実装対比（どうやっているか） |
+| [go-linux-cs-linux-features.md](go-linux-cs-linux-features.md) | go-linux and cs-linux, feature by feature (what each can do) |
+| [go-linux-cs-linux-implementation.md](go-linux-cs-linux-implementation.md) | go-linux and cs-linux, implementation by implementation (how each does it) |
 
-## 比較の基準
+## Versions compared
 
-| プロジェクト | 版 |
+| Project | Version |
 | --- | --- |
-| goccy/go-linux | 5ae4ccd (2026-12-13)、linuxwasm2go v0.2.0 |
+| goccy/go-linux | 5ae4ccd (2026-12-13), linuxwasm2go v0.2.0 |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
-| cs-linux | このリポジトリの現行版（wasm2cs はサブモジュールの版） |
+| cs-linux | this repository as it is (the kernel: the LinuxWasm2Cs package it references) |
 
-## 記号
+## Symbols
 
-- ✅ 対応
-- 🟡 一部対応、または実装済みだがテストしていない
-- ❌ 未対応
-- ― 該当しない
+- ✅ supported
+- 🟡 partly supported, or implemented but not tested
+- ❌ not supported
+- ― not applicable
 
-## 更新のルール
+## How they are kept up to date
 
-- 機能を追加・変更したら、同じ PR で該当する行を更新します。
-- 相手側の版を上げたら、上の「比較の基準」も更新します。
+- A change that adds or changes a feature updates its rows in the same PR.
+- Moving to a newer version of the other project updates "Versions compared" above.

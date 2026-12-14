@@ -1,69 +1,69 @@
-# go-linux と cs-linux の機能対比
+# go-linux and cs-linux: features
 
-できることの比較です。仕組みは [go-linux-cs-linux-implementation.md](go-linux-cs-linux-implementation.md) を参照してください。基準の版と記号は [README](README.md) にあります。
+What each can do. How each does it is in [go-linux-cs-linux-implementation.md](go-linux-cs-linux-implementation.md). The versions compared and the symbols are in the [README](README.md).
 
-## マシンの起動と操作
+## Starting and driving a machine
 
-| 機能 | go-linux | cs-linux | 備考 |
+| Feature | go-linux | cs-linux | Notes |
 | --- | --- | --- | --- |
-| カーネルの起動・停止 | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | 同じ unkernel v0.3.0-261207-8a09fc1 |
-| 既定のシステム | BusyBox の initramfs | BusyBox の initramfs | |
-| メモリサイズの指定 | ✅ `Limits.MemoryBytes`（既定 256 MiB） | ✅ `MachineConfig.MemoryBytes`（既定 256 MiB） | |
-| カーネルコマンドライン | ✅（CLI `console -append`） | ✅ `Cmdline` / `--cmdline` | |
-| initramfs の差し替え | ― | ✅ `Initrd` / `--initrd` | |
-| 対話コンソール | ✅ `golinux console` | ✅ `cslinux`（raw 端末、Ctrl-] で停止） | |
-| コマンドの実行 | ✅ `Exec`、os/exec 風の `Command`（パイプ、シグナル、pty、終了コード） | ✅ `ExecAsync`、`StartProcessAsync`（stdin/stdout/stderr のストリーム、終了コード、`Terminal` で pty、`Resize`）。CLI は `-c`、`--`、`-t` | |
-| 実行タイムアウト・出力上限 | ✅ `Limits` | ✅ `MachineConfig.ExecTimeout`、`MaxExecOutputBytes`、`CancellationToken` | |
-| 環境変数・作業ディレクトリ・ユーザー | ✅ `Process`、コマンドごとにも指定可 | ✅ `GuestCommand` の `Env` / `Dir` / `User`、CLI `-e` / `-w` / `-u` | |
-| シグナル送信 | ✅ | ✅ `GuestProcess.Signal` | |
+| Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | the same unkernel v0.3.0-261207-8a09fc1 |
+| Default system | BusyBox initramfs | BusyBox initramfs | |
+| Memory size | ✅ `Limits.MemoryBytes` (256 MiB by default) | ✅ `MachineConfig.MemoryBytes` (256 MiB by default) | |
+| Kernel command line | ✅ (CLI `console -append`) | ✅ `Cmdline` / `--cmdline` | |
+| Replacing the initramfs | ― | ✅ `Initrd` / `--initrd` | |
+| Interactive console | ✅ `golinux console` | ✅ `cslinux` (raw terminal; Ctrl-] stops it) | |
+| Running commands | ✅ `Exec`, an os/exec-like `Command` (pipes, signals, pty, exit codes) | ✅ `ExecAsync`, `StartProcessAsync` (stdin/stdout/stderr streams, exit codes, a pty with `Terminal`, `Resize`); CLI `-c`, `--`, `-t` | |
+| Exec timeout and output limit | ✅ `Limits` | ✅ `MachineConfig.ExecTimeout`, `MaxExecOutputBytes`, `CancellationToken` | |
+| Environment, working directory, user | ✅ `Process`, also per command | ✅ `GuestCommand`'s `Env` / `Dir` / `User`; CLI `-e` / `-w` / `-u` | |
+| Sending signals | ✅ | ✅ `GuestProcess.Signal` | |
 
-## ファイルとディスク
+## Files and disks
 
-| 機能 | go-linux | cs-linux |
+| Feature | go-linux | cs-linux |
 | --- | --- | --- |
-| ブロックデバイス | ✅ `/dev/wda` から最大 16 台 | ✅ `Disks`、`--disk` / `--disk-ro` |
-| ディストリビューションのイメージ（erofs/ext4、kwroot ラベル） | ✅ `Image`、`OpenImageFile` | ✅ `MachineConfig.Image = DistroImage.Open(path)`、CLI `--distro`。マウント、ホストプログラム、スナップショットも使える。`Image` は `MachineImage`（`DistroImage` と `OciImage` の基底） |
-| ゲストのファイル操作 API | ✅ `vm.FS(ctx)`（書き込み可能な `io/fs.FS`） | ✅ `Machine` の非同期メソッド（`StatAsync`、`ReadDirectoryAsync`、`ReadLinkAsync`、`ReadFileAsync`/`WriteFileAsync`、`CreateDirectoryAsync`、`DeleteAsync`、`MoveAsync`、`CreateSymbolicLinkAsync`/`CreateHardLinkAsync`、`SetModeAsync`、`SetOwnerAsync`、`SetTimesAsync`、`ExistsAsync`）。`io/fs.FS` のような開いたままのファイルはなく、時刻は秒単位 |
-| tar でのコピー | ✅ `CopyTo` / `CopyFrom` | ✅ `CopyToAsync` / `CopyFromAsync`、CLI `--put` / `--get` |
-| ホストのディレクトリのマウント | ✅ `Mount`、`OpenHostDir`（9P、`os.Root` で閉じ込める）。任意の `io/fs.FS` もマウントできる | ✅ `MachineConfig.Mounts`（`Mount(hostPath, guestPath, readOnly)`）、CLI `-v <host>:<guest>[:ro]`。9P、パスを 1 要素ずつたどり symlink を通らないことで閉じ込める。ホストのディレクトリのみ（`io/fs.FS` 相当はなし） |
-| ホストの関数をゲストのプログラムとして実行 | ✅ `Program`（`Process` でゲストのファイル、子プロセス、パイプ、`Dial`。`Limits.MaxHostPrograms`） | ✅ `MachineConfig.Programs`（`HostProgram(path, async (process, ct) => exitCode)`）。`HostProgramProcess` で引数・環境変数・stdin/stdout/stderr（`Stream`）、ファイル操作、ディレクトリ一覧、`CreatePipeAsync`、`StartAsync`（子プロセス、`WaitAsync`/`SignalAsync`）、`DialAsync`。`MaxHostPrograms`（既定 32）。ゲスト側は go-linux のヘルパーをそのまま使う。復元時は保存時のプログラムを消して新しい設定のものを置く |
+| Block devices | ✅ up to 16, from `/dev/wda` | ✅ `Disks`, `--disk` / `--disk-ro` |
+| Distribution images (erofs/ext4 labelled kwroot) | ✅ `Image`, `OpenImageFile` | ✅ `MachineConfig.Image = DistroImage.Open(path)`, CLI `--distro`. Mounts, host programs and snapshots work in it. `Image` is a `MachineImage` (the base of `DistroImage` and `OciImage`) |
+| API for the guest's files | ✅ `vm.FS(ctx)` (a writable `io/fs.FS`) | ✅ async methods of `Machine` (`StatAsync`, `ReadDirectoryAsync`, `ReadLinkAsync`, `ReadFileAsync`/`WriteFileAsync`, `CreateDirectoryAsync`, `DeleteAsync`, `MoveAsync`, `CreateSymbolicLinkAsync`/`CreateHardLinkAsync`, `SetModeAsync`, `SetOwnerAsync`, `SetTimesAsync`, `ExistsAsync`). No open files as with `io/fs.FS`, and times are in seconds |
+| Copying with tar | ✅ `CopyTo` / `CopyFrom` | ✅ `CopyToAsync` / `CopyFromAsync`, CLI `--put` / `--get` |
+| Mounting host directories | ✅ `Mount`, `OpenHostDir` (9P, confined by `os.Root`); any `io/fs.FS` can be mounted too | ✅ `MachineConfig.Mounts` (`Mount(hostPath, guestPath, readOnly)`), CLI `-v <host>:<guest>[:ro]`. 9P, confined by walking paths one component at a time and never through a symlink. Host directories only (nothing like an `io/fs.FS`) |
+| Host functions as guest programs | ✅ `Program` (`Process` gives the guest's files, child processes, pipes, `Dial`; `Limits.MaxHostPrograms`) | ✅ `MachineConfig.Programs` (`HostProgram(path, async (process, ct) => exitCode)`). `HostProgramProcess` gives arguments, environment, stdin/stdout/stderr (`Stream`), file operations, directory listings, `CreatePipeAsync`, `StartAsync` (child processes, `WaitAsync`/`SignalAsync`), `DialAsync`. `MaxHostPrograms` (32 by default). The guest end is go-linux's helper, as it is. On restore, the saved programs are removed and the new config's put in place |
 
-## コンテナと OCI
+## Containers and OCI
 
-| 機能 | go-linux | cs-linux |
+| Feature | go-linux | cs-linux |
 | --- | --- | --- |
-| OCI イメージの load / キャッシュ | ✅ `oci.Load`（OCI イメージレイアウトのディレクトリか tar、`docker save` の tar）、`oci.Open`/`List`/`Remove`、`Image.WriteTo` / `oci.Read` | ✅ `OciImage.Load`（同じ 3 形式）、`Open`/`List`/`Remove`、`WriteTo` / `Read`。CLI `--image`。gzip と zstd のレイヤー。変換結果は go-linux と同じ形式（EROFS の中身は構築時刻以外バイト単位で一致、末尾の設定も同じ形式）で、互いに開ける。linux/arm64 のみ |
-| OCI イメージの pull | ✅ `oci.Pull`（レジストリ、トークン認証、ユーザー名とパスワード）、参照での `Open`/`Find`/`Remove` | ✅ `OciImage.PullAsync`（同じ。`OciOptions.Username`/`Password`/`HttpClient`）、参照・ID・ID の先頭での `Open`/`Remove`、`List` の `References`。CLI の `--image` は参照も受け、キャッシュになければ pull する（`CSLINUX_REGISTRY_USER`/`PASSWORD`） |
-| イメージの中でのプログラム実行 | ✅ `Config.Image` に `OCIImage`：ユーザー、環境変数、作業ディレクトリをイメージに従わせ、PID 名前空間と init を持たせる（`docker run --init` 相当）。FS、コピー、マウント、Program もイメージのルートで動く | ✅ `MachineConfig.Image`：同じ。`GuestCommand` の `User`/`Dir`/`Env` で上書きできる。ファイル操作 API、`--put`/`--get`、マウント、ホストのプログラムもイメージのルートで動く。`KillImageProgramsAsync` で残ったプログラムを終わらせる |
-| イメージの entrypoint を実行 | ✅ `Entrypoint` | ✅ `EntrypointCommand(args)`（引数がなければ Cmd）。CLI は `--image` だけならそれを実行する |
-| ヘルスチェック・待ち合わせ | ✅ `WaitFor` / `WaitHealthy` | ✅ `WaitForAsync`（ゲストのポートが接続を受けるまで待つ）、`WaitHealthyAsync`（イメージの `CMD`/`CMD-SHELL` を 50 ms ごとに成功するまで実行） |
-| Docker Engine API サーバー | ✅ `engine` パッケージ、`golinux dockerd` | ✅ `CsLinux.Engine`（`DockerEngine`、`DockerDaemon.Listen`）、`cslinux dockerd`（TCP と unix ソケット）。同じ API 1.47 の同じ範囲（イメージ、コンテナ、attach、exec、`docker cp`、ネットワーク）。ユーザー定義ネットワーク上のコンテナは名前とエイリアスで互いに通信できる。UDP ポートも公開できる |
-| docker 風 CLI | ✅ `golinux run/pull/save/images/rmi` | ✅ `cslinux run/pull/save/images/rmi`（`run` は `-p -v -e -w -u -m --allow --entrypoint -t -i`、既定 512 MiB。Ctrl-C でイメージの停止シグナル、10 秒後に KILL。終了後に残ったプログラムを止める）。従来のオプション形式もそのまま使える |
+| Loading and caching OCI images | ✅ `oci.Load` (an OCI image layout directory or tar, a `docker save` tar), `oci.Open`/`List`/`Remove`, `Image.WriteTo` / `oci.Read` | ✅ `OciImage.Load` (the same 3 forms), `Open`/`List`/`Remove`, `WriteTo` / `Read`; CLI `--image`. gzip and zstd layers. The converted form is go-linux's (the EROFS contents match byte for byte but for the build time, and the trailing config has the same form), so each opens the other's. linux/arm64 only |
+| Pulling OCI images | ✅ `oci.Pull` (registries, token auth, user name and password), `Open`/`Find`/`Remove` by reference | ✅ `OciImage.PullAsync` (the same; `OciOptions.Username`/`Password`/`HttpClient`), `Open`/`Remove` by reference, ID or ID prefix, `References` in `List`. The CLI's `--image` takes references too, pulling what is not cached (`CSLINUX_REGISTRY_USER`/`PASSWORD`) |
+| Running programs in an image | ✅ `OCIImage` in `Config.Image`: user, environment and working directory follow the image, with a PID namespace and an init (like `docker run --init`). FS, copies, mounts and Programs work in the image's root | ✅ `MachineConfig.Image`: the same; `GuestCommand`'s `User`/`Dir`/`Env` override. The file API, `--put`/`--get`, mounts and host programs work in the image's root too. `KillImageProgramsAsync` ends the programs left |
+| Running the image's entrypoint | ✅ `Entrypoint` | ✅ `EntrypointCommand(args)` (Cmd when no arguments); the CLI runs it when given `--image` alone |
+| Health checks and waits | ✅ `WaitFor` / `WaitHealthy` | ✅ `WaitForAsync` (waits until a guest port takes connections), `WaitHealthyAsync` (runs the image's `CMD`/`CMD-SHELL` every 50 ms until it succeeds) |
+| Docker Engine API server | ✅ the `engine` package, `golinux dockerd` | ✅ `CsLinux.Engine` (`DockerEngine`, `DockerDaemon.Listen`), `cslinux dockerd` (TCP and unix sockets). The same range of the same API 1.47 (images, containers, attach, exec, `docker cp`, networks). Containers on a user-defined network reach each other by name and alias. UDP ports can be published too |
+| docker-like CLI | ✅ `golinux run/pull/save/images/rmi` | ✅ `cslinux run/pull/save/images/rmi` (`run` takes `-p -v -e -w -u -m --allow --entrypoint -t -i`, 512 MiB by default; Ctrl-C sends the image's stop signal, and KILL 10 seconds later; the programs left are stopped at the end). The older option form still works |
 
-## ネットワーク
+## Network
 
-| 機能 | go-linux | cs-linux |
+| Feature | go-linux | cs-linux |
 | --- | --- | --- |
-| ゲストからの外向き通信 | ✅ ユーザーモードの TCP/IP、許可リストで制御 | ✅ 同じ（`MachineConfig.Network` の `Allow`/`Deny`/`Permit`、CLI `--allow`/`--deny`/`--allow-private-ip`）。`Connect` フック（`NetworkConfig.Connect`：許可された TCP 接続・UDP フローのホスト側を、別の宛先やこのプロセス内のサーバーへの `Stream` にする）もある |
-| ゲストのポートへ接続 | ✅ `vm.Dial`（ネットワークなしでも可） | ✅ `DialAsync`（tcp、unix、udp。ネットワークなしでも可）。udp は `Write` 1 回が 1 データグラム、`Read` 1 回が 1 データグラム（`IsDatagram`）。unix はテストなし（ゲストに unix ソケットのサーバーがないため。go-linux も同じ） |
-| ポート公開 | ✅ `vm.Publish`、CLI `-p` | ✅ `Publish("tcp"|"udp", ...)`、CLI `-p HOST:GUEST[/udp]`。udp は送信元ごとに 1 本のフローで、1 分やり取りがなければ忘れる |
-| 複数マシンのネットワーク | ✅ `linux.Network` | ✅ `MachineNetwork`（`NetworkConfig.Join`/`Name`/`Aliases`/`Disconnected`）。名前とエイリアスで TCP、`Listen` でこのプロセスのサーバーを置く、`DialAsync`、`Connect`/`Disconnect`。ゲストのホスト名はネットワーク上の名前になる |
-| vsock | ✅ `Dial`、ホスト側の待ち受け | ✅ `DialVsockAsync`、`ListenVsock` |
+| Outbound traffic from the guest | ✅ user-mode TCP/IP, controlled by an allow list | ✅ the same (`MachineConfig.Network`'s `Allow`/`Deny`/`Permit`; CLI `--allow`/`--deny`/`--allow-private-ip`). There is also the `Connect` hook (`NetworkConfig.Connect`: the host's end of an allowed TCP connection or UDP flow becomes a `Stream` to another destination or to a server in this process) |
+| Connecting to a guest port | ✅ `vm.Dial` (works without a network) | ✅ `DialAsync` (tcp, unix, udp; works without a network). For udp each `Write` is one datagram and each `Read` one datagram (`IsDatagram`). unix is untested (the guest has no unix-socket server; the same for go-linux) |
+| Publishing ports | ✅ `vm.Publish`, CLI `-p` | ✅ `Publish("tcp"|"udp", ...)`, CLI `-p HOST:GUEST[/udp]`. For udp each sender is one flow, forgotten after a minute without traffic |
+| Networks of several machines | ✅ `linux.Network` | ✅ `MachineNetwork` (`NetworkConfig.Join`/`Name`/`Aliases`/`Disconnected`). TCP by name and alias, servers of this process with `Listen`, `DialAsync`, `Connect`/`Disconnect`. The guest's host name is its name on the network |
+| vsock | ✅ `Dial`, listening on the host | ✅ `DialVsockAsync`, `ListenVsock` |
 
-## スナップショットと性能
+## Snapshots and performance
 
-| 機能 | go-linux | cs-linux |
+| Feature | go-linux | cs-linux |
 | --- | --- | --- |
-| スナップショット・復元 | ✅（復元 2–3 ms） | ✅ `Machine.SnapshotAsync()` → `MachineSnapshot`（`WriteTo`/`Read` でファイルに保存）、`Machine.Restore(snapshot, config)`。動いていたプロセスもそのまま続く。1 つのスナップショットから何台でも復元でき、復元したマシンからもスナップショットを取れる。同じカーネルのビルドとイメージが必要。保存は約 30 ms（起動直後で使用中のページ 14 MiB）、復元から最初のコマンドの応答まで約 60 ms（JIT 実行時） |
-| ゲスト用 JIT | ✅ RegionJIT（2.1–6 倍）、BasicBlockJIT（4–13 倍）。arm64 の Linux/macOS のみ | ✅ 両方。x64 / arm64 どちらでも動く（Native AOT では無効）。RegionJIT 相当：`MachineConfig.Jit = GuestJit.Region`（CLI `--jit`）。kwemu が出す wasm を IL（`DynamicMethod`）にコンパイルし、.NET の JIT がネイティブコードにする。BasicBlockJIT 相当：`GuestJit.BasicBlock`（CLI `--jit=block`）。ゲストの arm64 の基本ブロックを 1 つずつ IL にする。go-linux の `BenchmarkGuest` と同じスクリプトをウォームアップ後に測ると（x64 4 コア、`bench/CsLinux.Bench`）、RegionJIT はシェルのループ 2.5 倍・sort 1.9 倍・sha256sum 6.6 倍で go-linux の RegionJIT の公称値（arm64）以上、ファイル 0.8 倍・プロセス生成 0.9 倍。BasicBlock は x64 では機械語を直接生成し（arm64 ホストは IL）、ループ 13.4 倍・`/proc/uptime` 10.7 倍・sort 5.2 倍・sha256sum 13.8 倍・ファイル 1.15 倍・プロセス生成 1.24 倍（交互に測った中央値。このマシンでは 1〜2 割ばらつく）。go-linux の BasicBlockJIT（12.8 / 4.1 / 12 / 1.1 / 1.4 倍）にループ・sha256sum・sort・ファイルは届き、プロセス生成（大半はカーネルと kwemu）はまだ届かない。`Machine.JitStats` で統計 |
-| 1 回の Exec | 0.9 ms と README に記載 | 約 4 ms（起動済みのマシンで `true` を 20 回） |
-| 起動時間（シェルの準備まで） | 約 23 ms と README に記載（スナップショットを含む計測） | 約 0.1–1 s（事前コンパイルの有無による） |
-| ゲストの速度（JIT なし、同じカーネル） | シェルのループ 2.5 s、`dd 8M \| sha256sum` 1.3 s | ReadyToRun で 2.2 s / 1.0 s、JIT のみで 3.5 s / 1.8 s（アウトライン化したカーネルでは 3.8 s / 1.2 s） |
+| Snapshots and restore | ✅ (restore in 2–3 ms) | ✅ `Machine.SnapshotAsync()` → `MachineSnapshot` (`WriteTo`/`Read` keep it in a file), `Machine.Restore(snapshot, config)`. The processes that were running go on. One snapshot restores into any number of machines, and a restored machine takes snapshots too. Needs the same kernel build and image. Saving takes about 30 ms (14 MiB of pages in use right after boot); from restore to the first command's answer about 60 ms (on the JIT) |
+| Guest JIT | ✅ RegionJIT (2.1–6×), BasicBlockJIT (4–13×); arm64 Linux/macOS only | ✅ both, on x64 and arm64 alike (off under Native AOT). RegionJIT: `MachineConfig.Jit = GuestJit.Region` (CLI `--jit`), compiling the wasm kwemu emits to IL (`DynamicMethod`), which .NET's JIT makes native. BasicBlockJIT: `GuestJit.BasicBlock` (CLI `--jit=block`), translating the guest's arm64 basic blocks one by one. Measured with the same scripts as go-linux's `BenchmarkGuest` after warm-up (x64, 4 cores, `bench/CsLinux.Bench`): RegionJIT runs a shell loop 2.5×, sort 1.9× and sha256sum 6.6× as fast, at or above go-linux's RegionJIT figures (arm64), and files 0.8×, process spawning 0.9×. BasicBlock emits machine code directly on x64 (IL on arm64 hosts): loop 13.4×, `/proc/uptime` 10.7×, sort 5.2×, sha256sum 13.8×, files 1.15×, process spawning 1.24× (medians of interleaved runs; this machine varies by 10–20%). It reaches go-linux's BasicBlockJIT (12.8 / 4.1 / 12 / 1.1 / 1.4×) for the loop, sha256sum, sort and files, not yet for process spawning (mostly the kernel and kwemu). Statistics in `Machine.JitStats` |
+| One Exec | 0.9 ms, per its README | about 4 ms (`true` 20 times on a running machine) |
+| Boot time (to a ready shell) | about 23 ms, per its README (measured with snapshots) | about 0.1–1 s (with or without ahead-of-time compilation) |
+| Guest speed (no JIT, same kernel) | shell loop 2.5 s, `dd 8M \| sha256sum` 1.3 s | 2.2 s / 1.0 s with ReadyToRun, 3.5 s / 1.8 s on the JIT alone (3.8 s / 1.2 s with an outlined kernel) |
 
-## 対応プラットフォームとテスト
+## Platforms and tests
 
-| 項目 | go-linux | cs-linux |
+| Item | go-linux | cs-linux |
 | --- | --- | --- |
-| 完全対応 | Linux、macOS（amd64、arm64） | Linux x64 で確認済み |
-| 一部対応 | Windows（ガードページなし、JIT なし） | macOS、Windows、arm64 は未確認（ランタイムは mmap / VirtualAlloc の両方に対応） |
-| テスト | 各パッケージの単体テスト、ベンチマーク、3 OS の CI、カバレッジ 90% 以上 | CI でスモークテスト（`scripts/smoke-test.sh`：出力、終了コード、stdin、環境変数、タイムアウト、コピー、pty） |
+| Supported in full | Linux, macOS (amd64, arm64) | checked on Linux x64 |
+| Supported in part | Windows (no guard pages, no JIT) | macOS, Windows and arm64 unchecked (the runtime supports both mmap and VirtualAlloc) |
+| Tests | unit tests per package, benchmarks, CI on 3 OSes, coverage of 90% or more | smoke tests in CI (`scripts/smoke-test.sh`: output, exit codes, stdin, environment, timeouts, copies, pty) |
