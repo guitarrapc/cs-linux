@@ -24,6 +24,11 @@ internal sealed class NativeEmitter
     private readonly R[] _map = (R[])NativeCode.Map.Clone();
     /// <summary>The pooled guest registers: loaded on entry, stored on every way out.</summary>
     private readonly List<int> _pooled = [];
+    /// <summary>
+    /// The fixed guest registers whose host register a loop of the region gives to a busier one:
+    /// stored on entry, reloaded on every way out.
+    /// </summary>
+    private readonly List<int> _lent = [];
     /// <summary>The guest registers the region may write (a bit each).</summary>
     private readonly uint _written;
 
@@ -33,6 +38,10 @@ internal sealed class NativeEmitter
     private readonly (ulong Pc, Insn[] Code)[] _blocks;
     private readonly int[] _starts;
     private readonly List<int> _returns = [];
+    /// <summary>The region's loops: from a back branch's target to the branch.</summary>
+    private readonly List<(ulong From, ulong To)> _loops = [];
+    /// <summary>For each loop, the registers it sets other than by adding a constant.</summary>
+    private readonly List<uint> _moved = [];
     private readonly List<Action> _cold = [];
     private int _bi, _k, _n;
     private ulong _pc0;
@@ -52,7 +61,7 @@ internal sealed class NativeEmitter
         // The pool goes to the registers the region names most (twice or more), loops counting more.
         Span<int> count = stackalloc int[32];
         int sp31 = 0;
-        var loops = new List<(ulong From, ulong To)>();
+        var loops = _loops;
         foreach (var (bpc, insns) in blocks)
             for (int k = 0; k < insns.Length; k++)
             {
@@ -84,6 +93,28 @@ internal sealed class NativeEmitter
                 if (i.Op is Op.B or Op.BR) _written |= 1u << 30;
             }
         count[31] = sp31;
+        // The registers each loop sets other than by adding a constant to them: a base among them
+        // tends to move from page to page (a list's next node), one not among them to stay or step.
+        foreach (var (from, to) in loops)
+        {
+            uint moved = 0;
+            foreach (var (bpc, insns) in blocks)
+                for (int k = 0; k < insns.Length; k++)
+                {
+                    ulong pc = bpc + 4 * (ulong)k;
+                    if (pc < from || pc > to) continue;
+                    var i = insns[k];
+                    uint w = i.W;
+                    if (i.Op == Op.LoadStore)
+                    {
+                        if (i.Load && !i.Simd) moved |= 1u << i.Rt | (i.Pair ? 1u << i.Rt2 : 0);
+                        if (i.Excl != 0) moved |= 1u << i.Rs;
+                    }
+                    else if (!(i.Op == Op.AddSubImm && (w & 31) == (w >> 5 & 31))) moved |= 1u << (int)(w & 31);
+                    if (i.Op is Op.B or Op.BR) moved |= 1u << 30;
+                }
+            _moved.Add(moved);
+        }
         foreach (var host in NativeCode.Pool)
         {
             int best = -1;
@@ -93,6 +124,21 @@ internal sealed class NativeEmitter
             _map[best] = host;
             _pooled.Add(best);
         }
+        // A loop may borrow the host register of a fixed one it names little, for one it names often.
+        if (loops.Count > 0)
+            while (true)
+            {
+                int best = -1, idle = -1;
+                for (int r = 0; r < 32; r++)
+                    if (_map[r] == R.Rsp && !_lent.Contains(r) && (best < 0 || count[r] > count[best])) best = r;
+                for (int r = 0; r < 31; r++)
+                    if (_map[r] != R.Rsp && !_pooled.Contains(r) && (idle < 0 || count[r] < count[idle])) idle = r;
+                if (best < 0 || idle < 0 || count[best] < 32 || count[best] < count[idle] + 32) break;
+                _map[best] = _map[idle];
+                _map[idle] = R.Rsp;
+                _lent.Add(idle);
+                _pooled.Add(best);
+            }
         _starts = new int[blocks.Length];
         for (int i = 0; i < blocks.Length; i++) _starts[i] = _a.NewLabel();
         for (int j = 0; j < blocks.Length; j++)
@@ -132,6 +178,7 @@ internal sealed class NativeEmitter
     private void EmitAll()
     {
         var a = _a;
+        foreach (int g in _lent) a.Store(XMem(g), NativeCode.Map[g]);
         foreach (int g in _pooled) a.Load(_map[g], XMem(g));
         for (_bi = 0; _bi < _blocks.Length; _bi++)
         {
@@ -371,6 +418,7 @@ internal sealed class NativeEmitter
     {
         foreach (int g in _pooled)
             if ((_written >> g & 1) != 0) _a.Store(XMem(g), _map[g]);
+        foreach (int g in _lent) _a.Load(NativeCode.Map[g], XMem(g));
     }
 
     /// <summary>The jump cache entry at rcx for the pc in rax: its code if it holds it, else the exit.</summary>
@@ -1285,28 +1333,32 @@ internal sealed class NativeEmitter
     /// read, through the TLB; or leaves the block for kwemu to run the instruction. Uses rcx.
     /// Folded: rdx = what to add to rax instead (the access at [rdx + rax], one add fewer).
     /// </summary>
-    private void Access(int bytes, bool write, bool fold = false, bool stack = false, int exit = -1)
+    private void Access(int bytes, bool write, bool fold = false, int bas = -1, int exit = -1)
     {
         var a = _a;
-        if (stack && fold)
+        if (bas >= 0 && fold)
         {
-            // An sp-based access: the stack page first (one compare: the access lies in it), else
-            // through the write TLB, which then becomes the stack page.
+            // The page the base register's accesses last found first (one compare: the access lies in
+            // it), else through the TLB, which then gives it. sp's goes through the write TLB.
+            int va = bas == 31 ? L.StackVa : L.Pages + 16 * (bas + (write ? 32 : 0));
+            bool fill = write || bas == 31;
             int other = a.NewLabel(), done = a.NewLabel(), kwemu = ExitHere();
+            Count(40);
             a.Mov(R.Rcx, R.Rax);
-            a.Alu(X64.Xor, R.Rcx, S(L.StackVa));
+            a.Alu(X64.Xor, R.Rcx, S(va));
             a.AluImm(X64.Cmp, R.Rcx, 4096 - bytes);
             a.J(CC.A, other);
-            a.Load(R.Rdx, S(L.StackPage));
+            a.Load(R.Rdx, S(va + 8));
             a.Bind(done);
             _cold.Add(() =>
             {
                 a.Bind(other);
-                Access(bytes, true, true, false, kwemu);
+                Count(32);
+                Access(bytes, fill, true, -1, kwemu);
                 a.Mov(R.Rcx, R.Rax);
                 a.AluImm(X64.And, R.Rcx, -4096);
-                a.Store(S(L.StackVa), R.Rcx);
-                a.Store(S(L.StackPage), R.Rdx);
+                a.Store(S(va), R.Rcx);
+                a.Store(S(va + 8), R.Rdx);
                 a.Jmp(done);
             });
             return;
@@ -1352,6 +1404,19 @@ internal sealed class NativeEmitter
         });
     }
 
+    /// <summary>Whether pc is in a loop that leaves register r as it is or steps it.</summary>
+    private bool InLoopSteady(ulong pc, int r)
+    {
+        bool any = false;
+        for (int j = 0; j < _loops.Count; j++)
+            if (pc >= _loops[j].From && pc <= _loops[j].To)
+            {
+                if ((_moved[j] >> r & 1) != 0) return false;
+                any = true;
+            }
+        return any;
+    }
+
     private void LoadStore(Insn i)
     {
         var a = _a;
@@ -1392,7 +1457,10 @@ internal sealed class NativeEmitter
                 break;
         }
         // Not folded for SIMD: its write-back comes first.
-        Access(total, !i.Load, !i.Simd, i.Rn == 31 && i.Mode != Mode.Literal);
+        // sp's page everywhere, a base register's in the loops that leave it or step it.
+        ulong pc = _pc0 + 4 * (ulong)_k;
+        bool line = i.Mode != Mode.Literal && (i.Rn == 31 || InLoopSteady(pc, i.Rn));
+        Access(total, !i.Load, !i.Simd, line ? i.Rn : -1);
         Mem At(int disp) => i.Simd ? new(R.Rdx, disp) : new(R.Rdx, disp, R.Rax, 1);
         if (i.Simd)
         {

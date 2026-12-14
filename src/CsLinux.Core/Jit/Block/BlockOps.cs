@@ -78,7 +78,13 @@ internal static class StateLayout
     public const int TlbSets = 1 << TlbBits;
     public const int TlbEntry = 32;
     public const int Tlb2 = Tlb + TlbSets * TlbEntry;
-    public const int Size = Tlb2 + TlbSets * TlbEntry;
+    /// <summary>
+    /// The native code's page of each base register, as <see cref="StackVa"/> for sp: {guest
+    /// address of the page (~0: none), its TLB page}, the read ones (x0-x30) then the write ones.
+    /// </summary>
+    public const int Pages = Tlb2 + TlbSets * TlbEntry;
+    public const int PageLines = 64;
+    public const int Size = Pages + PageLines * 16;
 }
 
 /// <summary>Why a block returned.</summary>

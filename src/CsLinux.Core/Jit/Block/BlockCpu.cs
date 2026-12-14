@@ -608,7 +608,11 @@ internal sealed unsafe class BlockCpu
     }
 
     /// <summary>Drops the native code's stack page (<see cref="L.StackVa"/>) with the TLB entries.</summary>
-    private void DropStack() => *(ulong*)(_s + L.StackVa) = InvalidTag;
+    private void DropStack()
+    {
+        *(ulong*)(_s + L.StackVa) = InvalidTag;
+        for (int i = 0; i < L.PageLines; i++) *(ulong*)(_s + L.Pages + 16 * i) = InvalidTag;
+    }
 
     /// <summary>Follows kw_set_pgd and kw_flush_tlb_all.</summary>
     private void FlushAll()
@@ -629,6 +633,18 @@ internal sealed unsafe class BlockCpu
         _flushes++;
     }
 
+    /// <summary>Drops the stack page and the base registers' pages of the guest pages first to last.</summary>
+    private void DropPages(ulong first, ulong last)
+    {
+        ulong stack = *(ulong*)(_s + L.StackVa) >> 12;
+        if (stack >= first && stack <= last) *(ulong*)(_s + L.StackVa) = InvalidTag;
+        for (int i = 0; i < L.PageLines; i++)
+        {
+            ulong* line = (ulong*)(_s + L.Pages + 16 * i);
+            if (line[0] >> 12 >= first && line[0] >> 12 <= last) line[0] = InvalidTag;
+        }
+    }
+
     /// <summary>Follows kw_flush_tlb_range(start, end).</summary>
     private void FlushRange(ulong start, ulong end)
     {
@@ -639,8 +655,7 @@ internal sealed unsafe class BlockCpu
             FlushAll();
             return;
         }
-        ulong stack = *(ulong*)(_s + L.StackVa) >> 12;
-        if (stack >= first && stack <= last) DropStack();
+        DropPages(first, last);
         for (ulong vpn = first; ; vpn++)
         {
             int set = (int)(vpn & (L.TlbSets - 1));
