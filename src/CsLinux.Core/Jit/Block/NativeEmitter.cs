@@ -31,6 +31,8 @@ internal sealed class NativeEmitter
     private readonly List<int> _lent = [];
     /// <summary>The guest registers the region may write (a bit each).</summary>
     private readonly uint _written;
+    /// <summary>The guest registers a path from the region's entry may have written by here (pooled ones are stored on the way out).</summary>
+    private uint _wmask;
 
     private readonly X64 _a = new();
     private readonly NativeCode _code;
@@ -88,9 +90,7 @@ internal sealed class NativeEmitter
                 sp31 += sp ? 2 * weight : 0;
                 // What the instruction may write: rd (Rt), and for a load or store Rt2, a written-back
                 // base and a status register.
-                _written |= 1u << (int)(w & 31);
-                if (i.Op == Op.LoadStore) _written |= 1u << i.Rt | 1u << i.Rt2 | 1u << i.Rn | 1u << i.Rs;
-                if (i.Op is Op.B or Op.BR) _written |= 1u << 30;
+                _written |= Writes(i);
             }
         count[31] = sp31;
         // The registers each loop sets other than by adding a constant to them: a base among them
@@ -103,15 +103,7 @@ internal sealed class NativeEmitter
                 {
                     ulong pc = bpc + 4 * (ulong)k;
                     if (pc < from || pc > to) continue;
-                    var i = insns[k];
-                    uint w = i.W;
-                    if (i.Op == Op.LoadStore)
-                    {
-                        if (i.Load && !i.Simd) moved |= 1u << i.Rt | (i.Pair ? 1u << i.Rt2 : 0);
-                        if (i.Excl != 0) moved |= 1u << i.Rs;
-                    }
-                    else if (!(i.Op == Op.AddSubImm && (w & 31) == (w >> 5 & 31))) moved |= 1u << (int)(w & 31);
-                    if (i.Op is Op.B or Op.BR) moved |= 1u << 30;
+                    moved |= Moves(insns[k]);
                 }
             _moved.Add(moved);
         }
@@ -150,6 +142,69 @@ internal sealed class NativeEmitter
                 }
     }
 
+    /// <summary>
+    /// The registers an instruction may set other than by adding to them (a load's, say): a base
+    /// register among them tends to go to another page, one only added to to stay or step.
+    /// </summary>
+    private static uint Moves(in Insn i)
+    {
+        uint w = i.W, m = 0;
+        if (i.Op == Op.LoadStore)
+        {
+            if (i.Load && !i.Simd) m |= 1u << i.Rt | (i.Pair ? 1u << i.Rt2 : 0);
+            if (i.Excl != 0) m |= 1u << i.Rs;
+        }
+        else if (!(i.Op is Op.AddSubImm or Op.AddSubReg or Op.AddSubExt && (w & 31) == (w >> 5 & 31))) m |= 1u << (int)(w & 31);
+        if (i.Op is Op.B or Op.BR) m |= 1u << 30;
+        return m;
+    }
+
+    /// <summary>The guest registers an instruction may write: rd (Rt), and for a load or store Rt2, a written-back base and a status register.</summary>
+    private static uint Writes(in Insn i)
+    {
+        uint m = 1u << (int)(i.W & 31);
+        if (i.Op == Op.LoadStore) m |= 1u << i.Rt | 1u << i.Rt2 | 1u << i.Rn | 1u << i.Rs;
+        if (i.Op is Op.B or Op.BR) m |= 1u << 30;
+        return m;
+    }
+
+    /// <summary>
+    /// For each block, the registers a path from the region's entry may have written before it
+    /// starts: its predecessors' (the targets of their last branch, their fall-through, and the
+    /// blocks after calls for an indirect branch) with what those write.
+    /// </summary>
+    private uint[] WrittenBefore()
+    {
+        int nb = _blocks.Length;
+        var into = new uint[nb];
+        var all = new uint[nb];
+        for (int b = 0; b < nb; b++)
+            foreach (var i in _blocks[b].Code) all[b] |= Writes(i);
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            for (int b = 0; b < nb; b++)
+            {
+                var (pc, code) = _blocks[b];
+                uint o = into[b] | all[b];
+                for (int t = 0; t < nb; t++)
+                {
+                    ulong tp = _blocks[t].Pc;
+                    bool succ = tp == pc + 4 * (ulong)code.Length;
+                    for (int k = 0; k < code.Length && !succ; k++)
+                        succ = code[k].Op is Op.B or Op.BCond or Op.CB or Op.TB && tp == pc + 4 * (ulong)k + (ulong)code[k].Off
+                            || code[k].Op == Op.BR && _returns.Contains(t);
+                    if (succ && (into[t] | o) != into[t])
+                    {
+                        into[t] |= o;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        return into;
+    }
+
     /// <summary>Whether the emitter translates every instruction of the blocks.</summary>
     public static bool Handles((ulong Pc, Insn[] Code)[] blocks, out uint refused)
     {
@@ -180,10 +235,13 @@ internal sealed class NativeEmitter
         var a = _a;
         foreach (int g in _lent) a.Store(XMem(g), NativeCode.Map[g]);
         foreach (int g in _pooled) a.Load(_map[g], XMem(g));
+        var before = WrittenBefore();
         for (_bi = 0; _bi < _blocks.Length; _bi++)
         {
             (_pc0, _insns) = _blocks[_bi];
             _n = _insns.Length;
+            _wmask = before[_bi];
+            uint m0 = _wmask;
             _fl = Flags.Incoming;
             _host = false;
             a.Bind(_starts[_bi]);
@@ -198,12 +256,13 @@ internal sealed class NativeEmitter
                 a.AluImm(X64.Add, NativeCode.Budget, n);
                 a.StoreImm(S(L.Reason), Exit.Budget, 4);
                 a.MovImm(R.Rax, pc0);
-                Leave();
+                Leave(m0);
             });
             bool ended = false;
             for (_k = 0; _k < _n; _k++)
             {
                 _cur = _insns[_k];
+                _wmask |= Writes(_cur);
                 ended = Insn(_cur);
             }
             if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
@@ -355,6 +414,7 @@ internal sealed class NativeEmitter
         int k = _exitK >= 0 ? _exitK : _k, n = _n;
         ulong pc = _pc0 + 4 * (ulong)k;
         var (fl, fl64) = (_fl, _fl64);
+        uint m = _wmask;
         _cold.Add(() =>
         {
             a.Bind(label);
@@ -362,7 +422,7 @@ internal sealed class NativeEmitter
             Spill(fl, fl64);
             a.StoreImm(S(L.Reason), Exit.Kwemu, 4);
             a.MovImm(R.Rax, pc);
-            Leave();
+            Leave(m);
         });
         return label;
     }
@@ -409,16 +469,20 @@ internal sealed class NativeEmitter
     }
 
     /// <summary>Stores the pooled registers and goes to the exit (rax the pc).</summary>
-    private void Leave()
+    private void Leave() => Leave(_wmask);
+
+    private void Leave(uint written)
     {
-        StorePool();
+        StorePool(written);
         _a.JmpTo(_code.Exit);
     }
 
-    private void StorePool()
+    private void StorePool() => StorePool(_wmask);
+
+    private void StorePool(uint written)
     {
         foreach (int g in _pooled)
-            if ((_written >> g & 1) != 0) _a.Store(XMem(g), _map[g]);
+            if ((written >> g & 1) != 0) _a.Store(XMem(g), _map[g]);
         foreach (int g in _lent) _a.Load(NativeCode.Map[g], XMem(g));
     }
 
@@ -1401,6 +1465,7 @@ internal sealed class NativeEmitter
         }
         int h = write ? 16 : 0;
         int miss = a.NewLabel(), hit = a.NewLabel();
+        Count(48);
         a.Mov(R.Rcx, R.Rax);
         a.Shift(X64.Shr, R.Rcx, 12 - 5);
         a.AluImm(X64.And, R.Rcx, (L.TlbSets - 1) << 5, false);
@@ -1450,6 +1515,7 @@ internal sealed class NativeEmitter
         return best >= 0 && (_moved[best] >> r & 1) == 0;
     }
 
+
     private void LoadStore(Insn i)
     {
         var a = _a;
@@ -1494,6 +1560,7 @@ internal sealed class NativeEmitter
         ulong pc = _pc0 + 4 * (ulong)_k;
         bool line = i.Mode != Mode.Literal && (i.Rn == 31 || InLoopSteady(pc, i.Rn));
         Access(total, !i.Load, !i.Simd, line ? i.Rn : -1);
+
         Mem At(int disp) => i.Simd ? new(R.Rdx, disp) : new(R.Rdx, disp, R.Rax, 1);
         if (i.Simd)
         {

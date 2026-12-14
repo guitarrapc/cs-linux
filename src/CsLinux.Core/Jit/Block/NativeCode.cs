@@ -11,9 +11,9 @@ namespace CsLinux.Jit.Block;
 /// </summary>
 /// <remarks>
 /// Translated code runs with the state in r15, the instruction budget in r14, the guest registers
-/// of <see cref="Map"/> (sp and x30) in host registers and the others in the state, and rax, rcx,
-/// rdx and r11 free; a region keeps the guest registers it uses most in those of
-/// <see cref="Pool"/> while it runs (loaded on entry, stored on every way out). The entry stub
+/// of <see cref="Map"/> in host registers and the others in the state, and rax, rcx, rdx and r11
+/// free; a region keeps the guest registers it uses most in those of <see cref="Pool"/> (if any)
+/// while it runs (loaded on entry, stored on every way out). The entry stub
 /// saves the host's callee-saved registers, loads the mapped ones and the budget and jumps to the
 /// code; the exit stub stores them and returns rax (the guest pc to go on at) to the dispatcher. The code is copied in once and
 /// never written again until the arena is emptied (with every translation).
@@ -24,11 +24,11 @@ internal sealed unsafe class NativeCode : IDisposable
 
     /// <summary>
     /// The guest registers kept in a host register everywhere (sp, the link register, the first
-    /// argument/result registers, the first callee-saved one and the frame pointer): code passes
-    /// them across regions so often that storing and reloading them at each handoff costs more than
-    /// the pool would give them.
+    /// argument/result registers, the first callee-saved ones and the frame pointer): code passes
+    /// them across regions so often that storing and reloading pooled ones at each handoff cost more
+    /// than a pool gave. A loop borrows the host register of one it names little instead.
     /// </summary>
-    private static readonly int[] s_fixed = [31, 30, 0, 1, 19, 29];
+    private static readonly int[] s_fixed = [31, 30, 0, 1, 2, 3, 19, 20, 29];
 
     /// <summary>The host register of each guest register (31: sp) kept in one everywhere, else none (Rsp).</summary>
     public static readonly R[] Map = MakeMap();
