@@ -413,10 +413,17 @@ workloads), every figure and how each JIT works are in
 The .NET 11 SDK. The translated kernel is
 [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs), cs-linux's
 only dependency, as go-linux's is linuxwasm2go: cs-linux itself has no
-translation step.
+translation step. It is the NuGet package `LinuxWasm2Cs` (namespace
+`LinuxWasm2Cs`, with `Wasm2Cs.Runtime` inside), published to GitHub
+Packages; `nuget.config` already names that source.
+
+GitHub Packages needs a sign-in even to restore: give the source a
+classic personal access token with `read:packages` once.
 
 ```sh
 git clone https://github.com/guitarrapc/cs-linux
+cd cs-linux
+dotnet nuget update source guitarrapc --username <user> --password <token> --store-password-in-clear-text
 dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -o out
 out/cslinux
 ```
