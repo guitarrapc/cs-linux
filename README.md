@@ -389,12 +389,19 @@ the guest JIT:
 | cslinux, `dotnet run` (JIT) | 3.5 s | 1.8 s |
 | go-linux (wasm2go, same kernel) | 2.5 s | 1.3 s |
 
-Use `dotnet publish` (ReadyToRun) rather than `dotnet run`: the
+Use `dotnet publish` (NativeAOT, or ReadyToRun) rather than `dotnet run`: the
 emulator's dispatch functions are very large, and the .NET JIT compiles
 methods over its size limits without optimization.
 
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
-default, and off under NativeAOT, since they need dynamic code.
+default. Under NativeAOT the BasicBlock JIT runs on Linux x64, where it
+writes machine code itself; blocks it cannot write stay with the guest
+CPU. The Region JIT and the IL path need dynamic code and are off there.
+
+| NativeAOT, linux-x64 | interpreter | `--jit=block` |
+| --- | ---: | ---: |
+| shell loop, 100,000 iterations | 16.6 s | 1.28 s (13×) |
+| `dd 16M \| sha256sum` | 2.85 s | 0.18 s (16×) |
 
 - `GuestJit.BasicBlock` (`--jit=block`) takes over the guest CPU's
   `kw_run` (wasm2cs's `--table-calls` routes the kernel's calls to it)
@@ -456,9 +463,10 @@ it from `GITHUB_TOKEN`).
 export GH_PACKAGES_TOKEN=<token>
 git clone https://github.com/guitarrapc/cs-linux
 cd cs-linux
-dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -o out
+dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~29 MB)
 out/cslinux
-# one ~20 MB native binary instead: add -p:PublishAot=true
+# ReadyToRun on the .NET runtime instead (the Region JIT needs it):
+#   dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out
 # tests: scripts/smoke-test.sh out/cslinux && dotnet test tests/CsLinux.Tests
 ```
 
