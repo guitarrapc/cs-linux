@@ -168,8 +168,7 @@ internal sealed class Tasks(Machine machine)
         }
         else
         {
-            // A dying task's thread still unwinds its stack: that need not hold up the next.
-            if (!prevDead && Affinity.Enabled) target.Pinned = Affinity.Follow(target.Tid);
+            if (Affinity.Enabled) target.Pinned = Affinity.Follow(target.Tid);
             target.Wake.Release();
         }
         if (prevDead) throw StackDropped.Instance;
