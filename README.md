@@ -281,9 +281,9 @@ are compiled on threads of the pool, the busiest first; kwemu runs a block until
 
 On Linux x64 the blocks are instead translated straight to x64 machine code, in an executable
 arena, when they are found hot (`Jit/Block/NativeEmitter.cs`, with its own small assembler,
-`X64.cs`): sp, x30, x0, x1, x19 and x29 stay in host registers throughout, each region gives
-three more to the guest registers it uses most (loops counting more; a loop may also borrow the
-register of a fixed one it barely uses), and the instruction budget lives in a register.
+`X64.cs`): sp, x30, x0-x3, x19, x20 and x29 stay in host registers throughout (a loop may borrow
+the register of one it barely uses for a busier guest register), so regions hand nothing over
+between them, and the instruction budget lives in a register.
 Results are computed in the destination's register, flags are taken from the host's (a compare and
 its `b.cond` become `cmp` and `jcc`), and the TLB check is inline with the access folded into its
 addressing. Accesses through sp, and through a base register that a loop leaves alone or steps by
@@ -301,22 +301,21 @@ and files: means of repeated runs):
 
 | | interpreter | `--jit` (region) | `--jit=block` | go-linux (arm64, its README): RegionJIT / BasicBlockJIT |
 | --- | --- | --- | --- | --- |
-| shell loop, 100,000 iterations | 12.2 s | 4.57 s (2.5×) | 0.98 s (12.4×) | 2.1× / 12.8× |
-| `/proc/uptime` read, 20,000 times | 3.15 s | 1.33 s (2.3×) | 0.29 s (10.7×) | |
-| `seq 100000 \| sort -r` | 4.42 s | 2.22 s (1.9×) | 0.86 s (5.2×) | 1.7× / 4.1× |
-| `dd 16M \| sha256sum` | 2.09 s | 0.30 s (6.6×) | 0.154 s (13.5×) | 6× / 12× |
-| `dd 32M` to a file, `cat`, `rm` | 17.8 ms | 19.4 ms (0.8×) | 15.4 ms (1.2×) | — / 1.1× |
-| `/bin/true` 300 times | 286 ms | 315 ms (0.9×) | 261 ms (1.1×) | — / 1.4× |
+| shell loop, 100,000 iterations | 12.2 s | 4.57 s (2.5×) | 0.91 s (13.4×) | 2.1× / 12.8× |
+| `/proc/uptime` read, 20,000 times | 3.36 s | 1.33 s (2.3×) | 0.32 s (10.7×) | |
+| `seq 100000 \| sort -r` | 4.77 s | 2.22 s (1.9×) | 0.91 s (5.2×) | 1.7× / 4.1× |
+| `dd 16M \| sha256sum` | 2.23 s | 0.30 s (6.6×) | 0.162 s (13.8×) | 6× / 12× |
+| `dd 32M` to a file, `cat`, `rm` | 18.5 ms | 19.4 ms (0.8×) | 16.1 ms (1.15×) | — / 1.1× |
+| `/bin/true` 300 times | 333 ms | 315 ms (0.9×) | 269 ms (1.24×) | — / 1.4× |
 
-(`--jit=block` on x64: the native backend. Interpreter and `--jit=block`: medians of three
-interleaved rounds; this machine's timings vary by 10–20% from run to run. The `--jit` column is
-from an earlier run, against that run's interpreter: 11.5 s, 3.0 s, 4.26 s, 2.01 s, 15.5 ms, 276 ms.)
-The basic blocks pass go-linux's arm64 figures for sha256sum (13.5× against 12×), sort and files,
-and come close for the shell loop (12.4× against 12.8×). Process spawning, mostly the kernel and
-kwemu, measured 1.1× in this run (the previous build too, against 1.4× when it was measured
-before). What remains in the loop is mostly the soft TLB check on loads and stores whose base
-register moves from page to page (a quarter of its time in translated code) and the handoff of
-pooled registers between regions, which go-linux, running arm64 code on arm64, does not need.
+(`--jit=block` on x64: the native backend. Interpreter and `--jit=block`: medians of interleaved
+rounds, five for the loop and three for the others; this machine's timings vary by 10–20% from
+run to run. The `--jit` column is from an earlier run, against that run's interpreter: 11.5 s,
+3.0 s, 4.26 s, 2.01 s, 15.5 ms, 276 ms.) The basic blocks pass go-linux's arm64 figures for the
+shell loop (13.4× against 12.8×), sha256sum (13.8× against 12×), sort and files. Process spawning,
+mostly the kernel and kwemu, stays below them (1.24× against 1.4×). What remains in translated code
+is mostly the soft TLB check on loads and stores whose base register moves from page to page (a
+quarter of the loop's time), which go-linux, running arm64 code on arm64, does not need.
 
 kwemu keeps forming regions as processes come and go (a few to twenty-odd per run here), and
 .NET takes tens of milliseconds over each. So .NET compiles them on a thread of the pool, and
@@ -473,10 +472,10 @@ kwemu が実行します。排他ロード・ストアは、間がレジスタ�
 kwemu が実行します。`CSLINUX_BBJIT_VERIFY=1` でストアのないブロックを両方で実行して比べます。
 
 Linux x64 では、実行回数が多くなったブロックを IL ではなく x64 の機械語に直接変換し、実行可能な領域に
-置きます（`Jit/Block/NativeEmitter.cs`。アセンブラは自前の `X64.cs`）。sp・x30・x0・x1・x19・x29 は
-常にホストのレジスタに置き、リージョンごとにさらに 3 個をそのリージョンでよく使う（ループ内を重く数えた）ゲストの
-レジスタに割り当て（ループはあまり使わない固定のレジスタのホストレジスタを借りることもあります）、
-命令数の予算もレジスタに置きます。結果は書き込み先のレジスタで直接計算し、フラグは
+置きます（`Jit/Block/NativeEmitter.cs`。アセンブラは自前の `X64.cs`）。sp・x30・x0〜x3・x19・x20・x29 は
+常にホストのレジスタに置き（ループはあまり使わない固定のレジスタのホストレジスタを、よく使う別の
+ゲストのレジスタに借ります）、リージョン間でレジスタを受け渡さずに済むようにし、命令数の予算も
+レジスタに置きます。結果は書き込み先のレジスタで直接計算し、フラグは
 ホストのフラグを使い（比較と `b.cond` は `cmp` と `jcc` になります）、TLB の確認はインラインでアクセスの
 アドレッシングに加算を畳み込みます。sp を使うアクセスと、ループが変えないか定数ずつ進めるベース
 レジスタのアクセスは、まずそのレジスタが前に見つけたページと比べます（TLB を引く代わりに比較 1 回）。
@@ -493,21 +492,21 @@ Linux x64 では、実行回数が多くなったブロックを IL ではなく
 
 | | インタプリタ | `--jit`（領域） | `--jit=block` | go-linux（arm64、README の値）RegionJIT / BasicBlockJIT |
 | --- | --- | --- | --- | --- |
-| シェルのループ 10 万回 | 12.2 秒 | 4.57 秒（2.5 倍） | 0.98 秒（12.4 倍） | 2.1 倍 / 12.8 倍 |
-| `/proc/uptime` の読み込み 2 万回 | 3.15 秒 | 1.33 秒（2.3 倍） | 0.29 秒（10.7 倍） | |
-| `seq 100000 \| sort -r` | 4.42 秒 | 2.22 秒（1.9 倍） | 0.86 秒（5.2 倍） | 1.7 倍 / 4.1 倍 |
-| `dd 16M \| sha256sum` | 2.09 秒 | 0.30 秒（6.6 倍） | 0.154 秒（13.5 倍） | 6 倍 / 12 倍 |
-| `dd 32M` でファイルに書き `cat`・`rm` | 17.8 ms | 19.4 ms（0.8 倍） | 15.4 ms（1.2 倍） | — / 1.1 倍 |
-| `/bin/true` 300 回 | 286 ms | 315 ms（0.9 倍） | 261 ms（1.1 倍） | — / 1.4 倍 |
+| シェルのループ 10 万回 | 12.2 秒 | 4.57 秒（2.5 倍） | 0.91 秒（13.4 倍） | 2.1 倍 / 12.8 倍 |
+| `/proc/uptime` の読み込み 2 万回 | 3.36 秒 | 1.33 秒（2.3 倍） | 0.32 秒（10.7 倍） | |
+| `seq 100000 \| sort -r` | 4.77 秒 | 2.22 秒（1.9 倍） | 0.91 秒（5.2 倍） | 1.7 倍 / 4.1 倍 |
+| `dd 16M \| sha256sum` | 2.23 秒 | 0.30 秒（6.6 倍） | 0.162 秒（13.8 倍） | 6 倍 / 12 倍 |
+| `dd 32M` でファイルに書き `cat`・`rm` | 18.5 ms | 19.4 ms（0.8 倍） | 16.1 ms（1.15 倍） | — / 1.1 倍 |
+| `/bin/true` 300 回 | 333 ms | 315 ms（0.9 倍） | 269 ms（1.24 倍） | — / 1.4 倍 |
 
-（x64 の `--jit=block` はネイティブのバックエンドです。インタプリタと `--jit=block` は交互に 3 回測った
-中央値で、このマシンでは回ごとに 1〜2 割ほどばらつきます。`--jit` の列は以前の測定で、その時の
-インタプリタ（11.5 秒・3.0 秒・4.26 秒・2.01 秒・15.5 ms・276 ms）に対する倍率です。）基本ブロックは
-sha256sum（12 倍に対し 13.5 倍）・sort・ファイルで go-linux（arm64）の値を超え、シェルのループ（12.8 倍に
-対し 12.4 倍）も近づきました。プロセス生成（大半はカーネルと kwemu）は今回 1.1 倍でした（前のビルドも
-ここでは 1.1 倍。以前の測定では 1.4 倍）。ループに残る差は主に、ページをまたいで動くベースレジスタでの
-ロード・ストアのソフトウェア TLB の確認（変換済みコードの時間の 4 分の 1）と、リージョン間でのプールの
-レジスタの受け渡しで、arm64 で arm64 のコードを動かす go-linux には要らないものです。
+（x64 の `--jit=block` はネイティブのバックエンドです。インタプリタと `--jit=block` は交互に測った
+中央値（ループは 5 回、ほかは 3 回）で、このマシンでは回ごとに 1〜2 割ほどばらつきます。`--jit` の列は
+以前の測定で、その時のインタプリタ（11.5 秒・3.0 秒・4.26 秒・2.01 秒・15.5 ms・276 ms）に対する倍率
+です。）基本ブロックはシェルのループ（12.8 倍に対し 13.4 倍）・sha256sum（12 倍に対し 13.8 倍）・sort・
+ファイルで go-linux（arm64）の値を超えました。プロセス生成（大半はカーネルと kwemu）はまだ届きません
+（1.4 倍に対し 1.24 倍）。変換済みコードに残る主な時間は、ページをまたいで動くベースレジスタでの
+ロード・ストアのソフトウェア TLB の確認（ループの時間の 4 分の 1）で、arm64 で arm64 のコードを動かす
+go-linux には要らないものです。
 
 kwemu はプロセスの出入りに合わせて領域を作り続け（ここでは 1 回あたり数個〜20 個ほど）、.NET は
 1 つに数十 ms かかります。そこで .NET のコンパイルはスレッドプールで行い、コードができるまで kwemu は
