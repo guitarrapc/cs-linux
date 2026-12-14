@@ -11,60 +11,124 @@ internal sealed class StackDropped : Exception
 /// through the <c>wasm_switch_to</c> import, so exactly one of these threads runs kernel code at
 /// any time; the others wait on their own semaphore until a switch hands the CPU back to them.
 /// </summary>
+/// <remarks>
+/// A thread whose task has ended goes back to a pool and runs the next new task: starting a
+/// thread takes a few hundred microseconds here, more than the rest of a short process's fork,
+/// exec and exit. A spare is started in the background whenever the pool runs out. A switch
+/// wakes its target on the switching thread's CPU (<see cref="Affinity"/>).
+/// </remarks>
 internal sealed class Tasks(Machine machine)
 {
     /// <summary>Stack size of a kernel thread: wasm recursion becomes .NET recursion.</summary>
     private const int ThreadStackSize = 256 << 20;
 
+    /// <summary>Threads kept waiting for new tasks; more than this many idle ones exit.</summary>
+    private const int MaxIdle = 8;
+
     private readonly object _lock = new();
     private readonly Dictionary<long, KStack> _parked = [];
     private readonly List<Thread> _threads = [];
+    private readonly Stack<KStack> _idle = [];
     private KStack? _current;
     private long _from;
     private int _count;
+    private bool _closed;
+    private bool _spareStarting;
 
-    private sealed class KStack(SemaphoreSlim wake)
+    private sealed class KStack
     {
-        public readonly SemaphoreSlim Wake = wake;
+        public readonly SemaphoreSlim Wake = new(0);
         public volatile bool Dropped;
         public Thread? Thread;
+
+        /// <summary>The thread's id (<see cref="Affinity"/>); whether its switcher has it on its CPU.</summary>
+        public int Tid;
+        public bool Pinned;
+
+        /// <summary>The task to run when the thread next leaves the pool; null for a spare.</summary>
+        public Action? Entry;
     }
 
     /// <summary>Starts the first kernel stack, running <paramref name="entry"/>.</summary>
     public void Start(Action entry)
     {
-        var s = NewStack(entry);
+        var s = NewStack();
+        s.Entry = entry;
         lock (_lock) _current = s;
         s.Thread!.Start();
     }
 
-    private KStack NewStack(Action entry)
+    private KStack NewStack()
     {
-        var s = new KStack(new SemaphoreSlim(0));
+        var s = new KStack();
         int n = Interlocked.Increment(ref _count);
-        s.Thread = new Thread(() => Run(s, entry), ThreadStackSize)
+        s.Thread = new Thread(() => Loop(s), ThreadStackSize)
         {
             IsBackground = true,
             Name = "kernel-task-" + n,
         };
-        lock (_lock) _threads.Add(s.Thread);
+        lock (_lock)
+        {
+            _threads.RemoveAll(t => (t.ThreadState & ThreadState.Stopped) != 0);
+            _threads.Add(s.Thread);
+        }
         return s;
     }
 
-    private void Run(KStack s, Action entry)
+    private void Loop(KStack s)
     {
-        try
+        s.Tid = Affinity.ThreadId();
+        while (true)
         {
-            entry();
-            machine.Fail(new InvalidOperationException("a kernel task returned"));
+            if (s.Entry is { } entry)
+            {
+                s.Entry = null;
+                try
+                {
+                    entry();
+                    machine.Fail(new InvalidOperationException("a kernel task returned"));
+                    return;
+                }
+                catch (StackDropped)
+                {
+                }
+                catch (Exception e)
+                {
+                    machine.Fail(e);
+                    return;
+                }
+                Unpin(s);
+            }
+            lock (_lock)
+            {
+                if (_closed || machine.Exited || _idle.Count >= MaxIdle) return;
+                s.Dropped = false;
+                _idle.Push(s);
+            }
+            s.Wake.Wait();
+            Unpin(s);
+            if (machine.Exited || s.Entry == null) return;
         }
-        catch (StackDropped)
+    }
+
+    /// <summary>A thread for a new task: an idle one if any (true), else a new one to start.</summary>
+    private bool Take(Action entry, out KStack s)
+    {
+        bool pooled = _idle.TryPop(out s!);
+        if (!pooled) s = NewStack();
+        s.Entry = entry;
+        if (_idle.Count == 0 && !_spareStarting && !_closed)
         {
+            // Thread.Start waits for the thread to come up: do that off the switching path.
+            _spareStarting = true;
+            var spare = NewStack();
+            ThreadPool.UnsafeQueueUserWorkItem(_ =>
+            {
+                spare.Thread!.Start();
+                lock (_lock) _spareStarting = false;
+            }, null);
         }
-        catch (Exception e)
-        {
-            machine.Fail(e);
-        }
+        return pooled;
     }
 
     /// <summary>
@@ -76,6 +140,7 @@ internal sealed class Tasks(Machine machine)
         if (machine.Exited) throw StackDropped.Instance;
         KStack self, target;
         KStack? old = null;
+        bool start = false;
         lock (_lock)
         {
             self = _current ?? throw new InvalidOperationException("no current kernel stack");
@@ -83,11 +148,11 @@ internal sealed class Tasks(Machine machine)
             if (isNew)
             {
                 if (_parked.Remove(next, out var o) && o != self) old = o;
-                target = NewStack(() =>
+                start = !Take(() =>
                 {
                     k.ret_from_fork(prev, next);
                     throw new InvalidOperationException("a task returned from ret_from_fork");
-                });
+                }, out target);
             }
             else if (!_parked.Remove(next, out target!))
             {
@@ -97,12 +162,28 @@ internal sealed class Tasks(Machine machine)
             _current = target;
         }
         if (old != null) Drop(old);
-        if (isNew) target.Thread!.Start();
-        else target.Wake.Release();
+        if (start)
+        {
+            target.Thread!.Start();
+        }
+        else
+        {
+            // A dying task's thread still unwinds its stack: that need not hold up the next.
+            if (!prevDead && Affinity.Enabled) target.Pinned = Affinity.Follow(target.Tid);
+            target.Wake.Release();
+        }
         if (prevDead) throw StackDropped.Instance;
         self.Wake.Wait();
+        Unpin(self);
         if (self.Dropped || machine.Exited) throw StackDropped.Instance;
         return Volatile.Read(ref _from);
+    }
+
+    private static void Unpin(KStack s)
+    {
+        if (!s.Pinned) return;
+        s.Pinned = false;
+        Affinity.Release();
     }
 
     private static void Drop(KStack s)
@@ -117,8 +198,10 @@ internal sealed class Tasks(Machine machine)
         List<KStack> all;
         lock (_lock)
         {
-            all = [.. _parked.Values];
+            _closed = true;
+            all = [.. _parked.Values, .. _idle];
             _parked.Clear();
+            _idle.Clear();
         }
         foreach (var s in all) Drop(s);
     }
