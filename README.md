@@ -445,27 +445,22 @@ README; its JITs run only on arm64.
 
 ## Requirements
 
-The .NET 11 SDK. The translated kernel is
-[linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs), cs-linux's
-only dependency, as go-linux's is linuxwasm2go: cs-linux itself has no
-translation step. It is the NuGet package `LinuxWasm2Cs` (namespace
-`LinuxWasm2Cs`, with `Wasm2Cs.Runtime` inside), published to GitHub
-Packages; `nuget.config` already names that source.
-
-GitHub Packages needs a sign-in even to restore: give the source a
-classic personal access token with `read:packages` once.
+The .NET 11 SDK, and a classic personal access token with
+`read:packages` in `GH_PACKAGES_TOKEN`: the translated kernel,
+[linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs), is the NuGet
+package `LinuxWasm2Cs` on GitHub Packages, which needs a sign-in even to
+restore, and `nuget.config` reads the token from that variable (CI sets
+it from `GITHUB_TOKEN`).
 
 ```sh
+export GH_PACKAGES_TOKEN=<token>
 git clone https://github.com/guitarrapc/cs-linux
 cd cs-linux
-dotnet nuget update source guitarrapc --username <user> --password <token> --store-password-in-clear-text
 dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -o out
 out/cslinux
+# one ~20 MB native binary instead: add -p:PublishAot=true
+# tests: scripts/smoke-test.sh out/cslinux && dotnet test tests/CsLinux.Tests
 ```
-
-`dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -p:PublishAot=true`
-builds one binary of about 20 MB instead. `scripts/smoke-test.sh out/cslinux`
-and `dotnet test tests/CsLinux.Tests` run the tests.
 
 ### Host systems
 
