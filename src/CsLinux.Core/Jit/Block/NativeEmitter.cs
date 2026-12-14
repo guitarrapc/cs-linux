@@ -1,0 +1,1424 @@
+using L = CsLinux.Jit.Block.StateLayout;
+
+namespace CsLinux.Jit.Block;
+
+/// <summary>
+/// Translates a region of guest blocks (as <see cref="BlockEmitter"/> takes them) to x64 machine
+/// code that runs in <see cref="NativeCode"/>: the same work as the IL, without .NET's JIT.
+/// </summary>
+/// <remarks>
+/// The guest registers of <see cref="NativeCode.Map"/> stay in host registers across blocks and
+/// regions (a jump from one region to another is a jump), the others are read and written in the
+/// state. Each block charges its instructions to the budget in the state on entry. Flags are kept
+/// as in the IL (what set them, operands in the state's FlagA and FlagB) and, while nothing has
+/// changed them since, in the host's flags: a condition right after a compare is one Jcc. Loads
+/// and stores look the TLB up inline (two ways), and call <see cref="NativeCode.Miss"/> when both
+/// miss. A branch out goes through the native jump cache to the next region's code, or back to
+/// the dispatcher.
+/// </remarks>
+internal sealed class NativeEmitter
+{
+    private enum Flags : byte { Incoming, Mat, Sub, Add, Logic }
+
+    /// <summary>The host register of each guest register in this region (fixed and pooled ones), else Rsp.</summary>
+    private readonly R[] _map = (R[])NativeCode.Map.Clone();
+    /// <summary>The pooled guest registers: loaded on entry, stored on every way out.</summary>
+    private readonly List<int> _pooled = [];
+    /// <summary>The guest registers the region may write (a bit each).</summary>
+    private readonly uint _written;
+
+    private readonly X64 _a = new();
+    private readonly NativeCode _code;
+    private readonly long _jump;
+    private readonly (ulong Pc, Insn[] Code)[] _blocks;
+    private readonly int[] _starts;
+    private readonly List<int> _returns = [];
+    private readonly List<Action> _cold = [];
+    private int _bi, _k, _n;
+    private ulong _pc0;
+    private Insn[] _insns = [];
+    private Insn _cur;
+    private Flags _fl;
+    private bool _fl64;
+    /// <summary>The host flags are those of what set the guest's (a lazy kind), as a compare of FlagA and FlagB would set them.</summary>
+    private bool _host;
+    private int _exK = -1, _exitK = -1;
+
+    private NativeEmitter(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    {
+        _code = code;
+        _jump = jump;
+        _blocks = blocks;
+        // The pool goes to the registers the region names most (twice or more), loops counting more.
+        Span<int> count = stackalloc int[32];
+        int sp31 = 0;
+        var loops = new List<(ulong From, ulong To)>();
+        foreach (var (bpc, insns) in blocks)
+            for (int k = 0; k < insns.Length; k++)
+            {
+                var i = insns[k];
+                if (i.Op is Op.B or Op.BCond or Op.CB or Op.TB && i.Off <= 0)
+                {
+                    ulong pc = bpc + 4 * (ulong)k, target = pc + (ulong)i.Off;
+                    if (Array.Exists(blocks, b => b.Pc == target)) loops.Add((target, pc));
+                }
+            }
+        foreach (var (bpc, insns) in blocks)
+            for (int k = 0; k < insns.Length; k++)
+            {
+                var i = insns[k];
+                ulong pc = bpc + 4 * (ulong)k;
+                int weight = loops.Exists(l => pc >= l.From && pc <= l.To) ? 16 : 1;
+                uint w = i.W;
+                count[(int)(w & 31)] += weight;
+                count[(int)(w >> 5 & 31)] += weight;
+                count[(int)(w >> 16 & 31)] += weight;
+                count[(int)(w >> 10 & 31)] += weight;
+                // 31 is sp only as a base or in an immediate (or extended) add or subtract.
+                bool sp = i.Op is Op.LoadStore && i.Rn == 31 || i.Op is Op.AddSubImm or Op.AddSubExt && ((w & 31) == 31 || (w >> 5 & 31) == 31);
+                sp31 += sp ? 2 * weight : 0;
+                // What the instruction may write: rd (Rt), and for a load or store Rt2, a written-back
+                // base and a status register.
+                _written |= 1u << (int)(w & 31);
+                if (i.Op == Op.LoadStore) _written |= 1u << i.Rt | 1u << i.Rt2 | 1u << i.Rn | 1u << i.Rs;
+                if (i.Op is Op.B or Op.BR) _written |= 1u << 30;
+            }
+        count[31] = sp31;
+        foreach (var host in NativeCode.Pool)
+        {
+            int best = -1;
+            for (int r = 0; r < 32; r++)
+                if (_map[r] == R.Rsp && count[r] >= 2 && (best < 0 || count[r] > count[best])) best = r;
+            if (best < 0) break;
+            _map[best] = host;
+            _pooled.Add(best);
+        }
+        _starts = new int[blocks.Length];
+        for (int i = 0; i < blocks.Length; i++) _starts[i] = _a.NewLabel();
+        for (int j = 0; j < blocks.Length; j++)
+            foreach (var (bpc, bcode) in blocks)
+                if (bcode[^1] is { Op: Op.B } bl && A64.Bits(bl.W, 31, 31) == 1 && bpc + 4 * (ulong)bcode.Length == blocks[j].Pc)
+                {
+                    _returns.Add(j);
+                    break;
+                }
+    }
+
+    /// <summary>Whether the emitter translates every instruction of the blocks.</summary>
+    public static bool Handles((ulong Pc, Insn[] Code)[] blocks, out uint refused)
+    {
+        foreach (var (_, code) in blocks)
+            foreach (var i in code)
+            {
+                switch (i.Op)
+                {
+                    case Op.Simd when i.Sop == SimdOp.None:
+                        refused = i.W;
+                        return false;
+                }
+            }
+        refused = 0;
+        return true;
+    }
+
+    /// <summary>The region's code in the arena; 0 if the arena is full.</summary>
+    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    {
+        var e = new NativeEmitter(code, jump, blocks);
+        e.EmitAll();
+        return code.Add(e._a, blocks[0].Pc);
+    }
+
+    private void EmitAll()
+    {
+        var a = _a;
+        foreach (int g in _pooled) a.Load(_map[g], XMem(g));
+        for (_bi = 0; _bi < _blocks.Length; _bi++)
+        {
+            (_pc0, _insns) = _blocks[_bi];
+            _n = _insns.Length;
+            _fl = Flags.Incoming;
+            _host = false;
+            a.Bind(_starts[_bi]);
+            int nob = a.NewLabel();
+            ulong pc0 = _pc0;
+            int n = _n;
+            a.AluImm(X64.Sub, NativeCode.Budget, n);
+            a.J(CC.L, nob);
+            _cold.Add(() =>
+            {
+                a.Bind(nob);
+                a.AluImm(X64.Add, NativeCode.Budget, n);
+                a.StoreImm(S(L.Reason), Exit.Budget, 4);
+                a.MovImm(R.Rax, pc0);
+                Leave();
+            });
+            bool ended = false;
+            for (_k = 0; _k < _n; _k++)
+            {
+                _cur = _insns[_k];
+                ended = Insn(_cur);
+            }
+            if (!ended) ExitNext(_pc0 + 4 * (ulong)_n);
+        }
+        // Cold paths may add others.
+        for (int i = 0; i < _cold.Count; i++) _cold[i]();
+    }
+
+    // ---- operands ------------------------------------------------------------------
+
+    private static Mem S(int offset) => new(R.R15, offset);
+
+    private static Mem XMem(int r) => S(L.X + 8 * r);
+
+    private bool Mapped(int r) => _map[r] != R.Rsp;
+
+    private ulong Pc => _pc0 + 4 * (ulong)_k;
+
+    /// <summary>dst = guest register r (31: sp if sp, else zero), 64 bits or the low 32 zero-extended.</summary>
+    private void Ld(R dst, int r, bool sp = false, bool w = true)
+    {
+        if (r == 31 && !sp) _a.MovImmKeepFlags(dst, 0);
+        else if (Mapped(r))
+        {
+            if (w) _a.Mov(dst, _map[r]);
+            else _a.Mov(dst, _map[r], false);
+        }
+        else _a.Load(dst, XMem(r), w ? 8 : 4);
+    }
+
+    /// <summary>The host register guest register r is in, or dst with it loaded there.</summary>
+    private R In(R dst, int r, bool sp = false, bool w = true)
+    {
+        if (r != 31 || sp)
+            if (Mapped(r) && w) return _map[r];
+        Ld(dst, r, sp, w);
+        return dst;
+    }
+
+    /// <summary>Guest register r = src (a 32-bit result must be zero-extended in src already).</summary>
+    private void St(int r, R src, bool sp = false)
+    {
+        if (r == 31 && !sp) return;
+        if (Mapped(r)) _a.Mov(_map[r], src);
+        else _a.Store(XMem(r), src);
+    }
+
+    /// <summary>The host register guest register r lives in (31: sp if sp); Rsp if none (memory, or zero).</summary>
+    private R HostOf(int r, bool sp = false) => (r == 31 && !sp) || !Mapped(r) ? R.Rsp : _map[r];
+
+    /// <summary>Where to compute a result for guest register rd: its host register, else rax.</summary>
+    private R Dest(int rd, bool sp = false) => HostOf(rd, sp) is var h && h != R.Rsp ? h : R.Rax;
+
+    /// <summary>dst = guest register r, unless it is there already (32-bit: if a 32-bit op on dst follows, which zero-extends).</summary>
+    private void Into(R dst, int r, bool sp = false, bool w = true, bool op32 = false)
+    {
+        if ((w || op32) && HostOf(r, sp) == dst) return;
+        Ld(dst, r, sp, w);
+    }
+
+    /// <summary>
+    /// rd = rn op src, in rd's host register where it can be (src a host register other than rax,
+    /// or a constant if src is null). Flags: the lazy kind it sets, if it sets them.
+    /// </summary>
+    private void Bin(int op, int rd, int rn, R? src, ulong imm, bool w, bool rnSp, bool rdSp, Flags? flags)
+    {
+        var a = _a;
+        bool discard = rd == 31 && !rdSp;
+        R hn = HostOf(rn, rnSp);
+        if (discard && flags == Flags.Sub && op == X64.Sub)
+        {
+            // CMP: no result.
+            var x = hn != R.Rsp ? hn : R.Rax;
+            if (x == R.Rax) Ld(R.Rax, rn, rnSp, w);
+            SetFlags(Flags.Sub, w, x, src, imm);
+            if (src is R s) a.Alu(X64.Cmp, x, s, w);
+            else AluConst(X64.Cmp, x, imm, w);
+            return;
+        }
+        R d = discard ? R.Rax : Dest(rd, rdSp);
+        if (d != R.Rax && src == d && hn != d) d = R.Rax;
+        if (flags is null && src is null && w && op is X64.Add or X64.Sub && d == R.Rax && !discard && !Mapped(rd) && rd == rn
+            && (long)imm is >= int.MinValue and <= int.MaxValue)
+        {
+            // Read-modify-write of a register in memory.
+            a.AluImm(op, XMem(rd), unchecked((int)imm));
+            return;
+        }
+        if (flags is null && src is null && op is X64.Add or X64.Sub && hn != R.Rsp && hn != d && imm <= int.MaxValue)
+        {
+            a.Lea(d, new Mem(hn, op == X64.Add ? (int)imm : -(int)imm), w);
+        }
+        else
+        {
+            Into(d, rn, rnSp, w, true);
+            if (flags is Flags f and not Flags.Logic) SetFlags(f, w, d, src, imm);
+            if (src is R s) a.Alu(op, d, s, w);
+            else AluConst(op, d, imm, w);
+            if (flags == Flags.Logic) SetFlags(Flags.Logic, w, d, null);
+        }
+        if (d == R.Rax && !discard) St(rd, R.Rax, rdSp);
+    }
+
+    /// <summary>A shifted-register operand: rm's host register if unshifted (and w), else rcx with it.</summary>
+    private R Operand(uint w, int rm, bool sf)
+    {
+        int amount = (int)Bits(w, 15, 10);
+        // A 32-bit op reads the register's low half.
+        if (amount == 0 && rm != 31) return In(R.Rcx, rm);
+        Shifted(w, rm, sf);
+        return R.Rcx;
+    }
+
+    /// <summary>rax op= guest register r (31 zero).</summary>
+    private void AluX(int op, int r, bool w)
+    {
+        if (r == 31) _a.AluImm(op, R.Rax, 0, w);
+        else if (Mapped(r)) _a.Alu(op, R.Rax, _map[r], w);
+        else _a.Alu(op, R.Rax, XMem(r), w);
+    }
+
+    /// <summary>A 64-bit constant into rax (op) with what it needs: imm32 if it fits.</summary>
+    private void AluConst(int op, R dst, ulong v, bool w)
+    {
+        bool fits = w ? (long)v is >= int.MinValue and <= int.MaxValue : v <= uint.MaxValue;
+        if (fits)
+        {
+            _a.AluImm(op, dst, unchecked((int)v), w);
+            return;
+        }
+        _a.MovImm(R.R11, v);
+        _a.Alu(op, dst, R.R11, w);
+    }
+
+    // ---- exits -------------------------------------------------------------------
+
+    /// <summary>Leaves the flags in the state for what follows (lazy operands are there already).</summary>
+    private void Spill(Flags kind, bool is64)
+    {
+        if (kind is Flags.Incoming or Flags.Mat) return;
+        _a.StoreImm(S(L.FlagKind), BlockOps.FlagKind(kind switch { Flags.Sub => 0, Flags.Add => 1, _ => 2 }, is64), 4);
+    }
+
+    /// <summary>The label of an exit to kwemu at the current instruction, with nothing of it done.</summary>
+    private int ExitHere()
+    {
+        var a = _a;
+        int label = a.NewLabel();
+        int k = _exitK >= 0 ? _exitK : _k, n = _n;
+        ulong pc = _pc0 + 4 * (ulong)k;
+        var (fl, fl64) = (_fl, _fl64);
+        _cold.Add(() =>
+        {
+            a.Bind(label);
+            a.AluImm(X64.Add, NativeCode.Budget, n - k);
+            Spill(fl, fl64);
+            a.StoreImm(S(L.Reason), Exit.Kwemu, 4);
+            a.MovImm(R.Rax, pc);
+            Leave();
+        });
+        return label;
+    }
+
+    /// <summary>Continues at a static pc: a block of the region, or through the jump cache.</summary>
+    private void ExitNext(ulong pc)
+    {
+        var a = _a;
+        Spill(_fl, _fl64);
+        int j = Array.FindIndex(_blocks, b => b.Pc == pc);
+        if (j >= 0)
+        {
+            a.Jmp(_starts[j]);
+            return;
+        }
+        int i = L.JumpIndex(pc);
+        a.MovImm(R.Rax, pc);
+        a.MovImm(R.Rcx, (ulong)(_jump + 32L * i));
+        Chain();
+    }
+
+    /// <summary>Stores the pooled registers and goes to the exit (rax the pc).</summary>
+    private void Leave()
+    {
+        StorePool();
+        _a.JmpTo(_code.Exit);
+    }
+
+    private void StorePool()
+    {
+        foreach (int g in _pooled)
+            if ((_written >> g & 1) != 0) _a.Store(XMem(g), _map[g]);
+    }
+
+    /// <summary>The jump cache entry at rcx for the pc in rax: its code if it holds it, else the exit.</summary>
+    private void Chain()
+    {
+        var a = _a;
+        StorePool();
+        a.Mov(R.Rdx, R.Rax);
+        a.Alu(X64.Xor, R.Rdx, S(L.Epoch));
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx));
+        a.JTo(CC.NE, _code.Exit);
+        a.Load(R.Rdx, new Mem(R.Rcx, 16));
+        a.Load(R.Rdx, new Mem(R.Rdx));
+        a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
+        a.JTo(CC.NE, _code.Exit);
+        a.JmpMem(new Mem(R.Rcx, 8));
+    }
+
+    /// <summary>Continues at the pc in rax: a return into the region, else through the jump cache (or out, for an SVC).</summary>
+    private void ExitDynamic(bool chain = true)
+    {
+        var a = _a;
+        Spill(_fl, _fl64);
+        if (!chain)
+        {
+            Leave();
+            return;
+        }
+        foreach (int j in _returns)
+        {
+            a.MovImm(R.Rcx, _blocks[j].Pc);
+            a.Alu(X64.Cmp, R.Rax, R.Rcx);
+            a.J(CC.E, _starts[j]);
+        }
+        // rcx = jump + JumpIndex(pc) * 32
+        a.Mov(R.Rcx, R.Rax);
+        a.Shift(X64.Shr, R.Rcx, 2);
+        a.MovImm(R.Rdx, L.JumpHash);
+        a.Imul(R.Rcx, R.Rdx);
+        a.Shift(X64.Shr, R.Rcx, 64 - L.JumpBits);
+        a.Shift(X64.Shl, R.Rcx, 5, false);
+        a.MovImm(R.Rdx, (ulong)_jump);
+        a.Alu(X64.Add, R.Rcx, R.Rdx);
+        Chain();
+    }
+
+    // ---- flags -------------------------------------------------------------------
+
+    /// <summary>Lazy flags of x op b: their operands into the state (b a register or a constant); for Logic, x the result.</summary>
+    private void SetFlags(Flags kind, bool w, R x, R? b, ulong imm = 0)
+    {
+        // 32-bit operands zero-extended: what materializes the flags compares 64 bits.
+        if (!w)
+        {
+            _a.Mov(R.R11, x, false);
+            x = R.R11;
+        }
+        _a.Store(S(L.FlagA), x);
+        if (kind != Flags.Logic)
+        {
+            if (b is R r)
+            {
+                if (!w)
+                {
+                    _a.Mov(R.R11, r, false);
+                    r = R.R11;
+                }
+                _a.Store(S(L.FlagB), r);
+            }
+            else if (imm <= int.MaxValue) _a.StoreImm(S(L.FlagB), (int)imm);
+            else
+            {
+                _a.MovImm(R.R11, imm);
+                _a.Store(S(L.FlagB), R.R11);
+            }
+        }
+        _fl = kind;
+        _fl64 = w;
+    }
+
+    /// <summary>Has the flags in the state's Nzcv where they are not lazy ones the code knows (an incoming kind is made NZCV).</summary>
+    private void Prepare()
+    {
+        if (_fl != Flags.Incoming) return;
+        var a = _a;
+        int done = a.NewLabel();
+        a.TestImm(S(L.FlagKind), -1);
+        a.J(CC.E, done);
+        a.CallTo(_code.Flags);
+        a.Bind(done);
+        _fl = Flags.Mat;
+        _host = false;
+    }
+
+    /// <summary>The host flags as of the lazy kind, from its operands if they are not still there.</summary>
+    private void HostFlags()
+    {
+        if (_host) return;
+        var a = _a;
+        a.Load(R.Rax, S(L.FlagA), _fl64 ? 8 : 4);
+        switch (_fl)
+        {
+            case Flags.Sub: a.Alu(X64.Cmp, R.Rax, S(L.FlagB), _fl64); break;
+            case Flags.Add: a.Alu(X64.Add, R.Rax, S(L.FlagB), _fl64); break;
+            default: a.Test(R.Rax, R.Rax, _fl64); break;
+        }
+        _host = true;
+    }
+
+    /// <summary>Makes the flags NZCV in the state's Nzcv (FlagKind 0).</summary>
+    private void Materialize()
+    {
+        Prepare();
+        if (_fl == Flags.Mat) return;
+        HostFlags();
+        NativeCode.NzcvFromHost(_a, _fl switch { Flags.Sub => 0, Flags.Add => 1, _ => 2 });
+        _fl = Flags.Mat;
+        _host = false;
+    }
+
+    /// <summary>
+    /// Sets the host flags so that the returned condition holds where guest condition cond does
+    /// (after <see cref="Prepare"/>). Uses rax and rcx.
+    /// </summary>
+    private CC Cond(uint cond)
+    {
+        var a = _a;
+        uint c = cond >> 1;
+        bool invert = (cond & 1) == 1;
+        if (c == 7)
+        {
+            a.Alu(X64.Cmp, R.Rax, R.Rax);
+            return CC.E;
+        }
+        CC? cc = null;
+        switch (_fl)
+        {
+            case Flags.Sub:
+                cc = c switch { 0 => CC.E, 1 => CC.AE, 2 => CC.S, 3 => CC.O, 4 => CC.A, 5 => CC.GE, _ => CC.G };
+                break;
+            case Flags.Add when c is not 4:
+                cc = c switch { 0 => CC.E, 1 => CC.B, 2 => CC.S, 3 => CC.O, 5 => CC.GE, _ => CC.G };
+                break;
+            case Flags.Logic:
+                switch (c)
+                {
+                    case 1 or 3 or 4: // CS, VS, HI: C and V are clear
+                        a.Alu(X64.Cmp, R.Rax, R.Rax);
+                        return invert ? CC.E : CC.NE;
+                    default:
+                        cc = c switch { 0 => CC.E, 2 => CC.S, 5 => CC.GE, _ => CC.G };
+                        break;
+                }
+                break;
+        }
+        if (cc is CC lazy)
+        {
+            HostFlags();
+            return invert ? X64.Not(lazy) : lazy;
+        }
+        Materialize();
+        var nz = S(L.Nzcv);
+        CC r;
+        switch (c)
+        {
+            case 0: a.TestImm(nz, 1 << 30); r = CC.NE; break;
+            case 1: a.TestImm(nz, 1 << 29); r = CC.NE; break;
+            case 2: a.TestImm(nz, 1 << 31); r = CC.NE; break;
+            case 3: a.TestImm(nz, 1 << 28); r = CC.NE; break;
+            case 4: // HI: C && !Z
+                a.Load(R.Rax, nz, 4);
+                a.AluImm(X64.And, R.Rax, 0x60000000, false);
+                a.AluImm(X64.Cmp, R.Rax, 0x20000000, false);
+                r = CC.E;
+                break;
+            default:
+                // GE: N == V; GT: !Z && N == V. eax bit 0 = (N ^ V) | (GT ? Z : 0)
+                a.Load(R.Rax, nz, 4);
+                a.Mov(R.Rcx, R.Rax, false);
+                a.Shift(X64.Shr, R.Rax, 31, false);
+                a.Shift(X64.Shr, R.Rcx, 28, false);
+                a.Alu(X64.Xor, R.Rax, R.Rcx, false);
+                if (c == 6)
+                {
+                    a.Load(R.Rcx, nz, 4);
+                    a.Shift(X64.Shr, R.Rcx, 30, false);
+                    a.Alu(X64.Or, R.Rax, R.Rcx, false);
+                }
+                a.TestImm(R.Rax, 1, false);
+                r = CC.E;
+                break;
+        }
+        return invert ? X64.Not(r) : r;
+    }
+
+    // ---- instructions --------------------------------------------------------------
+
+    private static uint Bits(uint w, int hi, int lo) => A64.Bits(w, hi, lo);
+
+    private static ulong Ones(int k) => k >= 64 ? ulong.MaxValue : (1UL << k) - 1;
+
+    /// <summary>Emits one instruction; true if it ended the block.</summary>
+    private bool Insn(Insn i)
+    {
+        uint w = i.W;
+        bool sf = Bits(w, 31, 31) == 1;
+        int rd = (int)Bits(w, 4, 0), rn = (int)Bits(w, 9, 5), rm = (int)Bits(w, 20, 16);
+        var a = _a;
+        bool setsFlags = false;
+        switch (i.Op)
+        {
+            case Op.Nop:
+                return false;
+            case Op.AddSubImm:
+            {
+                bool sub = Bits(w, 30, 30) == 1, s = Bits(w, 29, 29) == 1;
+                ulong imm = (ulong)Bits(w, 21, 10) << (Bits(w, 22, 22) == 1 ? 12 : 0);
+                Bin(sub ? X64.Sub : X64.Add, rd, rn, null, imm, sf, true, !s, s ? (sub ? Flags.Sub : Flags.Add) : null);
+                setsFlags = s;
+                break;
+            }
+            case Op.LogicImm:
+            {
+                uint opc = Bits(w, 30, 29);
+                A64.BitMasks(Bits(w, 22, 22), Bits(w, 15, 10), Bits(w, 21, 16), true, sf ? 64 : 32, out ulong mask, out _);
+                if (opc == 1 && rn == 31)
+                {
+                    var d = Dest(rd, true);
+                    a.MovImm(d, mask);
+                    if (d == R.Rax) St(rd, R.Rax, true);
+                }
+                else
+                {
+                    Bin(opc switch { 1 => X64.Or, 2 => X64.Xor, _ => X64.And }, rd, rn, null, mask, sf, false, opc != 3, opc == 3 ? Flags.Logic : null);
+                }
+                setsFlags = opc == 3;
+                break;
+            }
+            case Op.MovWide:
+            {
+                uint opc = Bits(w, 30, 29);
+                int shift = 16 * (int)Bits(w, 22, 21);
+                ulong imm = (ulong)Bits(w, 20, 5) << shift;
+                if (opc == 3)
+                {
+                    Ld(R.Rax, rd, false, sf);
+                    AluConst(X64.And, R.Rax, ~(0xffffUL << shift) & (sf ? ulong.MaxValue : uint.MaxValue), sf);
+                    if (imm != 0) AluConst(X64.Or, R.Rax, imm, sf);
+                }
+                else
+                {
+                    ulong v = opc == 0 ? ~imm : imm;
+                    a.MovImm(R.Rax, sf ? v : (uint)v);
+                }
+                St(rd, R.Rax);
+                break;
+            }
+            case Op.Bitfield:
+                Bitfield(w, sf, rd, rn);
+                break;
+            case Op.Extract:
+            {
+                int lsb = (int)Bits(w, 15, 10);
+                var d = Dest(rd);
+                if (lsb != 0 && rn != rm && HostOf(rn) == d) d = R.Rax;
+                Into(d, rm, false, sf, lsb != 0);
+                if (lsb != 0 && rn == rm)
+                {
+                    a.Shift(X64.Ror, d, lsb, sf);
+                }
+                else if (lsb != 0)
+                {
+                    var src = In(R.Rcx, rn, false, sf);
+                    a.Shrd(d, src, lsb, sf);
+                }
+                if (d == R.Rax) St(rd, R.Rax);
+                break;
+            }
+            case Op.Adr:
+                a.MovImm(R.Rax, Bits(w, 31, 31) == 1 ? (Pc & ~0xfffUL) + (ulong)i.Off : Pc + (ulong)i.Off);
+                St(rd, R.Rax);
+                break;
+            case Op.LogicReg:
+            {
+                uint opc = Bits(w, 30, 29);
+                bool invert = Bits(w, 21, 21) == 1;
+                var src = Operand(w, rm, sf);
+                if (invert)
+                {
+                    if (src != R.Rcx) a.Mov(R.Rcx, src, sf);
+                    a.Not(R.Rcx, sf);
+                    src = R.Rcx;
+                }
+                if (opc == 1 && rn == 31)
+                {
+                    var d = Dest(rd);
+                    if (d != src) a.Mov(d, src, sf);
+                    if (d == R.Rax) St(rd, R.Rax);
+                }
+                else
+                {
+                    Bin(opc switch { 1 => X64.Or, 2 => X64.Xor, _ => X64.And }, rd, rn, src, 0, sf, false, false, opc == 3 ? Flags.Logic : null);
+                }
+                setsFlags = opc == 3;
+                break;
+            }
+            case Op.AddSubReg:
+            case Op.AddSubExt:
+            {
+                bool sub = Bits(w, 30, 30) == 1, s = Bits(w, 29, 29) == 1, ext = i.Op == Op.AddSubExt;
+                R src;
+                if (ext)
+                {
+                    Ld(R.Rcx, rm);
+                    Extend(R.Rcx, (int)Bits(w, 15, 13), (int)Bits(w, 12, 10));
+                    if (!sf) a.Mov(R.Rcx, R.Rcx, false);
+                    src = R.Rcx;
+                }
+                else
+                {
+                    src = Operand(w, rm, sf);
+                }
+                Bin(sub ? X64.Sub : X64.Add, rd, rn, src, 0, sf, ext, ext && !s, s ? (sub ? Flags.Sub : Flags.Add) : null);
+                setsFlags = s;
+                break;
+            }
+            case Op.AddSubCarry:
+            {
+                bool sub = Bits(w, 30, 30) == 1, s = Bits(w, 29, 29) == 1;
+                Materialize();
+                Ld(R.Rax, rn, false, sf);
+                Ld(R.Rcx, rm, false, sf);
+                a.Bt(S(L.Nzcv), 29);
+                if (sub)
+                {
+                    a.Cmc();
+                    a.Alu(X64.Sbb, R.Rax, R.Rcx, sf);
+                }
+                else
+                {
+                    a.Alu(X64.Adc, R.Rax, R.Rcx, sf);
+                }
+                if (s)
+                {
+                    NativeCode.NzcvFromHost(a, sub ? 0 : 1);
+                    _fl = Flags.Mat;
+                }
+                St(rd, R.Rax);
+                break;
+            }
+            case Op.CondCompare:
+            {
+                bool sub = Bits(w, 30, 30) == 1, imm = Bits(w, 11, 11) == 1;
+                int other = a.NewLabel(), end = a.NewLabel();
+                Prepare();
+                a.J(X64.Not(Cond(Bits(w, 15, 12))), other);
+                Ld(R.Rax, rn, false, sf);
+                if (imm) a.AluImm(sub ? X64.Cmp : X64.Add, R.Rax, (int)Bits(w, 20, 16), sf);
+                else AluX(sub ? X64.Cmp : X64.Add, rm, sf);
+                NativeCode.NzcvFromHost(a, sub ? 0 : 1);
+                a.Jmp(end);
+                a.Bind(other);
+                a.StoreImm(S(L.Nzcv), (int)(Bits(w, 3, 0) << 28), 4);
+                a.StoreImm(S(L.FlagKind), 0, 4);
+                a.Bind(end);
+                _fl = Flags.Mat;
+                break;
+            }
+            case Op.CondSelect:
+            {
+                uint op = Bits(w, 30, 30), o2 = Bits(w, 10, 10);
+                Prepare();
+                Ld(R.Rdx, rm, false, sf);
+                if (op == 0 && o2 == 1) a.Lea(R.Rdx, new Mem(R.Rdx, 1), sf);
+                else if (op == 1 && o2 == 0) a.Not(R.Rdx, sf);
+                else if (op == 1)
+                {
+                    a.Neg(R.Rdx, sf);
+                    _host = false;
+                }
+                Ld(R.R11, rn, false, sf);
+                var cc = Cond(Bits(w, 15, 12));
+                a.Cmov(cc, R.Rdx, R.R11, sf);
+                St(rd, R.Rdx);
+                return false;
+            }
+            case Op.DataProc2:
+            {
+                uint opcode = Bits(w, 15, 10);
+                Ld(R.Rax, rn, false, sf);
+                Ld(R.Rcx, rm, false, sf);
+                switch (opcode)
+                {
+                    case 2:
+                    case 3:
+                    {
+                        int zero = a.NewLabel(), done = a.NewLabel();
+                        a.Test(R.Rcx, R.Rcx, sf);
+                        a.J(CC.E, zero);
+                        if (opcode == 2)
+                        {
+                            a.Alu(X64.Xor, R.Rdx, R.Rdx, false);
+                            a.Div(R.Rcx, sf);
+                        }
+                        else
+                        {
+                            int normal = a.NewLabel();
+                            a.AluImm(X64.Cmp, R.Rcx, -1, sf);
+                            a.J(CC.NE, normal);
+                            a.Neg(R.Rax, sf);
+                            a.Jmp(done);
+                            a.Bind(normal);
+                            a.Cqo(sf);
+                            a.Idiv(R.Rcx, sf);
+                        }
+                        a.Jmp(done);
+                        a.Bind(zero);
+                        a.Alu(X64.Xor, R.Rax, R.Rax, false);
+                        a.Bind(done);
+                        if (!sf) a.Mov(R.Rax, R.Rax, false);
+                        break;
+                    }
+                    default:
+                        a.ShiftCl(opcode switch { 8 => X64.Shl, 9 => X64.Shr, 10 => X64.Sar, _ => X64.Ror }, R.Rax, sf);
+                        break;
+                }
+                St(rd, R.Rax);
+                break;
+            }
+            case Op.DataProc1:
+            {
+                uint opcode = Bits(w, 15, 10);
+                Ld(R.Rax, rn, false, sf);
+                switch (opcode)
+                {
+                    case 0: // RBIT: swap bits, pairs and nibbles, then the bytes
+                        foreach (var (mask, sh) in (ReadOnlySpan<(ulong, int)>)[(0x5555555555555555, 1), (0x3333333333333333, 2), (0x0f0f0f0f0f0f0f0f, 4)])
+                        {
+                            a.Mov(R.Rcx, R.Rax, sf);
+                            a.Shift(X64.Shr, R.Rcx, sh, sf);
+                            if (sf)
+                            {
+                                a.MovImm(R.R11, mask);
+                                a.Alu(X64.And, R.Rcx, R.R11);
+                                a.Alu(X64.And, R.Rax, R.R11);
+                            }
+                            else
+                            {
+                                a.AluImm(X64.And, R.Rcx, unchecked((int)(uint)mask), false);
+                                a.AluImm(X64.And, R.Rax, unchecked((int)(uint)mask), false);
+                            }
+                            a.Shift(X64.Shl, R.Rax, sh, sf);
+                            a.Alu(X64.Or, R.Rax, R.Rcx, sf);
+                        }
+                        a.Bswap(R.Rax, sf);
+                        break;
+                    case 1: // REV16
+                        a.Mov(R.Rcx, R.Rax, sf);
+                        a.Shift(X64.Shr, R.Rax, 8, sf);
+                        a.Shift(X64.Shl, R.Rcx, 8, sf);
+                        AluConst(X64.And, R.Rax, 0x00ff00ff00ff00ffUL & (sf ? ulong.MaxValue : uint.MaxValue), sf);
+                        AluConst(X64.And, R.Rcx, 0xff00ff00ff00ff00UL & (sf ? ulong.MaxValue : uint.MaxValue), sf);
+                        a.Alu(X64.Or, R.Rax, R.Rcx, sf);
+                        break;
+                    case 2: // REV32 (REV of a W register)
+                        a.Bswap(R.Rax, sf);
+                        if (sf) a.Shift(X64.Ror, R.Rax, 32);
+                        break;
+                    case 3:
+                        a.Bswap(R.Rax);
+                        break;
+                    case 4:
+                        a.Lzcnt(R.Rax, R.Rax, sf);
+                        break;
+                    default: // CLS: clz(x ^ (x asr 1)) - 1
+                        a.Mov(R.Rcx, R.Rax, sf);
+                        a.Shift(X64.Sar, R.Rcx, 1, sf);
+                        a.Alu(X64.Xor, R.Rax, R.Rcx, sf);
+                        a.Lzcnt(R.Rax, R.Rax, sf);
+                        a.AluImm(X64.Sub, R.Rax, 1, sf);
+                        break;
+                }
+                St(rd, R.Rax);
+                break;
+            }
+            case Op.DataProc3:
+            {
+                uint op31 = Bits(w, 23, 21);
+                bool sub = Bits(w, 15, 15) == 1;
+                int ra = (int)Bits(w, 14, 10);
+                if (op31 is 2 or 6)
+                {
+                    Ld(R.Rax, rn);
+                    Ld(R.Rcx, rm);
+                    if (op31 == 2) a.Imul1(R.Rcx);
+                    else a.Mul(R.Rcx);
+                    St(rd, R.Rdx);
+                    break;
+                }
+                bool is64 = op31 == 0 ? sf : true;
+                if (op31 == 1)
+                {
+                    Ld(R.Rax, rn, false, false);
+                    a.Movsxd(R.Rax, R.Rax);
+                    Ld(R.Rcx, rm, false, false);
+                    a.Movsxd(R.Rcx, R.Rcx);
+                }
+                else
+                {
+                    Ld(R.Rax, rn, false, op31 == 0 && sf);
+                    Ld(R.Rcx, rm, false, op31 == 0 && sf);
+                }
+                a.Imul(R.Rax, R.Rcx, is64);
+                if (sub)
+                {
+                    Ld(R.Rcx, ra, false, is64);
+                    a.Alu(X64.Sub, R.Rcx, R.Rax, is64);
+                    St(rd, R.Rcx);
+                }
+                else
+                {
+                    if (ra != 31) AluX(X64.Add, ra, is64);
+                    St(rd, R.Rax);
+                }
+                break;
+            }
+            case Op.B:
+                if (Bits(w, 31, 31) == 1)
+                {
+                    a.MovImm(R.Rax, Pc + 4);
+                    St(30, R.Rax);
+                }
+                ExitNext(Pc + (ulong)i.Off);
+                return true;
+            case Op.BCond:
+            case Op.CB:
+            case Op.TB:
+            {
+                int notTaken = a.NewLabel();
+                if (i.Op == Op.BCond)
+                {
+                    Prepare();
+                    a.J(X64.Not(Cond(Bits(w, 3, 0))), notTaken);
+                }
+                else if (i.Op == Op.CB)
+                {
+                    if (Mapped(i.Rt) && i.Rt != 31) a.Test(_map[i.Rt], _map[i.Rt], sf);
+                    else if (i.Rt == 31) a.Alu(X64.Cmp, R.Rax, R.Rax);
+                    else a.AluImm(X64.Cmp, XMem(i.Rt), 0, sf);
+                    // CBZ (bit 24 0) is taken on zero.
+                    a.J(Bits(w, 24, 24) == 1 ? CC.E : CC.NE, notTaken);
+                    _host = false;
+                }
+                else
+                {
+                    int bit = (int)(Bits(w, 31, 31) << 5 | Bits(w, 23, 19));
+                    var r = In(R.Rcx, i.Rt);
+                    a.Bt(r, bit);
+                    // TBZ (bit 24 0) is taken on a clear bit.
+                    a.J(Bits(w, 24, 24) == 1 ? CC.AE : CC.B, notTaken);
+                    _host = false;
+                }
+                if (_k < _n - 1)
+                {
+                    // In an exclusive sequence (Translate): taken, it leaves the block here.
+                    var (fl, fl64, host) = (_fl, _fl64, _host);
+                    a.AluImm(X64.Add, NativeCode.Budget, _n - _k - 1);
+                    ExitNext(Pc + (ulong)i.Off);
+                    a.Bind(notTaken);
+                    (_fl, _fl64, _host) = (fl, fl64, false);
+                    return false;
+                }
+                ExitNext(Pc + (ulong)i.Off);
+                a.Bind(notTaken);
+                ExitNext(Pc + 4);
+                return true;
+            }
+            case Op.BR:
+                Ld(R.Rax, i.Rn);
+                if (Bits(w, 24, 21) == 1)
+                {
+                    a.MovImm(R.Rcx, Pc + 4);
+                    St(30, R.Rcx);
+                }
+                ExitDynamic();
+                return true;
+            case Op.Svc:
+                a.StoreImm(S(L.Reason), Exit.Syscall, 4);
+                a.MovImm(R.Rax, Pc + 4);
+                ExitDynamic(chain: false);
+                return true;
+            case Op.Mrs:
+                switch (i.Sys)
+                {
+                    case 1:
+                        a.Load(R.Rax, S(L.Tpidr));
+                        break;
+                    case 2:
+                        Materialize();
+                        a.Load(R.Rax, S(L.Nzcv), 4);
+                        break;
+                    default:
+                        a.MovImm(R.Rax, i.Const);
+                        break;
+                }
+                St(i.Rt, R.Rax);
+                return false;
+            case Op.Msr:
+                if (i.Sys == 1)
+                {
+                    Ld(R.Rax, i.Rt);
+                    a.Store(S(L.Tpidr), R.Rax);
+                }
+                else
+                {
+                    Ld(R.Rax, i.Rt, false, false);
+                    a.AluImm(X64.And, R.Rax, unchecked((int)0xf0000000), false);
+                    a.Store(S(L.Nzcv), R.Rax, 4);
+                    a.StoreImm(S(L.FlagKind), 0, 4);
+                    _fl = Flags.Mat;
+                }
+                break;
+            case Op.DcZva:
+                Ld(R.Rax, i.Rt);
+                a.AluImm(X64.And, R.Rax, ~63);
+                Access(64, true);
+                for (int k = 0; k < 64; k += 8) a.StoreImm(new Mem(R.Rdx, k), 0);
+                break;
+            case Op.Simd:
+                Simd(i, rd, rn, rm);
+                break;
+            case Op.LoadStore:
+                if (i.Excl == 1) Exclusive(i);
+                else LoadStore(i);
+                break;
+            default:
+                throw new InvalidOperationException("native: instruction kwemu runs: " + w.ToString("x8"));
+        }
+        if (!setsFlags) _host = false;
+        else _host = true;
+        return false;
+    }
+
+    /// <summary>The SIMD instructions the decoder takes, on the V registers (rcx their address).</summary>
+    private void Simd(Insn i, int rd, int rn, int rm)
+    {
+        var a = _a;
+        Mem V(int v, int offset = 0) => new(R.Rcx, 16 * v + offset);
+        if (i.Sop is SimdOp.DupGen or SimdOp.InsGen or SimdOp.FmovTo) Ld(R.Rax, rn);
+        a.Load(R.Rcx, S(L.VRegs));
+        switch (i.Sop)
+        {
+            case SimdOp.DupGen:
+                switch (i.Esize)
+                {
+                    case 1:
+                        a.Movzx8(R.Rax, R.Rax);
+                        a.MovImm(R.R11, 0x0101010101010101);
+                        a.Imul(R.Rax, R.R11);
+                        break;
+                    case 2:
+                        a.Movzx16(R.Rax, R.Rax);
+                        a.MovImm(R.R11, 0x0001000100010001);
+                        a.Imul(R.Rax, R.R11);
+                        break;
+                    case 4:
+                        a.Mov(R.Rax, R.Rax, false);
+                        a.Mov(R.R11, R.Rax);
+                        a.Shift(X64.Shl, R.R11, 32);
+                        a.Alu(X64.Or, R.Rax, R.R11);
+                        break;
+                }
+                a.Store(V(rd), R.Rax);
+                if (i.Q) a.Store(V(rd, 8), R.Rax);
+                else a.StoreImm(V(rd, 8), 0);
+                break;
+            case SimdOp.MovImm:
+                a.MovImm(R.Rax, i.Mode2 == 2 ? ~i.Const : i.Const);
+                for (int k = 0; k < (i.Q ? 2 : 1); k++)
+                {
+                    if (i.Mode2 == 0) a.Store(V(rd, 8 * k), R.Rax);
+                    else a.Alu(i.Mode2 == 1 ? X64.Or : X64.And, V(rd, 8 * k), R.Rax);
+                }
+                if (!i.Q) a.StoreImm(V(rd, 8), 0);
+                break;
+            case SimdOp.Umov:
+                a.Load(R.Rax, V(rn, i.Index * i.Esize), i.Esize);
+                St(rd, R.Rax);
+                break;
+            case SimdOp.InsGen:
+                a.Store(V(rd, i.Index * i.Esize), R.Rax, i.Esize);
+                break;
+            case SimdOp.Logic:
+                for (int k = 0; k < (i.Q ? 2 : 1); k++)
+                {
+                    a.Load(R.Rax, V(rn, 8 * k));
+                    a.Load(R.Rdx, V(rm, 8 * k));
+                    switch (i.Mode2)
+                    {
+                        case 0: a.Alu(X64.And, R.Rax, R.Rdx); break;
+                        case 1: a.Not(R.Rdx); a.Alu(X64.And, R.Rax, R.Rdx); break;
+                        case 2: a.Alu(X64.Or, R.Rax, R.Rdx); break;
+                        case 3: a.Not(R.Rdx); a.Alu(X64.Or, R.Rax, R.Rdx); break;
+                        case 4: a.Alu(X64.Xor, R.Rax, R.Rdx); break;
+                        case 5: // BSL: b ^ ((a ^ b) & d)
+                            a.Alu(X64.Xor, R.Rax, R.Rdx);
+                            a.Alu(X64.And, R.Rax, V(rd, 8 * k));
+                            a.Alu(X64.Xor, R.Rax, R.Rdx);
+                            break;
+                        default: // BIT: d ^ ((a ^ d) & b); BIF: d ^ ((a ^ d) & ~b)
+                            a.Load(R.R11, V(rd, 8 * k));
+                            a.Alu(X64.Xor, R.Rax, R.R11);
+                            if (i.Mode2 == 7) a.Not(R.Rdx);
+                            a.Alu(X64.And, R.Rax, R.Rdx);
+                            a.Alu(X64.Xor, R.Rax, R.R11);
+                            break;
+                    }
+                    a.Store(V(rd, 8 * k), R.Rax);
+                }
+                if (!i.Q) a.StoreImm(V(rd, 8), 0);
+                break;
+            case SimdOp.CmEq:
+                // movdqu xmm0, Vn; xmm1 = Vm or zero; pcmpeq; movdqu Vd, xmm0
+                a.Sse(0xf3, 0, V(rn), 0x6f);
+                if (i.Mode2 == 1) a.Sse(0x66, 1, 1, 0xef);
+                else a.Sse(0xf3, 1, V(rm), 0x6f);
+                switch (i.Esize)
+                {
+                    case 1: a.Sse(0x66, 0, 1, 0x74); break;
+                    case 2: a.Sse(0x66, 0, 1, 0x75); break;
+                    case 4: a.Sse(0x66, 0, 1, 0x76); break;
+                    default: a.Sse(0x66, 0, 1, 0x38, 0x29); break;
+                }
+                a.Sse(0xf3, 0, V(rd), 0x7f);
+                if (!i.Q) a.StoreImm(V(rd, 8), 0);
+                break;
+            case SimdOp.FmovTo:
+                if (i.Index == 1)
+                {
+                    a.Store(V(rd, 8), R.Rax);
+                    break;
+                }
+                if (i.Esize == 4) a.Mov(R.Rax, R.Rax, false);
+                a.Store(V(rd), R.Rax);
+                a.StoreImm(V(rd, 8), 0);
+                break;
+            case SimdOp.FmovFrom:
+                a.Load(R.Rax, V(rn, 8 * i.Index), i.Index == 1 ? 8 : i.Esize);
+                St(rd, R.Rax);
+                break;
+            default:
+                throw new InvalidOperationException("native: SIMD instruction kwemu runs: " + i.W.ToString("x8"));
+        }
+    }
+
+    /// <summary>rcx = Rm shifted as a shifted-register operand (LSL, LSR, ASR, ROR by imm6), zero-extended if 32-bit.</summary>
+    private void Shifted(uint w, int rm, bool sf)
+    {
+        Ld(R.Rcx, rm, false, sf);
+        int amount = (int)Bits(w, 15, 10);
+        if (amount == 0) return;
+        _a.Shift(Bits(w, 23, 22) switch { 0 => X64.Shl, 1 => X64.Shr, 2 => X64.Sar, _ => X64.Ror }, R.Rcx, amount, sf);
+    }
+
+    /// <summary>r = ExtendReg(r, option) shifted left.</summary>
+    private void Extend(R r, int option, int shift)
+    {
+        var a = _a;
+        switch (option)
+        {
+            case 0: a.Movzx8(r, r); break;
+            case 1: a.Movzx16(r, r); break;
+            case 2: a.Mov(r, r, false); break;
+            case 4: a.Movsx8(r, r, true); break;
+            case 5: a.Movsx16(r, r, true); break;
+            case 6: a.Movsxd(r, r); break;
+        }
+        if (shift != 0) a.Shift(X64.Shl, r, shift);
+    }
+
+    private void Bitfield(uint w, bool sf, int rd, int rn)
+    {
+        var a = _a;
+        uint opc = Bits(w, 30, 29);
+        int r = (int)Bits(w, 21, 16), s = (int)Bits(w, 15, 10), ds = sf ? 64 : 32;
+        if (opc == 2)
+        {
+            // UBFM: the field moved to the top, then down.
+            var d = Dest(rd);
+            if (s == 7 && r == 0) a.Movzx8(d, In(R.Rax, rn));
+            else if (s == 15 && r == 0) a.Movzx16(d, In(R.Rax, rn));
+            else
+            {
+                Into(d, rn, false, sf);
+                if (s >= r)
+                {
+                    if (ds - 1 - s != 0) a.Shift(X64.Shl, d, ds - 1 - s, sf);
+                    if (ds - 1 - s + r != 0) a.Shift(X64.Shr, d, ds - 1 - s + r, sf);
+                }
+                else
+                {
+                    if (ds - 1 - s != 0) a.Shift(X64.Shl, d, ds - 1 - s, sf);
+                    if (r - 1 - s != 0) a.Shift(X64.Shr, d, r - 1 - s, sf);
+                }
+            }
+            if (d == R.Rax) St(rd, R.Rax);
+            return;
+        }
+        if (opc == 0)
+        {
+            // SBFM, in 64 bits.
+            Ld(R.Rax, rn, false, sf);
+            a.Shift(X64.Shl, R.Rax, 63 - s);
+            if (s >= r)
+            {
+                a.Shift(X64.Sar, R.Rax, 63 - s + r);
+            }
+            else
+            {
+                a.Shift(X64.Sar, R.Rax, 63 - s);
+                a.Shift(X64.Shl, R.Rax, ds - r);
+            }
+            if (!sf) a.Mov(R.Rax, R.Rax, false);
+            St(rd, R.Rax);
+            return;
+        }
+        // BFM: BFXIL or BFI.
+        ulong mask;
+        Ld(R.Rax, rn, false, sf);
+        if (s >= r)
+        {
+            mask = Ones(s - r + 1);
+            if (r != 0) a.Shift(X64.Shr, R.Rax, r, sf);
+        }
+        else
+        {
+            mask = Ones(s + 1) << (ds - r);
+            a.Shift(X64.Shl, R.Rax, ds - r, sf);
+        }
+        if (!sf) mask &= uint.MaxValue;
+        a.MovImm(R.R11, mask);
+        a.Alu(X64.And, R.Rax, R.R11, sf);
+        a.Not(R.R11, sf);
+        Ld(R.Rcx, rd, false, sf);
+        a.Alu(X64.And, R.Rcx, R.R11, sf);
+        a.Alu(X64.Or, R.Rax, R.Rcx, sf);
+        St(rd, R.Rax);
+    }
+
+    // ---- memory --------------------------------------------------------------------
+
+    /// <summary>
+    /// rdx = the host address of the access of bytes at the guest address in rax (kept), write or
+    /// read, through the TLB; or leaves the block for kwemu to run the instruction. Uses rcx.
+    /// Folded: rdx = what to add to rax instead (the access at [rdx + rax], one add fewer).
+    /// </summary>
+    private void Access(int bytes, bool write, bool fold = false)
+    {
+        var a = _a;
+        int h = write ? 16 : 0;
+        int miss = a.NewLabel(), hit = a.NewLabel();
+        a.Mov(R.Rcx, R.Rax);
+        a.Shift(X64.Shr, R.Rcx, 12 - 5);
+        a.AluImm(X64.And, R.Rcx, (L.TlbSets - 1) << 5, false);
+        if (bytes > 1) a.Lea(R.Rdx, new Mem(R.Rax, bytes - 1));
+        else a.Mov(R.Rdx, R.Rax);
+        a.Shift(X64.Shr, R.Rdx, 12);
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb + h, R.Rcx));
+        a.J(CC.NE, miss);
+        a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
+        if (!fold) a.Alu(X64.Add, R.Rdx, R.Rax);
+        a.Bind(hit);
+        int exit = ExitHere();
+        int info = bytes | (write ? 1 << 16 : 0);
+        _cold.Add(() =>
+        {
+            int slow = a.NewLabel();
+            a.Bind(miss);
+            a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb2 + h, R.Rcx));
+            a.J(CC.NE, slow);
+            a.Load(R.Rdx, new Mem(R.R15, L.Tlb2 + h + 8, R.Rcx));
+            if (!fold) a.Alu(X64.Add, R.Rdx, R.Rax);
+            a.Jmp(hit);
+            a.Bind(slow);
+            // The caller-saved registers that hold guest ones, and rax (six: the stack stays aligned).
+            foreach (var r in (ReadOnlySpan<R>)[R.Rax, R.Rsi, R.Rdi, R.R8, R.R9, R.R10]) a.Push(r);
+            a.Mov(R.Rdi, R.R15);
+            a.Mov(R.Rsi, R.Rax);
+            a.MovImm(R.Rdx, (ulong)info);
+            a.MovImm(R.R11, (ulong)_code.Miss);
+            a.CallReg(R.R11);
+            a.Mov(R.Rdx, R.Rax);
+            foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
+            a.Test(R.Rdx, R.Rdx);
+            a.J(CC.E, exit);
+            if (fold) a.Alu(X64.Sub, R.Rdx, R.Rax);
+            a.Jmp(hit);
+        });
+    }
+
+    private void LoadStore(Insn i)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        int total = i.Pair ? 2 * bytes : bytes;
+        switch (i.Mode)
+        {
+            case Mode.Literal:
+                a.MovImm(R.Rax, Pc + (ulong)i.Off);
+                break;
+            case Mode.Post:
+                Ld(R.Rax, i.Rn, true);
+                break;
+            case Mode.Reg when i.Option is 3 or 7 && i.Rm != 31 && i.Amount <= 3:
+            {
+                // LSL (UXTX/SXTX): base + index << amount in one lea.
+                var idx = In(R.Rcx, i.Rm);
+                var bas = In(R.Rax, i.Rn, true);
+                a.Lea(R.Rax, new Mem(bas, 0, idx, 1 << i.Amount));
+                break;
+            }
+            case Mode.Reg:
+                Ld(R.Rcx, i.Rm);
+                Extend(R.Rcx, i.Option, i.Amount);
+                Ld(R.Rax, i.Rn, true);
+                a.Alu(X64.Add, R.Rax, R.Rcx);
+                break;
+            default:
+                if (i.Imm != 0 && i.Imm is >= int.MinValue and <= int.MaxValue)
+                {
+                    a.Lea(R.Rax, new Mem(In(R.Rax, i.Rn, true), (int)i.Imm));
+                }
+                else
+                {
+                    Ld(R.Rax, i.Rn, true);
+                    if (i.Imm != 0) AluConst(X64.Add, R.Rax, (ulong)i.Imm, true);
+                }
+                break;
+        }
+        // Not folded for SIMD: its write-back comes first.
+        Access(total, !i.Load, !i.Simd);
+        Mem At(int disp) => i.Simd ? new(R.Rdx, disp) : new(R.Rdx, disp, R.Rax, 1);
+        if (i.Simd)
+        {
+            // Write-back first: the data moves touch only V registers.
+            WriteBack(i);
+            a.Load(R.Rcx, S(L.VRegs));
+            VAccess(i.Rt, 0, i);
+            if (i.Pair) VAccess(i.Rt2, bytes, i);
+            return;
+        }
+        int size = Math.Min(bytes, 8);
+        bool signed = i.Sext != 0;
+        if (i.Load)
+        {
+            if (i.Pair)
+            {
+                // The base is in rax by now (a pair may load its base register, without write-back).
+                var d1 = Dest(i.Rt);
+                if (d1 == R.Rax) d1 = R.Rcx;
+                var d2 = Dest(i.Rt2);
+                if (d2 == R.Rax) d2 = R.R11;
+                a.Load(d1, At(0), size, signed);
+                if (i.Sext == 32 && size < 4) a.Mov(d1, d1, false);
+                a.Load(d2, At(bytes), size, signed);
+                if (i.Sext == 32 && size < 4) a.Mov(d2, d2, false);
+                if (d2 == R.R11) St(i.Rt2, R.R11);
+                if (d1 == R.Rcx) St(i.Rt, R.Rcx);
+            }
+            else
+            {
+                var dst = Mapped(i.Rt) && i.Rt != 31 ? _map[i.Rt] : R.Rcx;
+                a.Load(dst, At(0), size, signed);
+                if (signed && i.Sext == 32 && size < 4) a.Mov(dst, dst, false);
+                if (dst == R.Rcx) St(i.Rt, R.Rcx);
+            }
+        }
+        else
+        {
+            StoreReg(i.Rt, At(0), size);
+            if (i.Pair) StoreReg(i.Rt2, At(bytes), size);
+        }
+        WriteBack(i);
+    }
+
+    private void StoreReg(int rt, Mem m, int size)
+    {
+        if (rt == 31)
+        {
+            _a.StoreImm(m, 0, size);
+            return;
+        }
+        _a.Store(m, In(R.Rcx, rt), size);
+    }
+
+    private void WriteBack(Insn i)
+    {
+        if (i.Mode == Mode.Pre)
+        {
+            St(i.Rn, R.Rax, true);
+        }
+        else if (i.Mode == Mode.Post)
+        {
+            if (i.Imm is >= int.MinValue and <= int.MaxValue) _a.Lea(R.Rax, new Mem(R.Rax, (int)i.Imm));
+            else AluConst(X64.Add, R.Rax, (ulong)i.Imm, true);
+            St(i.Rn, R.Rax, true);
+        }
+    }
+
+    /// <summary>A V register's load or store at rdx + offset (rcx the V registers): a load zeroes the register's bytes past those loaded.</summary>
+    private void VAccess(int v, int offset, Insn i)
+    {
+        var a = _a;
+        var reg = new Mem(R.Rcx, 16 * v);
+        if (i.Load)
+        {
+            a.Load(R.R11, new Mem(R.Rdx, offset), Math.Min(1 << i.Size, 8));
+            a.Store(reg, R.R11);
+            if (i.Size == 4)
+            {
+                a.Load(R.R11, new Mem(R.Rdx, offset + 8));
+                a.Store(reg with { Disp = 16 * v + 8 }, R.R11);
+            }
+            else
+            {
+                a.StoreImm(reg with { Disp = 16 * v + 8 }, 0);
+            }
+            return;
+        }
+        int size = Math.Min(1 << i.Size, 8);
+        a.Load(R.R11, reg, size);
+        a.Store(new Mem(R.Rdx, offset), R.R11, size);
+        if (i.Size == 4)
+        {
+            a.Load(R.R11, reg with { Disp = 16 * v + 8 });
+            a.Store(new Mem(R.Rdx, offset + 8), R.R11);
+        }
+    }
+
+    /// <summary>LDXR and STXR with the translated code's own monitor (see the IL's): the store a lock cmpxchg.</summary>
+    private void Exclusive(Insn i)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        if (i.Load) _exK = _k;
+        else _exitK = _exK;
+        Ld(R.Rax, i.Rn, true);
+        if (bytes > 1)
+        {
+            a.TestImm(R.Rax, bytes - 1, false);
+            a.J(CC.NE, ExitHere());
+        }
+        if (i.Load)
+        {
+            Access(bytes, false);
+            a.Load(R.Rcx, new Mem(R.Rdx), bytes);
+            a.Store(S(L.ExAddr), R.Rax);
+            a.Store(S(L.ExVal), R.Rcx);
+            St(i.Rt, R.Rcx);
+            return;
+        }
+        a.Alu(X64.Cmp, R.Rax, S(L.ExAddr));
+        a.J(CC.NE, ExitHere());
+        Access(bytes, true);
+        Ld(R.R11, i.Rt);
+        a.Load(R.Rax, S(L.ExVal));
+        a.LockCmpxchg(new Mem(R.Rdx), R.R11, bytes);
+        a.MovImmKeepFlags(R.Rcx, 0);
+        a.Set(CC.NE, R.Rcx);
+        St(i.Rs, R.Rcx);
+        a.StoreImm(S(L.ExAddr), -1);
+        _exitK = _exK = -1;
+    }
+}

@@ -61,6 +61,9 @@ internal sealed unsafe class BlockCpu
     private readonly byte* _s;
     /// <summary>The jump cache translated code reads: {tag, entry point} of the blocks in <see cref="_jump"/> that are ready.</summary>
     private readonly ulong* _native;
+    /// <summary>The native code (x64), if this host runs it, and its jump cache: {tag, code, page's cell} as <see cref="_native"/>.</summary>
+    private readonly NativeCode? _nc;
+    private readonly ulong* _xjump;
     private GCHandle _self;
 
     private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
@@ -90,7 +93,7 @@ internal sealed unsafe class BlockCpu
     {
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu;
-        public long Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+        public long Native2, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
     private struct JumpEntry
@@ -182,6 +185,8 @@ internal sealed unsafe class BlockCpu
         /// <summary>Times it was found not ready.</summary>
         public int Waits;
         public nint Fn;
+        /// <summary>Its x64 code (<see cref="NativeEmitter"/>), if it has some.</summary>
+        public nint Native;
         public object? Target;
         public Func<nint, ulong>? Del;
         /// <summary>No instruction writes memory or ends in an SVC (<see cref="Verify"/> can check it).</summary>
@@ -204,6 +209,12 @@ internal sealed unsafe class BlockCpu
         NativeMemory.Clear(_s, L.Size);
         _native = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
+        if (NativeCode.Supported)
+        {
+            _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative);
+            _xjump = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
+            for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
+        }
         *(ulong*)(_s + L.Gen) = _gen;
         *(nint*)(_s + L.Jump) = (nint)_native;
         *(ulong*)(_s + L.Epoch) = _epoch;
@@ -241,10 +252,15 @@ internal sealed unsafe class BlockCpu
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(25))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(FetchPage(_cpu, pc, out var lin) ? string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (pc & 0xfff) + 4 * (ulong)k).ToString("x8"))) : "?")}]");
-        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} misses {_c.Misses} translated {_c.Translated}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
         NativeMemory.AlignedFree(_native);
+        if (_nc != null)
+        {
+            _nc.Dispose();
+            NativeMemory.AlignedFree(_xjump);
+        }
         foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
         _cellChunks.Clear();
     }
@@ -344,10 +360,14 @@ internal sealed unsafe class BlockCpu
                 continue;
             }
             int ji = JumpIndex(_pc);
-            if (_native[4 * ji] != (_pc ^ _epoch) && b.Fn != 0) CacheNative(b, ji);
+            if (b.Native != 0)
+            {
+                if (_xjump[4 * ji] != (_pc ^ _epoch)) CacheX(b, ji);
+            }
+            else if (_native[4 * ji] != (_pc ^ _epoch) && b.Fn != 0) CacheNative(b, ji);
             long lim = (long)Math.Min(left, (ulong)MaxRun);
             Budget = lim;
-            ulong next = JitCode.Direct ? ((delegate*<object, nint, ulong>)b.Fn)(b.Target!, (nint)_s) : b.Del!((nint)_s);
+            ulong next = Invoke(b);
             int reason = Reason;
             Reason = 0;
             _c.Calls++;
@@ -536,7 +556,7 @@ internal sealed unsafe class BlockCpu
         if (second[0] == vpn)
         {
             (first[0], first[1], second[0], second[1]) = (second[0], second[1], first[0], first[1]);
-            return (nint)(first[1] + (va & 0xfff));
+            return (nint)(first[1] + va);
         }
         _c.Misses++;
         if (!Walk(_cpu, va, write ? AccWrite : AccRead, out ulong lin)) return 0;
@@ -546,7 +566,7 @@ internal sealed unsafe class BlockCpu
             DropPage(lin);
             return 0;
         }
-        SetTlb(vpn, (ulong)_base + lin, write);
+        SetTlb(vpn, (ulong)_base + lin - (vpn << 12), write);
         return (nint)(_base + lin + (va & 0xfff));
     }
 
@@ -643,7 +663,7 @@ internal sealed unsafe class BlockCpu
             for (int i = 0; i < L.TlbSets; i++)
             {
                 ulong* e = (ulong*)(_s + way + i * L.TlbEntry);
-                if (e[2] != InvalidTag && e[3] == host) (e[2], e[3]) = (InvalidTag, 0);
+                if (e[2] != InvalidTag && e[3] + (e[2] << 12) == host) (e[2], e[3]) = (InvalidTag, 0);
             }
         }
     }
@@ -657,13 +677,15 @@ internal sealed unsafe class BlockCpu
         {
             Array.Clear(_jump);
             for (int i = 0; i < 1 << JumpBits; i++) _native[4 * i] = InvalidTag;
+            if (_nc != null)
+                for (int i = 0; i < 1 << JumpBits; i++) _xjump[4 * i] = InvalidTag;
             _epoch = 1UL << 48;
         }
         *(ulong*)(_s + L.Epoch) = _epoch;
         while (_retiredCells.TryPop(out nint c)) _freeCells.Push(c);
     }
 
-    private static int JumpIndex(ulong pc) => (int)((pc ^ pc >> JumpBits) >> 2) & ((1 << JumpBits) - 1);
+    private static int JumpIndex(ulong pc) => L.JumpIndex(pc);
 
     private void Cache(Block b)
     {
@@ -672,7 +694,39 @@ internal sealed unsafe class BlockCpu
         e.Tag = b.Pc ^ _epoch;
         e.Block = b;
         _native[4 * i] = InvalidTag;
+        if (_nc != null) _xjump[4 * i] = InvalidTag;
         if (b.Ready && b.Fn != 0) CacheNative(b, i);
+        if (b.Ready && b.Native != 0) CacheX(b, i);
+    }
+
+    /// <summary>Runs a ready block from the dispatcher: the guest pc to go on at (the reason in the state).</summary>
+    private ulong Invoke(Block b)
+    {
+        if (b.Native != 0) return ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
+        return JitCode.Direct ? ((delegate*<object, nint, ulong>)b.Fn)(b.Target!, (nint)_s) : b.Del!((nint)_s);
+    }
+
+    /// <summary>Puts a block with native code in the jump cache native code reads.</summary>
+    private void CacheX(Block b, int i)
+    {
+        if (s_verify) return;
+        _xjump[4 * i + 1] = (ulong)b.Native;
+        _xjump[4 * i + 2] = (ulong)b.Cell;
+        _xjump[4 * i] = b.Pc ^ _epoch;
+    }
+
+    /// <summary>A TLB miss of native code (<see cref="Miss"/>).</summary>
+    [UnmanagedCallersOnly]
+    private static nint MissNative(nint state, ulong va, int info)
+    {
+        try
+        {
+            return Miss(state, va, info);
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     /// <summary>Puts a block that is ready in the jump cache translated code reads.</summary>
@@ -743,7 +797,7 @@ internal sealed unsafe class BlockCpu
             }
             count = 0;
         }
-        if (_byPc.Count >= MaxBlocks)
+        if (_byPc.Count >= MaxBlocks || _nc != null && _nc.Full)
         {
             Reset();
             known = false;
@@ -789,7 +843,7 @@ internal sealed unsafe class BlockCpu
             _c.Translated++;
             _c.GuestInsns += code.Length;
             if (nb.More != null) foreach (var (_, c) in nb.More) _c.GuestInsns += c.Length;
-            Enqueue(nb);
+            if (!TryNative(nb)) Enqueue(nb);
         }
         if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
         ref var page = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, pc >> 12, out _);
@@ -801,6 +855,28 @@ internal sealed unsafe class BlockCpu
         _byPc[pc] = nb;
         Cache(nb);
         return nb;
+    }
+
+    /// <summary>Translates a new block (and its region) to native code now, if the emitter takes all of it.</summary>
+    private bool TryNative(Block b)
+    {
+        if (_nc == null) return false;
+        (ulong Pc, Insn[] Code)[] blocks = [(b.Pc, b.Code!), .. b.More ?? []];
+        if (!NativeEmitter.Handles(blocks, out uint refused))
+        {
+            if (s_trace) Console.Error.WriteLine($"bbjit: not native {b.Pc:x}: {refused:x8}");
+            return false;
+        }
+        long start = Stopwatch.GetTimestamp();
+        nint code = NativeEmitter.Emit(_nc, (long)_xjump, blocks);
+        _compileTicks += Stopwatch.GetElapsedTime(start).Ticks;
+        if (code == 0) return false;
+        b.Native = code;
+        b.Code = null;
+        b.More = null;
+        b.Ready = true;
+        _c.Native2++;
+        return true;
     }
 
     /// <summary>The instructions of the block at pc, in page lin: null where kwemu runs the first.</summary>
@@ -1068,6 +1144,12 @@ internal sealed unsafe class BlockCpu
                 }
         _extra.Clear();
         Array.Clear(_jump);
+        if (_nc != null)
+        {
+            // No native code runs now (Lookup is the dispatcher's): the arena empties.
+            _nc.Clear();
+            for (int i = 0; i < 1 << JumpBits; i++) _xjump[4 * i] = InvalidTag;
+        }
         NewEpoch();
     }
 
@@ -1143,7 +1225,7 @@ internal sealed unsafe class BlockCpu
         var v0 = new ReadOnlySpan<byte>(_base + regs + RegsV, 512).ToArray();
         long lim = (long)Math.Min(left, (ulong)MaxRun);
         Budget = lim;
-        ulong next = b.Del!((nint)_s);
+        ulong next = Invoke(b);
         int reason = Reason;
         Reason = 0;
         ulong ran = (ulong)(lim - Budget);
