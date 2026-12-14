@@ -14,7 +14,7 @@ dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -p:PublishAot=true -o out
 
 wasm2cs can also split large blocks and loops of a function into methods of their own
 (`--outline <bytes>`, off by default), so that no method reaches the JIT's limits.
-`WASM2CS_OUTLINE=16000 scripts/gen-kernel.sh` generates the kernel that way. Each call into
+linuxwasm2cs can generate the kernel that way (`WASM2CS_OUTLINE=16000`). Each call into
 an outlined region copies the variables it uses in and out of a frame struct, which costs
 more than it saves once the code is compiled ahead of time (the shell loop takes 3.8 s
 with ReadyToRun), so the published build does not use it.
