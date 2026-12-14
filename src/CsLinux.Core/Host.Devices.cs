@@ -1,5 +1,5 @@
 using System.Buffers.Binary;
-using KernelModule = CsLinux.Kernel.Kernel;
+using KernelModule = LinuxWasm2Cs.Kernel;
 
 namespace CsLinux;
 

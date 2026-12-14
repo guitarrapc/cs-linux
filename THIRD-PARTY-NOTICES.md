@@ -1,13 +1,14 @@
 # Third-party notices
 
-cs-linux builds on, and its generated kernel bundle carries, the following works.
+cs-linux builds on, and carries, the following works.
 
 ## go-linux
 
 Parts of cs-linux are ports of go-linux (<https://github.com/goccy/go-linux>): the vsock,
-session, 9P, network and host-program code. The kernel bundle embeds go-linux's guest end of
-host programs (`internal/hostprog/guest.linux-arm64`), taken unchanged at commit
-5ae4ccdb24b1d1ff96269b256285de4a2c44ad03 by `scripts/gen-kernel.sh`.
+session, 9P, network and host-program code. `src/CsLinux.Core/Resources/hostprog.linux-arm64` is
+go-linux's guest end of host programs (`internal/hostprog/guest.linux-arm64`), taken unchanged at
+commit 5ae4ccdb24b1d1ff96269b256285de4a2c44ad03 (SHA-256
+690f376bef542f3be633860929edf1605105d16095ff248418dba02da83d26e2).
 
 ```
 MIT License
@@ -33,8 +34,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## unkernel
+## unkernel (through LinuxWasm2Cs)
 
 The Linux kernel module (`unkernel-up.wasm`) and its base initramfs come from
-<https://github.com/pithings/unkernel> releases; the initramfs carries its own license
-notices (`/usr/share/licenses/unkernel` in the guest).
+<https://github.com/pithings/unkernel> releases, translated into C# by the package LinuxWasm2Cs
+(<https://github.com/guitarrapc/linuxwasm2cs>, GPL-2.0-only as the kernel); the initramfs carries
+its own license notices (`/usr/share/licenses/unkernel` in the guest).

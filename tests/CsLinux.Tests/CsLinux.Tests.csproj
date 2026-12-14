@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Boots the machine: needs src/CsLinux.Kernel/Generated (scripts/gen-kernel.sh). -->
+  <!-- Boots the machine. -->
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
