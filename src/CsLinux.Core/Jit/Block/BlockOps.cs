@@ -54,8 +54,17 @@ internal static class StateLayout
     public const int Gen = 376;
     /// <summary>Counters for traces: methods entered, loops inside one.</summary>
     public const int Entries = 384;
-    /// <summary>Bytes the native code works in (<see cref="NativeCode.NzcvFromHost"/>).</summary>
-    public const int Scratch = 512;
+    /// <summary>
+    /// The native code's stack page: the guest address of a page its write TLB entry held (~0: none)
+    /// and that entry's page, for sp-based accesses (dropped with every TLB entry).
+    /// </summary>
+    public const int StackVa = 448;
+    public const int StackPage = 456;
+    /// <summary>
+    /// The link generation: a native exit's link (<see cref="NativeCode.NewSlot"/>) holds while it
+    /// equals the one the link was made in; anything that may end a jump cache entry moves it on.
+    /// </summary>
+    public const int LinkGen = 464;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
@@ -69,7 +78,13 @@ internal static class StateLayout
     public const int TlbSets = 1 << TlbBits;
     public const int TlbEntry = 32;
     public const int Tlb2 = Tlb + TlbSets * TlbEntry;
-    public const int Size = Tlb2 + TlbSets * TlbEntry;
+    /// <summary>
+    /// The native code's page of each base register, as <see cref="StackVa"/> for sp: {guest
+    /// address of the page (~0: none), its TLB page}, the read ones (x0-x30) then the write ones.
+    /// </summary>
+    public const int Pages = Tlb2 + TlbSets * TlbEntry;
+    public const int PageLines = 64;
+    public const int Size = Pages + PageLines * 16;
 }
 
 /// <summary>Why a block returned.</summary>
