@@ -1,0 +1,184 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
+using L = CsLinux.Jit.Block.StateLayout;
+
+namespace CsLinux.Jit.Block;
+
+/// <summary>
+/// Executable memory for <see cref="NativeEmitter"/>'s code (x64 Linux), and the stubs that code
+/// shares: the entry from the dispatcher, the exit back to it, and the one that makes NZCV of the
+/// flags in the state.
+/// </summary>
+/// <remarks>
+/// Translated code runs with the state in r15, the instruction budget in r14, the guest registers
+/// of <see cref="Map"/> (sp and x30) in host registers and the others in the state, and rax, rcx,
+/// rdx and r11 free; a region keeps the guest registers it uses most in those of
+/// <see cref="Pool"/> while it runs (loaded on entry, stored on every way out). The entry stub
+/// saves the host's callee-saved registers, loads the mapped ones and the budget and jumps to the
+/// code; the exit stub stores them and returns rax (the guest pc to go on at) to the dispatcher. The code is copied in once and
+/// never written again until the arena is emptied (with every translation).
+/// </remarks>
+internal sealed unsafe class NativeCode : IDisposable
+{
+    /// <summary>The host register of each guest register (31: sp) kept in one everywhere, else none (Rsp).</summary>
+    public static readonly R[] Map = MakeMap();
+
+    /// <summary>The host registers each region gives to the guest registers it uses most (loaded on entry, stored on exit).</summary>
+    public static readonly R[] Pool = [R.Rbx, R.Rbp, R.R13, R.Rsi, R.Rdi, R.R8, R.R9];
+
+    /// <summary>The instruction budget while translated code runs (the state's from the entry stub, to it in the exit stub).</summary>
+    public const R Budget = R.R14;
+
+    private static R[] MakeMap()
+    {
+        var map = new R[32];
+        Array.Fill(map, R.Rsp);
+        map[30] = R.R10;
+        map[31] = R.R12;
+        return map;
+    }
+
+    /// <summary>Whether this host runs the code: Linux on x64 with LZCNT.</summary>
+    public static bool Supported => OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64 && Lzcnt.X64.IsSupported
+        && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
+
+    private const nuint ArenaSize = 256 << 20;
+    private readonly byte* _arena;
+    private int _used, _stubsEnd;
+
+    /// <summary>Entry: ulong (nint state, nint code).</summary>
+    public nint Entry { get; }
+    /// <summary>Where code jumps with rax the next pc (the reason in the state).</summary>
+    public long Exit { get; }
+    /// <summary>A call target: NZCV of the state's lazy flags into Nzcv (FlagKind 0); uses rax, rcx, rdx, r11.</summary>
+    public long Flags { get; }
+    /// <summary>The TLB miss call: nint (nint state, ulong va, int info).</summary>
+    public long Miss { get; }
+
+    public NativeCode(long miss)
+    {
+        _arena = (byte*)Mmap(0, ArenaSize, 7, 0x22, -1, 0);
+        if ((nint)_arena == -1) throw new InvalidOperationException("bbjit: mmap of executable memory failed");
+        Miss = miss;
+        // The stubs, at the arena's start.
+        var a = new X64();
+        foreach (var r in (ReadOnlySpan<R>)[R.Rbx, R.Rbp, R.R12, R.R13, R.R14, R.R15]) a.Push(r);
+        a.AluImm(X64.Sub, R.Rsp, 8);
+        a.Mov(R.R15, R.Rdi);
+        a.Mov(R.R11, R.Rsi);
+        for (int g = 0; g < 32; g++)
+            if (Map[g] != R.Rsp) a.Load(Map[g], new Mem(R.R15, L.X + 8 * g));
+        a.Load(Budget, new Mem(R.R15, L.Budget));
+        a.JmpReg(R.R11);
+        int exit = a.Length;
+        a.Store(new Mem(R.R15, L.Budget), Budget);
+        for (int g = 0; g < 32; g++)
+            if (Map[g] != R.Rsp) a.Store(new Mem(R.R15, L.X + 8 * g), Map[g]);
+        a.AluImm(X64.Add, R.Rsp, 8);
+        foreach (var r in (ReadOnlySpan<R>)[R.R15, R.R14, R.R13, R.R12, R.Rbp, R.Rbx]) a.Pop(r);
+        a.Ret();
+        int flags = a.Length;
+        EmitFlagsStub(a);
+        a.CopyTo(_arena);
+        Entry = (nint)_arena;
+        Exit = (long)_arena + exit;
+        Flags = (long)_arena + flags;
+        _used = _stubsEnd = (a.Length + 63) & ~63;
+    }
+
+    private static readonly string? s_dump = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DUMP");
+
+    /// <summary>Copies code in; 0 if the arena is full (empty it with <see cref="Clear"/>).</summary>
+    public nint Add(X64 code, ulong pc = 0)
+    {
+        if (_used + code.Length > (int)ArenaSize) return 0;
+        byte* at = _arena + _used;
+        code.CopyTo(at);
+        if (s_dump != null)
+        {
+            // Profiling: {address, length, guest pc, code} records.
+            using var f = new FileStream(s_dump, FileMode.Append);
+            Span<byte> head = stackalloc byte[20];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head, (ulong)at);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(head[8..], code.Length);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head[12..], pc);
+            f.Write(head);
+            f.Write(new ReadOnlySpan<byte>(at, code.Length));
+        }
+        _used = (_used + code.Length + 15) & ~15;
+        return (nint)at;
+    }
+
+    /// <summary>Drops every translation's code (none may be running).</summary>
+    public void Clear() => _used = _stubsEnd;
+
+    public bool Full => _used > (int)ArenaSize - (1 << 20);
+
+    public void Dispose()
+    {
+        if (_arena != null) Munmap((nint)_arena, ArenaSize);
+    }
+
+    /// <summary>The flags stub: by FlagKind (1 + 2 * op + 32-bit), op 0 sub, 1 add, 2 logic.</summary>
+    private static void EmitFlagsStub(X64 a)
+    {
+        var done = a.NewLabel();
+        a.Load(R.Rax, new Mem(R.R15, L.FlagKind), 4);
+        a.Test(R.Rax, R.Rax, false);
+        a.J(CC.E, done);
+        a.Load(R.Rcx, new Mem(R.R15, L.FlagA));
+        a.Load(R.Rdx, new Mem(R.R15, L.FlagB));
+        for (int kind = 1; kind <= 6; kind++)
+        {
+            var next = a.NewLabel();
+            a.AluImm(X64.Cmp, R.Rax, kind, false);
+            a.J(CC.NE, next);
+            int op = (kind - 1) >> 1;
+            bool w = (kind & 1) == 1;
+            switch (op)
+            {
+                case 0: a.Alu(X64.Cmp, R.Rcx, R.Rdx, w); break;
+                case 1: a.Alu(X64.Add, R.Rcx, R.Rdx, w); break;
+                default: a.Test(R.Rcx, R.Rcx, w); break;
+            }
+            NzcvFromHost(a, op);
+            a.Ret();
+            a.Bind(next);
+        }
+        a.Bind(done);
+        a.Ret();
+    }
+
+    /// <summary>
+    /// Stores NZCV of the host flags as of a subtraction (op 0: C is not borrow), an addition (1) or
+    /// a logical result (2: C and V clear) into the state's Nzcv, and FlagKind 0. Uses rcx and rdx.
+    /// </summary>
+    public static void NzcvFromHost(X64 a, int op)
+    {
+        // One byte each (N, Z, C, V), then a multiply that moves byte i's bit 0 to bit 31 - i.
+        var s = new Mem(R.R15, L.Scratch);
+        a.SetMem(CC.S, s);
+        a.SetMem(CC.E, s with { Disp = L.Scratch + 1 });
+        if (op == 2)
+        {
+            a.StoreImm(s with { Disp = L.Scratch + 2 }, 0, 2);
+        }
+        else
+        {
+            a.SetMem(op == 0 ? CC.AE : CC.B, s with { Disp = L.Scratch + 2 });
+            a.SetMem(CC.O, s with { Disp = L.Scratch + 3 });
+        }
+        a.Load(R.Rcx, s, 4);
+        a.MovImm(R.Rdx, (1UL << 31) + (1UL << 22) + (1UL << 13) + (1UL << 4));
+        a.Imul(R.Rcx, R.Rdx);
+        a.AluImm(X64.And, R.Rcx, unchecked((int)0xf0000000), false);
+        a.Store(new Mem(R.R15, L.Nzcv), R.Rcx, 4);
+        a.StoreImm(new Mem(R.R15, L.FlagKind), 0, 4);
+    }
+
+    [DllImport("libc", EntryPoint = "mmap")]
+    private static extern nint Mmap(nint addr, nuint length, int prot, int flags, int fd, nint offset);
+
+    [DllImport("libc", EntryPoint = "munmap")]
+    private static extern int Munmap(nint addr, nuint length);
+}

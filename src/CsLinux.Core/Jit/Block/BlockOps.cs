@@ -33,6 +33,12 @@ internal static class StateLayout
     /// <summary>The jump cache's epoch, in bits 48-63: a new one empties it.</summary>
     public const int Epoch = 328;
     public const int JumpBits = 16;
+
+    /// <summary>The jump cache's hash multiplier (Fibonacci hashing: nearby and page-aliased pcs spread).</summary>
+    public const ulong JumpHash = 0x9E3779B97F4A7C15;
+
+    /// <summary>The jump cache entry of pc: the top bits of (pc / 4) * <see cref="JumpHash"/>.</summary>
+    public static int JumpIndex(ulong pc) => (int)((pc >> 2) * JumpHash >> (64 - JumpBits));
     /// <summary>
     /// What set the flags, when <see cref="Nzcv"/> does not hold them yet (a 32-bit word): 0 for
     /// NZCV, else <see cref="BlockOps.FlagKind"/>: a subtraction or addition of FlagA and FlagB,
@@ -48,11 +54,14 @@ internal static class StateLayout
     public const int Gen = 376;
     /// <summary>Counters for traces: methods entered, loops inside one.</summary>
     public const int Entries = 384;
+    /// <summary>Bytes the native code works in (<see cref="NativeCode.NzcvFromHost"/>).</summary>
+    public const int Scratch = 512;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
     /// by the virtual page number of an access's first byte and tagged with that of its last (an
-    /// access across two pages misses); page is the host address of the guest page. A second way
+    /// access across two pages misses); page is the host address of the guest page less its
+    /// guest address, so that the host address of an access is the guest one plus it. A second way
     /// follows, which the translated code looks at when the first misses.
     /// </summary>
     public const int Tlb = 1024;

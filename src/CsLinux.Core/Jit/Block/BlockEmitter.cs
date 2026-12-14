@@ -161,19 +161,17 @@ internal sealed class BlockEmitter
         il.MarkLabel(_chain);
         StoreState();
         var ret = il.DefineLabel();
-        // e = jump + (((pc ^ pc >> bits) >> 2) & (entries - 1)) * 32: {tag, code, page's cell}
+        // e = jump + JumpIndex(pc) * 32: {tag, code, page's cell}
         State(L.Jump);
         il.Emit(OpCodes.Ldind_I);
         il.Emit(OpCodes.Ldloc, _retpc);
-        il.Emit(OpCodes.Ldloc, _retpc);
-        I4(L.JumpBits);
-        il.Emit(OpCodes.Shr_Un);
-        il.Emit(OpCodes.Xor);
         I4(2);
         il.Emit(OpCodes.Shr_Un);
+        il.Emit(OpCodes.Ldc_I8, unchecked((long)L.JumpHash));
+        il.Emit(OpCodes.Mul);
+        I4(64 - L.JumpBits);
+        il.Emit(OpCodes.Shr_Un);
         il.Emit(OpCodes.Conv_I4);
-        I4((1 << L.JumpBits) - 1);
-        il.Emit(OpCodes.And);
         I4(5);
         il.Emit(OpCodes.Shl);
         il.Emit(OpCodes.Add);
@@ -1531,8 +1529,6 @@ internal sealed class BlockEmitter
         il.Emit(OpCodes.Ldind_I);
         il.Emit(OpCodes.Ldloc, _va);
         il.Emit(OpCodes.Conv_I);
-        I4(0xfff);
-        il.Emit(OpCodes.And);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, _p);
         il.Emit(OpCodes.Br, done);
@@ -1560,8 +1556,6 @@ internal sealed class BlockEmitter
         il.Emit(OpCodes.Ldind_I);
         il.Emit(OpCodes.Ldloc, _va);
         il.Emit(OpCodes.Conv_I);
-        I4(0xfff);
-        il.Emit(OpCodes.And);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, _p);
         il.Emit(OpCodes.Br, done);
