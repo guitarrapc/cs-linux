@@ -88,8 +88,8 @@ public sealed class MachineSnapshot
     /// <summary>Reports why a snapshot cannot be a memory of this kernel build: a snapshot may come from a file anyone wrote.</summary>
     internal void Validate()
     {
-        if (Kernel != CsLinux.Kernel.KernelBundle.KernelDigest)
-            throw new InvalidDataException($"the snapshot was saved by another kernel build ({Kernel[..Math.Min(12, Kernel.Length)]}, this one is {CsLinux.Kernel.KernelBundle.KernelDigest[..12]})");
+        if (Kernel != LinuxWasm2Cs.KernelBundle.KernelDigest)
+            throw new InvalidDataException($"the snapshot was saved by another kernel build ({Kernel[..Math.Min(12, Kernel.Length)]}, this one is {LinuxWasm2Cs.KernelBundle.KernelDigest[..12]})");
         if (MemoryBytes < Machine.KernelImageBytes || MemoryBytes % 65536 != 0 || MemoryBytes > 1UL << 32)
             throw new InvalidDataException($"the snapshot's memory size {MemoryBytes} is not one of this kernel");
         ulong end = 0;

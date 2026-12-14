@@ -135,7 +135,7 @@ internal sealed class Tasks(Machine machine)
     /// Gives the CPU from <paramref name="prev"/> to <paramref name="next"/>; returns, on
     /// <paramref name="prev"/>'s thread, the task that later switches back to it.
     /// </summary>
-    public long SwitchTo(Kernel.Kernel k, long prev, long next, bool isNew, bool prevDead)
+    public long SwitchTo(LinuxWasm2Cs.Kernel k, long prev, long next, bool isNew, bool prevDead)
     {
         if (machine.Exited) throw StackDropped.Instance;
         KStack self, target;

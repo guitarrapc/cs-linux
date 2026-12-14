@@ -8,10 +8,10 @@
 | --- | --- | --- |
 | 元の wasm | unkernel `unkernel-up.wasm` v0.3.0-261207-8a09fc1（SHA-256 で固定） | 同じ |
 | 前処理 | linux-wasm の `kwslots` で `kw_run` や TLB フラッシュを差し替え可能なテーブルスロット（8622–8625）経由に書き換える | なし（そのまま変換） |
-| 変換 | wasm2go v0.7.0 → `github.com/goccy/linuxwasm2go`（p0–p6 の約 480 MB の Go） | `scripts/gen-kernel.sh` で wasm2cs → `src/CsLinux.Kernel/Generated`（約 53 MB の C#、14 ファイル） |
-| 配布 | 生成済みの Go モジュールを依存として取得 | 生成物はリポジトリに入れず、ビルド前に生成する |
+| 変換 | wasm2go v0.7.0 → `github.com/goccy/linuxwasm2go`（p0–p6 の約 480 MB の Go） | linuxwasm2cs の `scripts/gen-kernel.sh` で wasm2cs → NuGet パッケージ `LinuxWasm2Cs`（約 53 MB の C#、14 ファイル） |
+| 配布 | 生成済みの Go モジュールを依存として取得 | コンパイル済みの NuGet パッケージ（約 5 MB、Wasm2Cs.Runtime 同梱）を GitHub Packages から取得 |
 | initramfs とコマンドライン | カスタムセクションから取り出して埋め込む | 同じ（埋め込みリソース） |
-| ビルド時間 | Go コンパイラによる | Roslyn で約 75 s、ReadyToRun 込みの publish で約 2 分 |
+| ビルド時間 | Go コンパイラによる | カーネルのコンパイル（Roslyn で約 75 s）は linuxwasm2cs で済むので、cs-linux のビルドは数秒。ReadyToRun 込みの publish はカーネルの分も含めて行う |
 
 ## ホスト ABI
 

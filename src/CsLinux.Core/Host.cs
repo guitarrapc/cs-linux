@@ -2,8 +2,8 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
-using CsLinux.Kernel;
-using KernelModule = CsLinux.Kernel.Kernel;
+using LinuxWasm2Cs;
+using KernelModule = LinuxWasm2Cs.Kernel;
 
 namespace CsLinux;
 
