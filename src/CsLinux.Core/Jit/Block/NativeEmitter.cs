@@ -206,7 +206,7 @@ internal sealed class NativeEmitter
                 _cur = _insns[_k];
                 ended = Insn(_cur);
             }
-            if (!ended) ExitNext(_pc0 + 4 * (ulong)_n);
+            if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
         }
         // Cold paths may add others.
         for (int i = 0; i < _cold.Count; i++) _cold[i]();
@@ -368,14 +368,15 @@ internal sealed class NativeEmitter
     }
 
     /// <summary>Continues at a static pc: a block of the region, or through the jump cache.</summary>
-    private void ExitNext(ulong pc)
+    private void ExitNext(ulong pc, bool end = false)
     {
         var a = _a;
         Spill(_fl, _fl64);
         int j = Array.FindIndex(_blocks, b => b.Pc == pc);
         if (j >= 0)
         {
-            a.Jmp(_starts[j]);
+            // At the end of a block, the next one follows.
+            if (!end || j != _bi + 1) a.Jmp(_starts[j]);
             return;
         }
         int i = L.JumpIndex(pc);
@@ -453,22 +454,29 @@ internal sealed class NativeEmitter
             a.Alu(X64.Cmp, R.Rax, R.Rcx);
             a.J(CC.E, _starts[j]);
         }
-        long slot = _code.NewSlot(2);
+        long slot = _code.NewSlot(3);
         if (slot != 0)
         {
-            // One target remembered: {code, link generation, pc}; another one replaces it.
+            // Two targets remembered, {code, link generation, pc} each; a third one replaces the older.
             StorePool();
             Count(16);
-            int other = a.NewLabel();
+            int second = a.NewLabel(), other = a.NewLabel();
             a.MovImm(R.Rcx, (ulong)slot);
             a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 16));
-            a.J(CC.NE, other);
+            a.J(CC.NE, second);
             a.Load(R.Rdx, S(L.LinkGen));
             a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 8));
             a.J(CC.NE, other);
             a.JmpMem(new Mem(R.Rcx));
             _cold.Add(() =>
             {
+                a.Bind(second);
+                a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 40));
+                a.J(CC.NE, other);
+                a.Load(R.Rdx, S(L.LinkGen));
+                a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 32));
+                a.J(CC.NE, other);
+                a.JmpMem(new Mem(R.Rcx, 24));
                 a.Bind(other);
                 Count(24);
                 JumpEntry(R.R11);
@@ -515,6 +523,12 @@ internal sealed class NativeEmitter
         a.Load(R.Rdx, new Mem(R.Rdx));
         a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
         a.JTo(CC.NE, _code.Exit);
+        if (dynamic)
+            for (int d = 0; d < 24; d += 8)
+            {
+                a.Load(R.Rdx, new Mem(slot, d));
+                a.Store(new Mem(slot, 24 + d), R.Rdx);
+            }
         a.Load(R.Rdx, new Mem(e, 8));
         a.Store(new Mem(slot), R.Rdx);
         a.Load(R.Rdx, S(L.LinkGen));
@@ -1009,17 +1023,18 @@ internal sealed class NativeEmitter
                     a.MovImm(R.Rax, Pc + 4);
                     St(30, R.Rax);
                 }
-                ExitNext(Pc + (ulong)i.Off);
+                ExitNext(Pc + (ulong)i.Off, end: true);
                 return true;
             case Op.BCond:
             case Op.CB:
             case Op.TB:
             {
                 int notTaken = a.NewLabel();
+                CC taken;
                 if (i.Op == Op.BCond)
                 {
                     Prepare();
-                    a.J(X64.Not(Cond(Bits(w, 3, 0))), notTaken);
+                    taken = Cond(Bits(w, 3, 0));
                 }
                 else if (i.Op == Op.CB)
                 {
@@ -1027,7 +1042,7 @@ internal sealed class NativeEmitter
                     else if (i.Rt == 31) a.Alu(X64.Cmp, R.Rax, R.Rax);
                     else a.AluImm(X64.Cmp, XMem(i.Rt), 0, sf);
                     // CBZ (bit 24 0) is taken on zero.
-                    a.J(Bits(w, 24, 24) == 1 ? CC.E : CC.NE, notTaken);
+                    taken = Bits(w, 24, 24) == 1 ? CC.NE : CC.E;
                     _host = false;
                 }
                 else
@@ -1036,9 +1051,21 @@ internal sealed class NativeEmitter
                     var r = In(R.Rcx, i.Rt);
                     a.Bt(r, bit);
                     // TBZ (bit 24 0) is taken on a clear bit.
-                    a.J(Bits(w, 24, 24) == 1 ? CC.AE : CC.B, notTaken);
+                    taken = Bits(w, 24, 24) == 1 ? CC.B : CC.AE;
                     _host = false;
                 }
+                int target = Array.FindIndex(_blocks, b => b.Pc == Pc + (ulong)i.Off);
+                if (_k == _n - 1 && target >= 0)
+                {
+                    // Taken, straight to a block of the region (the flags left as both ways need them:
+                    // a store leaves the host's).
+                    Spill(_fl, _fl64);
+                    _fl = Flags.Incoming;
+                    a.J(taken, _starts[target]);
+                    ExitNext(Pc + 4, end: true);
+                    return true;
+                }
+                a.J(X64.Not(taken), notTaken);
                 if (_k < _n - 1)
                 {
                     // In an exclusive sequence (Translate): taken, it leaves the block here.
@@ -1051,7 +1078,7 @@ internal sealed class NativeEmitter
                 }
                 ExitNext(Pc + (ulong)i.Off);
                 a.Bind(notTaken);
-                ExitNext(Pc + 4);
+                ExitNext(Pc + 4, end: true);
                 return true;
             }
             case Op.BR:
@@ -1404,17 +1431,14 @@ internal sealed class NativeEmitter
         });
     }
 
-    /// <summary>Whether pc is in a loop that leaves register r as it is or steps it.</summary>
+    /// <summary>Whether the innermost loop pc is in leaves register r as it is or steps it.</summary>
     private bool InLoopSteady(ulong pc, int r)
     {
-        bool any = false;
+        int best = -1;
         for (int j = 0; j < _loops.Count; j++)
-            if (pc >= _loops[j].From && pc <= _loops[j].To)
-            {
-                if ((_moved[j] >> r & 1) != 0) return false;
-                any = true;
-            }
-        return any;
+            if (pc >= _loops[j].From && pc <= _loops[j].To && (best < 0 || _loops[j].To - _loops[j].From < _loops[best].To - _loops[best].From))
+                best = j;
+        return best >= 0 && (_moved[best] >> r & 1) == 0;
     }
 
     private void LoadStore(Insn i)
