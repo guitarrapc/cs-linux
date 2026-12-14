@@ -371,6 +371,7 @@ internal sealed unsafe class BlockCpu
             long lim = (long)Math.Min(left, (ulong)MaxRun);
             Budget = lim;
             ulong next = Invoke(b);
+            _linesDirty = true;
             int reason = Reason;
             Reason = 0;
             _c.Calls++;
@@ -636,6 +637,8 @@ internal sealed unsafe class BlockCpu
     /// <summary>Drops the stack page and the base registers' pages of the guest pages first to last.</summary>
     private void DropPages(ulong first, ulong last)
     {
+        // The kernel flushes each page it maps (fault-around maps many): most hold no line.
+        if (last - first < 256 && !LinesMayHold(first, last)) return;
         ulong stack = *(ulong*)(_s + L.StackVa) >> 12;
         if (stack >= first && stack <= last) *(ulong*)(_s + L.StackVa) = InvalidTag;
         for (int i = 0; i < L.PageLines; i++)
@@ -644,6 +647,36 @@ internal sealed unsafe class BlockCpu
             if (line[0] >> 12 >= first && line[0] >> 12 <= last) line[0] = InvalidTag;
         }
     }
+
+    /// <summary>
+    /// The pages the lines held when translated code last ran, by the low 8 bits of their numbers
+    /// (a superset of what they hold: only translated code fills them).
+    /// </summary>
+    private readonly ulong[] _lineBits = new ulong[4];
+    private bool _linesDirty = true;
+
+    private bool LinesMayHold(ulong first, ulong last)
+    {
+        if (_linesDirty)
+        {
+            Array.Clear(_lineBits);
+            ulong stack = *(ulong*)(_s + L.StackVa);
+            if (stack != InvalidTag) SetLineBit(stack >> 12);
+            for (int i = 0; i < L.PageLines; i++)
+            {
+                ulong va = *(ulong*)(_s + L.Pages + 16 * i);
+                if (va != InvalidTag) SetLineBit(va >> 12);
+            }
+            _linesDirty = false;
+        }
+        for (ulong vpn = first; ; vpn++)
+        {
+            if ((_lineBits[(vpn >> 6) & 3] >> (int)(vpn & 63) & 1) != 0) return true;
+            if (vpn == last) return false;
+        }
+    }
+
+    private void SetLineBit(ulong vpn) => _lineBits[(vpn >> 6) & 3] |= 1UL << (int)(vpn & 63);
 
     /// <summary>Follows kw_flush_tlb_range(start, end).</summary>
     private void FlushRange(ulong start, ulong end)
@@ -665,27 +698,77 @@ internal sealed unsafe class BlockCpu
                 if (e[0] == vpn) (e[0], e[1]) = (InvalidTag, 0);
                 if (e[2] == vpn) (e[2], e[3]) = (InvalidTag, 0);
             }
-            // The blocks of a page whose mapping changed are checked again before they run (Lookup): one
-            // unmapped here may be freed, filled again and mapped again without a flush.
-            // A flush follows each change of a valid entry (break-before-make): one that finds the
-            // page mapped as it was (an access flag set, say) leaves them as they are.
-            bool mapped = Walk(_cpu, vpn << 12, AccExec, out ulong lin);
+            if (vpn == last) break;
+        }
+        // The blocks of a page whose mapping changed are checked again before they run (Lookup): one
+        // unmapped here may be freed, filled again and mapped again without a flush.
+        // A flush follows each change of a valid entry (break-before-make): one that finds the
+        // page mapped as it was (an access flag set, say) leaves them as they are. Only pages with
+        // translations are walked: a long range (an exiting process's) goes by the pages that have.
+        // A page with translations whose mapping changed may be freed and come back with other
+        // code: then pages are compared with their copies again (Unchanged). Other flushes (most:
+        // the kernel flushes each page it maps) only end the cached fetch walks of their pages.
+        bool hit = false;
+        if (last - first >= (ulong)(_vpages.Count + _extra.Count))
+        {
+            foreach (ulong vpn in _vpages.Keys) if (vpn >= first && vpn <= last) _rangeHits.Add(vpn);
+            foreach (ulong vpn in _extra.Keys) if (vpn >= first && vpn <= last && !_vpages.ContainsKey(vpn)) _rangeHits.Add(vpn);
+            foreach (ulong vpn in _rangeHits) hit |= RecheckPage(vpn);
+            _rangeHits.Clear();
+        }
+        else
+        {
+            for (ulong vpn = first; ; vpn++)
+            {
+                hit |= RecheckPage(vpn);
+                if (vpn == last) break;
+            }
+        }
+        if (hit || last - first >= FetchEntries)
+        {
+            _flushes++;
+        }
+        else
+        {
+            for (ulong vpn = first; ; vpn++)
+            {
+                ref var f = ref _fetch[vpn & (FetchEntries - 1)];
+                if (f.Vpn == vpn) f.Flushes = 0;
+                if (vpn == last) break;
+            }
+        }
+    }
+
+    private readonly List<ulong> _rangeHits = [];
+
+    /// <summary>
+    /// Ends the translations mapped at vpn if it no longer maps the page they came from; whether
+    /// it had any so ended (or that could run again from a page changed since).
+    /// </summary>
+    private bool RecheckPage(ulong vpn)
+    {
+        bool known = _vpages.TryGetValue(vpn, out var vp);
+        if (!_extra.TryGetValue(vpn, out var regions) && !known) return false;
+        bool mapped = Walk(_cpu, vpn << 12, AccExec, out ulong lin), changed = false;
+        if (known && !(mapped && lin == vp!.Lin))
+        {
+            changed = true;
             // Native links into what this ends end too (only these: links lead to translated pages).
-            if (_vpages.TryGetValue(vpn, out var vp) && vp.Gen == _gen && !(mapped && lin == vp.Lin))
+            if (vp!.Gen == _gen)
             {
                 vp.Gen = 0;
                 Unlink("range");
             }
-            if (_extra.TryGetValue(vpn, out var regions))
-                foreach (var b in regions)
-                    if (!mapped || (vpn == b.Pc >> 12 ? b.Lin : Array.Find(b.Pages!, q => q.Vpn == vpn).Lin) != lin)
-                    {
-                        *b.Cell = 0;
-                        Unlink("range");
-                    }
-            if (vpn == last) break;
         }
-        _flushes++;
+        if (regions != null)
+            foreach (var b in regions)
+                if (!mapped || (vpn == b.Pc >> 12 ? b.Lin : Array.Find(b.Pages!, q => q.Vpn == vpn).Lin) != lin)
+                {
+                    changed = true;
+                    *b.Cell = 0;
+                    Unlink("range");
+                }
+        return changed;
     }
 
     /// <summary>Drops the write entries of a page that now holds translated code.</summary>
@@ -1274,6 +1357,7 @@ internal sealed unsafe class BlockCpu
         long lim = (long)Math.Min(left, (ulong)MaxRun);
         Budget = lim;
         ulong next = Invoke(b);
+        _linesDirty = true;
         int reason = Reason;
         Reason = 0;
         ulong ran = (ulong)(lim - Budget);
