@@ -28,10 +28,10 @@ command is `cslinux`, after go-linux's `golinux`.
   directory cannot be left through `..` or a symbolic link, and the
   guest's memory lies in a guarded reservation of its own.
 - **JIT.** Two opt-in JITs compile the guest's code: `GuestJit.BasicBlock`
-  translates each hot basic block (a shell loop 13.4 times as fast,
-  `sha256sum` 13.8 times, straight to x64 machine code on Linux x64 and
-  to IL elsewhere), and `GuestJit.Region` compiles regions of hot code
-  through WebAssembly and IL (2.5 and 6.6 times). Both run on x64 and
+  translates each hot basic block (a shell loop 13.9 times as fast,
+  `sha256sum` 16.8 times, process spawning 1.54 times, straight to x64
+  machine code on Linux x64 and to IL elsewhere), and `GuestJit.Region` compiles regions of hot code
+  through WebAssembly and IL (2.4 and 7.1 times). Both run on x64 and
   arm64 hosts.
 - **Docker compatible.** OCI images from any registry or from `docker
   save`, a docker-like API in C#, a `cslinux run` command, and the
@@ -420,21 +420,28 @@ default, and off under NativeAOT, since they need dynamic code.
   are refused and interpreted. `Machine.JitStats` counts what it did.
 
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
-and over in one machine, as Go's `b.Loop()` does. On x64 (4 cores),
-once warmed up:
+and over in one machine, as Go's `b.Loop()` does: each until its runs
+stop getting faster (.NET recompiles the kernel's hot methods for many
+seconds), then the median of its next runs. On x64 (4 cores), medians of
+three interleaved rounds:
 
 | | interpreter | `--jit` (region) | `--jit=block` | go-linux (arm64): RegionJIT / BasicBlockJIT |
 | --- | ---: | ---: | ---: | ---: |
-| shell loop, 100,000 iterations | 12.2 s | 4.57 s (2.5×) | 0.91 s (13.4×) | 2.1× / 12.8× |
-| `/proc/uptime` read, 20,000 times | 3.36 s | 1.33 s (2.3×) | 0.32 s (10.7×) | |
-| `seq 100000 \| sort -r` | 4.77 s | 2.22 s (1.9×) | 0.91 s (5.2×) | 1.7× / 4.1× |
-| `dd 16M \| sha256sum` | 2.23 s | 0.30 s (6.6×) | 0.162 s (13.8×) | 6× / 12× |
-| `dd 32M` to a file, `cat`, `rm` | 18.5 ms | 19.4 ms (0.8×) | 16.1 ms (1.15×) | — / 1.1× |
-| `/bin/true` 300 times | 333 ms | 315 ms (0.9×) | 269 ms (1.24×) | — / 1.4× |
+| shell loop, 100,000 iterations | 12.2 s | 5.05 s (2.4×) | 0.88 s (13.9×) | 2.1× / 12.8× |
+| `/proc/uptime` read, 20,000 times | 3.16 s | 1.54 s (2.1×) | 0.26 s (12.2×) | |
+| `seq 100000 \| sort -r` | 4.41 s | 2.34 s (1.9×) | 0.77 s (5.8×) | 1.7× / 4.1× |
+| `dd 16M \| sha256sum` | 2.06 s | 0.29 s (7.1×) | 0.123 s (16.8×) | 6× / 12× |
+| `dd 32M` to a file, `cat`, `rm` | 14.9 ms | 13.5 ms (1.1×) | 13.7 ms (1.09×) | — / 1.1× |
+| `/bin/true` 300 times | 112 ms | 221 ms (0.5×) | 72.7 ms (1.54×) | — / 1.4× |
 
-The timings of this machine vary by 10 to 20% from run to run; the
-`--jit` column is from an earlier run, against that run's interpreter.
-go-linux's figures are from its README; its JITs run only on arm64.
+The timings of this machine vary by 10 to 20% from run to run, more for
+the short ones (spawning: 2.3×, 1.6× and 1.54× in the three rounds).
+Spawning is mostly kernel work: the thread of an ended kernel task runs
+the next new one (starting a thread took about 230 µs before it ran),
+a task switch wakes its target on the CPU it leaves (another, idle CPU
+took about 35 µs), and the TLB flush the kernel makes for each page it
+maps skips pages without translations. go-linux's figures are from its
+README; its JITs run only on arm64.
 
 ## Requirements
 
