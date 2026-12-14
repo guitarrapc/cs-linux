@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -20,29 +21,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # wasm2cs is private: a fine-grained token with read access to its contents, kept in the
-      # repository secret WASM2CS_TOKEN, fetches the submodule.
-      - name: Fetch wasm2cs (submodule)
-        env:
-          WASM2CS_TOKEN: ${{ secrets.WASM2CS_TOKEN }}
-        run: |
-          if [ -z "$WASM2CS_TOKEN" ]; then
-            echo "::error::the repository secret WASM2CS_TOKEN (read access to guitarrapc/wasm2cs) is not set"
-            exit 1
-          fi
-          auth=$(printf 'x-access-token:%s' "$WASM2CS_TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" submodule update --init --depth 1
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "11.0.x"
-      - name: Cache kernel wasm
-        uses: actions/cache@v4
-        with:
-          path: .cache
-          key: unkernel-${{ hashFiles('scripts/gen-kernel.sh') }}
-      - name: Generate kernel
-        run: scripts/gen-kernel.sh
+      # LinuxWasm2Cs (the translated kernel) is in GitHub Packages: the package grants this
+      # repository read access (its settings, Manage Actions access), so GITHUB_TOKEN restores it.
+      - name: Authenticate to GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dotnet nuget update source guitarrapc --configfile nuget.config \
+            --username "$GITHUB_ACTOR" --password "$GITHUB_TOKEN" --store-password-in-clear-text
       - name: Publish (ReadyToRun)
         run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -o out
       - name: Smoke test

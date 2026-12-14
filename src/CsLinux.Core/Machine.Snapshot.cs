@@ -1,5 +1,5 @@
 using System.Runtime.InteropServices;
-using KernelModule = CsLinux.Kernel.Kernel;
+using KernelModule = LinuxWasm2Cs.Kernel;
 
 namespace CsLinux;
 
@@ -105,7 +105,7 @@ public sealed partial class Machine
         }
         Flush();
         var (ready, cid, maxPacket) = _vsock.Announced();
-        request.TrySetResult(new MachineSnapshot(CsLinux.Kernel.KernelBundle.KernelDigest, size, runs, MonotonicNs,
+        request.TrySetResult(new MachineSnapshot(LinuxWasm2Cs.KernelBundle.KernelDigest, size, runs, MonotonicNs,
             new MachineSnapshot.VsockState(ready, cid, maxPacket), _net != null, null, [], [], false));
         return 0;
     }

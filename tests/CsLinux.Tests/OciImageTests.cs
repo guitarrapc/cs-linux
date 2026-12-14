@@ -13,7 +13,7 @@ public static class TestImages
 {
     public static byte[] BusyBox()
     {
-        var d = Kernel.KernelBundle.Initrd;
+        var d = LinuxWasm2Cs.KernelBundle.Initrd;
         int i = 0;
         while (i + 110 <= d.Length)
         {
