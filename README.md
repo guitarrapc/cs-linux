@@ -352,6 +352,7 @@ Ported and embedded works (go-linux, unkernel) and their licenses are listed in 
 | `bench/CsLinux.Bench` | go-linux's guest benchmarks, repeated in one machine |
 | `tests/CsLinux.Tests` | xunit tests that boot a machine (file API, waits, host programs, OCI images, the Docker Engine API) and test the network rules and a registry pull |
 | `scripts/smoke-test.sh` | boots the machine and checks commands, files, volumes, ttys and published ports |
+| `.github/workflows` | CI and the `actions.lock` check; see [docs/github-actions.md](docs/github-actions.md) |
 
 ---
 
