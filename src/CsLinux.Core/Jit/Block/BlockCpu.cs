@@ -141,10 +141,21 @@ internal sealed unsafe class BlockCpu
         return (ulong*)_cellChunks[^1] + _cellsUsed++;
     }
 
-    private void RetireCell(VPage vp)
+    private void RetireCell(ulong* cell)
     {
-        vp.Gen = 0;
-        _retiredCells.Push((nint)vp.Cell);
+        *cell = 0;
+        _retiredCells.Push((nint)cell);
+    }
+
+    /// <summary>The regions over more than one page, by the other virtual pages they are in.</summary>
+    private readonly Dictionary<ulong, List<Block>> _extra = [];
+
+    /// <summary>Whether the other pages of b's region map the linear pages it was translated from, as they were.</summary>
+    private bool PagesHold(ulong cpu, Block b)
+    {
+        foreach (var (vpn, lin) in b.Pages!)
+            if (!FetchPage(cpu, vpn << 12, out ulong l) || l != lin || !Unchanged(lin)) return false;
+        return b.Gen != Dead;
     }
 
     private sealed class Block(ulong pc, ulong lin, Insn[]? code)
@@ -154,10 +165,17 @@ internal sealed unsafe class BlockCpu
         public readonly ulong Lin = lin;
         /// <summary>Its instructions; null: kwemu runs the first.</summary>
         public Insn[]? Code = code;
+        /// <summary>The other blocks of its region (in its page, reached from it by direct branches), compiled with it.</summary>
+        public (ulong Pc, Insn[] Code)[]? More;
+        /// <summary>The instructions of the first block.</summary>
         public readonly int N = code?.Length ?? 0;
         /// <summary><see cref="Dead"/> once dropped.</summary>
         public ulong Gen;
         public VPage? VP;
+        /// <summary>Its generation cell: its page's (<see cref="VPage.Cell"/>), or its own if its region spans pages.</summary>
+        public ulong* Cell;
+        /// <summary>The other pages its region's code is in (virtual page, linear page), if any.</summary>
+        public (ulong Vpn, ulong Lin)[]? Pages;
         public volatile bool Ready;
         /// <summary>1 once a thread compiles it (it may be in both queues).</summary>
         public int Claimed;
@@ -223,7 +241,7 @@ internal sealed unsafe class BlockCpu
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(25))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(FetchPage(_cpu, pc, out var lin) ? string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (pc & 0xfff) + 4 * (ulong)k).ToString("x8"))) : "?")}]");
-        if (s_trace) Console.Error.WriteLine($"bbjit: calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} misses {_c.Misses} translated {_c.Translated}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} misses {_c.Misses} translated {_c.Translated}");
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
         NativeMemory.AlignedFree(_native);
@@ -605,9 +623,12 @@ internal sealed unsafe class BlockCpu
             // unmapped here may be freed, filled again and mapped again without a flush.
             // A flush follows each change of a valid entry (break-before-make): one that finds the
             // page mapped as it was (an access flag set, say) leaves them as they are.
-            if (_vpages.TryGetValue(vpn, out var vp) && vp.Gen == _gen
-                && !(Walk(_cpu, vpn << 12, AccExec, out ulong lin) && lin == vp.Lin))
+            bool mapped = Walk(_cpu, vpn << 12, AccExec, out ulong lin);
+            if (_vpages.TryGetValue(vpn, out var vp) && vp.Gen == _gen && !(mapped && lin == vp.Lin))
                 vp.Gen = 0;
+            if (_extra.TryGetValue(vpn, out var regions))
+                foreach (var b in regions)
+                    if (!mapped || (vpn == b.Pc >> 12 ? b.Lin : Array.Find(b.Pages!, q => q.Vpn == vpn).Lin) != lin) *b.Cell = 0;
             if (vpn == last) break;
         }
         _flushes++;
@@ -659,7 +680,7 @@ internal sealed unsafe class BlockCpu
     {
         if (s_verify) return; // Verify runs one block at a time.
         _native[4 * i + 1] = (ulong)b.Fn;
-        _native[4 * i + 2] = (ulong)b.VP!.Cell;
+        _native[4 * i + 2] = (ulong)b.Cell;
         _native[4 * i] = b.Pc ^ _epoch;
     }
 
@@ -685,9 +706,9 @@ internal sealed unsafe class BlockCpu
     private Block? Lookup(ulong cpu, ulong pc)
     {
         ref var e = ref _jump[JumpIndex(pc)];
-        if (e.Tag == (pc ^ _epoch) && e.Block!.VP!.Gen == _gen) return e.Block;
+        if (e.Tag == (pc ^ _epoch) && *e.Block!.Cell == _gen) return e.Block;
         bool known = _byPc.TryGetValue(pc, out var b);
-        if (known && b!.VP!.Gen == _gen && b.VP.Lin == b.Lin)
+        if (known && *b!.Cell == _gen && b.VP!.Lin == b.Lin)
         {
             Cache(b);
             return b;
@@ -695,10 +716,21 @@ internal sealed unsafe class BlockCpu
         if ((pc & 3) != 0 || !FetchPage(cpu, pc, out ulong lin)) return null;
         if (known && b!.Lin == lin && Unchanged(lin))
         {
-            // The page is as it was translated: its blocks mapped at this virtual page run again.
-            (b.VP!.Gen, b.VP.Lin) = (_gen, lin);
-            Cache(b);
-            return b;
+            // The page is as it was translated: its blocks mapped at this virtual page run again (a
+            // region over other pages too if they are as they were).
+            if (b.Pages == null || b.Gen != Dead && PagesHold(cpu, b))
+            {
+                (b.VP!.Gen, b.VP.Lin) = (_gen, lin);
+                if (b.Pages != null) *b.Cell = _gen;
+                Cache(b);
+                return b;
+            }
+            if (b.Gen != Dead)
+            {
+                _byPc.Remove(pc);
+                Forget(b);
+                NewEpoch();
+            }
         }
         known = _byPc.TryGetValue(pc, out b);
         if (!known)
@@ -734,8 +766,29 @@ internal sealed unsafe class BlockCpu
                 Protect(lin);
             }
             p.Blocks.Add(nb);
+            if (!s_verify) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
+            if (nb.Pages != null)
+            {
+                foreach (var (vpn, plin) in nb.Pages)
+                {
+                    if (!_pages.TryGetValue(plin, out var q) || !Unchanged(plin))
+                    {
+                        q = new CodePage(new ReadOnlySpan<byte>(_base + plin, PageSize).ToArray(), _flushes);
+                        _pages[plin] = q;
+                        Protect(plin);
+                    }
+                    q.Blocks.Add(nb);
+                    ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(_extra, vpn, out _);
+                    (list ??= []).Add(nb);
+                }
+                ref var own = ref CollectionsMarshal.GetValueRefOrAddDefault(_extra, pc >> 12, out _);
+                (own ??= []).Add(nb);
+                nb.Cell = NewCell();
+                *nb.Cell = _gen;
+            }
             _c.Translated++;
             _c.GuestInsns += code.Length;
+            if (nb.More != null) foreach (var (_, c) in nb.More) _c.GuestInsns += c.Length;
             Enqueue(nb);
         }
         if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
@@ -744,6 +797,7 @@ internal sealed unsafe class BlockCpu
         page.Blocks.Add(nb);
         (page.Gen, page.Lin) = (_gen, lin);
         nb.VP = page;
+        if (nb.Pages == null) nb.Cell = page.Cell;
         _byPc[pc] = nb;
         Cache(nb);
         return nb;
@@ -855,6 +909,81 @@ internal sealed unsafe class BlockCpu
         return false;
     }
 
+    /// <summary>
+    /// How far a region goes (tuning knobs, read from the environment): blocks and instructions in
+    /// one method, and pages besides the entry's (0, the default: regions on other pages measured no
+    /// faster, and cost more to compile).
+    /// </summary>
+    private static readonly int MaxRegionBlocks = Env("CSLINUX_BBJIT_BLOCKS", 32), MaxRegionInsns = Env("CSLINUX_BBJIT_INSNS", 512), MaxRegionPages = Env("CSLINUX_BBJIT_PAGES", 0);
+    private static int Env(string name, int value) => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : value;
+
+    /// <summary>
+    /// The blocks to compile with the block at pc: those of its page that the region's direct branches
+    /// (and fall-throughs) reach and that have run (they are translated, or counted half way), so that
+    /// a loop over them runs in one method with the guest registers in locals.
+    /// </summary>
+    private (ulong Pc, Insn[] Code)[]? Region(ulong cpu, ulong pc, ulong lin, Insn[] code, out (ulong Vpn, ulong Lin)[]? pages)
+    {
+        List<(ulong Vpn, ulong Lin)>? other = null;
+        List<(ulong Pc, Insn[] Code)>? more = null;
+        var queue = new Queue<(ulong Pc, Insn[] Code)>();
+        var seen = new HashSet<ulong> { pc };
+        queue.Enqueue((pc, code));
+        int total = code.Length;
+        Span<ulong> next = stackalloc ulong[2];
+        while (queue.TryDequeue(out var blk))
+        {
+            var last = blk.Code[^1];
+            ulong end = blk.Pc + 4 * (ulong)blk.Code.Length, at = end - 4;
+            int nn = 0;
+            switch (last.Op)
+            {
+                case Op.B:
+                    // A call goes on at its return too, which a return in the method can reach.
+                    next[nn++] = at + (ulong)last.Off;
+                    if (A64.Bits(last.W, 31, 31) == 1) next[nn++] = end;
+                    break;
+                case Op.BCond or Op.CB or Op.TB:
+                    next[nn++] = at + (ulong)last.Off;
+                    next[nn++] = end;
+                    break;
+                case Op.BR or Op.Svc:
+                    break;
+                default:
+                    // Ended at the block's size limit, not before an instruction kwemu runs.
+                    if (blk.Code.Length == MaxBlock) next[nn++] = end;
+                    break;
+            }
+            foreach (ulong t in next[..nn])
+            {
+                if ((t & 3) != 0 || !seen.Add(t)) continue;
+                if (!_byPc.ContainsKey(t) && _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < Threshold / 2) continue;
+                ulong tlin = lin;
+                if (t >> 12 != pc >> 12)
+                {
+                    int known = other?.FindIndex(q => q.Vpn == t >> 12) ?? -1;
+                    if (known >= 0) tlin = other![known].Lin;
+                    else if (!FetchPage(cpu, t, out tlin) || (other?.Count ?? 0) >= MaxRegionPages) continue;
+                    else (other ??= []).Add((t >> 12, tlin));
+                }
+                var c = Translate(t, tlin);
+                if (c == null || total + c.Length > MaxRegionInsns || (more?.Count ?? 0) + 1 >= MaxRegionBlocks) continue;
+                total += c.Length;
+                (more ??= []).Add((t, c));
+                queue.Enqueue((t, c));
+            }
+        }
+        pages = null;
+        if (more == null) return null;
+        // Only the pages that blocks were taken from.
+        if (other != null)
+        {
+            var used = other.FindAll(q => more.Exists(m => m.Pc >> 12 == q.Vpn));
+            if (used.Count > 0) pages = [.. used];
+        }
+        return [.. more];
+    }
+
     /// <summary>Whether the code page lin holds what its translations were made from; if not, they are dropped.</summary>
     private bool Unchanged(ulong lin)
     {
@@ -907,8 +1036,18 @@ internal sealed unsafe class BlockCpu
             if (vp.Blocks.Count == 0)
             {
                 _vpages.Remove(vpn);
-                RetireCell(vp);
+                RetireCell(vp.Cell);
             }
+        }
+        if (b.Pages != null && b.Gen != Dead)
+        {
+            foreach (ulong pvpn in b.Pages.Select(q => q.Vpn).Append(vpn))
+                if (_extra.TryGetValue(pvpn, out var list))
+                {
+                    list.Remove(b);
+                    if (list.Count == 0) _extra.Remove(pvpn);
+                }
+            RetireCell(b.Cell);
         }
         b.Gen = Dead;
     }
@@ -918,8 +1057,16 @@ internal sealed unsafe class BlockCpu
         _c.Resets++;
         _byPc.Clear();
         _pages.Clear();
-        foreach (var vp in _vpages.Values) RetireCell(vp);
+        foreach (var vp in _vpages.Values) RetireCell(vp.Cell);
         _vpages.Clear();
+        foreach (var list in _extra.Values)
+            foreach (var b in list)
+                if (b.Gen != Dead)
+                {
+                    RetireCell(b.Cell);
+                    b.Gen = Dead;
+                }
+        _extra.Clear();
         Array.Clear(_jump);
         NewEpoch();
     }
@@ -1053,7 +1200,7 @@ internal sealed unsafe class BlockCpu
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Install checks that dynamic code runs.")]
     private static void Compile(Block b)
     {
-        DynamicMethod method = new BlockEmitter(b.Pc, b.Code!).Emit();
+        DynamicMethod method = new BlockEmitter(b.Pc, b.Code!, b.More).Emit();
         // Compiled now, on this thread: with no object first, the method returns at once.
         method.CreateDelegate<Func<object?, nint, ulong>>()(null, 0);
         var del = method.CreateDelegate<Func<nint, ulong>>(b);
@@ -1061,6 +1208,7 @@ internal sealed unsafe class BlockCpu
         b.Del = del;
         b.Fn = JitCode.Direct ? JitCode.DirectEntry(del) : 0;
         b.Code = null;
+        b.More = null;
         b.Ready = true;
     }
 

@@ -266,9 +266,11 @@ did. It needs dynamic code, so it is off under NativeAOT.
 `MachineConfig.Jit = GuestJit.BasicBlock` (`--jit=block`) is go-linux's BasicBlockJIT: the host
 takes over kwemu's `kw_run` (wasm2cs's `--table-calls` routes the kernel's calls to it through
 function table slots) and translates each guest arm64 basic block that has run 16 times into a
-`DynamicMethod` of its own, guest registers in IL locals and flags computed only where they are
-read. Loads and stores go through a software TLB, checked inline (a miss walks the guest's page
-tables). A block branching to translated code tail-calls it through a jump cache; a store into a
+`DynamicMethod`, together with the hot blocks on its page that it branches or returns to (up to
+32 blocks, 512 instructions), branches between them being IL branches and loops staying inside
+the method. The guest registers a method uses most live in IL locals, the others in memory; flags
+are computed only where they are read. Loads and stores go through a two-way software TLB, checked
+inline (a miss walks the guest's page tables). A block branching to translated code tail-calls it through a jump cache; a store into a
 code page drops its translations. What the translator does not know (floating point, system
 instructions, pair exclusives) runs on kwemu in stretches, kwemu also taking every fault and
 syscall. Exclusive loads and stores run translated when they sit in one block with only register
@@ -284,16 +286,17 @@ and files: means of repeated runs):
 
 | | interpreter | `--jit` (region) | `--jit=block` | go-linux (arm64, its README): RegionJIT / BasicBlockJIT |
 | --- | --- | --- | --- | --- |
-| shell loop, 100,000 iterations | 11.5 s | 4.57 s (2.5×) | 2.11 s (5.4×) | 2.1× / 12.8× |
-| `/proc/uptime` read, 20,000 times | 3.0 s | 1.33 s (2.3×) | 0.63 s (4.8×) | |
-| `seq 100000 \| sort -r` | 4.26 s | 2.22 s (1.9×) | 1.80 s (2.4×) | 1.7× / 4.1× |
-| `dd 16M \| sha256sum` | 2.01 s | 0.30 s (6.6×) | 0.33 s (6.2×) | 6× / 12× |
-| `dd 32M` to a file, `cat`, `rm` | 15.5 ms | 19.4 ms (0.8×) | 15.6 ms (1.0×) | — / 1.1× |
-| `/bin/true` 300 times | 276 ms | 315 ms (0.9×) | 232 ms (1.2×) | — / 1.4× |
+| shell loop, 100,000 iterations | 11.5 s | 4.57 s (2.5×) | 1.32 s (8.7×) | 2.1× / 12.8× |
+| `/proc/uptime` read, 20,000 times | 3.0 s | 1.33 s (2.3×) | 0.40 s (7.6×) | |
+| `seq 100000 \| sort -r` | 4.26 s | 2.22 s (1.9×) | 1.08 s (3.9×) | 1.7× / 4.1× |
+| `dd 16M \| sha256sum` | 2.01 s | 0.30 s (6.6×) | 0.19 s (10.7×) | 6× / 12× |
+| `dd 32M` to a file, `cat`, `rm` | 15.5 ms | 19.4 ms (0.8×) | 12.2 ms (1.3×) | — / 1.1× |
+| `/bin/true` 300 times | 276 ms | 315 ms (0.9×) | 201 ms (1.4×) | — / 1.4× |
 
-The basic blocks' remaining gap to go-linux's arm64 figures is mostly the cost of leaving
-translated code (to the dispatcher, kwemu or the kernel), which go-linux's machine code pays less
-of, and floating point (sort) left to kwemu.
+The basic blocks reach go-linux's arm64 figures for files and process spawning and come close for
+sort; the shell loop and sha256sum remain short of them, the code .NET makes of the IL (soft TLB
+checks, registers kept in memory past the eight in locals) costing more per guest instruction
+than go-linux's own machine code.
 
 kwemu keeps forming regions as processes come and go (a few to twenty-odd per run here), and
 .NET takes tens of milliseconds over each. So .NET compiles them on a thread of the pool, and
@@ -438,8 +441,10 @@ wasm モジュールにし、ホストがそれを IL（`DynamicMethod`）にコ
 `MachineConfig.Jit = GuestJit.BasicBlock`（CLI は `--jit=block`）は go-linux の BasicBlockJIT
 相当です。カーネルが呼ぶ kwemu の `kw_run` をホストが引き受け（wasm2cs の `--table-calls` で関数
 テーブルのスロット経由にしています）、16 回実行されたゲストの arm64 の基本ブロックを 1 つずつ
-`DynamicMethod` に変換します。ゲストのレジスタは IL のローカル、フラグは読む所でだけ計算します。
-ロード・ストアはソフトウェア TLB を IL の中で引き、外れたらゲストのページテーブルを引きます。変換済みの
+`DynamicMethod` に変換します。同じページにあって分岐先・戻り先になる実行回数の多いブロックも同じ
+メソッドに入れ（最大 32 ブロック・512 命令）、その間の分岐は IL の分岐、ループはメソッドの中で回ります。
+よく使うゲストのレジスタは IL のローカル、それ以外はメモリに置き、フラグは読む所でだけ計算します。
+ロード・ストアは 2 ウェイのソフトウェア TLB を IL の中で引き、外れたらゲストのページテーブルを引きます。変換済みの
 ブロックへの分岐はジャンプキャッシュを通して末尾呼び出しで続け、コードのページへのストアはその変換を
 捨てます。変換しない命令（浮動小数点、システム命令、ペアの排他アクセスなど）と例外・システムコールは
 kwemu が実行します。排他ロード・ストアは、間がレジスタの計算だけで 1 つのブロックに収まるときは変換し、
@@ -454,15 +459,16 @@ kwemu が実行します。`CSLINUX_BBJIT_VERIFY=1` でストアのないブロ�
 
 | | インタプリタ | `--jit`（領域） | `--jit=block` | go-linux（arm64、README の値）RegionJIT / BasicBlockJIT |
 | --- | --- | --- | --- | --- |
-| シェルのループ 10 万回 | 11.5 秒 | 4.57 秒（2.5 倍） | 2.11 秒（5.4 倍） | 2.1 倍 / 12.8 倍 |
-| `/proc/uptime` の読み込み 2 万回 | 3.0 秒 | 1.33 秒（2.3 倍） | 0.63 秒（4.8 倍） | |
-| `seq 100000 \| sort -r` | 4.26 秒 | 2.22 秒（1.9 倍） | 1.80 秒（2.4 倍） | 1.7 倍 / 4.1 倍 |
-| `dd 16M \| sha256sum` | 2.01 秒 | 0.30 秒（6.6 倍） | 0.33 秒（6.2 倍） | 6 倍 / 12 倍 |
-| `dd 32M` でファイルに書き `cat`・`rm` | 15.5 ms | 19.4 ms（0.8 倍） | 15.6 ms（1.0 倍） | — / 1.1 倍 |
-| `/bin/true` 300 回 | 276 ms | 315 ms（0.9 倍） | 232 ms（1.2 倍） | — / 1.4 倍 |
+| シェルのループ 10 万回 | 11.5 秒 | 4.57 秒（2.5 倍） | 1.32 秒（8.7 倍） | 2.1 倍 / 12.8 倍 |
+| `/proc/uptime` の読み込み 2 万回 | 3.0 秒 | 1.33 秒（2.3 倍） | 0.40 秒（7.6 倍） | |
+| `seq 100000 \| sort -r` | 4.26 秒 | 2.22 秒（1.9 倍） | 1.08 秒（3.9 倍） | 1.7 倍 / 4.1 倍 |
+| `dd 16M \| sha256sum` | 2.01 秒 | 0.30 秒（6.6 倍） | 0.19 秒（10.7 倍） | 6 倍 / 12 倍 |
+| `dd 32M` でファイルに書き `cat`・`rm` | 15.5 ms | 19.4 ms（0.8 倍） | 12.2 ms（1.3 倍） | — / 1.1 倍 |
+| `/bin/true` 300 回 | 276 ms | 315 ms（0.9 倍） | 201 ms（1.4 倍） | — / 1.4 倍 |
 
-基本ブロックの go-linux（arm64）との差は、主に変換したコードから出る（ディスパッチャ・kwemu・カーネルへ）
-コストで、機械語を出す go-linux はこれが小さいこと、sort では浮動小数点を kwemu に任せていることによります。
+基本ブロックはファイルとプロセス生成で go-linux（arm64）の値に届き、sort もほぼ同じです。シェルのループと
+sha256sum はまだ届かず、.NET が IL から作るコード（ソフトウェア TLB の確認、ローカルに置く 8 個を超える
+レジスタのメモリ読み書き）がゲストの 1 命令あたり go-linux の機械語より重いためです。
 
 kwemu はプロセスの出入りに合わせて領域を作り続け（ここでは 1 回あたり数個〜20 個ほど）、.NET は
 1 つに数十 ms かかります。そこで .NET のコンパイルはスレッドプールで行い、コードができるまで kwemu は
