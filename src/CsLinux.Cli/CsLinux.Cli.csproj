@@ -6,9 +6,12 @@
     <RootNamespace>CsLinux.Cli</RootNamespace>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <TieredPGO>true</TieredPGO>
-    <!-- Precompiled code keeps the huge emulator functions fully optimized: the JIT compiles
-         methods past its size limits with MinOpts. Applies to dotnet publish with a runtime id. -->
-    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- dotnet publish with a runtime id makes one native binary (NativeAOT), with LinuxWasm2Cs's
+         guard helper linked in. Precompiled code also keeps the huge emulator functions fully
+         optimized: the JIT compiles methods past its size limits with MinOpts.
+         -p:PublishAot=false publishes ReadyToRun instead, for the Region JIT. -->
+    <PublishAot>true</PublishAot>
+    <PublishReadyToRun Condition="'$(PublishAot)' != 'true'">true</PublishReadyToRun>
   </PropertyGroup>
   <ItemGroup>
     <!-- .NET recompiles hot methods only once no new method has run for 100 ms; each region the
