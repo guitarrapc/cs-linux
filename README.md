@@ -154,6 +154,10 @@ using var app = new Machine(new MachineConfig { Image = application,
 // A program of app connects to db:5432.
 ```
 
+A name on the network resolves to an address of 198.18.0.0/15, and a
+TCP connection to it arrives at the same port of the other machine's
+loopback; what a machine reaches outside is still what its rules say.
+
 Servers of your own process join a network the same way, as docker
 compose's services do: the machines find them by name, and the process
 finds the machines by theirs, with no socket of the host.
@@ -276,7 +280,9 @@ the way, so no path leads out, not through `..` and not through a
 symbolic link. The guest sees every file as owned by uid 1000.
 
 The network rules are judged on the host for every connection the guest
-makes: a user-mode TCP/IP stack on the host (a port of go-linux's
+makes. With an allow rule the guest gets eth0 on a virtual subnet of its
+own (10.0.2.15/24 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3), and a
+user-mode TCP/IP stack on the host (a port of go-linux's
 `internal/netstack`) terminates the guest's TCP connections and UDP
 flows, and makes each one on the host's sockets if the rules allow it.
 Deny rules always win, allow rules do not cover private or loopback
@@ -390,23 +396,52 @@ methods over its size limits without optimization.
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
 default, and off under NativeAOT, since they need dynamic code.
 
-- `GuestJit.BasicBlock` (`--jit=block`) translates each basic block of
-  the guest's code that has run 16 times, with the hot blocks on its
-  page that it branches to, into x64 machine code on Linux x64 and into
-  IL elsewhere. Loads and stores go through a software TLB of the
-  guest's page tables. Against the interpreter, a shell loop ran 13.9
-  times as fast, `/proc/uptime` reads 12.2 times, `sort` 5.8 times,
-  `sha256sum` 16.8 times and process spawning 1.54 times.
+- `GuestJit.BasicBlock` (`--jit=block`) takes over the guest CPU's
+  `kw_run` (wasm2cs's `--table-calls` routes the kernel's calls to it)
+  and translates each basic block of the guest's code that has run 16
+  times, with the hot blocks on its page that it branches or returns to
+  (up to 32 blocks, 512 instructions). On Linux x64 it emits x64
+  machine code straight into an executable arena, with sp, x30, x0-x3,
+  x19, x20 and x29 kept in host registers and flags taken from the
+  host's; on arm64 hosts, and with `CSLINUX_BBJIT_NATIVE=0`, it emits
+  IL (`DynamicMethod`). Loads and stores go through a two-way software
+  TLB of the guest's page tables, checked inline. What it does not
+  translate (floating point, system instructions, faults and system
+  calls) runs on the guest CPU. Blocks are compiled on the thread pool,
+  the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
+  block both ways and compares.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
-  hot blocks it branches to into WebAssembly, which the host compiles to
-  IL. A shell loop ran 2.4 times as fast, `sort` 1.9 times and
-  `sha256sum` 7.1 times.
+  hot blocks it branches to into a small integer-only WebAssembly
+  module, which the host compiles to IL and puts straight into the
+  kernel's function table. A 32-bit guest address plus the memory's
+  4 GiB guard cannot leave the reservation, so most accesses need no
+  check. Regions with floating point, or too big for .NET to optimize,
+  are refused and interpreted. `Machine.JitStats` counts what it did.
 
-The benchmark (`bench/CsLinux.Bench`, go-linux's `BenchmarkGuest`
-workloads), every figure and how each JIT works are in
-[docs/speed.md](docs/speed.md); how the host implements the kernel's
-imports is in [docs/host.md](docs/host.md).
+`bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
+and over in one machine, as Go's `b.Loop()` does: each until its runs
+stop getting faster (.NET recompiles the kernel's hot methods for many
+seconds), then the median of its next runs. On x64 (4 cores), medians of
+three interleaved rounds:
+
+| | interpreter | `--jit` (region) | `--jit=block` | go-linux (arm64): RegionJIT / BasicBlockJIT |
+| --- | ---: | ---: | ---: | ---: |
+| shell loop, 100,000 iterations | 12.2 s | 5.05 s (2.4×) | 0.88 s (13.9×) | 2.1× / 12.8× |
+| `/proc/uptime` read, 20,000 times | 3.16 s | 1.54 s (2.1×) | 0.26 s (12.2×) | |
+| `seq 100000 \| sort -r` | 4.41 s | 2.34 s (1.9×) | 0.77 s (5.8×) | 1.7× / 4.1× |
+| `dd 16M \| sha256sum` | 2.06 s | 0.29 s (7.1×) | 0.123 s (16.8×) | 6× / 12× |
+| `dd 32M` to a file, `cat`, `rm` | 14.9 ms | 13.5 ms (1.1×) | 13.7 ms (1.09×) | — / 1.1× |
+| `/bin/true` 300 times | 112 ms | 221 ms (0.5×) | 72.7 ms (1.54×) | — / 1.4× |
+
+The timings of this machine vary by 10 to 20% from run to run, more for
+the short ones (spawning: 2.3×, 1.6× and 1.54× in the three rounds).
+Spawning is mostly kernel work: the thread of an ended kernel task runs
+the next new one (starting a thread took about 230 µs before it ran),
+a task switch wakes its target on the CPU it leaves (another, idle CPU
+took about 35 µs), and the TLB flush the kernel makes for each page it
+maps skips pages without translations. go-linux's figures are from its
+README; its JITs run only on arm64.
 
 ## Requirements
 
@@ -441,7 +476,7 @@ but have not been tested.
 ## License
 
 cs-linux's own code is under the MIT license ([LICENSE](LICENSE)).
-Parts of it are ports of go-linux (MIT); [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
+Parts of it are ports of go-linux (MIT); [THIRD-PARTY.md](THIRD-PARTY.md)
 lists them.
 
 The kernel it runs is not. [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs)
