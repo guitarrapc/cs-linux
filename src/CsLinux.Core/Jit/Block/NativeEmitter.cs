@@ -1381,12 +1381,21 @@ internal sealed class NativeEmitter
             {
                 a.Bind(other);
                 Count(32);
-                Access(bytes, fill, true, -1, kwemu);
+                // A read through sp's page on a page it may not write (copy-on-write after a fork,
+                // say): through the read TLB, the page left as it was.
+                int read = fill && !write ? a.NewLabel() : kwemu;
+                Access(bytes, fill, true, -1, read);
                 a.Mov(R.Rcx, R.Rax);
                 a.AluImm(X64.And, R.Rcx, -4096);
                 a.Store(S(va), R.Rcx);
                 a.Store(S(va + 8), R.Rdx);
                 a.Jmp(done);
+                if (read != kwemu)
+                {
+                    a.Bind(read);
+                    Access(bytes, false, true, -1, kwemu);
+                    a.Jmp(done);
+                }
             });
             return;
         }
