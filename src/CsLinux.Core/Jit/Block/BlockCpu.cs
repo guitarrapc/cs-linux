@@ -216,6 +216,7 @@ internal sealed unsafe class BlockCpu
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
         }
         *(ulong*)(_s + L.Gen) = _gen;
+        *(ulong*)(_s + L.LinkGen) = 1;
         *(nint*)(_s + L.Jump) = (nint)_native;
         *(ulong*)(_s + L.Epoch) = _epoch;
         _self = GCHandle.Alloc(this, GCHandleType.Weak);
@@ -601,7 +602,11 @@ internal sealed unsafe class BlockCpu
     {
         for (int i = 0; i < L.TlbSets; i++) ClearSet(i);
         _filled.Clear();
+        DropStack();
     }
+
+    /// <summary>Drops the native code's stack page (<see cref="L.StackVa"/>) with the TLB entries.</summary>
+    private void DropStack() => *(ulong*)(_s + L.StackVa) = InvalidTag;
 
     /// <summary>Follows kw_set_pgd and kw_flush_tlb_all.</summary>
     private void FlushAll()
@@ -615,6 +620,8 @@ internal sealed unsafe class BlockCpu
             foreach (ushort i in _filled) ClearSet(i);
             _filled.Clear();
         }
+        DropStack();
+        Unlink();
         // A new generation: the blocks of each page are checked again before they run (Lookup).
         *(ulong*)(_s + L.Gen) = ++_gen;
         _flushes++;
@@ -630,6 +637,8 @@ internal sealed unsafe class BlockCpu
             FlushAll();
             return;
         }
+        DropStack();
+        Unlink();
         for (ulong vpn = first; ; vpn++)
         {
             int set = (int)(vpn & (L.TlbSets - 1));
@@ -657,6 +666,7 @@ internal sealed unsafe class BlockCpu
     /// <summary>Drops the write entries of a page that now holds translated code.</summary>
     private void Protect(ulong lin)
     {
+        DropStack();
         ulong host = (ulong)_base + lin;
         foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
         {
@@ -670,8 +680,12 @@ internal sealed unsafe class BlockCpu
 
     // ---- blocks --------------------------------------------------------------------
 
+    /// <summary>Ends the native code's links (<see cref="L.LinkGen"/>): their targets are looked up again.</summary>
+    private void Unlink() => ++*(ulong*)(_s + L.LinkGen);
+
     private void NewEpoch()
     {
+        Unlink();
         _epoch += 1UL << 48;
         if (_epoch == 0)
         {
@@ -1105,6 +1119,7 @@ internal sealed unsafe class BlockCpu
 
     private void Forget(Block b)
     {
+        Unlink();
         ulong vpn = b.Pc >> 12;
         if (_vpages.TryGetValue(vpn, out var vp))
         {

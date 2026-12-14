@@ -332,9 +332,30 @@ internal sealed class NativeEmitter
             return;
         }
         int i = L.JumpIndex(pc);
-        a.MovImm(R.Rax, pc);
-        a.MovImm(R.Rcx, (ulong)(_jump + 32L * i));
-        Chain();
+        long slot = _code.NewSlot();
+        if (slot == 0)
+        {
+            a.MovImm(R.Rax, pc);
+            a.MovImm(R.Rcx, (ulong)(_jump + 32L * i));
+            Chain();
+            return;
+        }
+        // Linked: the code the slot holds, if made in this link generation; else through the jump
+        // cache, which links it.
+        StorePool();
+        int unlinked = a.NewLabel();
+        a.MovImm(R.Rcx, (ulong)slot);
+        a.Load(R.Rdx, S(L.LinkGen));
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 8));
+        a.J(CC.NE, unlinked);
+        a.JmpMem(new Mem(R.Rcx));
+        _cold.Add(() =>
+        {
+            a.Bind(unlinked);
+            a.MovImm(R.Rax, pc);
+            a.MovImm(R.R11, (ulong)(_jump + 32L * i));
+            Link(R.R11, R.Rcx, dynamic: false);
+        });
     }
 
     /// <summary>Stores the pooled registers and goes to the exit (rax the pc).</summary>
@@ -382,16 +403,66 @@ internal sealed class NativeEmitter
             a.Alu(X64.Cmp, R.Rax, R.Rcx);
             a.J(CC.E, _starts[j]);
         }
-        // rcx = jump + JumpIndex(pc) * 32
-        a.Mov(R.Rcx, R.Rax);
-        a.Shift(X64.Shr, R.Rcx, 2);
-        a.MovImm(R.Rdx, L.JumpHash);
-        a.Imul(R.Rcx, R.Rdx);
-        a.Shift(X64.Shr, R.Rcx, 64 - L.JumpBits);
-        a.Shift(X64.Shl, R.Rcx, 5, false);
-        a.MovImm(R.Rdx, (ulong)_jump);
-        a.Alu(X64.Add, R.Rcx, R.Rdx);
+        long slot = _code.NewSlot(2);
+        if (slot != 0)
+        {
+            // One target remembered: {code, link generation, pc}; another one replaces it.
+            StorePool();
+            int other = a.NewLabel();
+            a.MovImm(R.Rcx, (ulong)slot);
+            a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 16));
+            a.J(CC.NE, other);
+            a.Load(R.Rdx, S(L.LinkGen));
+            a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 8));
+            a.J(CC.NE, other);
+            a.JmpMem(new Mem(R.Rcx));
+            _cold.Add(() =>
+            {
+                a.Bind(other);
+                JumpEntry(R.R11);
+                Link(R.R11, R.Rcx, dynamic: true);
+            });
+            return;
+        }
+        JumpEntry(R.Rcx);
         Chain();
+    }
+
+    /// <summary>r = the jump cache entry of the pc in rax (uses rdx).</summary>
+    private void JumpEntry(R r)
+    {
+        var a = _a;
+        a.Mov(r, R.Rax);
+        a.Shift(X64.Shr, r, 2);
+        a.MovImm(R.Rdx, L.JumpHash);
+        a.Imul(r, R.Rdx);
+        a.Shift(X64.Shr, r, 64 - L.JumpBits);
+        a.Shift(X64.Shl, r, 5, false);
+        a.MovImm(R.Rdx, (ulong)_jump);
+        a.Alu(X64.Add, r, R.Rdx);
+    }
+
+    /// <summary>
+    /// Links the slot at rcx to the code of jump cache entry e for the pc in rax and goes there, if
+    /// it holds it; else leaves for the dispatcher (the pool stored already).
+    /// </summary>
+    private void Link(R e, R slot, bool dynamic)
+    {
+        var a = _a;
+        a.Mov(R.Rdx, R.Rax);
+        a.Alu(X64.Xor, R.Rdx, S(L.Epoch));
+        a.Alu(X64.Cmp, R.Rdx, new Mem(e));
+        a.JTo(CC.NE, _code.Exit);
+        a.Load(R.Rdx, new Mem(e, 16));
+        a.Load(R.Rdx, new Mem(R.Rdx));
+        a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
+        a.JTo(CC.NE, _code.Exit);
+        a.Load(R.Rdx, new Mem(e, 8));
+        a.Store(new Mem(slot), R.Rdx);
+        a.Load(R.Rdx, S(L.LinkGen));
+        a.Store(new Mem(slot, 8), R.Rdx);
+        if (dynamic) a.Store(new Mem(slot, 16), R.Rax);
+        a.JmpMem(new Mem(slot));
     }
 
     // ---- flags -------------------------------------------------------------------
@@ -1204,9 +1275,32 @@ internal sealed class NativeEmitter
     /// read, through the TLB; or leaves the block for kwemu to run the instruction. Uses rcx.
     /// Folded: rdx = what to add to rax instead (the access at [rdx + rax], one add fewer).
     /// </summary>
-    private void Access(int bytes, bool write, bool fold = false)
+    private void Access(int bytes, bool write, bool fold = false, bool stack = false, int exit = -1)
     {
         var a = _a;
+        if (stack && fold)
+        {
+            // An sp-based access: the stack page first (one compare: the access lies in it), else
+            // through the write TLB, which then becomes the stack page.
+            int other = a.NewLabel(), done = a.NewLabel(), kwemu = ExitHere();
+            a.Mov(R.Rcx, R.Rax);
+            a.Alu(X64.Xor, R.Rcx, S(L.StackVa));
+            a.AluImm(X64.Cmp, R.Rcx, 4096 - bytes);
+            a.J(CC.A, other);
+            a.Load(R.Rdx, S(L.StackPage));
+            a.Bind(done);
+            _cold.Add(() =>
+            {
+                a.Bind(other);
+                Access(bytes, true, true, false, kwemu);
+                a.Mov(R.Rcx, R.Rax);
+                a.AluImm(X64.And, R.Rcx, -4096);
+                a.Store(S(L.StackVa), R.Rcx);
+                a.Store(S(L.StackPage), R.Rdx);
+                a.Jmp(done);
+            });
+            return;
+        }
         int h = write ? 16 : 0;
         int miss = a.NewLabel(), hit = a.NewLabel();
         a.Mov(R.Rcx, R.Rax);
@@ -1220,7 +1314,7 @@ internal sealed class NativeEmitter
         a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
         if (!fold) a.Alu(X64.Add, R.Rdx, R.Rax);
         a.Bind(hit);
-        int exit = ExitHere();
+        if (exit < 0) exit = ExitHere();
         int info = bytes | (write ? 1 << 16 : 0);
         _cold.Add(() =>
         {
@@ -1288,7 +1382,7 @@ internal sealed class NativeEmitter
                 break;
         }
         // Not folded for SIMD: its write-back comes first.
-        Access(total, !i.Load, !i.Simd);
+        Access(total, !i.Load, !i.Simd, i.Rn == 31 && i.Mode != Mode.Literal);
         Mem At(int disp) => i.Simd ? new(R.Rdx, disp) : new(R.Rdx, disp, R.Rax, 1);
         if (i.Simd)
         {

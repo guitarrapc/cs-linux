@@ -45,6 +45,10 @@ internal sealed unsafe class NativeCode : IDisposable
     private const nuint ArenaSize = 256 << 20;
     private readonly byte* _arena;
     private int _used, _stubsEnd;
+    /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
+    private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
+    private int _slotsUsed;
+    private const int SlotCount = 1 << 20;
 
     /// <summary>Entry: ulong (nint state, nint code).</summary>
     public nint Entry { get; }
@@ -110,13 +114,24 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     /// <summary>Drops every translation's code (none may be running).</summary>
-    public void Clear() => _used = _stubsEnd;
+    public void Clear() => (_used, _slotsUsed) = (_stubsEnd, 0);
 
-    public bool Full => _used > (int)ArenaSize - (1 << 20);
+    public bool Full => _used > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
+
+    /// <summary>A new link for an exit (unlinked), or 0 if there are none left (until <see cref="Clear"/>).</summary>
+    public long NewSlot(int n = 1)
+    {
+        if (_slotsUsed + n > SlotCount) return 0;
+        ulong* slot = _slots + 2 * _slotsUsed;
+        _slotsUsed += n;
+        new Span<ulong>(slot, 2 * n).Clear();
+        return (long)slot;
+    }
 
     public void Dispose()
     {
         if (_arena != null) Munmap((nint)_arena, ArenaSize);
+        NativeMemory.Free(_slots);
     }
 
     /// <summary>The flags stub: by FlagKind (1 + 2 * op + 32-bit), op 0 sub, 1 add, 2 logic.</summary>

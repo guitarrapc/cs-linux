@@ -54,6 +54,17 @@ internal static class StateLayout
     public const int Gen = 376;
     /// <summary>Counters for traces: methods entered, loops inside one.</summary>
     public const int Entries = 384;
+    /// <summary>
+    /// The native code's stack page: the guest address of a page its write TLB entry held (~0: none)
+    /// and that entry's page, for sp-based accesses (dropped with every TLB entry).
+    /// </summary>
+    public const int StackVa = 448;
+    public const int StackPage = 456;
+    /// <summary>
+    /// The link generation: a native exit's link (<see cref="NativeCode.NewSlot"/>) holds while it
+    /// equals the one the link was made in; anything that may end a jump cache entry moves it on.
+    /// </summary>
+    public const int LinkGen = 464;
     /// <summary>Bytes the native code works in (<see cref="NativeCode.NzcvFromHost"/>).</summary>
     public const int Scratch = 512;
 
