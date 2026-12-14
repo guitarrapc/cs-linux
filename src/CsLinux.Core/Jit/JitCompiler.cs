@@ -59,6 +59,15 @@ internal static class JitCompiler
     private static readonly MethodInfo s_unreachable = M(typeof(JitOps), nameof(JitOps.Unreachable));
     private static readonly MethodInfo s_opaque = M(typeof(JitOps), nameof(JitOps.Opaque), typeof(nint));
     private static readonly MethodInfo s_outOfBounds = M(typeof(JitOps), nameof(JitOps.OutOfBounds));
+    private static readonly MethodInfo s_tableIndex = M(typeof(JitOps), nameof(JitOps.TableIndex), typeof(long));
+    private static readonly FieldInfo s_kernelTable = typeof(JitCode).GetField(nameof(JitCode.KernelTable), BindingFlags.NonPublic | BindingFlags.Instance)!;
+    private static readonly MethodInfo s_callee = typeof(Table).GetMethod(nameof(Table.Callee), [typeof(uint), typeof(int)])!;
+    private static readonly FieldInfo s_entryFn = typeof(TableEntry).GetField(nameof(TableEntry.Fn))!;
+    private static readonly FieldInfo s_entryInstance = typeof(TableEntry).GetField(nameof(TableEntry.Instance))!;
+    private static readonly Type[] s_calleeParams = [typeof(object), typeof(long), typeof(long), typeof(long), typeof(long)];
+
+    /// <summary>The type of the functions compiled code calls through the kernel's table: its own.</summary>
+    private static readonly int s_tableType = TypeRegistry.Get("llll_l");
 
     /// <summary>An <see cref="ILGenerator"/> that counts the instructions it emits.</summary>
     private sealed class Il(ILGenerator inner)
@@ -79,6 +88,9 @@ internal static class JitCompiler
         public void Emit(OpCode op, Label[] l) { Count++; Inner.Emit(op, l); }
         public void Emit(OpCode op, LocalBuilder l) { Count++; Inner.Emit(op, l); }
         public void Emit(OpCode op, MethodInfo m) { Count++; Inner.Emit(op, m); }
+        public void Emit(OpCode op, Type t) { Count++; Inner.Emit(op, t); }
+        public void Emit(OpCode op, FieldInfo f) { Count++; Inner.Emit(op, f); }
+        public void EmitCalli(Type ret, Type[] args) { Count++; Inner.EmitCalli(OpCodes.Calli, CallingConventions.Standard, ret, args, null); }
     }
 
     private struct Ctl
@@ -339,6 +351,7 @@ internal static class JitCompiler
             blocks++;
         }
 
+        LocalBuilder? entry = null;
         var code = f.Code;
         for (int i = 0; i < code.Count; i++)
         {
@@ -469,6 +482,40 @@ internal static class JitCompiler
                     il.Emit(OpCodes.Ret);
                     deadAfter = true;
                     break;
+                case Op.CallIndirect or Op.ReturnCallIndirect:
+                {
+                    // The entry of the kernel's table the index names, checked as the kernel's
+                    // own call_indirect checks it, then its function called as the table calls
+                    // its functions, with its instance first. return_call_indirect (kwemu's
+                    // chaining into the code of the block a region leaves for) is a tail call:
+                    // a chain of regions does not grow the stack.
+                    e.SpillStack();
+                    int h0 = e.Height - JitModule.NumParams - 1;
+                    entry ??= il.DeclareLocal(typeof(TableEntry).MakeByRefType());
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass, typeof(JitCode));
+                    il.Emit(OpCodes.Ldfld, s_kernelTable);
+                    e.Load(h0 + JitModule.NumParams);
+                    il.Emit(OpCodes.Call, s_tableIndex);
+                    EmitI4(il, s_tableType);
+                    il.Emit(OpCodes.Callvirt, s_callee);
+                    il.Emit(OpCodes.Stloc, entry);
+                    il.Emit(OpCodes.Ldloc, entry);
+                    il.Emit(OpCodes.Ldfld, s_entryInstance);
+                    for (int k = 0; k < JitModule.NumParams; k++) e.Load(h0 + k);
+                    il.Emit(OpCodes.Ldloc, entry);
+                    il.Emit(OpCodes.Ldfld, s_entryFn);
+                    if (op == Op.ReturnCallIndirect) il.Emit(OpCodes.Tailcall);
+                    il.EmitCalli(typeof(long), s_calleeParams);
+                    e.Pop(JitModule.NumParams + 1);
+                    if (op == Op.ReturnCallIndirect)
+                    {
+                        il.Emit(OpCodes.Ret);
+                        deadAfter = true;
+                    }
+                    else e.PushStack(ValType.I64);
+                    break;
+                }
                 case Op.Drop:
                     if (e.Top.Kind == Kind.Stack) il.Emit(OpCodes.Pop);
                     e.Pop(1);
@@ -778,6 +825,9 @@ internal static class JitOps
     public static Exception Unreachable() => new WasmTrap(WasmTrap.Unreachable);
 
     public static Exception OutOfBounds() => new WasmTrap(WasmTrap.MemoryOutOfBounds);
+
+    /// <summary>A 64-bit table index as <see cref="Table.Callee"/> takes it: one past 32 bits names no entry.</summary>
+    public static uint TableIndex(long index) => (ulong)index > uint.MaxValue ? uint.MaxValue : (uint)index;
 
     /// <summary>Its argument, which the JIT cannot see through.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]

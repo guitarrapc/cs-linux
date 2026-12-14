@@ -31,7 +31,7 @@ command is `cslinux`, after go-linux's `golinux`.
   translates each hot basic block (a shell loop 13.9 times as fast,
   `sha256sum` 16.8 times, process spawning 1.54 times, straight to x64
   machine code on Linux x64 and to IL elsewhere), and `GuestJit.Region` compiles regions of hot code
-  through WebAssembly and IL (2.4 and 7.1 times). Both run on x64 and
+  through WebAssembly and IL (2.8 and 6.8 times). Both run on x64 and
   arm64 hosts.
 - **Docker compatible.** OCI images from any registry or from `docker
   save`, a docker-like API in C#, a `cslinux run` command, and the
@@ -423,8 +423,14 @@ CPU. The Region JIT and the IL path need dynamic code and are off there.
   module, which the host compiles to IL and puts straight into the
   kernel's function table. A 32-bit guest address plus the memory's
   4 GiB guard cannot leave the reservation, so most accesses need no
-  check. Regions with floating point, or too big for .NET to optimize,
-  are refused and interpreted. `Machine.JitStats` counts what it did.
+  check. Floating-point, SIMD and system instructions call kwemu's own
+  functions through the kernel's table, and an exit to another compiled
+  region jumps straight to it (a .NET tail call; `CSLINUX_JIT_CHAIN=0`
+  turns both off). Regions too big for .NET to optimize are refused and
+  interpreted. `Machine.JitStats` counts what it did. Each region .NET
+  compiles would hold back its recompiling of the kernel's hot methods
+  (it waits for 100 ms without a new method), so the CLI and the bench
+  set `System.Runtime.TieredCompilation.CallCountingDelayMs` to 0.
 
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
 and over in one machine, as Go's `b.Loop()` does: each until its runs
@@ -434,15 +440,22 @@ three interleaved rounds:
 
 | | interpreter | `--jit` (region) | `--jit=block` | go-linux (arm64): RegionJIT / BasicBlockJIT |
 | --- | ---: | ---: | ---: | ---: |
-| shell loop, 100,000 iterations | 12.2 s | 5.05 s (2.4×) | 0.88 s (13.9×) | 2.1× / 12.8× |
-| `/proc/uptime` read, 20,000 times | 3.16 s | 1.54 s (2.1×) | 0.26 s (12.2×) | |
-| `seq 100000 \| sort -r` | 4.41 s | 2.34 s (1.9×) | 0.77 s (5.8×) | 1.7× / 4.1× |
-| `dd 16M \| sha256sum` | 2.06 s | 0.29 s (7.1×) | 0.123 s (16.8×) | 6× / 12× |
-| `dd 32M` to a file, `cat`, `rm` | 14.9 ms | 13.5 ms (1.1×) | 13.7 ms (1.09×) | — / 1.1× |
-| `/bin/true` 300 times | 112 ms | 221 ms (0.5×) | 72.7 ms (1.54×) | — / 1.4× |
+| shell loop, 100,000 iterations | 12.2 s | 4.06 s (2.8×) | 0.88 s (13.9×) | 2.1× / 12.8× |
+| `/proc/uptime` read, 20,000 times | 3.16 s | 1.24 s (2.4×) | 0.26 s (12.2×) | |
+| `seq 100000 \| sort -r` | 4.41 s | 1.92 s (2.2×) | 0.77 s (5.8×) | 1.7× / 4.1× |
+| `dd 16M \| sha256sum` | 2.06 s | 0.28 s (6.8×) | 0.123 s (16.8×) | 6× / 12× |
+| `dd 32M` to a file, `cat`, `rm` | 14.9 ms | 11.2 ms (1.09×) | 13.7 ms (1.09×) | — / 1.1× |
+| `/bin/true` 300 times | 112 ms | 137 ms (0.75×) | 72.7 ms (1.54×) | — / 1.4× |
 
+The region JIT's column is from a later run of three rounds, and its
+factors are against that run's interpreter (loop 11.2 s, `/proc/uptime`
+2.96 s, sort 4.14 s, sha256sum 1.91 s, files 12.2 ms, spawning 102 ms).
 The timings of this machine vary by 10 to 20% from run to run, more for
 the short ones (spawning: 2.3×, 1.6× and 1.54× in the three rounds).
+The region JIT spawns processes more slowly than the interpreter: in a
+short-lived process most entries into compiled code run one block and
+leave, often at a system call, and the region JIT's mode of kwemu costs
+about 17 ms of the 300 spawns even when no compiled code runs.
 Spawning is mostly kernel work: the thread of an ended kernel task runs
 the next new one (starting a thread took about 230 µs before it ran),
 a task switch wakes its target on the CPU it leaves (another, idle CPU

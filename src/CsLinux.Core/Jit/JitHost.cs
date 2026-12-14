@@ -12,14 +12,19 @@ namespace CsLinux.Jit;
 internal sealed unsafe class JitCode
 {
     private readonly Machine? _machine;
+
+    /// <summary>The kernel's function table, which compiled code calls through (call_indirect, return_call_indirect).</summary>
+    internal readonly Table? KernelTable;
     private readonly Func<long, long, long, long, long> _fn;
     private readonly Func<object?, long, long, long, long, long> _open;
 
     /// <summary>Binds compiled code to the machine it runs in.</summary>
+    /// <param name="table">The table it calls through: the kernel's, if not given.</param>
     [RequiresDynamicCode("binds compiled code")]
-    public JitCode(DynamicMethod method, Machine? machine)
+    public JitCode(DynamicMethod method, Machine? machine, Table? table = null)
     {
         _machine = machine;
+        KernelTable = table ?? machine?.Kernel.__indirect_function_table;
         // A delegate closed over this object calls the method with this object first, as the
         // kernel's table calls its functions with their instance first: its entry point can go in
         // the table as is.
@@ -119,8 +124,16 @@ internal sealed unsafe class JitCode
 /// </remarks>
 internal sealed unsafe class JitHost(Machine machine, bool requested)
 {
-    /// <summary>kw_host_jit_caps: the host compiles; 64-bit memory, no function table, no SIMD.</summary>
+    /// <summary>kw_host_jit_caps: the host compiles; 64-bit memory, no SIMD.</summary>
     private const int CapAvailable = 1;
+
+    /// <summary>
+    /// kw_host_jit_caps: modules may import the kernel's function table (env.table) and call kwemu's
+    /// functions through it (the ops kwemu would otherwise hand back), tail calls are cheap, and a
+    /// module that leaves for a compiled block enters that block's code itself (chaining), not
+    /// through kw_run.
+    /// </summary>
+    private const int CapTable = 16, CapTail = 128, CapChain = 512;
 
     /// <summary>kwemu's slot pool: the last entries of the table kwemu was linked with.</summary>
     internal const int Slots = 1024;
@@ -153,7 +166,9 @@ internal sealed unsafe class JitHost(Machine machine, bool requested)
         CompileTime = _stats.CompileTime + TimeSpan.FromTicks(Interlocked.Read(ref _compileTicks)),
     };
 
-    public int Caps() => _stats.Enabled ? CapAvailable : 0;
+    public int Caps() => !_stats.Enabled ? 0 : s_chain ? CapAvailable | CapTable | CapTail | CapChain : CapAvailable;
+
+    private static readonly bool s_chain = Environment.GetEnvironmentVariable("CSLINUX_JIT_CHAIN") != "0";
 
     /// <summary>
     /// Compiles the module at [ptr, ptr+n) of the kernel's memory to IL for slot: 0, or -1 to refuse
