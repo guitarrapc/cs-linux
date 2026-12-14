@@ -15,11 +15,6 @@ the guest are ordinary Linux programs for arm64. cs-linux is the .NET
 counterpart of [go-linux](https://github.com/goccy/go-linux), and its
 command is `cslinux`, after go-linux's `golinux`.
 
-```
-$ cslinux -c 'uname -a'
-Linux unkernel 7.3.8+ #a9be400c86b1 Sun Dec  6 00:19:17 UTC 2026 aarch64 Linux
-```
-
 ## Features
 
 - **A real Linux kernel in your process.** A library call starts a
@@ -104,8 +99,27 @@ every machine on it shares; a machine's changes stay in an overlay in
 its own memory. The converted form is go-linux's, so either can open an
 image the other converted.
 
-`cslinux save -o FILE IMAGE` writes a converted image to one file, and
-`OciImage.Read(path)` opens it again with nothing converted.
+### One file with the container in it
+
+`cslinux save` writes a converted image to one file, and
+`OciImage.Read` opens that file again, with nothing converted and no
+cache. Shipped next to the program, the image needs nothing pulled
+where it runs:
+
+```sh
+cslinux save -o alpine.img alpine:3.22
+```
+
+```csharp
+using var image = OciImage.Read("alpine.img");
+using var vm = new Machine(new MachineConfig { Image = image });
+_ = vm.RunAsync();
+var res = await vm.ExecAsync("cat", "/etc/alpine-release");
+// res.Stdout == "3.22.x\n"
+```
+
+`OciImage.Read` takes a path, not bytes, so the image cannot be embedded
+in the assembly the way go-linux embeds it with `//go:embed`.
 
 ### docker's commands in cs-linux
 
@@ -244,7 +258,7 @@ itself. Each property gives it one thing:
 
 | Property | What the machine gets |
 | --- | --- |
-| `Image` | its root file system: a distribution image (`DistroImage.Open`) or an OCI image (`OciImage`) |
+| `Image` | its root file system: a distribution image (`DistroImage.Open`, an erofs or ext4 file system labelled `kwroot`) or an OCI image (`OciImage`) |
 | `Mounts` | directories of the host at guest paths; read-only if asked |
 | `Disks` | block devices, read-write or read-only |
 | `Network` | what it may reach: `Allow` and `Deny` rules (`new NetworkRule("*.nuget.org", 443)`), and `Permit`, a delegate for what no rule decides; nothing by default. `Connect` carries an allowed connection, to the host's network or to a server in the process. `Join`, `Name` and `Aliases` put it on a `MachineNetwork` |
@@ -255,16 +269,21 @@ itself. Each property gives it one thing:
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 
 `Mounts`, `Disks`, `Network` and `Programs` are the only ways a machine
-reaches outside itself, each as far as it is given.
+reaches outside itself, each as far as it is given. A host directory
+mount keeps the guest inside the directory: the host serves it over
+9P2000.L, walks paths one name at a time and refuses a symbolic link on
+the way, so no path leads out, not through `..` and not through a
+symbolic link. The guest sees every file as owned by uid 1000.
 
-## Networks
-
-By default the guest has no network. With an allow rule
-(`MachineConfig.Network.Allow`, CLI `--allow`) it gets eth0 on a virtual
-subnet of its own: 10.0.2.15/24 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3.
-A user-mode TCP/IP stack on the host (a port of go-linux's
+The network rules are judged on the host for every connection the guest
+makes: a user-mode TCP/IP stack on the host (a port of go-linux's
 `internal/netstack`) terminates the guest's TCP connections and UDP
-flows and makes each one on the host's sockets, if the rules allow it.
+flows, and makes each one on the host's sockets if the rules allow it.
+Deny rules always win, allow rules do not cover private or loopback
+addresses unless `AllowPrivateIP` is set, and a name resolves for the
+guest only if a rule allows it, to the addresses the host resolved when
+the guest asked. Nothing comes in from outside but answers: to serve
+from the guest, use `Publish` (`-p`).
 
 ```csharp
 var config = new MachineConfig();
@@ -272,37 +291,9 @@ config.Network.Allow.Add(new NetworkRule("*.nuget.org", 443));
 config.Network.Deny.Add(new NetworkRule("10.0.0.0/8"));
 ```
 
-Deny rules always win. Allow rules do not cover private or loopback
-addresses unless `AllowPrivateIP` is set. A rule for a name permits the
-addresses the host resolved when the guest asked, so a name cannot
-resolve one way when it is judged and another way when it is used.
-Nothing comes in from outside but answers: to serve from the guest, use
-`Publish` (`-p`). `vm.DialAsync("tcp", "127.0.0.1:8080")` reaches a port
-inside the guest with no network device at all (also `"unix"` and a
-socket's path, or `"udp"`, where each write is one datagram).
-
-On a `MachineNetwork`, a name resolves to an address of 198.18.0.0/15,
-and a TCP connection to it arrives at the same port of the other
-machine's loopback. The network carries nothing else, and what a machine
-reaches outside is still what its rules say. `Disconnect`/`Connect` take
-a machine off it for a while. A machine's host name is its name on the
-network.
-
-## Host directories
-
-`MachineConfig.Mounts` (`new Mount(hostPath, guestPath, readOnly)`, CLI
-`-v`) mounts host directories. The host serves each one over 9P2000.L
-(a port of go-linux's `internal/p9` and `internal/hostfs`), and the
-guest mounts it as root after boot, before the first program the host
-starts. The guest sees every file as owned by uid 1000. Nothing in a
-mount leads outside the host directory: paths are walked one name at a
-time and a symbolic link on the way is refused, so a link is only ever
-resolved by the guest, inside its own tree.
-
-A distribution image (an erofs or ext4 file system labelled `kwroot`, as
-unkernel publishes them) boots as the machine's root with
-`MachineConfig.Image = DistroImage.Open(path)` (CLI `--distro`), under an
-overlay kept in memory.
+Of the other properties, `MemoryBytes` and `Jit` bear on security too:
+what the machine may use, and whether the host compiles code the guest
+chooses.
 
 ## Programs of the host as processes of the guest
 
@@ -374,7 +365,16 @@ the snapshot's.
 
 ## Speed
 
-Measured inside the guest on x64, without the guest JIT:
+Measured on x64 (4 cores):
+
+| | |
+| --- | ---: |
+| boot of the base system to a ready shell | 0.1 to 1 s (with and without ahead-of-time compilation) |
+| one `ExecAsync` | about 4 ms |
+| snapshot of a machine just booted (14 MiB) | about 30 ms |
+
+The guest's processor is emulated. Measured inside the guest, without
+the guest JIT:
 
 | | shell loop, 20,000 iterations | `dd 8M \| sha256sum` |
 | --- | --- | --- |
@@ -385,8 +385,7 @@ Measured inside the guest on x64, without the guest JIT:
 
 Use `dotnet publish` (ReadyToRun) rather than `dotnet run`: the
 emulator's dispatch functions are very large, and the .NET JIT compiles
-methods over its size limits without optimization. One `ExecAsync` on a
-running machine takes about 4 ms.
+methods over its size limits without optimization.
 
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
 default, and off under NativeAOT, since they need dynamic code.
@@ -406,7 +405,8 @@ default, and off under NativeAOT, since they need dynamic code.
 
 The benchmark (`bench/CsLinux.Bench`, go-linux's `BenchmarkGuest`
 workloads), every figure and how each JIT works are in
-[docs/speed.md](docs/speed.md).
+[docs/speed.md](docs/speed.md); how the host implements the kernel's
+imports is in [docs/host.md](docs/host.md).
 
 ## Requirements
 
@@ -429,30 +429,14 @@ out/cslinux
 ```
 
 `dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -p:PublishAot=true`
-builds one binary of about 20 MB instead.
+builds one binary of about 20 MB instead. `scripts/smoke-test.sh out/cslinux`
+and `dotnet test tests/CsLinux.Tests` run the tests.
 
 ### Host systems
 
 Linux x64 is tested in CI. The guest's memory is reserved with mmap or
 VirtualAlloc, so macOS, Windows and arm64 hosts are expected to work,
 but have not been tested.
-
-## Development
-
-```sh
-scripts/smoke-test.sh out/cslinux      # boot and check commands, files, volumes, ttys and published ports
-dotnet test tests/CsLinux.Tests        # tests that boot machines
-```
-
-| Path | Contents |
-| --- | --- |
-| `src/CsLinux.Core` | host: devices, tasks, `Machine` (namespace `CsLinux`) |
-| `src/CsLinux.Cli` | `cslinux` command |
-| `bench/CsLinux.Bench` | go-linux's guest benchmarks, repeated in one machine |
-| `tests/CsLinux.Tests` | xunit tests that boot a machine |
-
-How the host implements the kernel's imports is in
-[docs/host.md](docs/host.md).
 
 ## License
 
