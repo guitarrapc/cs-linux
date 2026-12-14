@@ -417,13 +417,15 @@ translation step. It is the NuGet package `LinuxWasm2Cs` (namespace
 `LinuxWasm2Cs`, with `Wasm2Cs.Runtime` inside), published to GitHub
 Packages; `nuget.config` already names that source.
 
-GitHub Packages needs a sign-in even to restore: give the source a
-classic personal access token with `read:packages` once.
+GitHub Packages needs a sign-in even to restore: `nuget.config` reads a
+classic personal access token with `read:packages` from the
+`GH_PACKAGES_TOKEN` environment variable (fine-grained tokens are not
+accepted). CI sets it from `GITHUB_TOKEN`.
 
 ```sh
+export GH_PACKAGES_TOKEN=<token>
 git clone https://github.com/guitarrapc/cs-linux
 cd cs-linux
-dotnet nuget update source guitarrapc --username <user> --password <token> --store-password-in-clear-text
 dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -o out
 out/cslinux
 ```
