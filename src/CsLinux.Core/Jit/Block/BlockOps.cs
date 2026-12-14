@@ -46,15 +46,17 @@ internal static class StateLayout
     public const int ExVal = 368;
     /// <summary>The flush generation: a jump cache entry runs while its page's cell holds it.</summary>
     public const int Gen = 376;
+    /// <summary>Counters for traces: methods entered, loops inside one.</summary>
+    public const int Entries = 384;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
     /// by the virtual page number of an access's first byte and tagged with that of its last (an
     /// access across two pages misses); page is the host address of the guest page. A second way
-    /// follows, which only the miss path looks at.
+    /// follows, which the translated code looks at when the first misses.
     /// </summary>
     public const int Tlb = 1024;
-    public const int TlbBits = 10;
+    public const int TlbBits = 12;
     public const int TlbSets = 1 << TlbBits;
     public const int TlbEntry = 32;
     public const int Tlb2 = Tlb + TlbSets * TlbEntry;

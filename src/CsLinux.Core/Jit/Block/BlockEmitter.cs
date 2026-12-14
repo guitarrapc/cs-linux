@@ -29,32 +29,52 @@ internal sealed class BlockEmitter
     private static readonly MethodInfo s_miss = typeof(BlockCpu).GetMethod(nameof(BlockCpu.Miss), BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
 
     private readonly ILGenerator _il;
-    private readonly Insn[] _code;
-    private readonly ulong _pc0;
-    private readonly int _n;
+    /// <summary>The blocks: the first is the entry; the others are reached only from these (a region).</summary>
+    private readonly (ulong Pc, Insn[] Code)[] _blocks;
+    private readonly Label[] _starts;
+    private readonly List<int> _returns = [];
+    // The block being emitted.
+    private int _bi;
+    private Insn _cur;
+    private Insn[] _code = [];
+    private ulong _pc0;
+    private int _n;
 
     private readonly LocalBuilder?[] _x = new LocalBuilder?[32];
     private uint _used, _written;
+    private readonly uint _resident;
+    private readonly LocalBuilder _st;
     private readonly LocalBuilder _budget, _retpc, _nzcv, _fa, _fb, _fr, _va, _p, _e, _t, _sh;
     private LocalBuilder? _vregs;
-    private bool _needIn;
     private Flags _fl = Flags.Incoming;
     private bool _fl64;
-    private readonly Label _top, _epilogue;
-    private readonly List<(Label Label, int K, Flags Fl, bool Fl64)> _exits = [];
+    private readonly Label _epilogue, _chain;
+    private readonly List<(Label Label, ulong Pc0, int N, int K, Flags Fl, bool Fl64)> _exits = [];
     private int _k;
     /// <summary>The index of the exclusive load whose store is being emitted, where that store's exits go back to.</summary>
     private int _exK = -1, _exitK = -1;
 
     public DynamicMethod Method { get; }
 
-    public BlockEmitter(ulong pc, Insn[] code)
+    public BlockEmitter(ulong pc, Insn[] code, (ulong Pc, Insn[] Code)[]? more = null)
     {
-        _pc0 = pc;
-        _code = code;
-        _n = code.Length;
+        _blocks = [(pc, code), .. more ?? []];
+        int total = 0;
+        foreach (var (_, c) in _blocks) total += c.Length;
         Method = new DynamicMethod("bb_" + pc.ToString("x"), typeof(ulong), [typeof(object), typeof(nint)], typeof(BlockEmitter).Module, skipVisibility: true);
-        _il = Method.GetILGenerator(256 + 64 * _n);
+        _il = Method.GetILGenerator(256 + 64 * total);
+        _resident = Resident(_blocks);
+        _st = _il.DeclareLocal(typeof(ulong));
+        // The blocks that follow a call (BL) of one of the blocks: where its returns go.
+        for (int j = 0; j < _blocks.Length; j++)
+            foreach (var (bpc, bcode) in _blocks)
+                if (bcode[^1] is { Op: Op.B } bl && Bits(bl.W, 31, 31) == 1 && bpc + 4 * (ulong)bcode.Length == _blocks[j].Pc)
+                {
+                    _returns.Add(j);
+                    break;
+                }
+        _starts = new Label[_blocks.Length];
+        for (int i = 0; i < _starts.Length; i++) _starts[i] = _il.DefineLabel();
         _budget = _il.DeclareLocal(typeof(long));
         _retpc = _il.DeclareLocal(typeof(ulong));
         _nzcv = _il.DeclareLocal(typeof(int));
@@ -66,8 +86,8 @@ internal sealed class BlockEmitter
         _e = _il.DeclareLocal(typeof(nint));
         _t = _il.DeclareLocal(typeof(ulong));
         _sh = _il.DeclareLocal(typeof(int));
-        _top = _il.DefineLabel();
         _epilogue = _il.DefineLabel();
+        _chain = _il.DefineLabel();
     }
 
     /// <summary>Emits the method.</summary>
@@ -84,66 +104,63 @@ internal sealed class BlockEmitter
         il.MarkLabel(run);
         il.Emit(OpCodes.Br, prologue);
 
-        il.MarkLabel(_top);
-        // The incoming flags as NZCV, where the block reads them (emitted last, once that is known).
-        var flagsIn = il.DefineLabel();
-        var afterFlags = il.DefineLabel();
-        il.Emit(OpCodes.Br, flagsIn);
-        il.MarkLabel(afterFlags);
-        var noBudget = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, _budget);
-        il.Emit(OpCodes.Ldc_I8, (long)_n);
-        il.Emit(OpCodes.Blt, noBudget);
-        il.Emit(OpCodes.Ldloc, _budget);
-        il.Emit(OpCodes.Ldc_I8, (long)_n);
-        il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Stloc, _budget);
+        var noBudget = new List<(Label, ulong)>();
+        for (_bi = 0; _bi < _blocks.Length; _bi++)
+        {
+            (_pc0, _code) = _blocks[_bi];
+            _n = _code.Length;
+            // Each block starts with the flags in the state (Incoming): the edges into it leave them there.
+            _fl = Flags.Incoming;
+            il.MarkLabel(_starts[_bi]);
+            var nb = il.DefineLabel();
+            noBudget.Add((nb, _pc0));
+            il.Emit(OpCodes.Ldloc, _budget);
+            il.Emit(OpCodes.Ldc_I8, (long)_n);
+            il.Emit(OpCodes.Blt, nb);
+            il.Emit(OpCodes.Ldloc, _budget);
+            il.Emit(OpCodes.Ldc_I8, (long)_n);
+            il.Emit(OpCodes.Sub);
+            il.Emit(OpCodes.Stloc, _budget);
 
-        bool ended = false;
-        for (_k = 0; _k < _n; _k++) ended = Insn(_code[_k]);
-        if (!ended) ExitNext(_pc0 + 4 * (ulong)_n);
+            bool ended = false;
+            for (_k = 0; _k < _n; _k++) ended = Insn(_cur = _code[_k]);
+            if (!ended) ExitNext(_pc0 + 4 * (ulong)_n);
+        }
 
-        il.MarkLabel(noBudget);
-        SetReason(Exit.Budget);
-        LdU(_pc0);
-        il.Emit(OpCodes.Stloc, _retpc);
-        il.Emit(OpCodes.Br, _epilogue);
+        foreach (var (label, pc) in noBudget)
+        {
+            il.MarkLabel(label);
+            SetReason(Exit.Budget);
+            LdU(pc);
+            il.Emit(OpCodes.Stloc, _retpc);
+            il.Emit(OpCodes.Br, _epilogue);
+        }
 
-        foreach (var (label, k, fl, fl64) in _exits)
+        foreach (var (label, pc0, n, k, fl, fl64) in _exits)
         {
             il.MarkLabel(label);
             il.Emit(OpCodes.Ldloc, _budget);
-            il.Emit(OpCodes.Ldc_I8, (long)(_n - k));
+            il.Emit(OpCodes.Ldc_I8, (long)(n - k));
             il.Emit(OpCodes.Add);
             il.Emit(OpCodes.Stloc, _budget);
             SetReason(Exit.Kwemu);
             Spill(fl, fl64);
-            LdU(_pc0 + 4 * (ulong)k);
+            LdU(pc0 + 4 * (ulong)k);
             il.Emit(OpCodes.Stloc, _retpc);
             il.Emit(OpCodes.Br, _epilogue);
         }
 
         il.MarkLabel(_epilogue);
-        for (int r = 0; r < 32; r++)
-        {
-            if ((_written & 1u << r) == 0) continue;
-            State(L.X + 8 * r);
-            il.Emit(OpCodes.Ldloc, _x[r]!);
-            il.Emit(OpCodes.Stind_I8);
-        }
-        State(L.Budget);
-        il.Emit(OpCodes.Ldloc, _budget);
-        il.Emit(OpCodes.Stind_I8);
-        // A branch goes on to the next block's code through the jump cache, unless the interrupt
-        // word is set or the cache has no code for the pc: then it returns to the dispatcher.
+        StoreState();
+        il.Emit(OpCodes.Ldloc, _retpc);
+        il.Emit(OpCodes.Ret);
+
+        // A branch goes on to the next method through the jump cache, if it has code for the pc,
+        // else returns to the dispatcher. (The interrupt word waits for the budget's end: the
+        // dispatcher gives at most MaxRun instructions.)
+        il.MarkLabel(_chain);
+        StoreState();
         var ret = il.DefineLabel();
-        State(L.Reason);
-        il.Emit(OpCodes.Ldind_I4);
-        il.Emit(OpCodes.Brtrue, ret);
-        State(L.Irq);
-        il.Emit(OpCodes.Ldind_I);
-        il.Emit(OpCodes.Ldind_I4);
-        il.Emit(OpCodes.Brtrue, ret);
         // e = jump + (((pc ^ pc >> bits) >> 2) & (entries - 1)) * 32: {tag, code, page's cell}
         State(L.Jump);
         il.Emit(OpCodes.Ldind_I);
@@ -190,6 +207,7 @@ internal sealed class BlockEmitter
         il.Emit(OpCodes.Ret);
 
         il.MarkLabel(prologue);
+        if (s_count) Count(L.Entries);
         for (int r = 0; r < 32; r++)
         {
             if ((_used & 1u << r) == 0) continue;
@@ -206,20 +224,26 @@ internal sealed class BlockEmitter
             il.Emit(OpCodes.Ldind_I);
             il.Emit(OpCodes.Stloc, _vregs);
         }
-        il.Emit(OpCodes.Br, _top);
-
-        il.MarkLabel(flagsIn);
-        if (_needIn)
-        {
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, typeof(BlockOps).GetMethod(nameof(BlockOps.LoadFlags))!);
-            il.Emit(OpCodes.Stloc, _nzcv);
-        }
-        il.Emit(OpCodes.Br, afterFlags);
+        il.Emit(OpCodes.Br, _starts[0]);
         return Method;
     }
 
     // ---- helpers -----------------------------------------------------------
+
+    /// <summary>Stores the registers in locals that the method wrote, and the budget.</summary>
+    private void StoreState()
+    {
+        for (int r = 0; r < 32; r++)
+        {
+            if ((_written & 1u << r) == 0) continue;
+            State(L.X + 8 * r);
+            _il.Emit(OpCodes.Ldloc, _x[r]!);
+            _il.Emit(OpCodes.Stind_I8);
+        }
+        State(L.Budget);
+        _il.Emit(OpCodes.Ldloc, _budget);
+        _il.Emit(OpCodes.Stind_I8);
+    }
 
     private ulong Pc => _pc0 + 4 * (ulong)_k;
 
@@ -255,7 +279,12 @@ internal sealed class BlockEmitter
     private void LdX(int r, bool sp = false)
     {
         if (r == 31 && !sp) _il.Emit(OpCodes.Ldc_I8, 0L);
-        else _il.Emit(OpCodes.Ldloc, Reg(r));
+        else if ((_resident & 1u << r) != 0) _il.Emit(OpCodes.Ldloc, Reg(r));
+        else
+        {
+            State(L.X + 8 * r);
+            _il.Emit(OpCodes.Ldind_I8);
+        }
     }
 
     /// <summary>Pushes register r as an operand of a 64-bit or (zero-extended) 32-bit operation.</summary>
@@ -281,54 +310,130 @@ internal sealed class BlockEmitter
             return;
         }
         if (!is64) Trunc();
+        if ((_resident & 1u << r) == 0)
+        {
+            _il.Emit(OpCodes.Stloc, _st);
+            State(L.X + 8 * r);
+            _il.Emit(OpCodes.Ldloc, _st);
+            _il.Emit(OpCodes.Stind_I8);
+            return;
+        }
         _il.Emit(OpCodes.Stloc, Reg(r));
         _written |= 1u << r;
     }
 
+    /// <summary>How many registers a method keeps in locals (CSLINUX_BBJIT_REGS; 8 measured best).</summary>
+    private static readonly int s_resident = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_REGS"), out int n) ? n : 8;
+
+    /// <summary>
+    /// The registers kept in locals (loaded on entry, stored on exit): those the blocks name most
+    /// (twice or more), up to a few; the others are read and written in the state where used, so that
+    /// going from one method to the next moves few registers.
+    /// </summary>
+    private static uint Resident((ulong Pc, Insn[] Code)[] blocks)
+    {
+        Span<int> count = stackalloc int[32];
+        foreach (var (_, code) in blocks)
+        {
+            foreach (var i in code)
+            {
+                uint w = i.W;
+                count[(int)(w & 31)]++;
+                count[(int)(w >> 5 & 31)]++;
+                if (i.Op is Op.LogicReg or Op.AddSubReg or Op.AddSubExt or Op.AddSubCarry or Op.CondSelect or Op.DataProc2 or Op.DataProc3 or Op.CondCompare
+                    || i.Op == Op.LoadStore && i.Mode == Mode.Reg)
+                    count[(int)(w >> 16 & 31)]++;
+                if (i.Op == Op.DataProc3 || i.Op == Op.LoadStore && i.Pair) count[(int)(w >> 10 & 31)]++;
+            }
+        }
+        uint mask = 0;
+        for (int k = 0; k < s_resident; k++)
+        {
+            int best = -1;
+            for (int r = 0; r < 32; r++)
+                if ((mask & 1u << r) == 0 && count[r] >= 2 && (best < 0 || count[r] > count[best])) best = r;
+            if (best < 0) break;
+            mask |= 1u << best;
+        }
+        return mask;
+    }
+
     private static uint Bits(uint w, int hi, int lo) => A64.Bits(w, hi, lo);
+
+    internal static readonly bool s_count = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
+
+    /// <summary>Adds 1 to a counter of the state (traces).</summary>
+    private void Count(int offset)
+    {
+        State(offset);
+        State(offset);
+        _il.Emit(OpCodes.Ldind_I8);
+        _il.Emit(OpCodes.Ldc_I8, 1L);
+        _il.Emit(OpCodes.Add);
+        _il.Emit(OpCodes.Stind_I8);
+    }
 
     // ---- exits -------------------------------------------------------------
 
     /// <summary>Leaves the block for the guest pc on the stack.</summary>
-    private void ExitDynamic()
+    private void ExitDynamic(bool chain = true)
     {
+        if (s_count && chain) Count(L.Entries + 24);
         _il.Emit(OpCodes.Stloc, _retpc);
         Spill(_fl, _fl64);
-        _il.Emit(OpCodes.Br, _epilogue);
+        // A return to a call of the method's goes on in it.
+        if (chain)
+        {
+            foreach (int j in _returns)
+            {
+                _il.Emit(OpCodes.Ldloc, _retpc);
+                LdU(_blocks[j].Pc);
+                _il.Emit(OpCodes.Beq, _starts[j]);
+            }
+        }
+        _il.Emit(OpCodes.Br, chain ? _chain : _epilogue);
     }
 
-    /// <summary>Continues at the guest pc: a loop to the block's start, or a return.</summary>
+    /// <summary>Continues at the guest pc: in a block of the method (a loop back after a look at the interrupt word), or out.</summary>
     private void ExitNext(ulong pc)
     {
         Spill(_fl, _fl64);
+        int j = Array.FindIndex(_blocks, b => b.Pc == pc);
+        if (j > _bi)
+        {
+            _il.Emit(OpCodes.Br, _starts[j]);
+            return;
+        }
         LdU(pc);
         _il.Emit(OpCodes.Stloc, _retpc);
-        if (pc == _pc0)
+        if (j >= 0)
         {
-            // A loop: on to the top unless the interrupt word is set.
-            State(L.Irq);
-            _il.Emit(OpCodes.Ldind_I);
-            _il.Emit(OpCodes.Ldind_I4);
-            _il.Emit(OpCodes.Brfalse, _top);
+            // A loop back: the blocks' budget checks end it.
+            if (s_count) Count(L.Entries + 8);
+            _il.Emit(OpCodes.Br, _starts[j]);
+            return;
         }
-        _il.Emit(OpCodes.Br, _epilogue);
+        if (s_count) Count(_cur.Op == Op.BCond || _cur.Op == Op.CB || _cur.Op == Op.TB ? L.Entries + 32 : _cur.Op == Op.B && Bits(_cur.W, 31, 31) == 1 ? L.Entries + 40 : L.Entries + 16);
+        _il.Emit(OpCodes.Br, _chain);
     }
 
     /// <summary>The label of an exit to kwemu at the current instruction, with nothing of it done.</summary>
     private Label ExitHere()
     {
         var label = _il.DefineLabel();
-        _exits.Add((label, _exitK >= 0 ? _exitK : _k, _fl, _fl64));
+        _exits.Add((label, _pc0, _n, _exitK >= 0 ? _exitK : _k, _fl, _fl64));
         return label;
     }
 
     // ---- flags -------------------------------------------------------------
 
-    /// <summary>The flags are read as NZCV here: the incoming ones are loaded on entry.</summary>
+    /// <summary>The flags are read as NZCV here: the incoming ones (in the state) are loaded.</summary>
     private void FlagsTouched()
     {
         if (_fl != Flags.Incoming) return;
-        _needIn = true;
+        _il.Emit(OpCodes.Ldarg_1);
+        _il.Emit(OpCodes.Call, typeof(BlockOps).GetMethod(nameof(BlockOps.LoadFlags))!);
+        _il.Emit(OpCodes.Stloc, _nzcv);
         _fl = Flags.Mat;
     }
 
@@ -750,7 +855,11 @@ internal sealed class BlockEmitter
             {
                 int lsb = (int)Bits(w, 15, 10), ds = sf ? 64 : 32;
                 Src(rm, false, sf);
-                if (lsb != 0)
+                if (lsb != 0 && rn == rm)
+                {
+                    RotateRight(lsb, sf); // ROR (immediate)
+                }
+                else if (lsb != 0)
                 {
                     I4(lsb);
                     il.Emit(OpCodes.Shr_Un);
@@ -1036,7 +1145,7 @@ internal sealed class BlockEmitter
             case Op.Svc:
                 SetReason(Exit.Syscall);
                 LdU(Pc + 4);
-                ExitDynamic();
+                ExitDynamic(chain: false);
                 return true;
             case Op.Mrs:
                 switch (i.Sys)
@@ -1237,6 +1346,18 @@ internal sealed class BlockEmitter
         _exitK = _exK = -1;
     }
 
+    private static readonly MethodInfo s_ror64 = typeof(System.Numerics.BitOperations).GetMethod(nameof(System.Numerics.BitOperations.RotateRight), [typeof(ulong), typeof(int)])!;
+    private static readonly MethodInfo s_ror32 = typeof(System.Numerics.BitOperations).GetMethod(nameof(System.Numerics.BitOperations.RotateRight), [typeof(uint), typeof(int)])!;
+
+    /// <summary>Rotates the (zero-extended, if 32-bit) value on the stack right by n: an x64 ror.</summary>
+    private void RotateRight(int n, bool sf)
+    {
+        if (!sf) _il.Emit(OpCodes.Conv_U4);
+        I4(n);
+        _il.Emit(OpCodes.Call, sf ? s_ror64 : s_ror32);
+        if (!sf) _il.Emit(OpCodes.Conv_U8);
+    }
+
     private void Call(string name) => _il.Emit(OpCodes.Call, typeof(BlockOps).GetMethod(name)!);
 
     /// <summary>Pushes Rm shifted as a shifted-register operand (LSL, LSR, ASR, ROR by imm6).</summary>
@@ -1265,15 +1386,7 @@ internal sealed class BlockEmitter
                 if (!sf) Trunc();
                 break;
             default:
-                il.Emit(OpCodes.Stloc, _t);
-                il.Emit(OpCodes.Ldloc, _t);
-                I4(amount);
-                il.Emit(OpCodes.Shr_Un);
-                il.Emit(OpCodes.Ldloc, _t);
-                I4((sf ? 64 : 32) - amount);
-                il.Emit(OpCodes.Shl);
-                il.Emit(OpCodes.Or);
-                if (!sf) Trunc();
+                RotateRight(amount, sf);
                 break;
         }
     }
@@ -1424,6 +1537,35 @@ internal sealed class BlockEmitter
         il.Emit(OpCodes.Stloc, _p);
         il.Emit(OpCodes.Br, done);
         il.MarkLabel(miss);
+        // The second way, here rather than in the miss call: two pages of one set that take
+        // turns (a stack page and a data page 16 MiB apart) hit it.
+        var slow = il.DefineLabel();
+        int tag2 = L.Tlb2 + (write ? 16 : 0);
+        il.Emit(OpCodes.Ldloc, _e);
+        I4(tag2);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldind_I8);
+        il.Emit(OpCodes.Ldloc, _va);
+        if (bytes > 1)
+        {
+            il.Emit(OpCodes.Ldc_I8, (long)(bytes - 1));
+            il.Emit(OpCodes.Add);
+        }
+        I4(12);
+        il.Emit(OpCodes.Shr_Un);
+        il.Emit(OpCodes.Bne_Un, slow);
+        il.Emit(OpCodes.Ldloc, _e);
+        I4(tag2 + 8);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldind_I);
+        il.Emit(OpCodes.Ldloc, _va);
+        il.Emit(OpCodes.Conv_I);
+        I4(0xfff);
+        il.Emit(OpCodes.And);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, _p);
+        il.Emit(OpCodes.Br, done);
+        il.MarkLabel(slow);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, _va);
         I4(bytes | (write ? 1 << 16 : 0));
