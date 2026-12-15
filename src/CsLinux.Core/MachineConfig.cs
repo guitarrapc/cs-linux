@@ -203,6 +203,13 @@ public sealed class MachineConfig
     /// </summary>
     public bool Sound { get; set; }
 
+    /// <summary>
+    /// Gives the guest a virtio-gpu (<c>/dev/dri/card0</c>, KMS) on <see cref="Display"/>: a KMS
+    /// client (a Wayland compositor, X's modesetting driver, kmscube) shows on the display while
+    /// it has a scanout. 2D for now: Mesa renders in software on dumb buffers. Needs a Display.
+    /// </summary>
+    public bool Gpu { get; set; }
+
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
 
