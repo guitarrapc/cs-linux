@@ -146,13 +146,36 @@ internal sealed class Arm64Emitter
         return true;
     }
 
-    /// <summary>The region's code in the arena; 0 if the arena is full (or a branch is out of reach).</summary>
-    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    /// <summary>Regions whose code <see cref="Arm64Verifier"/> refused.</summary>
+    public static int Refused;
+
+    /// <summary>Regions checked, and the time it took.</summary>
+    public static int Checked;
+
+    public static long CheckTicks;
+
+    private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
+
+    /// <summary>The region's code in the arena; 0 if the arena is full, the checker refuses it (or a branch is out of reach).</summary>
+    /// <remarks>dry: checks the code and returns 1 if it passes, without adding it (CSLINUX_BBJIT_A64DRY on x64).</remarks>
+    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks, bool dry = false)
     {
         var e = new Arm64Emitter(code, jump, blocks);
         e.EmitAll();
         if (!e._a.Resolve()) return 0;
-        return code.Add(e._a, blocks[0].Pc);
+        if (code.Verifier is { } v)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            string? why = v.Verify(e._a.Words, jump);
+            CheckTicks += System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks;
+            Checked++;
+            if (why == null) return dry ? 1 : code.Add(e._a, blocks[0].Pc);
+            // Never runs: kwemu does instead.
+            Refused++;
+            if (s_trace) Console.Error.WriteLine($"bbjit: arm64 code refused at {blocks[0].Pc:x}: {why}");
+            return 0;
+        }
+        return dry ? 1 : code.Add(e._a, blocks[0].Pc);
     }
 
     private void EmitAll()
@@ -928,8 +951,50 @@ internal sealed class Arm64Emitter
                 return;
             }
         }
+        int rd = (int)(w & 31), rn = (int)Bits(w, 9, 5);
+        uint load = SimdShape(i, out bool rnX, out bool rdX, out bool flagsOnly, out bool fpcr);
+        if (fpcr)
+        {
+            // Floating point other than round to nearest, no flush to zero, no default NaN: kwemu.
+            a.Ldr(T0, S, L.VRegs);
+            a.SubImm(T1, T0, 20);
+            a.LdrW(T1, T1, 0);
+            a.Ubfx(T1, T1, 22, 5);
+            a.Cbnz(T1, ExitHere(), false);
+        }
+        a.Ldr(T0, S, L.VRegs);
+        for (int v = 0; v < 32; v++)
+            if ((load >> v & 1) != 0) a.LdrQ(v, T0, 16 * v);
+        uint o = w;
+        int xd = -1;
+        if (rnX) o = o & ~(31u << 5) | (uint)R(rn, T1) << 5;
+        if (rdX)
+        {
+            xd = rd == 31 ? Arm64.Zr : Dst(rd, T2);
+            o = o & ~31u | (uint)xd;
+        }
+        a.Emit(o);
+        if (rdX)
+        {
+            if (xd == T2) Wr(rd, T2);
+        }
+        else if (!flagsOnly)
+        {
+            a.StrQ(rd, T0, 16 * rd);
+        }
+    }
+
+    /// <summary>
+    /// What a SIMD or floating point instruction the host runs reads: the V registers (more than it
+    /// does is harmless; host Vn is guest Vn), whether its Rn or Rd field is a general register,
+    /// whether it writes only the flags, and whether it depends on FPCR (kwemu runs it unless FPCR is
+    /// the default). <see cref="Arm64Verifier"/> checks the code against the same.
+    /// </summary>
+    internal static uint SimdShape(in Insn i, out bool rnX, out bool rdX, out bool flagsOnly, out bool fpcr)
+    {
+        uint w = i.W;
         int rd = (int)(w & 31), rn = (int)Bits(w, 9, 5), rm = (int)Bits(w, 20, 16);
-        bool rdX = false, rnX = false, flagsOnly = false;
+        rnX = rdX = flagsOnly = fpcr = false;
         switch (i.Sop)
         {
             case SimdOp.DupGen or SimdOp.InsGen or SimdOp.FmovTo:
@@ -960,19 +1025,9 @@ internal sealed class Arm64Emitter
                         flagsOnly = true;
                         break;
                 }
-                if (i.Hop is not (Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table or Hop.Aes or Hop.Sha3 or Hop.Sha2))
-                {
-                    // Floating point other than round to nearest, no flush to zero, no default NaN: kwemu.
-                    a.Ldr(T0, S, L.VRegs);
-                    a.SubImm(T1, T0, 20);
-                    a.LdrW(T1, T1, 0);
-                    a.Ubfx(T1, T1, 22, 5);
-                    a.Cbnz(T1, ExitHere(), false);
-                }
+                fpcr = i.Hop is not (Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table or Hop.Aes or Hop.Sha3 or Hop.Sha2);
                 break;
         }
-        a.Ldr(T0, S, L.VRegs);
-        // The V registers it may read (more than it does is harmless): host Vn is guest Vn.
         uint load = 0;
         if (!rdX && !flagsOnly) load |= 1u << rd;
         if (!rnX)
@@ -987,25 +1042,7 @@ internal sealed class Arm64Emitter
             if (i.Sop == SimdOp.Helper && i.Hop == Hop.FpDp3) load |= 1u << (int)Bits(w, 14, 10);
         }
         if (flagsOnly) load |= 1u << rd;
-        for (int v = 0; v < 32; v++)
-            if ((load >> v & 1) != 0) a.LdrQ(v, T0, 16 * v);
-        uint o = w;
-        int xd = -1;
-        if (rnX) o = o & ~(31u << 5) | (uint)R(rn, T1) << 5;
-        if (rdX)
-        {
-            xd = rd == 31 ? Arm64.Zr : Dst(rd, T2);
-            o = o & ~31u | (uint)xd;
-        }
-        a.Emit(o);
-        if (rdX)
-        {
-            if (xd == T2) Wr(rd, T2);
-        }
-        else if (!flagsOnly)
-        {
-            a.StrQ(rd, T0, 16 * rd);
-        }
+        return load;
     }
 
     /// <summary>An instruction <see cref="SimdFp"/> runs, through the helper stub (as the x64 code's).</summary>

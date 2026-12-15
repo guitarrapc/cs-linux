@@ -22,6 +22,9 @@ internal sealed class Arm64
 
     public int Count { get; private set; }
 
+    /// <summary>The code's words (branches to labels fixed once <see cref="Resolve"/> has run).</summary>
+    public ReadOnlySpan<uint> Words => new(_code, 0, Count);
+
     public void Reset()
     {
         Count = 0;

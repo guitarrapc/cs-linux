@@ -288,7 +288,7 @@ internal sealed unsafe class BlockCpu
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)}");
-        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit");
+        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {Arm64Emitter.Checked} regions checked ({Arm64Emitter.Refused} refused, {TimeSpan.FromTicks(Arm64Emitter.CheckTicks).TotalMilliseconds:F0} ms)");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         if (_self.IsAllocated) _self.Free();
@@ -1093,6 +1093,7 @@ internal sealed unsafe class BlockCpu
             return false;
         }
         long start = Stopwatch.GetTimestamp();
+        if (s_a64Dry && !NativeCode.IsArm64 && Arm64Emitter.Handles(blocks, out _)) Arm64Emitter.Emit(_nc, (long)_xjump, blocks, dry: true);
         nint stale = 0;
         nint code = NativeCode.IsArm64 ? Arm64Emitter.Emit(_nc, (long)_xjump, blocks) : NativeEmitter.Emit(_nc, (long)_xjump, blocks, out stale);
         b.Stale = stale;
@@ -1584,6 +1585,9 @@ internal sealed unsafe class BlockCpu
     private long _watch;
     private static readonly bool s_trace2 = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "2";
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
+
+    /// <summary>Testing on x64: also translates every region to arm64 code and checks it (never runs it).</summary>
+    private static readonly bool s_a64Dry = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_A64DRY") == "1";
 
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Install checks that dynamic code runs.")]
     private static void Compile(Block b)
