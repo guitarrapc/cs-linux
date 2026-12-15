@@ -216,6 +216,34 @@ internal sealed unsafe class NativeCode : IDisposable
         _used = _stubsEnd = (a.Length + 63) & ~63;
     }
 
+    /// <summary>
+    /// x64: the stub links stop at once the code they lead to no longer holds
+    /// (<see cref="NativeEmitter.EmitStaleStub"/>), made with the jump cache's address and kept
+    /// with the other stubs.
+    /// </summary>
+    public long StaleStub { get; private set; }
+
+    public void AddStaleStub(long jump)
+    {
+        var a = Assembler;
+        a.Reset();
+        NativeEmitter.EmitStaleStub(a, Exit, jump);
+        nint at = Add(a);
+        StaleStub = at;
+        _stubsEnd = _used;
+    }
+
+    /// <summary>A word that is always 0, which no flush generation is: the cell of links not made yet.</summary>
+    private readonly ulong* _zeroCell = (ulong*)NativeMemory.AllocZeroed(64);
+
+    /// <summary>Points the cells of x64 link slots made by <see cref="NewSlot"/> (n words of 16 bytes, {code, cell} or {code, cell, pc, code, cell, pc}) at the zero word.</summary>
+    public void ZeroCells(long slot, int n)
+    {
+        ulong* p = (ulong*)slot;
+        p[1] = (ulong)_zeroCell;
+        if (n == 3) p[4] = (ulong)_zeroCell;
+    }
+
     private static readonly string? s_dump = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DUMP");
 
     /// <summary>The assembler <see cref="Arm64Emitter"/> writes each translation with, reused.</summary>
@@ -413,7 +441,25 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Bytes of the arena in use (the stubs and the code).</summary>
     public int Used => _used;
 
-    public void Clear() => (_used, _slotsUsed) = (_stubsEnd, 0);
+    public void Clear()
+    {
+        (_used, _slotsUsed) = (_stubsEnd, 0);
+        Generation++;
+    }
+
+    /// <summary>How many times the arena was emptied: code from an earlier one is gone.</summary>
+    public int Generation { get; private set; }
+
+    /// <summary>Makes x64 code's entry no-op (<see cref="NativeEmitter.GuardNop"/>) a jump to stale.</summary>
+    public void Guard(nint entry, nint stale)
+    {
+        byte* w = _write + ((byte*)entry - _arena);
+        *(int*)(w + 1) = (int)(stale - (entry + NativeEmitter.GuardSize));
+        w[0] = 0xe9;
+    }
+
+    /// <summary>Gives x64 code's entry its no-op back.</summary>
+    public void Unguard(nint entry) => NativeEmitter.GuardNop.CopyTo(new Span<byte>(_write + ((byte*)entry - _arena), NativeEmitter.GuardSize));
 
     public bool Full => _used > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
 
@@ -458,6 +504,7 @@ internal sealed unsafe class NativeCode : IDisposable
             }
         }
         NativeMemory.Free(_slots);
+        NativeMemory.Free(_zeroCell);
     }
 
     /// <summary>

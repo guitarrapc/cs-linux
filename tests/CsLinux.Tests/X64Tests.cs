@@ -27,6 +27,14 @@ public sealed class X64Tests
     }
 
     [Fact]
+    public void LeaOfTheCodesStart()
+    {
+        // lea r11, [rip-9] after two nops: the code's first byte.
+        Assert.Equal("90904c8d1df7ffffff", Bytes(a => { a.Byte(0x90); a.Byte(0x90); a.LeaStart(R.R11); }));
+        Assert.Equal("488d05f9ffffff", Bytes(a => a.LeaStart(R.Rax)));
+    }
+
+    [Fact]
     public void Arithmetic()
     {
         Assert.Equal("4983871001000001", Bytes(a => a.AluImm(X64.Add, new Mem(R.R15, 0x110), 1)));
