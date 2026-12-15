@@ -37,6 +37,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly CsLinux.Virtio.VirtioHost? _virtio;
     private readonly CsLinux.Viewer.GlRelay? _gl;
     private readonly CsLinux.Viewer.PageVsock? _va;
+    private readonly CsLinux.Viewer.PageGpuLink? _gpuLink;
     private Exception? _fault;
 
     public Machine(MachineConfig? config = null) : this(config ?? new MachineConfig(), null)
@@ -68,7 +69,9 @@ public sealed unsafe partial class Machine : IDisposable
         {
             if (_display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
             _virtio = new CsLinux.Virtio.VirtioHost(new CsLinux.Virtio.LinearMemoryView(_memory), () => RaiseIrqs(1 << CsLinux.Virtio.VirtioHost.Irq));
-            var gpu = new CsLinux.Virtio.VirtioGpu(_virtio.Memory, _display);
+            // With Gl, 3D too: virglrenderer in the viewer page renders and presents.
+            if (_config.Gl) _gpuLink = new CsLinux.Viewer.PageGpuLink();
+            var gpu = new CsLinux.Virtio.VirtioGpu(_virtio.Memory, _display, _gpuLink is null ? null : new CsLinux.Virtio.VirglBackend(_gpuLink, _virtio.Memory));
             gpu.ConfigChanged = () => _virtio.ConfigChanged(gpu);
             _virtio.Add(gpu);
         }
@@ -111,6 +114,7 @@ public sealed unsafe partial class Machine : IDisposable
     internal CsLinux.Virtio.VirtioHost? Virtio => _virtio;
     internal CsLinux.Viewer.GlRelay? Gl => _gl;
     internal CsLinux.Viewer.PageVsock? Va => _va;
+    internal CsLinux.Viewer.PageGpuLink? GpuLink => _gpuLink;
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>

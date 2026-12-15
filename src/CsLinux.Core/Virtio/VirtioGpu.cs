@@ -5,14 +5,18 @@ namespace CsLinux.Virtio;
 /// <summary>
 /// A virtio-gpu device (virtio spec 5.7) for the guest's stock virtio_gpu DRM driver over
 /// kwvirtio: <c>/dev/dri/card0</c> with KMS on one scanout, shown on the machine's display
-/// instead of kwfb's pixels while it is set (unkernel's js/core/virtio-gpu.ts, 2D only).
+/// instead of kwfb's pixels while it is set (unkernel's js/core/virtio-gpu.ts). With a
+/// <see cref="VirglBackend"/>, 3D too: what the 2D model does not handle goes to it.
 /// </summary>
 /// <remarks>
 /// A resource's pixels live in guest pages the driver attached. The host keeps a copy (XRGB8888)
 /// of a resource only once it is scanned out: SET_SCANOUT fills it from the backing and
 /// TRANSFER_TO_HOST_2D copies the rectangle into it, so the display never reads a frame being
-/// drawn. No capsets (no VIRTIO_GPU_F_VIRGL): Mesa in the guest renders in software on dumb
-/// buffers. Every command is answered during the notify, on the kernel's thread.
+/// drawn. Without a backend there are no capsets (no VIRTIO_GPU_F_VIRGL): Mesa in the guest
+/// renders in software on dumb buffers. 2D commands are answered during the notify, on the
+/// kernel's thread; the backend's may answer later: an unfenced one then holds the queue until
+/// it is answered, fenced ones do not, and their answers go back in the order they came. A 3D
+/// resource on the scanout gives the display its mode and no pixels: the renderer presents it.
 /// </remarks>
 internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
 {
@@ -46,22 +50,29 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
 
     private readonly LinearMemoryView _mem;
     private readonly GuestDisplay _display;
+    private readonly VirglBackend? _backend;
+    private readonly object _qlock = new();
+    private bool _stalled;
+    private Task? _fenceTail;
+    private int _epoch;
+    private (uint Id, int X, int Y, int W, int H)? _scanout3d;
     private readonly Dictionary<uint, Resource> _resources = [];
     private readonly object _lock = new();
     private (Resource Res, int X, int Y, int W, int H)? _scanout;
     private uint _eventsRead;
     private DisplaySize? _told;
 
-    public VirtioGpu(LinearMemoryView mem, GuestDisplay display)
+    public VirtioGpu(LinearMemoryView mem, GuestDisplay display, VirglBackend? backend = null)
     {
         _mem = mem;
         _display = display;
+        _backend = backend;
     }
 
     public Action? ConfigChanged { get; set; }
 
     public int DeviceId => 16;
-    public ulong Features => FEdid;
+    public ulong Features => FEdid | (_backend != null ? VirglBackend.FeatureVirgl : 0);
     public int[] QueueSizes { get; } = [256, 16];
 
     /// <summary>RESOURCE_FLUSHes of the scanout: frames the guest finished.</summary>
@@ -72,6 +83,7 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
         var b = new byte[16];
         BinaryPrimitives.WriteUInt32LittleEndian(b, _eventsRead);
         BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(8), 1); // num_scanouts
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(12), (uint)(_backend?.CapsetCount ?? 0)); // num_capsets
         return b;
     }
 
@@ -90,12 +102,19 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
 
     public void Reset()
     {
+        lock (_qlock)
+        {
+            _epoch++;
+            _stalled = false;
+            _fenceTail = null;
+        }
         lock (_lock)
         {
             _resources.Clear();
             SetScanout(null);
             _eventsRead = 0;
         }
+        _backend?.Reset();
     }
 
     public void Notify(Virtqueue q)
@@ -103,25 +122,100 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
         if (q.Index == 1)
         {
             // Cursor commands: no answer but the buffer back.
-            for (var c = q.Pop(); c != null; c = q.Pop()) q.Push(c, 0);
+            lock (_qlock)
+                for (var c = q.Pop(); c != null; c = q.Pop()) q.Push(c, 0);
             return;
         }
-        for (var chain = q.Pop(); chain != null; chain = q.Pop())
+        lock (_qlock) Drain(q);
+    }
+
+    /// <summary>Takes commands until the queue is empty or an unfenced one waits for its answer. Under _qlock.</summary>
+    private void Drain(Virtqueue q)
+    {
+        while (!_stalled)
         {
+            var chain = q.Pop();
+            if (chain is null) return;
             var req = q.Read(chain);
-            byte[] res;
+            object res;
             lock (_lock) res = Command(req);
-            if (res.Length >= Hdr && req.Length >= Hdr)
+            bool fenced = req.Length >= Hdr && (BinaryPrimitives.ReadUInt32LittleEndian(req.AsSpan(4)) & FlagFence) != 0;
+            if (res is byte[] now)
             {
-                uint flags = BinaryPrimitives.ReadUInt32LittleEndian(req.AsSpan(4));
-                if ((flags & FlagFence) != 0)
+                if (fenced && _fenceTail != null) Later(q, chain, req, Task.FromResult(now), true);
+                else Answer(q, chain, req, now);
+                continue;
+            }
+            var task = (Task<byte[]>)res;
+            if (task.IsCompletedSuccessfully && !(fenced && _fenceTail != null))
+            {
+                Answer(q, chain, req, task.Result);
+                continue;
+            }
+            Later(q, chain, req, task, fenced);
+        }
+    }
+
+    /// <summary>An answer that comes later: fenced ones in order, an unfenced one holds the queue. Under _qlock.</summary>
+    private void Later(Virtqueue q, VirtqChain chain, byte[] req, Task<byte[]> res, bool fenced)
+    {
+        int epoch = _epoch;
+        var safe = res.ContinueWith(t => t.IsCompletedSuccessfully ? t.Result : Resp(ErrUnspec), TaskScheduler.Default);
+        void Done(byte[] r)
+        {
+            lock (_qlock)
+            {
+                if (epoch != _epoch) return;
+                Answer(q, chain, req, r);
+            }
+        }
+        if (fenced)
+        {
+            var before = _fenceTail ?? Task.CompletedTask;
+            Task tail = before.ContinueWith(_ => safe, TaskScheduler.Default).Unwrap().ContinueWith(t => Done(t.Result), TaskScheduler.Default);
+            _fenceTail = tail;
+            tail.ContinueWith(_ =>
+            {
+                lock (_qlock)
                 {
-                    BinaryPrimitives.WriteUInt32LittleEndian(res.AsSpan(4), BinaryPrimitives.ReadUInt32LittleEndian(res.AsSpan(4)) | (flags & (FlagFence | FlagInfoRingIdx)));
-                    req.AsSpan(8, 13).CopyTo(res.AsSpan(8));
+                    if (_fenceTail == tail) _fenceTail = null;
+                }
+            }, TaskScheduler.Default);
+            return;
+        }
+        _stalled = true;
+        safe.ContinueWith(t =>
+        {
+            lock (_qlock)
+            {
+                if (epoch != _epoch) return;
+                Answer(q, chain, req, t.Result);
+                _stalled = false;
+                try
+                {
+                    Drain(q);
+                }
+                catch (InvalidDataException)
+                {
+                    q.Alive = false;
                 }
             }
-            q.Push(chain, q.Write(chain, res));
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>Writes the answer (the request's fence fields copied) and returns the chain. Under _qlock.</summary>
+    private static void Answer(Virtqueue q, VirtqChain chain, byte[] req, byte[] res)
+    {
+        if (res.Length >= Hdr && req.Length >= Hdr)
+        {
+            uint flags = BinaryPrimitives.ReadUInt32LittleEndian(req.AsSpan(4));
+            if ((flags & FlagFence) != 0)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(res.AsSpan(4), BinaryPrimitives.ReadUInt32LittleEndian(res.AsSpan(4)) | (flags & (FlagFence | FlagInfoRingIdx)));
+                req.AsSpan(8, 13).CopyTo(res.AsSpan(8));
+            }
         }
+        q.Push(chain, q.Write(chain, res));
     }
 
     private static byte[] Resp(uint type, int size = Hdr)
@@ -131,7 +225,11 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
         return b;
     }
 
-    private byte[] Command(byte[] req)
+    /// <summary>A command for the backend (3D, or a resource the 2D model does not know), or <paramref name="code"/> without one.</summary>
+    private object ToBackend(byte[] req, uint code) => _backend is { } b ? b.Command(req) : Resp(code);
+
+    /// <summary>The answer now (byte[]) or later (Task&lt;byte[]&gt;). Under _lock.</summary>
+    private object Command(byte[] req)
     {
         if (req.Length < Hdr) return Resp(ErrInvalidParameter);
         uint U32(int at) => BinaryPrimitives.ReadUInt32LittleEndian(req.AsSpan(at));
@@ -170,14 +268,18 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
             case CmdResourceUnref:
                 {
                     if (!Need(Hdr + 8)) return Resp(ErrInvalidParameter);
-                    if (!_resources.Remove(U32(Hdr), out var res)) return Resp(ErrInvalidResource);
+                    if (!_resources.Remove(U32(Hdr), out var res))
+                    {
+                        if (_scanout3d?.Id == U32(Hdr)) SetScanout(null);
+                        return ToBackend(req, ErrInvalidResource);
+                    }
                     if (_scanout?.Res == res) SetScanout(null);
                     return Resp(RespOkNodata);
                 }
             case CmdAttachBacking:
                 {
                     if (!Need(Hdr + 8)) return Resp(ErrInvalidParameter);
-                    if (!_resources.TryGetValue(U32(Hdr), out var res)) return Resp(ErrInvalidResource);
+                    if (!_resources.TryGetValue(U32(Hdr), out var res)) return ToBackend(req, ErrInvalidResource);
                     uint n = U32(Hdr + 4);
                     if (n > 1 << 20 || !Need(Hdr + 8 + 16 * (int)n)) return Resp(ErrInvalidParameter);
                     var backing = new VirtqBuffer[n];
@@ -200,7 +302,7 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
             case CmdDetachBacking:
                 {
                     if (!Need(Hdr + 8)) return Resp(ErrInvalidParameter);
-                    if (!_resources.TryGetValue(U32(Hdr), out var res)) return Resp(ErrInvalidResource);
+                    if (!_resources.TryGetValue(U32(Hdr), out var res)) return ToBackend(req, ErrInvalidResource);
                     res.Backing = null;
                     res.Starts = [];
                     return Resp(RespOkNodata);
@@ -214,9 +316,16 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
                     if (id == 0 || w <= 0 || h <= 0)
                     {
                         SetScanout(null);
-                        return Resp(RespOkNodata);
+                        // The backend presents its resources: it hears that nothing is shown now.
+                        return _backend != null ? ToBackend(req, RespOkNodata) : Resp(RespOkNodata);
                     }
-                    if (!_resources.TryGetValue(id, out var res)) return Resp(ErrInvalidResource);
+                    if (!_resources.TryGetValue(id, out var res))
+                    {
+                        if (_backend?.Size(id) is not { } size) return Resp(ErrInvalidResource);
+                        if (x < 0 || y < 0 || (long)x + w > size.Width || (long)y + h > size.Height) return Resp(ErrInvalidParameter);
+                        SetScanout3D((id, x, y, w, h));
+                        return ToBackend(req, ErrInvalidResource);
+                    }
                     if (x < 0 || y < 0 || (long)x + w > res.Width || (long)y + h > res.Height) return Resp(ErrInvalidParameter);
                     if (res.Host == null)
                     {
@@ -231,7 +340,7 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
                     if (!Need(Hdr + 32)) return Resp(ErrInvalidParameter);
                     int x = (int)U32(Hdr), y = (int)U32(Hdr + 4), w = (int)U32(Hdr + 8), h = (int)U32(Hdr + 12);
                     ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(req.AsSpan(Hdr + 16));
-                    if (!_resources.TryGetValue(U32(Hdr + 24), out var res)) return Resp(ErrInvalidResource);
+                    if (!_resources.TryGetValue(U32(Hdr + 24), out var res)) return ToBackend(req, ErrInvalidResource);
                     if (x < 0 || y < 0 || w < 0 || h < 0 || (long)x + w > res.Width || (long)y + h > res.Height) return Resp(ErrInvalidParameter);
                     if (res.Host != null) Transfer(res, x, y, w, h, (long)offset);
                     return Resp(RespOkNodata);
@@ -239,12 +348,16 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
             case CmdResourceFlush:
                 {
                     if (!Need(Hdr + 24)) return Resp(ErrInvalidParameter);
-                    if (!_resources.TryGetValue(U32(Hdr + 16), out var res)) return Resp(ErrInvalidResource);
+                    if (!_resources.TryGetValue(U32(Hdr + 16), out var res))
+                    {
+                        if (_scanout3d?.Id == U32(Hdr + 16)) Interlocked.Increment(ref Flushes);
+                        return ToBackend(req, ErrInvalidResource);
+                    }
                     if (_scanout?.Res == res) Interlocked.Increment(ref Flushes);
                     return Resp(RespOkNodata);
                 }
             default:
-                return Resp(ErrUnspec);
+                return ToBackend(req, ErrUnspec);
         }
     }
 
@@ -252,6 +365,11 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
     {
         var was = _scanout;
         _scanout = s;
+        if (_scanout3d != null)
+        {
+            _scanout3d = null;
+            if (s is null) _display.SetScanout(null);
+        }
         if (s is null)
         {
             if (was is not null) _display.SetScanout(null);
@@ -261,12 +379,27 @@ internal sealed unsafe class VirtioGpu : IVirtioDevice, IScanout
         _display.SetScanout(this);
     }
 
+    /// <summary>A backend's resource on the scanout: the display gets its mode and no pixels (the renderer presents it).</summary>
+    private void SetScanout3D((uint Id, int X, int Y, int W, int H) s)
+    {
+        var was = _scanout3d;
+        _scanout = null;
+        _scanout3d = s;
+        if (was == s) return;
+        _display.SetScanout(null);
+        _display.SetScanout(this);
+    }
+
     /// <summary>The scanout's mode (XRGB8888), or null.</summary>
     DisplayMode? IScanout.Mode
     {
         get
         {
-            lock (_lock) return _scanout is { } s ? new DisplayMode(s.W, s.H, s.W * 4, false) : null;
+            lock (_lock)
+            {
+                if (_scanout3d is { } t) return new DisplayMode(t.W, t.H, t.W * 4, false);
+                return _scanout is { } s ? new DisplayMode(s.W, s.H, s.W * 4, false) : null;
+            }
         }
     }
 

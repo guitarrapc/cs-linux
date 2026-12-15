@@ -1,4 +1,4 @@
-// unkernel v0.3.0-261207-8a09fc1 js/core/va*.ts (MIT, Copyright (C) 2026 Pooya Parsa), bundled by scripts/build-va-js.sh
+// unkernel v0.3.0-261207-8a09fc1 js/core/va*.ts, gl-gpu.ts (MIT, Copyright (C) 2026 Pooya Parsa), bundled by scripts/build-viewer-js.sh
 
 // src/va-codec.ts
 var VA_BUF = { picture: 0, iqMatrix: 1, bitPlane: 2, sliceParameter: 4, sliceData: 5, huffmanTable: 12, probability: 13 };
@@ -4863,7 +4863,1487 @@ var VaHost = class {
     for (const c of this.#conns) c.reset();
   }
 };
+
+// src/simd.ts
+var simdWasm = new Uint8Array([
+  0,
+  97,
+  115,
+  109,
+  1,
+  0,
+  0,
+  0,
+  1,
+  14,
+  3,
+  96,
+  1,
+  127,
+  1,
+  127,
+  96,
+  1,
+  127,
+  0,
+  96,
+  0,
+  1,
+  127,
+  3,
+  5,
+  4,
+  0,
+  1,
+  0,
+  2,
+  4,
+  5,
+  1,
+  112,
+  1,
+  1,
+  1,
+  5,
+  4,
+  1,
+  1,
+  2,
+  2,
+  6,
+  8,
+  1,
+  127,
+  1,
+  65,
+  144,
+  128,
+  4,
+  11,
+  7,
+  50,
+  5,
+  6,
+  109,
+  101,
+  109,
+  111,
+  114,
+  121,
+  2,
+  0,
+  5,
+  115,
+  117,
+  109,
+  49,
+  54,
+  0,
+  0,
+  4,
+  114,
+  103,
+  98,
+  97,
+  0,
+  1,
+  6,
+  105,
+  115,
+  90,
+  101,
+  114,
+  111,
+  0,
+  2,
+  13,
+  115,
+  99,
+  114,
+  97,
+  116,
+  99,
+  104,
+  79,
+  102,
+  102,
+  115,
+  101,
+  116,
+  0,
+  3,
+  10,
+  203,
+  4,
+  4,
+  207,
+  2,
+  5,
+  1,
+  127,
+  1,
+  123,
+  1,
+  127,
+  2,
+  123,
+  2,
+  127,
+  65,
+  0,
+  33,
+  1,
+  2,
+  64,
+  32,
+  0,
+  65,
+  255,
+  255,
+  3,
+  75,
+  13,
+  0,
+  253,
+  12,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  33,
+  2,
+  2,
+  64,
+  2,
+  64,
+  32,
+  0,
+  65,
+  16,
+  79,
+  13,
+  0,
+  65,
+  0,
+  33,
+  3,
+  32,
+  2,
+  33,
+  4,
+  12,
+  1,
+  11,
+  65,
+  0,
+  33,
+  1,
+  32,
+  2,
+  33,
+  4,
+  3,
+  64,
+  32,
+  4,
+  32,
+  1,
+  65,
+  144,
+  128,
+  128,
+  128,
+  0,
+  106,
+  253,
+  0,
+  4,
+  0,
+  32,
+  2,
+  253,
+  13,
+  1,
+  0,
+  3,
+  2,
+  5,
+  4,
+  7,
+  6,
+  9,
+  8,
+  11,
+  10,
+  13,
+  12,
+  15,
+  14,
+  34,
+  5,
+  253,
+  170,
+  1,
+  253,
+  174,
+  1,
+  33,
+  4,
+  32,
+  2,
+  32,
+  5,
+  253,
+  169,
+  1,
+  253,
+  174,
+  1,
+  33,
+  2,
+  32,
+  1,
+  65,
+  32,
+  106,
+  33,
+  6,
+  32,
+  1,
+  65,
+  16,
+  106,
+  34,
+  3,
+  33,
+  1,
+  32,
+  6,
+  32,
+  0,
+  77,
+  13,
+  0,
+  11,
+  11,
+  32,
+  2,
+  32,
+  4,
+  253,
+  174,
+  1,
+  34,
+  2,
+  32,
+  2,
+  32,
+  2,
+  253,
+  13,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  253,
+  174,
+  1,
+  34,
+  2,
+  32,
+  2,
+  32,
+  2,
+  253,
+  13,
+  4,
+  5,
+  6,
+  7,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  0,
+  1,
+  2,
+  3,
+  253,
+  174,
+  1,
+  253,
+  27,
+  0,
+  33,
+  1,
+  2,
+  64,
+  2,
+  64,
+  32,
+  3,
+  65,
+  1,
+  114,
+  32,
+  0,
+  73,
+  13,
+  0,
+  32,
+  3,
+  33,
+  7,
+  12,
+  1,
+  11,
+  3,
+  64,
+  32,
+  3,
+  65,
+  144,
+  128,
+  128,
+  128,
+  0,
+  106,
+  45,
+  0,
+  0,
+  65,
+  8,
+  116,
+  32,
+  3,
+  65,
+  145,
+  128,
+  128,
+  128,
+  0,
+  106,
+  45,
+  0,
+  0,
+  114,
+  32,
+  1,
+  106,
+  33,
+  1,
+  32,
+  3,
+  65,
+  3,
+  106,
+  33,
+  6,
+  32,
+  3,
+  65,
+  2,
+  106,
+  34,
+  7,
+  33,
+  3,
+  32,
+  6,
+  32,
+  0,
+  73,
+  13,
+  0,
+  11,
+  11,
+  32,
+  7,
+  32,
+  0,
+  79,
+  13,
+  0,
+  32,
+  7,
+  45,
+  0,
+  144,
+  128,
+  128,
+  128,
+  0,
+  65,
+  8,
+  116,
+  32,
+  1,
+  106,
+  33,
+  1,
+  11,
+  32,
+  1,
+  11,
+  108,
+  2,
+  2,
+  127,
+  1,
+  123,
+  2,
+  64,
+  32,
+  0,
+  65,
+  127,
+  106,
+  65,
+  255,
+  255,
+  3,
+  75,
+  13,
+  0,
+  32,
+  0,
+  65,
+  15,
+  113,
+  13,
+  0,
+  65,
+  0,
+  33,
+  1,
+  3,
+  64,
+  32,
+  1,
+  65,
+  144,
+  128,
+  128,
+  128,
+  0,
+  106,
+  34,
+  2,
+  32,
+  2,
+  253,
+  0,
+  4,
+  0,
+  253,
+  12,
+  0,
+  0,
+  0,
+  255,
+  0,
+  0,
+  0,
+  255,
+  0,
+  0,
+  0,
+  255,
+  0,
+  0,
+  0,
+  255,
+  253,
+  80,
+  32,
+  3,
+  253,
+  13,
+  2,
+  1,
+  0,
+  3,
+  6,
+  5,
+  4,
+  7,
+  10,
+  9,
+  8,
+  11,
+  14,
+  13,
+  12,
+  15,
+  253,
+  11,
+  4,
+  0,
+  32,
+  1,
+  65,
+  16,
+  106,
+  34,
+  1,
+  32,
+  0,
+  73,
+  13,
+  0,
+  11,
+  11,
+  11,
+  129,
+  1,
+  1,
+  2,
+  127,
+  65,
+  0,
+  33,
+  1,
+  2,
+  64,
+  32,
+  0,
+  65,
+  128,
+  128,
+  4,
+  75,
+  13,
+  0,
+  32,
+  0,
+  65,
+  63,
+  113,
+  13,
+  0,
+  65,
+  1,
+  33,
+  1,
+  32,
+  0,
+  69,
+  13,
+  0,
+  65,
+  0,
+  33,
+  2,
+  2,
+  64,
+  3,
+  64,
+  32,
+  2,
+  65,
+  160,
+  128,
+  128,
+  128,
+  0,
+  106,
+  253,
+  0,
+  4,
+  0,
+  32,
+  2,
+  65,
+  144,
+  128,
+  128,
+  128,
+  0,
+  106,
+  253,
+  0,
+  4,
+  0,
+  253,
+  80,
+  32,
+  2,
+  65,
+  176,
+  128,
+  128,
+  128,
+  0,
+  106,
+  253,
+  0,
+  4,
+  0,
+  253,
+  80,
+  32,
+  2,
+  65,
+  192,
+  128,
+  128,
+  128,
+  0,
+  106,
+  253,
+  0,
+  4,
+  0,
+  253,
+  80,
+  253,
+  83,
+  13,
+  1,
+  32,
+  2,
+  65,
+  192,
+  0,
+  106,
+  34,
+  2,
+  32,
+  0,
+  79,
+  13,
+  2,
+  12,
+  0,
+  11,
+  11,
+  65,
+  0,
+  33,
+  1,
+  11,
+  32,
+  1,
+  11,
+  8,
+  0,
+  65,
+  144,
+  128,
+  128,
+  128,
+  0,
+  11
+]);
+
+// src/virtio-gpu.ts
+var VIRTIO_GPU_F_VIRGL = 1n << 0n;
+var VIRTIO_GPU_F_EDID = 1n << 1n;
+var VIRTIO_GPU_F_RESOURCE_UUID = 1n << 2n;
+var VIRTIO_GPU_F_RESOURCE_BLOB = 1n << 3n;
+var VIRTIO_GPU_F_CONTEXT_INIT = 1n << 4n;
+var GPU_CMD = {
+  GET_DISPLAY_INFO: 256,
+  RESOURCE_CREATE_2D: 257,
+  RESOURCE_UNREF: 258,
+  SET_SCANOUT: 259,
+  RESOURCE_FLUSH: 260,
+  TRANSFER_TO_HOST_2D: 261,
+  RESOURCE_ATTACH_BACKING: 262,
+  RESOURCE_DETACH_BACKING: 263,
+  GET_CAPSET_INFO: 264,
+  GET_CAPSET: 265,
+  GET_EDID: 266,
+  RESOURCE_ASSIGN_UUID: 267,
+  RESOURCE_CREATE_BLOB: 268,
+  SET_SCANOUT_BLOB: 269,
+  CTX_CREATE: 512,
+  CTX_DESTROY: 513,
+  CTX_ATTACH_RESOURCE: 514,
+  CTX_DETACH_RESOURCE: 515,
+  RESOURCE_CREATE_3D: 516,
+  TRANSFER_TO_HOST_3D: 517,
+  TRANSFER_FROM_HOST_3D: 518,
+  SUBMIT_3D: 519,
+  RESOURCE_MAP_BLOB: 520,
+  RESOURCE_UNMAP_BLOB: 521,
+  UPDATE_CURSOR: 768,
+  MOVE_CURSOR: 769
+};
+var GPU_RESP = {
+  OK_NODATA: 4352,
+  OK_DISPLAY_INFO: 4353,
+  OK_CAPSET_INFO: 4354,
+  OK_CAPSET: 4355,
+  OK_EDID: 4356,
+  OK_RESOURCE_UUID: 4357,
+  OK_MAP_INFO: 4358,
+  ERR_UNSPEC: 4608,
+  ERR_OUT_OF_MEMORY: 4609,
+  ERR_INVALID_SCANOUT_ID: 4610,
+  ERR_INVALID_RESOURCE_ID: 4611,
+  ERR_INVALID_CONTEXT_ID: 4612,
+  ERR_INVALID_PARAMETER: 4613
+};
+var FORMATS = {
+  1: [0, 1, 2],
+  // B8G8R8A8_UNORM
+  2: [0, 1, 2],
+  // B8G8R8X8_UNORM
+  3: [3, 2, 1],
+  // A8R8G8B8_UNORM
+  4: [3, 2, 1],
+  // X8R8G8B8_UNORM
+  67: [2, 1, 0],
+  // R8G8B8A8_UNORM
+  68: [1, 2, 3],
+  // X8B8G8R8_UNORM
+  121: [1, 2, 3],
+  // A8B8G8R8_UNORM
+  134: [2, 1, 0]
+  // R8G8B8X8_UNORM
+};
+
+// src/gl-gpu.ts
+var HDR = 24;
+var FLAG_FENCE = 1;
+var VIRGL_CAPSETS = Object.freeze([
+  Object.freeze({ id: 1, version: 1, size: 308 }),
+  // VIRTGPU_DRM_CAPSET_VIRGL: struct virgl_caps_v1
+  Object.freeze({ id: 2, version: 2, size: 1408 })
+  // VIRTGPU_DRM_CAPSET_VIRGL2: struct virgl_caps_v2
+]);
+function hdr(type, ctx, id) {
+  const b = new Uint8Array(HDR + (type === GPU_CMD.CTX_CREATE ? 72 : 8));
+  const dv = new DataView(b.buffer);
+  dv.setUint32(0, type, true);
+  dv.setUint32(16, ctx, true);
+  if (id !== void 0) dv.setUint32(HDR, id, true);
+  return b;
+}
+function resourceOf(dv) {
+  switch (dv.getUint32(0, true)) {
+    case GPU_CMD.TRANSFER_TO_HOST_3D:
+    case GPU_CMD.TRANSFER_FROM_HOST_3D:
+      return dv.byteLength >= HDR + 36 ? dv.getUint32(HDR + 32, true) : 0;
+    case GPU_CMD.SET_SCANOUT:
+      return dv.byteLength >= HDR + 24 ? dv.getUint32(HDR + 20, true) : 0;
+    case GPU_CMD.RESOURCE_FLUSH:
+      return dv.byteLength >= HDR + 20 ? dv.getUint32(HDR + 16, true) : 0;
+    case GPU_CMD.RESOURCE_CREATE_3D:
+    case GPU_CMD.RESOURCE_UNREF:
+    case GPU_CMD.CTX_ATTACH_RESOURCE:
+    case GPU_CMD.CTX_DETACH_RESOURCE:
+      return dv.byteLength >= HDR + 4 ? dv.getUint32(HDR, true) : 0;
+    default:
+      return 0;
+  }
+}
+var CMD_NAMES = new Map(Object.entries(GPU_CMD).map(([k, v]) => [v, k]));
+var BLIT_OPAQUE = 1;
+var BLIT_FLIP_Y = 2;
+var RGBA8_TEXELS = /* @__PURE__ */ new Set([1, 2, 67, 134]);
+var RENEW_RETRY_MS = 1e3;
+var GpuRenderer = class {
+  /** The capsets and the format table once the renderer is up (after start()); rejects if it cannot be. */
+  init;
+  stats = { commands: 0, fenced: 0, parks: 0, parkedMs: 0, presents: 0, reads: 0, images: 0, errors: 0, glErrors: 0, lastError: "", contextLost: false, losses: 0, renewals: 0 };
+  /** A new frame was presented, or the scanout changed. */
+  onFrame;
+  #load;
+  #renew;
+  #started = false;
+  #failed = false;
+  /** The WebGL2 context was lost (webglcontextlost, or isContextLost()) and no new renderer is up yet. */
+  #lost = false;
+  /** The capsets the guest got (from the first renderer): a new renderer's are compared with them. */
+  #capsets = [];
+  /** The current core's lost listener. */
+  #listening = null;
+  /** Ids the guest still holds from a lost renderer: commands naming them fail, or are dropped. */
+  #staleContexts = /* @__PURE__ */ new Set();
+  #staleResources = /* @__PURE__ */ new Set();
+  /** Contexts of a lost renderer that never submitted: made again in the next one. */
+  #idle = /* @__PURE__ */ new Set();
+  /** Contexts that submitted commands (they hold objects in the renderer). */
+  #submitted = /* @__PURE__ */ new Set();
+  /** The current core's glErrors() as of the last submit. */
+  #glErrorsSeen = 0;
+  #renewFailedAt = -Infinity;
+  /** Error lines: when the last was logged, and how many were left out since. */
+  #errorLogAt = -Infinity;
+  #errorsUnlogged = 0;
+  #settle;
+  #core = null;
+  #queue = [];
+  #strict;
+  #log;
+  #contexts = /* @__PURE__ */ new Set();
+  #resources = /* @__PURE__ */ new Set();
+  #scanout = null;
+  #bitmap = null;
+  #drawn = -1;
+  /** The fence after the last presented frame: fenced answers wait for it (not strict). */
+  #hold = 0;
+  /** Fences known done although WebGL may not say so yet: those before a readback. */
+  #floor = 0;
+  #waits = [];
+  #polling = false;
+  #rounds = 0;
+  #wake = null;
+  /**
+   * `load` gives the module's helpers and its WebGL2 context: called once,
+   * on start() (the device side's first 3D use, or at once for a renderer
+   * loaded before boot), or on the first command.
+   */
+  constructor(load, opts = {}) {
+    this.#load = load;
+    this.#renew = opts.renew;
+    this.#strict = !!opts.strictWaits;
+    this.#log = opts.log ?? (() => {
+    });
+    const core = new Promise((resolve, reject) => this.#settle = { resolve, reject });
+    this.init = core.then((c) => {
+      const capsets = [];
+      for (const { id, version, size } of VIRGL_CAPSETS) {
+        const cs = c.gpu.capset(id);
+        if (!cs || cs.version !== version || cs.data.length !== size)
+          throw new Error(`the renderer's capset ${id} is ${cs ? `version ${cs.version}, ${cs.data.length} bytes` : "missing"}, not version ${version}, ${size} bytes as offered (VIRGL_CAPSETS in js/core/gl-gpu.ts and KW_VGPU_CAPSET* in gl/wasm/kw_virgl.h must match the module's virglrenderer)`);
+        capsets.push({ id, version, data: cs.data });
+      }
+      const formats = new Uint32Array(512);
+      for (let f = 0; f < formats.length; f++) formats[f] = c.gpu.format(f);
+      this.#capsets = capsets;
+      this.#attach(c);
+      const q = this.#queue ?? [];
+      this.#queue = null;
+      for (const { req, done } of q) {
+        const r = this.#run(req);
+        done?.(r);
+      }
+      return { capsets, formats };
+    });
+    this.init.catch((e) => {
+      this.#failed = true;
+      const q = this.#queue ?? [];
+      this.#queue = null;
+      for (const { done } of q) done?.({ code: GPU_RESP.ERR_UNSPEC });
+      this.stats.lastError = `no renderer, every 3D command fails: ${e?.message ?? e}`;
+      this.#log(`[gl] virtio-gpu: no renderer: ${e?.message ?? e}`);
+    });
+  }
+  /** Load the renderer now, if that has not started (the guest's first 3D use). */
+  start() {
+    if (this.#started) return;
+    this.#started = true;
+    let p;
+    try {
+      p = this.#load();
+    } catch (e) {
+      p = Promise.reject(e);
+    }
+    p.then(this.#settle.resolve, this.#settle.reject);
+  }
+  /** start() was called: the renderer is loaded, loading, or failed. */
+  get started() {
+    return this.#started;
+  }
+  /** Run a command and answer (after the commands before it). */
+  call(req) {
+    this.start();
+    this.#maybeRenew(req);
+    if (this.#queue) {
+      const q = this.#queue;
+      return new Promise((resolve) => q.push({ req, done: (r) => void Promise.resolve(r).then(resolve) }));
+    }
+    if (!this.#core) return { code: GPU_RESP.ERR_UNSPEC };
+    return this.#run(req);
+  }
+  /** Run a command, no answer. */
+  post(req) {
+    this.start();
+    this.#maybeRenew(req);
+    if (this.#queue) this.#queue.push({ req });
+    else if (this.#core) void this.#run(req);
+  }
+  /** The module's heap for a transfer's packed bytes (inline), valid until the next command. */
+  buffer(n) {
+    return this.#core ? this.#core.gpu.buffer(n) : new Uint8Array(n);
+  }
+  /** The device reset: destroy the guest's contexts and resources. */
+  reset() {
+    const c = this.#core;
+    if (this.#queue) this.#queue.length = 0;
+    this.#setScanout(null);
+    for (const w of this.#waits) w.resolve();
+    this.#waits = [];
+    this.#hold = 0;
+    this.#staleContexts.clear();
+    this.#staleResources.clear();
+    this.#idle.clear();
+    this.#submitted.clear();
+    if (c && !this.#lost) {
+      for (const id of this.#resources) c.gpu.command(hdr(GPU_CMD.RESOURCE_UNREF, 0, id));
+      for (const ctx of this.#contexts) c.gpu.command(hdr(GPU_CMD.CTX_DESTROY, ctx));
+    }
+    this.#resources.clear();
+    this.#contexts.clear();
+  }
+  /** The scanout (a 3D resource on it) and how many frames it got, or null. */
+  get scanout() {
+    return this.#scanout && { ...this.#scanout };
+  }
+  /**
+   * Draw the scanout's latest frame into a 2D context at (0, 0), its size
+   * (the canvas should be the scanout's size). True if it drew a frame it
+   * had not drawn before, false if there is nothing new, null if no 3D
+   * resource is on the scanout (show frame() or the display instead).
+   * The frame stays until the next one, so `force` draws it again.
+   */
+  drawFrame(ctx, force = false) {
+    const s = this.#scanout;
+    if (!s) return null;
+    if (!this.#bitmap || !force && this.#drawn === s.seq) return false;
+    ctx.drawImage(this.#bitmap, 0, 0);
+    this.#drawn = s.seq;
+    return true;
+  }
+  /** The scanout as RGBA, read back from the GPU (for screenshots, not every frame), or null. */
+  frame(out) {
+    const s = this.#scanout, c = this.#core;
+    if (!s || !c) return null;
+    const info = c.gpu.info(s.resource);
+    const order = info && FORMATS[info.format];
+    if (!order) return null;
+    const px = c.gpu.read(s.resource, s.x, s.y, s.width, s.height, 4);
+    if (!px) return null;
+    const n = s.width * s.height;
+    const data = out && out.length === n * 4 ? out : new Uint8ClampedArray(n * 4);
+    for (let i = 0, o = 0; i < n * 4; i += 4, o += 4) {
+      data[o] = px[i + order[2]];
+      data[o + 1] = px[i + order[1]];
+      data[o + 2] = px[i + order[0]];
+      data[o + 3] = 255;
+    }
+    return { width: s.width, height: s.height, data };
+  }
+  /**
+   * A resource's GL texture in the renderer's context, for host code that
+   * composes guest buffers (a client's dmabuf: DRM_IOCTL_VIRTGPU_RESOURCE_INFO
+   * gives its resource id): null if there is no such resource. Use it on
+   * this thread, in `gl`, and do not change its parameters or delete it.
+   */
+  texture(resource) {
+    const c = this.#lost ? null : this.#core;
+    const i = c?.gpu.info(resource);
+    return c && i ? { gl: c.gl, ...i, alpha: i.alpha ?? false } : null;
+  }
+  /**
+   * A resource's picture as an ImageBitmap, for a compositor on the page
+   * (a guest client's dmabuf: DRM_IOCTL_VIRTGPU_RESOURCE_INFO gives the
+   * resource id; textures do not cross WebGL contexts, images do). Row 0
+   * is the picture's top row as the guest lays it out (VIRGL_RESOURCE_Y_0_TOP
+   * resources included), unless `flipY`; colour and alpha as the client
+   * rendered them, premultiplied (Wayland's ARGB, and what a 2D canvas's
+   * drawImage() takes from an ImageBitmap), or opaque (`opaque`, by default
+   * for a format without alpha). No readback: the module blits the texture
+   * into the renderer's drawing buffer (vrend's state handled as for the
+   * scanout) and takes it with transferToImageBitmap(), so the image holds
+   * what the guest's commands before this call drew, now; later rendering
+   * does not change it. The image is the caller's: close() it when drawn.
+   *
+   * Null for an unknown id, a resource without a texture (a buffer), an
+   * empty rectangle, or no renderer; a promise while the renderer is
+   * still loading (it waits for it; the guest made no 3D resource before
+   * the renderer could run its commands, so nothing waits otherwise). It
+   * never loads the renderer: before the guest's first 3D use there is no
+   * resource. The drawing buffer is resized to the image (the scanout's
+   * next present resizes it back; its frame is already an ImageBitmap).
+   */
+  image(resource, opts = {}) {
+    if (this.#core) return this.#image(this.#core, resource, opts);
+    if (!this.#started || this.#failed) return null;
+    return this.init.then(() => this.#image(this.#core, resource, opts), () => null);
+  }
+  /**
+   * Host pixels into a guest 2D texture resource (level 0, the box x, y,
+   * width x height; rows from the top as the guest lays them out), after
+   * every command before it: a TRANSFER_TO_HOST_3D in no guest context,
+   * which vrend runs as any upload. For host code that fills a resource a
+   * guest program made and exported (guest VA-API's surfaces, va.ts): its
+   * importers sample what the guest's commands after this one see. `fill`
+   * writes the rows, tightly packed (width x the format's bytes per
+   * texel), into the buffer it gets (the module's heap: one copy). False,
+   * with nothing written, for no renderer (not loaded, failed, lost), an
+   * unknown resource or a buffer, or a format the module cannot pack.
+   */
+  write(resource, box, fill) {
+    const c = this.#core;
+    if (!c || this.#lost || this.#queue) return false;
+    const i = c.gpu.info(resource);
+    const blk = i?.texture ? c.gpu.format(i.format) : 0;
+    if (!i || (blk & 65535) !== 257 || box.x < 0 || box.y < 0 || !(box.width > 0 && box.height > 0) || box.x + box.width > i.width || box.y + box.height > i.height) return false;
+    const stride = box.width * (blk >>> 16), n = stride * box.height;
+    const cmd = new Uint8Array(HDR + 48), dv = new DataView(cmd.buffer);
+    dv.setUint32(0, GPU_CMD.TRANSFER_TO_HOST_3D, true);
+    dv.setUint32(HDR, box.x, true);
+    dv.setUint32(HDR + 4, box.y, true);
+    dv.setUint32(HDR + 12, box.width, true);
+    dv.setUint32(HDR + 16, box.height, true);
+    dv.setUint32(HDR + 20, 1, true);
+    dv.setUint32(HDR + 32, resource, true);
+    dv.setUint32(HDR + 40, stride, true);
+    dv.setUint32(HDR + 44, n, true);
+    const buf = c.gpu.buffer(n);
+    fill(buf);
+    const r = this.#run({ cmd, data: buf });
+    return !(r instanceof Promise) && r.code === 0;
+  }
+  /**
+   * A VideoFrame (or another TexImageSource) drawn into a guest 2D texture
+   * resource on the GPU: texSubImage2D of its visible picture, top left,
+   * cropped to width x height, in the renderer's context (GPU to GPU for a
+   * hardware frame in Chromium; the browser converts YUV to RGB by the
+   * frame's colour space, with no colour management). For guest VA-API's
+   * video processing (va.ts), as write() is: what the guest's commands
+   * after it see. Only formats this build stores as RGBA8 texels in RGBA
+   * order (B8G8R8X8/A8 are swizzled on transfer, R8G8B8X8/A8 as they are).
+   * The pixel-store state, the unpack buffer and the active unit's 2D
+   * binding are restored; a GL error is asked for (and so cleared) on the
+   * first uploads and then one in 64. Null when done,
+   * else why not.
+   */
+  #videos = 0;
+  video(resource, frame, width, height) {
+    const c = this.#core;
+    if (!c || this.#lost || this.#queue) return "no renderer";
+    const gl = c.gl;
+    if (gl.isContextLost()) {
+      this.#loseContext();
+      return "the WebGL2 context is lost";
+    }
+    const i = c.gpu.info(resource);
+    if (!i?.texture) return "no such texture";
+    if (!RGBA8_TEXELS.has(i.format)) return `format ${i.format}`;
+    const w = Math.min(width, i.width), h = Math.min(height, i.height);
+    if (!(w > 0 && h > 0)) return "empty";
+    const P = gl;
+    const saved = [P.UNPACK_FLIP_Y_WEBGL, P.UNPACK_PREMULTIPLY_ALPHA_WEBGL, P.UNPACK_COLORSPACE_CONVERSION_WEBGL, P.UNPACK_ROW_LENGTH, P.UNPACK_SKIP_PIXELS, P.UNPACK_SKIP_ROWS, P.UNPACK_ALIGNMENT].map((k) => [k, gl.getParameter(k)]);
+    const tex = gl.getParameter(gl.TEXTURE_BINDING_2D), pbo = gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING);
+    let err = null;
+    try {
+      if (pbo) gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, i.texture);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, i.yTop);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, i.yTop ? i.height - h : 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+      const n = this.#videos++;
+      if (n < 8 || n % 64 === 0) {
+        const e = gl.getError();
+        if (e) err = `GL error 0x${e.toString(16)}`;
+      }
+    } catch (e) {
+      err = `texSubImage2D: ${e?.name ?? "Error"}: ${e?.message ?? e}`;
+    } finally {
+      for (const [k, v] of saved) gl.pixelStorei(k, v);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (pbo) gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo);
+    }
+    return err;
+  }
+  /** A guest texture resource's texels read back (the box, rows from the top, the guest's layout), or null. */
+  read(resource, box) {
+    const c = this.#core;
+    if (!c || this.#lost || this.#queue) return null;
+    const i = c.gpu.info(resource);
+    const blk = i?.texture ? c.gpu.format(i.format) : 0;
+    if (!i || (blk & 65535) !== 257 || box.x < 0 || box.y < 0 || !(box.width > 0 && box.height > 0) || box.x + box.width > i.width || box.y + box.height > i.height) return null;
+    this.stats.reads++;
+    return c.gpu.read(resource, box.x, box.y, box.width, box.height, blk >>> 16);
+  }
+  #image(c, resource, opts) {
+    if (this.#lost) return null;
+    const i = c.gpu.info(resource);
+    const canvas = c.gl.canvas;
+    if (!i?.texture || !c.gpu.blit || typeof canvas.transferToImageBitmap !== "function") return null;
+    const x = Math.max(0, Math.floor(opts.x ?? 0)), y = Math.max(0, Math.floor(opts.y ?? 0));
+    const w = Math.min(Math.floor(opts.width ?? i.width), i.width - x), h = Math.min(Math.floor(opts.height ?? i.height), i.height - y);
+    if (!(w > 0 && h > 0)) return null;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    if (c.gl.drawingBufferWidth !== w || c.gl.drawingBufferHeight !== h) {
+      this.#log(`[gl] virtio-gpu: no ${w}x${h} drawing buffer for resource ${resource} (got ${c.gl.drawingBufferWidth}x${c.gl.drawingBufferHeight})`);
+      return null;
+    }
+    const flags = (opts.opaque ?? !i.alpha ? BLIT_OPAQUE : 0) | (opts.flipY ? BLIT_FLIP_Y : 0);
+    if (c.gpu.blit(resource, x, y, w, h, flags) < 0) return null;
+    this.stats.images++;
+    return canvas.transferToImageBitmap();
+  }
+  #run(req) {
+    const c = this.#core;
+    const dv = new DataView(req.cmd.buffer, req.cmd.byteOffset, req.cmd.byteLength);
+    const type = dv.getUint32(0, true);
+    const fenced = (dv.getUint32(4, true) & FLAG_FENCE) !== 0;
+    this.stats.commands++;
+    if (!this.#lost && c.gl.isContextLost()) this.#loseContext();
+    if (this.#lost || this.#staleContexts.size || this.#staleResources.size || this.#idle.size) {
+      const r = this.#stale(dv, type);
+      if (r) return r;
+    }
+    let code = 0, data;
+    switch (type) {
+      case GPU_CMD.SET_SCANOUT: {
+        const id = dv.getUint32(HDR + 20, true);
+        const w = dv.getUint32(HDR + 8, true), h = dv.getUint32(HDR + 12, true);
+        this.#setScanout(id && w && h ? { resource: id, x: dv.getUint32(HDR, true), y: dv.getUint32(HDR + 4, true), width: w, height: h } : null);
+        break;
+      }
+      case GPU_CMD.RESOURCE_FLUSH:
+        if (this.#scanout?.resource === dv.getUint32(HDR + 16, true)) this.#present();
+        break;
+      case GPU_CMD.TRANSFER_FROM_HOST_3D: {
+        const n = req.readLen ?? 0;
+        code = c.gpu.command(req.cmd, c.gpu.buffer(n));
+        if (!code) data = c.gpu.buffer(n).slice();
+        this.stats.reads++;
+        break;
+      }
+      default:
+        if (type === GPU_CMD.SUBMIT_3D) this.#submitted.add(dv.getUint32(16, true));
+        code = c.gpu.command(req.cmd, req.data);
+        if (type === GPU_CMD.SUBMIT_3D && c.gpu.glErrors) {
+          const n = c.gpu.glErrors();
+          this.stats.glErrors += n - this.#glErrorsSeen >>> 0;
+          this.#glErrorsSeen = n;
+        }
+        if (!code) {
+          if (type === GPU_CMD.RESOURCE_CREATE_3D) this.#resources.add(dv.getUint32(HDR, true));
+          else if (type === GPU_CMD.RESOURCE_UNREF) {
+            this.#resources.delete(dv.getUint32(HDR, true));
+            if (this.#scanout?.resource === dv.getUint32(HDR, true)) this.#setScanout(null);
+          } else if (type === GPU_CMD.CTX_CREATE) this.#contexts.add(dv.getUint32(16, true));
+          else if (type === GPU_CMD.CTX_DESTROY) {
+            this.#contexts.delete(dv.getUint32(16, true));
+            this.#submitted.delete(dv.getUint32(16, true));
+          }
+        }
+    }
+    if (code) return this.#refused(dv, code, "the renderer refused it (the [gl] virgl: lines before this one have its reason)", true);
+    if (!fenced) return { code, data };
+    return this.#fence(type, { code, data });
+  }
+  /**
+   * A fenced command ran: answer it (the fence signal) now or once the GPU
+   * work it should wait for is done. The guest shares no memory with the
+   * GPU: what it reads comes in a TRANSFER_FROM_HOST_3D answer, read with
+   * glReadPixels or getBufferSubData after everything before it, and what
+   * it writes goes in with TRANSFER_TO_HOST_3D, ordered after everything
+   * before it; a query's result reads as pending until written (patch 12)
+   * and Mesa reads it again. So an early fence signal decides only how far
+   * the guest runs ahead of the GPU.
+   */
+  #fence(type, reply) {
+    const c = this.#core;
+    this.stats.fenced++;
+    const seq = c.gpu.fence();
+    if (type === GPU_CMD.TRANSFER_FROM_HOST_3D) {
+      this.#floor = seq;
+      if (!this.#strict) return reply;
+    }
+    const need = this.#strict ? seq : this.#hold;
+    if (!need || !this.#waits.length && this.#done(need)) return reply;
+    this.stats.parks++;
+    return new Promise((resolve) => {
+      this.#waits.push({ need, since: performance.now(), resolve: () => resolve(reply) });
+      if (!this.#polling) {
+        this.#polling = true;
+        this.#rounds = 0;
+        this.#later();
+      }
+    });
+  }
+  /**
+   * A command that failed: counted, kept as stats.lastError, and logged at
+   * most once a second (a client whose context is in error fails every
+   * command; the guest's kernel logs each, rate-limited, as "response
+   * 0x1200 (command 0x207)").
+   */
+  #refused(dv, code, why2, log) {
+    const type = dv.getUint32(0, true), ctx = dv.getUint32(16, true);
+    const res = type === GPU_CMD.TRANSFER_TO_HOST_3D || type === GPU_CMD.TRANSFER_FROM_HOST_3D ? dv.getUint32(HDR + 32, true) : type !== GPU_CMD.SUBMIT_3D && type !== GPU_CMD.CTX_CREATE && type !== GPU_CMD.CTX_DESTROY && dv.byteLength >= HDR + 4 ? dv.getUint32(HDR, true) : 0;
+    const name = CMD_NAMES.get(type) ?? `command 0x${type.toString(16)}`;
+    this.stats.errors++;
+    this.stats.lastError = `${name}${ctx ? ` ctx ${ctx}` : ""}${res ? ` resource ${res}` : ""}: 0x${code.toString(16)}, ${why2}`;
+    if (log) {
+      const now3 = performance.now();
+      if (now3 - this.#errorLogAt >= 1e3) {
+        this.#log(`[gl] virtio-gpu: ${this.stats.lastError}${this.#errorsUnlogged ? ` (${this.#errorsUnlogged} more failed since the last line)` : ""}`);
+        this.#errorLogAt = now3;
+        this.#errorsUnlogged = 0;
+      } else this.#errorsUnlogged++;
+    }
+    return { code };
+  }
+  /** A core is the current one: listen for its context's loss. */
+  #attach(c) {
+    this.#core = c;
+    this.#glErrorsSeen = c.gpu.glErrors?.() ?? 0;
+    this.#listening?.abort();
+    const ac = new AbortController();
+    this.#listening = ac;
+    c.gl.canvas.addEventListener?.("webglcontextlost", (e) => {
+      e.preventDefault();
+      if (this.#core === c) this.#loseContext();
+    }, { signal: ac.signal });
+  }
+  /**
+   * The WebGL2 context is gone, and with it every object of the renderer:
+   * the guest's contexts and resources cannot be had back (a restored
+   * context is a new, empty one; the guest's Mesa keeps no copy of what it
+   * made, and virtio-gpu has no way to tell the guest its GPU objects are
+   * gone). Say so once, answer 3D commands at once without a GL call (#stale:
+   * failed, or OK where nothing is left to do), and let waits for GPU work
+   * end now, so no guest program hangs on a fence. What the guest holds
+   * becomes stale; contexts that never submitted are made again in the
+   * next renderer (#renewed), which the guest's next new GL context asks for.
+   */
+  #loseContext() {
+    if (this.#lost) return;
+    this.#lost = true;
+    this.stats.contextLost = true;
+    this.stats.losses++;
+    this.#log(`[gl] virtio-gpu: the WebGL2 context was lost (the browser dropped it: memory pressure, a GPU reset, the GPU process ended); every GL object of the guest went with it, so the GL programs running now fail (the guest's kernel logs "response 0x1200") and must be restarted; ` + (this.#renew ? "the next GL program gets a new renderer" : "reload the page for a new renderer"));
+    this.stats.lastError = "the WebGL2 context was lost";
+    this.#hold = 0;
+    for (const w of this.#waits) w.resolve();
+    this.#waits = [];
+    this.#setScanout(null);
+    for (const ctx of this.#contexts) (this.#submitted.has(ctx) ? this.#staleContexts : this.#idle).add(ctx);
+    for (const id of this.#resources) this.#staleResources.add(id);
+    this.#contexts.clear();
+    this.#resources.clear();
+    this.#submitted.clear();
+  }
+  /**
+   * A command while the context is lost, or one that names what a lost
+   * renderer had: its answer (at once), or null to run it. Destroy, unref,
+   * detach, scanout and flush of stale ids are dropped (OK: nothing is
+   * left); everything else naming them fails, and while no renderer is up
+   * every command fails but those.
+   */
+  #stale(dv, type) {
+    const lost = this.#lost;
+    const ctx = dv.byteLength >= HDR ? dv.getUint32(16, true) : 0, res = resourceOf(dv);
+    const sc = !!ctx && this.#staleContexts.has(ctx), sr = !!res && this.#staleResources.has(res);
+    const ok = { code: 0 };
+    switch (type) {
+      case GPU_CMD.CTX_CREATE:
+        this.#staleContexts.delete(ctx);
+        this.#idle.delete(ctx);
+        if (!lost) return null;
+        this.#staleContexts.add(ctx);
+        break;
+      case GPU_CMD.CTX_DESTROY:
+        if (!lost && !sc && !this.#idle.has(ctx)) return null;
+        this.#staleContexts.delete(ctx);
+        this.#idle.delete(ctx);
+        return ok;
+      case GPU_CMD.RESOURCE_CREATE_3D:
+        this.#staleResources.delete(res);
+        if (!lost) return null;
+        this.#staleResources.add(res);
+        break;
+      case GPU_CMD.RESOURCE_UNREF:
+        if (!lost && !sr) return null;
+        this.#staleResources.delete(res);
+        if (this.#scanout?.resource === res) this.#setScanout(null);
+        return ok;
+      case GPU_CMD.CTX_DETACH_RESOURCE:
+        return lost || sc || sr ? ok : null;
+      case GPU_CMD.SET_SCANOUT:
+      case GPU_CMD.RESOURCE_FLUSH:
+        if (!lost && !sr) return null;
+        if (type === GPU_CMD.SET_SCANOUT) this.#setScanout(null);
+        return ok;
+      case GPU_CMD.SUBMIT_3D:
+        if (lost && this.#idle.delete(ctx)) this.#staleContexts.add(ctx);
+        if (!lost && !sc && !sr) return null;
+        break;
+      default:
+        if (!lost && !sc && !sr) return null;
+    }
+    if (lost) {
+      this.stats.errors++;
+      return { code: GPU_RESP.ERR_UNSPEC };
+    }
+    return this.#refused(dv, GPU_RESP.ERR_UNSPEC, `its ${sc ? "context" : "resource"} was in a WebGL2 context that was lost: restart the program`, true);
+  }
+  /**
+   * While the context is lost, the guest's next new GL context (CTX_CREATE
+   * of an id that is not stale) asks for a new renderer (`renew`): commands
+   * queue until it is up (#renewed) or failed (#renewFailed).
+   */
+  #maybeRenew(req) {
+    const c = this.#core;
+    if (this.#queue || !c || !this.#renew) return;
+    if (!this.#lost && c.gl.isContextLost()) this.#loseContext();
+    if (!this.#lost) return;
+    const dv = new DataView(req.cmd.buffer, req.cmd.byteOffset, req.cmd.byteLength);
+    if (dv.byteLength < HDR || dv.getUint32(0, true) !== GPU_CMD.CTX_CREATE || this.#staleContexts.has(dv.getUint32(16, true))) return;
+    if (performance.now() - this.#renewFailedAt < RENEW_RETRY_MS) return;
+    this.#queue = [];
+    this.#log("[gl] virtio-gpu: a new GL context after the WebGL2 context was lost: making a new renderer");
+    let p;
+    try {
+      p = this.#renew();
+    } catch (e) {
+      p = Promise.reject(e);
+    }
+    p.then((c2) => this.#renewed(c2), (e) => this.#renewFailed(e));
+  }
+  /** The new renderer is up: make the idle contexts again, and run what queued. */
+  #renewed(c) {
+    if (c === this.#core || c.gl.isContextLost()) return this.#renewFailed(new Error("the new WebGL2 context is lost too"));
+    for (const { id, version, data } of this.#capsets) {
+      const cs = c.gpu.capset(id);
+      if (!cs || cs.version !== version || cs.data.length !== data.length) return this.#renewFailed(new Error(`the new renderer's capset ${id} differs in version or size from the one the guest has`));
+      if (cs.data.some((b, i) => b !== data[i]))
+        this.#log(`[gl] virtio-gpu: the new WebGL2 context's capset ${id} differs from the one the guest's kernel cached (another GPU?): programs may use features it lacks`);
+    }
+    this.#attach(c);
+    this.#lost = false;
+    this.stats.contextLost = false;
+    this.stats.renewals++;
+    this.stats.lastError = "";
+    this.#floor = 0;
+    this.#hold = 0;
+    for (const ctx of this.#idle) if (!c.gpu.command(hdr(GPU_CMD.CTX_CREATE, ctx))) this.#contexts.add(ctx);
+    this.#idle.clear();
+    this.#log(`[gl] virtio-gpu: a new renderer is up after the loss (${this.stats.renewals} so far); ${this.#staleContexts.size} stale contexts and ${this.#staleResources.size} stale resources remain until their programs end`);
+    this.#flushQueue();
+  }
+  /** No new renderer: what queued is answered as while lost (the new context too: stale). */
+  #renewFailed(e) {
+    this.#renewFailedAt = performance.now();
+    const why2 = e?.message ?? String(e);
+    this.stats.lastError = `the WebGL2 context was lost, and no new renderer could be made: ${why2}`;
+    this.#log(`[gl] virtio-gpu: no new renderer after the loss: ${why2}; the next GL program tries again`);
+    this.#flushQueue();
+  }
+  #flushQueue() {
+    const q = this.#queue ?? [];
+    this.#queue = null;
+    for (const { req, done } of q) {
+      const r = this.#run(req);
+      done?.(r);
+    }
+  }
+  #done(seq) {
+    if (this.#lost) return true;
+    return (this.#core.gpu.fencesDone() - seq | 0) >= 0 || (this.#floor - seq | 0) >= 0;
+  }
+  /** Polls from later tasks (WebGL fences signal between tasks): messages first, then 1 ms timeouts. */
+  #later() {
+    if (this.#rounds++ < 16) {
+      if (!this.#wake) {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => this.#poll();
+        this.#wake = ch.port2;
+      }
+      this.#wake.postMessage(0);
+    } else setTimeout(() => this.#poll(), 1);
+  }
+  #poll() {
+    while (this.#waits.length && this.#done(this.#waits[0].need)) {
+      const w = this.#waits.shift();
+      this.stats.parkedMs += performance.now() - w.since;
+      w.resolve();
+    }
+    this.#polling = this.#waits.length > 0;
+    if (this.#polling) this.#later();
+  }
+  #setScanout(s) {
+    const was = this.#scanout;
+    if (!s) {
+      if (!was) return;
+      this.#scanout = null;
+      this.#bitmap?.close();
+      this.#bitmap = null;
+      this.#drawn = -1;
+    } else {
+      if (was && was.resource === s.resource && was.x === s.x && was.y === s.y && was.width === s.width && was.height === s.height) return;
+      this.#scanout = { ...s, seq: was?.seq ?? 0 };
+    }
+    try {
+      this.onFrame?.();
+    } catch {
+    }
+  }
+  /**
+   * Blit the scanout into the drawing buffer, opaque (kw_vgpu_present: the
+   * drawing buffer has alpha for image()), and take it as an ImageBitmap.
+   */
+  #present() {
+    const s = this.#scanout, c = this.#core;
+    if (this.#lost) return;
+    const canvas = c.gl.canvas;
+    if (canvas.width !== s.width || canvas.height !== s.height) {
+      canvas.width = s.width;
+      canvas.height = s.height;
+    }
+    if (c.gpu.present(s.resource, s.x, s.y, s.width, s.height) < 0) {
+      this.#log(`[gl] virtio-gpu: cannot present resource ${s.resource}`);
+      return;
+    }
+    this.#hold = c.gpu.fence();
+    this.#bitmap?.close();
+    this.#bitmap = typeof canvas.transferToImageBitmap === "function" ? canvas.transferToImageBitmap() : null;
+    s.seq++;
+    this.stats.presents++;
+    try {
+      this.onFrame?.();
+    } catch {
+    }
+  }
+};
 export {
+  GpuRenderer,
   VA_PORT,
   VaHost
 };

@@ -41,9 +41,9 @@ const string Usage = """
                               display's page (needs --display)
           --gpu               give the guest a virtio-gpu (/dev/dri/card0, KMS) on the display, so
                               KMS clients (Wayland compositors, X's modesetting) show there (needs --display)
-          --gl                offload the guest's GL (Mesa's virpipe driver) to the display page's
-                              WebGL2 through unkernel's virglrenderer, downloaded on first use
-                              (needs --display and a distro with kwbox, such as unkernel's Debian)
+          --gl                offload the guest's GL to the display page's WebGL2 through unkernel's
+                              virglrenderer, downloaded on first use: with --gpu as virgl 3D on the
+                              virtio-gpu, else for Mesa's virpipe driver (needs --display)
           --va                decode the guest's video (VA-API: VP9, H.264, AV1, HEVC) with the
                               display page's WebCodecs; implies --gpu (needs --display)
           --display-listen [<ip>:]<port>
