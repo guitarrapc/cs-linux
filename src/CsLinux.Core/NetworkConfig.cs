@@ -48,6 +48,17 @@ public sealed class NetworkConfig
     public Func<NetworkDestination, CancellationToken, ValueTask<Stream>>? Connect { get; set; }
 
     /// <summary>
+    /// An HTTP proxy that every TCP connection of the guest goes through (with CONNECT), for a
+    /// host whose network is reached only through one, such as http://proxy.example:3128 (with
+    /// user:password@ for Basic authentication). The proxy resolves the names: a name the rules
+    /// allow resolves for the guest to a placeholder address of its own in 198.18.0.0/15, and a
+    /// connection to it asks the proxy for the name. The rules still judge every name and
+    /// connection. UDP flows are refused (the guest's DNS is answered by the machine itself).
+    /// <see cref="Connect"/>, when set, makes the connections instead.
+    /// </summary>
+    public Uri? Proxy { get; set; }
+
+    /// <summary>
     /// A network of machines to join: its machines reach each other by their <see cref="Name"/>s
     /// (and <see cref="Aliases"/>), on every TCP port, whatever the rules say of the outside.
     /// </summary>

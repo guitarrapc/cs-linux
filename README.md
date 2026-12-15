@@ -66,6 +66,14 @@ How each feature compares with go-linux, row by row, is in
 
 ## Synopsis
 
+The library is the NuGet package `CsLinux` (namespace `CsLinux`), and
+the `cslinux` command is the .NET tool `CsLinux.Cli` (see
+[From the command line](#from-the-command-line)).
+
+```sh
+dotnet add package CsLinux
+```
+
 ```csharp
 using System.Net;
 using CsLinux;
@@ -192,6 +200,15 @@ curl -fsSLO https://github.com/guitarrapc/cs-linux/releases/download/v0.1.0/csli
 tar xzf cslinux_v0.1.0_linux_amd64.tar.gz && cd cslinux_v0.1.0_linux_amd64 && ./cslinux version
 ```
 
+It is also a .NET tool on nuget.org, `CsLinux.Cli`: the same native
+binary, one package for each system, so the tool needs no .NET runtime
+to run.
+
+```sh
+dotnet tool install -g CsLinux.Cli
+cslinux version
+```
+
 ```sh
 cslinux                                               # interactive busybox shell; exit or Ctrl-D powers off, Ctrl-] stops the machine
 cslinux -c 'uname -a'                                 # run a command, then power off
@@ -217,6 +234,9 @@ address.
 | `--jit`, `--jit=block` | compile the guest's hot code: `--jit` (or `--jit=region`) the region JIT, `--jit=block` the basic-block JIT; without it the guest CPU interprets |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
 | `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
+| `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
+| `--gl` | offload the guest's GL to the display page's WebGL2: with `--gpu` the virtio-gpu has virgl 3D, so Mesa's `virgl` driver (X's modesetting with glamor, Wayland compositors, GL programs) renders there; without it, programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`, unkernel's vtest path) do. Either way they render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
+| `--va` | decode the guest's video in the display page's WebCodecs `VideoDecoder` (VA-API: VP9, H.264, AV1; the base's `kw_drv_video.so`, which libva loads for the virtio-gpu device); implies `--gpu` (needs `--display`) |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
 | `-- <program> [args...]` | run a program in the guest the same way |
@@ -228,6 +248,7 @@ address.
 | `--allow <host>[:<port>]` | let the guest reach a host: a name, `*.suffix`, an address, a prefix or `*` (repeatable; default: no network) |
 | `--deny <host>[:<port>]` | block a host whatever `--allow` says (repeatable) |
 | `--allow-private-ip` | let the `--allow` rules cover private and loopback addresses too |
+| `--proxy <url>` | make the guest's TCP connections through an HTTP proxy (CONNECT), which resolves the names too: for a host that reaches the internet only through one (`--proxy "$HTTPS_PROXY"`); UDP is refused |
 | `--console` | with a command, also show the guest's console (boot log) on stderr |
 | `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
 
@@ -244,6 +265,49 @@ with the fbdev and evdev drivers uses it as it is
 
 ```sh
 cslinux --distro debian.erofs -m 1024 --display --sound -c glimmer
+```
+
+With `--gl`, the page runs the guest's GL commands on the browser's
+WebGL2 (virglrenderer compiled to wasm, `virgl.mjs` and `virgl.wasm`
+from unkernel's release, downloaded once and checked against pinned
+digests) and sends the results back, so a GL program under X draws with
+the host's GPU while the guest CPU only issues commands. The program
+asks for it with `GALLIUM_DRIVER=virpipe`; only one page renders at a
+time, and GL programs wait while no page is open (`glxgears` is in Debian's
+`mesa-utils`):
+
+```sh
+cslinux --distro debian.erofs -m 2048 --display --gl --jit \
+  -c 'sudo X :0 & sleep 5; DISPLAY=:0 GALLIUM_DRIVER=virpipe glxgears'
+```
+
+With `--gpu --gl` the guest's virtio-gpu has virgl 3D: the stock
+virtio_gpu DRM driver and Mesa's `virgl` driver send their commands to
+the page (unkernel's GpuRenderer on the same virglrenderer), which also
+presents the scanout, so frames never cross the socket. X's modesetting
+driver renders with glamor there and GL programs need no environment
+variable. The renderer's state lives in the page: open it before GL
+programs start (capsets fail at once while no page is open, and Mesa
+falls back to software), and restart them after reloading it. Debian's
+image uses fbdev for X by default; for modesetting, point X at a
+configuration directory with a `Driver "modesetting"` device:
+
+```sh
+cslinux --distro debian.erofs -m 2048 --display --gpu --gl --jit \
+  -c 'mkdir /tmp/x; printf "Section \"Device\"\n Identifier \"g\"\n Driver \"modesetting\"\nEndSection\n" > /tmp/x/ms.conf;
+      cp /etc/X11/xorg.conf.d/20-kw-input.conf /tmp/x; sudo X :0 -configdir /tmp/x & sleep 5; DISPLAY=:0 glxgears'
+```
+
+With `--va`, programs that decode with VA-API (ffmpeg's and mpv's
+`vaapi` hwaccel) hand each picture to the page, whose WebCodecs decoder
+(in hardware where the browser has one) sends it back. A 360p VP9 clip
+of 600 frames took 36.7 s to decode in software in the guest and 7.3 s
+through `--va` (cloud x64 host, `--jit`, headless Chromium's software
+decoder; `ffmpeg` and `vainfo` installed from Debian):
+
+```sh
+cslinux --distro debian.erofs -m 2048 --display --va --jit \
+  -c 'vainfo --display drm; ffmpeg -hwaccel vaapi -i clip.webm -f null -'
 ```
 
 `cslinux run [options] IMAGE [ARG...]` takes the options above plus
@@ -292,12 +356,15 @@ itself. Each property gives it one thing:
 | `Image` | its root file system: a distribution image (`DistroImage.Open`, an erofs or ext4 file system labelled `kwroot`) or an OCI image (`OciImage`) |
 | `Mounts` | directories of the host at guest paths; read-only if asked |
 | `Disks` | block devices, read-write or read-only |
-| `Network` | what it may reach: `Allow` and `Deny` rules (`new NetworkRule("*.nuget.org", 443)`), and `Permit`, a delegate for what no rule decides; nothing by default. `Connect` carries an allowed connection, to the host's network or to a server in the process. `Join`, `Name` and `Aliases` put it on a `MachineNetwork` |
+| `Network` | what it may reach: `Allow` and `Deny` rules (`new NetworkRule("*.nuget.org", 443)`), and `Permit`, a delegate for what no rule decides; nothing by default. `Connect` carries an allowed connection, to the host's network or to a server in the process. `Join`, `Name` and `Aliases` put it on a `MachineNetwork`. `Proxy` sends the connections through an HTTP proxy, which resolves the names |
 | `Programs` | .NET delegates of the host that run as processes of the guest; `MaxHostPrograms` bounds how many run at once |
 | `MemoryBytes` | the guest's memory (256 MiB by default) |
 | `ExecTimeout`, `MaxExecOutputBytes` | a time limit and an output limit for `ExecAsync` |
 | `Jit` | how the guest's code runs: `GuestJit.None` (the default, interpreted), `GuestJit.Region` or `GuestJit.BasicBlock` |
 | `Display` | a display (`/dev/fb0`) of that size and evdev input devices; `Machine.Display` reads its frames and sends keys and pointer events, and `Viewer.DisplayViewer` shows it in a web browser |
+| `Gpu` | a virtio-gpu (KMS) on the display: a KMS client's scanout is shown instead of the framebuffer while it has one; with `Gl` it has virgl 3D, rendered and presented by one viewer page (unkernel's GpuRenderer) |
+| `Gl` | the guest's GL rendered by the viewer page's WebGL2: the base's vtest forwarder (`kwbox vtest bridge`) is started at boot and its stream goes to one viewer page at a time |
+| `Va` | the guest's VA-API decoding done by the viewer page's WebCodecs (unkernel's VA host, bundled); needs `Gpu` |
 | `Sound` | a sound card (playback); `Machine.Sound` hands over what the guest plays, and the viewer page plays it |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 
@@ -450,12 +517,17 @@ rounds: this host's slow memory phases, described below.)
   x19, x20 and x29 kept in host registers and flags taken from the
   host's; on arm64 hosts, and with `CSLINUX_BBJIT_NATIVE=0`, it emits
   IL (`DynamicMethod`). Loads and stores go through a two-way software
-  TLB of the guest's page tables, checked inline. What it does not
-  translate (floating point, system instructions, faults and system
-  calls) runs on the guest CPU. Blocks are compiled on the thread pool,
+  TLB of the guest's page tables, checked inline. AdvSIMD, floating
+  point, AES, SHA-1/SHA-256 and CRC32 instructions it calls out for to a
+  C# implementation on the same registers (FPCR other than the default
+  goes to the guest CPU, and FPSR's exception flags are not kept). What
+  it does not translate (SIMD loads and stores of structures, system
+  instructions, faults and system calls) runs on the guest CPU. Blocks are compiled on the thread pool,
   the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
   block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
   store-free region, with the blocks it takes in).
+  `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the
+  guest CPU, by word and count, when the process exits.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly
@@ -474,6 +546,24 @@ rounds: this host's slow memory phases, described below.)
   compiles would hold back its recompiling of the kernel's hot methods
   (it waits for 100 ms without a new method), so the CLI and the bench
   set `System.Runtime.TieredCompilation.CallCountingDelayMs` to 0.
+
+Both JITs are off by default because they bear on security: they run
+code that the guest chose, compiled by the host. What keeps a guest
+inside its machine is not the JITs' correctness alone: translated code
+reaches guest memory only through the software TLB, filled from the
+guest's page tables with kwemu's permission checks, and the guest's
+memory lies in a reservation with guard pages on both sides, so that an
+access a bug lets through faults there instead of reaching the host's
+memory. Two things go-linux's BasicBlockJIT has are still missing: the
+native code is written into a read-write-execute arena (not W^X), and a
+translation runs without being proved first on its machine code (that
+its memory accesses go through the checks and its branches stay in the
+block or go to the runtime's entry points). Both are planned, with
+Spectre variant 1 hardening (an address formed as a guest page's host
+address plus the offset within the page) and differential tests of the
+translator against the interpreter. `CSLINUX_BBJIT_VERIFY` checks
+translations against kwemu while a workload runs. Without a JIT, no
+code is made from what the guest runs.
 
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
 and over in one machine, as Go's `b.Loop()` does: each until its runs

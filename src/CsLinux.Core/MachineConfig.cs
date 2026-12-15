@@ -203,6 +203,31 @@ public sealed class MachineConfig
     /// </summary>
     public bool Sound { get; set; }
 
+    /// <summary>
+    /// Gives the guest a virtio-gpu (<c>/dev/dri/card0</c>, KMS) on <see cref="Display"/>: a KMS
+    /// client (a Wayland compositor, X's modesetting driver, kmscube) shows on the display while
+    /// it has a scanout. 2D for now: Mesa renders in software on dumb buffers. Needs a Display.
+    /// </summary>
+    public bool Gpu { get; set; }
+
+    /// <summary>
+    /// Offloads the guest's GL to the browser that shows <see cref="Display"/>, as unkernel's
+    /// <c>--gl</c> does: the guest's Mesa (<c>GALLIUM_DRIVER=virpipe</c>) sends its commands through
+    /// the distribution's vtest forwarder (<c>kwbox vtest bridge</c>, started at boot) to the page,
+    /// where virglrenderer (unkernel's build, downloaded once) runs them on WebGL2. Needs a
+    /// Display and a distribution that has the forwarder (unkernel's Debian).
+    /// </summary>
+    public bool Gl { get; set; }
+
+    /// <summary>
+    /// Decodes the guest's video in the browser that shows <see cref="Display"/>, as unkernel's
+    /// <c>va</c> option does: the base's VA-API driver (kw_drv_video.so, which libva loads for the
+    /// virtio-gpu device) sends each picture over vsock to the page, where unkernel's VA host
+    /// (js/core/va.ts) feeds a WebCodecs VideoDecoder and sends the pictures back. Needs
+    /// <see cref="Gpu"/> (the driver opens its render node).
+    /// </summary>
+    public bool Va { get; set; }
+
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
 

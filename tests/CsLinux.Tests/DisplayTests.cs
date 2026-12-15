@@ -87,6 +87,18 @@ public sealed class DisplayTests
     }
 
     [Fact]
+    public async Task VirtioGpuGivesAKmsDevice()
+    {
+        var m = new Machine(new MachineConfig { Display = new DisplaySize(800, 600), Gpu = true, ExecTimeout = TimeSpan.FromSeconds(60) });
+        using var _m = m;
+        _ = m.RunAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c",
+            "cat /sys/class/drm/card0/device/uevent | grep -c virtio; test -c /dev/dri/card0 && ls /sys/class/drm | grep -c card0-Virtual-1"), cts.Token);
+        Assert.Equal("1\n1\n", r.Stdout);
+    }
+
+    [Fact]
     public async Task ViewerServesThePageAndRefusesOtherOrigins()
     {
         var (m, _) = await Boot(new DisplaySize(320, 200));
@@ -111,5 +123,97 @@ public sealed class DisplayTests
         Assert.Equal(new byte[] { 3, 0, 0 }, buf[..first.Count]);
         var second = await own.ReceiveAsync(buf, CancellationToken.None);
         Assert.Equal(new byte[] { 1, 0, 0, 0, 0 }, buf[..second.Count]);
+    }
+
+    [Fact]
+    public async Task GlStreamReachesThePage()
+    {
+        var m = new Machine(new MachineConfig { Display = new DisplaySize(320, 200), Gl = true, ExecTimeout = TimeSpan.FromSeconds(60) });
+        using var _m = m;
+        _ = m.RunAsync();
+        using var viewer = CsLinux.Viewer.DisplayViewer.Start(m, new IPEndPoint(IPAddress.Loopback, 0));
+        using var page = new ClientWebSocket();
+        page.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
+        await page.ConnectAsync(new Uri($"ws://{viewer.Address.Authority}/ws"), CancellationToken.None);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var buf = new byte[1 << 16];
+        async Task<byte[]> Next(byte type)
+        {
+            while (true)
+            {
+                var r = await page.ReceiveAsync(buf, cts.Token);
+                Assert.True(r.EndOfMessage);
+                if (r.Count > 0 && buf[0] == type) return buf[1..r.Count];
+            }
+        }
+        // The guest's forwarder connects: the page is told a stream starts, and answers READY
+        // (u32 length 5, u32 client 0, u8 type 4) as unkernel's StreamHost does.
+        await Next(6);
+        await page.SendAsync(new byte[] { 8, 5, 0, 0, 0, 0, 0, 0, 0, 4 }, WebSocketMessageType.Binary, true, cts.Token);
+        // On READY it makes its vtest socket and says so in a LOG frame (type 5).
+        var text = new System.Text.StringBuilder();
+        while (!text.ToString().Contains("ready"))
+        {
+            var d = await Next(5);
+            for (int o = 0; o + 9 <= d.Length;)
+            {
+                int n = BitConverter.ToInt32(d, o);
+                if (d[o + 8] == 5) text.Append(System.Text.Encoding.UTF8.GetString(d, o + 9, n - 5));
+                o += 4 + n;
+            }
+        }
+        var socket = await m.ExecAsync(new GuestCommand("sh", "-c", "test -S /tmp/.virgl_test && echo ok"), cts.Token);
+        Assert.Equal("ok\n", socket.Stdout);
+    }
+
+    [Fact]
+    public async Task VaConnectionsGoToThePage()
+    {
+        var m = new Machine(new MachineConfig { Display = new DisplaySize(320, 200), Gpu = true, Va = true, ExecTimeout = TimeSpan.FromSeconds(60) });
+        using var _m = m;
+        _ = m.RunAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        // No page: the guest's connection is refused, as with no VA host.
+        var refused = await m.ExecAsync(new GuestCommand("sh", "-c", "echo ping | kwbox vsock connect 1024 2; echo done"), cts.Token);
+        Assert.Equal("done\n", refused.Stdout);
+
+        using var viewer = CsLinux.Viewer.DisplayViewer.Start(m, new IPEndPoint(IPAddress.Loopback, 0));
+        using var page = new ClientWebSocket();
+        page.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
+        await page.ConnectAsync(new Uri($"ws://{viewer.Address.Authority}/ws"), CancellationToken.None);
+        using var http = new HttpClient();
+        Assert.Contains("VaHost", await http.GetStringAsync(new Uri(viewer.Address, "/unkernel.js")));
+
+        var exec = m.ExecAsync(new GuestCommand("sh", "-c", "(echo ping; sleep 10) | kwbox vsock connect 1024 2"), cts.Token);
+        var buf = new byte[1 << 16];
+        async Task<byte[]> Next(byte type)
+        {
+            while (true)
+            {
+                var r = await page.ReceiveAsync(buf, cts.Token);
+                if (r.Count > 0 && buf[0] == type) return buf[1..r.Count];
+            }
+        }
+        var open = await Next(7);
+        var data = await Next(9);
+        Assert.Equal(open, data[..4]);
+        Assert.Equal("ping\n", System.Text.Encoding.ASCII.GetString(data, 4, data.Length - 4));
+        await page.SendAsync((byte[])[9, .. open, .. "pong\n"u8], WebSocketMessageType.Binary, true, cts.Token);
+        await page.SendAsync((byte[])[10, .. open], WebSocketMessageType.Binary, true, cts.Token);
+        var r = await exec;
+        Assert.Equal("pong\n", r.Stdout);
+    }
+
+    [Fact]
+    public async Task VirtioGpuOffersVirglWithGl()
+    {
+        foreach (bool gl in new[] { false, true })
+        {
+            using var m = new Machine(new MachineConfig { Display = new DisplaySize(320, 200), Gpu = true, Gl = gl, ExecTimeout = TimeSpan.FromSeconds(60) });
+            _ = m.RunAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+            var r = await m.ExecAsync(new GuestCommand("sh", "-c", "dmesg | grep -o '[+-]virgl'"), cts.Token);
+            Assert.Equal(gl ? "+virgl\n" : "-virgl\n", r.Stdout);
+        }
     }
 }

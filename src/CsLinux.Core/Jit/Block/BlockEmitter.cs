@@ -1193,7 +1193,11 @@ internal sealed class BlockEmitter
                 return false;
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
+                else if (i.Excl >= 3) Atomic(i);
                 else LoadStore(i);
+                return false;
+            case Op.Simd when i.Sop == SimdOp.Helper:
+                Helper(i);
                 return false;
             case Op.Simd:
                 Simd(i, rd, rn, rm);
@@ -1342,6 +1346,69 @@ internal sealed class BlockEmitter
         il.Emit(OpCodes.Ldc_I8, -1L);
         il.Emit(OpCodes.Stind_I8);
         _exitK = _exK = -1;
+    }
+
+    /// <summary>An instruction <see cref="SimdFp"/> runs on the state (kwemu if it refuses).</summary>
+    private void Helper(Insn i)
+    {
+        var il = _il;
+        if ((i.HFlags & SimdFp.ReadsFlags) != 0)
+        {
+            MaterializeHere();
+            State(L.Nzcv);
+            il.Emit(OpCodes.Ldloc, _nzcv);
+            il.Emit(OpCodes.Stind_I4);
+        }
+        for (int r = 0; r < 31; r++)
+        {
+            if ((i.XRead >> r & 1) == 0) continue;
+            State(L.X + 8 * r);
+            LdX(r);
+            il.Emit(OpCodes.Stind_I8);
+        }
+        var exit = ExitHere();
+        il.Emit(OpCodes.Ldarg_1);
+        I4((int)i.W);
+        I4((int)i.Hop);
+        il.Emit(OpCodes.Call, typeof(SimdFp).GetMethod(nameof(SimdFp.Exec))!);
+        il.Emit(OpCodes.Brtrue, exit);
+        if (i.XWrite >= 0)
+        {
+            State(L.X + 8 * i.XWrite);
+            il.Emit(OpCodes.Ldind_I8);
+            StX(i.XWrite, false, true);
+        }
+        if ((i.HFlags & SimdFp.WritesFlags) != 0)
+        {
+            State(L.Nzcv);
+            il.Emit(OpCodes.Ldind_I4);
+            il.Emit(OpCodes.Stloc, _nzcv);
+            _fl = Flags.Mat;
+        }
+    }
+
+    /// <summary>CAS and the LSE atomics (<see cref="BlockOps.Atomic"/>); a misaligned address goes to kwemu.</summary>
+    private void Atomic(Insn i)
+    {
+        var il = _il;
+        int bytes = 1 << i.Size;
+        LdX(i.Rn, true);
+        il.Emit(OpCodes.Stloc, _va);
+        if (bytes > 1)
+        {
+            il.Emit(OpCodes.Ldloc, _va);
+            il.Emit(OpCodes.Ldc_I8, (long)(bytes - 1));
+            il.Emit(OpCodes.And);
+            il.Emit(OpCodes.Brtrue, ExitHere());
+        }
+        Access(bytes, true);
+        At(0);
+        LdX(i.Rs);
+        LdX(i.Rt);
+        I4(i.Size);
+        I4(i.Excl == 3 ? 9 : i.Mode2);
+        Call(nameof(BlockOps.Atomic));
+        StX(i.Excl == 3 ? i.Rs : i.Rt, false, true);
     }
 
     private static readonly MethodInfo s_ror64 = typeof(System.Numerics.BitOperations).GetMethod(nameof(System.Numerics.BitOperations.RotateRight), [typeof(ulong), typeof(int)])!;

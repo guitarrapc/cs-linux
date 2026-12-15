@@ -34,7 +34,7 @@ internal sealed class NativeEmitter
     /// <summary>The guest registers a path from the region's entry may have written by here (pooled ones are stored on the way out).</summary>
     private uint _wmask;
 
-    private readonly X64 _a = new();
+    private readonly X64 _a;
     private readonly NativeCode _code;
     private readonly long _jump;
     private readonly (ulong Pc, Insn[] Code)[] _blocks;
@@ -60,6 +60,8 @@ internal sealed class NativeEmitter
         _code = code;
         _jump = jump;
         _blocks = blocks;
+        _a = code.Assembler;
+        _a.Reset();
         // The pool goes to the registers the region names most (twice or more), loops counting more.
         Span<int> count = stackalloc int[32];
         int sp31 = 0;
@@ -152,7 +154,8 @@ internal sealed class NativeEmitter
         if (i.Op == Op.LoadStore)
         {
             if (i.Load && !i.Simd) m |= 1u << i.Rt | (i.Pair ? 1u << i.Rt2 : 0);
-            if (i.Excl != 0) m |= 1u << i.Rs;
+            if (i.Excl is 1 or 3) m |= 1u << i.Rs;
+            if (i.Excl == 4) m |= 1u << i.Rt;
         }
         else if (!(i.Op is Op.AddSubImm or Op.AddSubReg or Op.AddSubExt && (w & 31) == (w >> 5 & 31))) m |= 1u << (int)(w & 31);
         if (i.Op is Op.B or Op.BR) m |= 1u << 30;
@@ -178,23 +181,33 @@ internal sealed class NativeEmitter
         int nb = _blocks.Length;
         var into = new uint[nb];
         var all = new uint[nb];
+        // Each block's successors in the region, found once: its fall-through, its branches'
+        // targets, and the blocks after calls for an indirect branch.
+        var index = new Dictionary<ulong, int>(nb);
+        for (int b = 0; b < nb; b++) index[_blocks[b].Pc] = b;
+        var succ = new List<int>[nb];
         for (int b = 0; b < nb; b++)
-            foreach (var i in _blocks[b].Code) all[b] |= Writes(i);
+        {
+            var (pc, code) = _blocks[b];
+            var list = succ[b] = [];
+            if (index.TryGetValue(pc + 4 * (ulong)code.Length, out int f)) list.Add(f);
+            for (int k = 0; k < code.Length; k++)
+            {
+                var i = code[k];
+                all[b] |= Writes(i);
+                if (i.Op is Op.B or Op.BCond or Op.CB or Op.TB && index.TryGetValue(pc + 4 * (ulong)k + (ulong)i.Off, out int t)) list.Add(t);
+                else if (i.Op == Op.BR) list.AddRange(_returns);
+            }
+        }
         for (bool changed = true; changed;)
         {
             changed = false;
             for (int b = 0; b < nb; b++)
             {
-                var (pc, code) = _blocks[b];
                 uint o = into[b] | all[b];
-                for (int t = 0; t < nb; t++)
+                foreach (int t in succ[b])
                 {
-                    ulong tp = _blocks[t].Pc;
-                    bool succ = tp == pc + 4 * (ulong)code.Length;
-                    for (int k = 0; k < code.Length && !succ; k++)
-                        succ = code[k].Op is Op.B or Op.BCond or Op.CB or Op.TB && tp == pc + 4 * (ulong)k + (ulong)code[k].Off
-                            || code[k].Op == Op.BR && _returns.Contains(t);
-                    if (succ && (into[t] | o) != into[t])
+                    if ((into[t] | o) != into[t])
                     {
                         into[t] |= o;
                         changed = true;
@@ -245,6 +258,7 @@ internal sealed class NativeEmitter
             // A store exclusive goes back to its load exclusive only in the same block: _exK
             // counts from the block's first instruction.
             _exitK = _exK = -1;
+            _exits.Clear();
             _fl = Flags.Incoming;
             _host = false;
             a.Bind(_starts[_bi]);
@@ -414,21 +428,40 @@ internal sealed class NativeEmitter
     {
         var a = _a;
         int label = a.NewLabel();
-        int k = _exitK >= 0 ? _exitK : _k, n = _n;
-        ulong pc = _pc0 + 4 * (ulong)k;
-        var (fl, fl64) = (_fl, _fl64);
-        uint m = _wmask;
+        int k = _exitK >= 0 ? _exitK : _k;
+        var key = (_fl, _fl64, _wmask);
+        if (!_exits.TryGetValue(key, out int stub))
+        {
+            // One exit per block and state of the flags and the pool: the instruction's index in eax.
+            stub = a.NewLabel();
+            _exits.Add(key, stub);
+            int n = _n;
+            ulong pc0 = _pc0;
+            var (fl, fl64, m) = key;
+            _cold.Add(() =>
+            {
+                a.Bind(stub);
+                a.AluImm(X64.Add, NativeCode.Budget, n);
+                a.Alu(X64.Sub, NativeCode.Budget, R.Rax);
+                Spill(fl, fl64);
+                a.StoreImm(S(L.Reason), Exit.Kwemu, 4);
+                a.Shift(X64.Shl, R.Rax, 2);
+                a.MovImm(R.Rcx, pc0);
+                a.Alu(X64.Add, R.Rax, R.Rcx);
+                Leave(m);
+            });
+        }
         _cold.Add(() =>
         {
             a.Bind(label);
-            a.AluImm(X64.Add, NativeCode.Budget, n - k);
-            Spill(fl, fl64);
-            a.StoreImm(S(L.Reason), Exit.Kwemu, 4);
-            a.MovImm(R.Rax, pc);
-            Leave(m);
+            a.MovImm(R.Rax, (ulong)k);
+            a.Jmp(stub);
         });
         return label;
     }
+
+    /// <summary>The block's shared exits to kwemu, by the flags' state and the registers written (<see cref="ExitHere"/>).</summary>
+    private readonly Dictionary<(Flags, bool, uint), int> _exits = [];
 
     /// <summary>Continues at a static pc: a block of the region, or through the jump cache.</summary>
     private void ExitNext(ulong pc, bool end = false)
@@ -1200,11 +1233,15 @@ internal sealed class NativeEmitter
                 Access(64, true);
                 for (int k = 0; k < 64; k += 8) a.StoreImm(new Mem(R.Rdx, k), 0);
                 break;
+            case Op.Simd when i.Sop == SimdOp.Helper:
+                Helper(i);
+                break;
             case Op.Simd:
                 Simd(i, rd, rn, rm);
                 break;
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
+                else if (i.Excl >= 3) Atomic(i);
                 else LoadStore(i);
                 break;
             default:
@@ -1485,23 +1522,10 @@ internal sealed class NativeEmitter
         int info = bytes | (write ? 1 << 16 : 0);
         _cold.Add(() =>
         {
-            int slow = a.NewLabel();
+            // The second way and the fill are shared stubs: rdx the host address, or 0.
             a.Bind(miss);
-            a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb2 + h, R.Rcx));
-            a.J(CC.NE, slow);
-            a.Load(R.Rdx, new Mem(R.R15, L.Tlb2 + h + 8, R.Rcx));
-            if (!fold) a.Alu(X64.Add, R.Rdx, R.Rax);
-            a.Jmp(hit);
-            a.Bind(slow);
-            // The caller-saved registers that hold guest ones, and rax (six: the stack stays aligned).
-            foreach (var r in (ReadOnlySpan<R>)[R.Rax, R.Rsi, R.Rdi, R.R8, R.R9, R.R10]) a.Push(r);
-            a.Mov(R.Rdi, R.R15);
-            a.Mov(R.Rsi, R.Rax);
-            a.MovImm(R.Rdx, (ulong)info);
-            a.MovImm(R.R11, (ulong)_code.Miss);
-            a.CallReg(R.R11);
-            a.Mov(R.Rdx, R.Rax);
-            foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
+            a.MovImm(R.R11, (ulong)info);
+            a.CallTo(_code.MissStub[write ? 1 : 0]);
             a.Test(R.Rdx, R.Rdx);
             a.J(CC.E, exit);
             if (fold) a.Alu(X64.Sub, R.Rdx, R.Rax);
@@ -1696,5 +1720,90 @@ internal sealed class NativeEmitter
         St(i.Rs, R.Rcx);
         a.StoreImm(S(L.ExAddr), -1);
         _exitK = _exK = -1;
+    }
+
+    /// <summary>
+    /// CAS and the LSE atomics: a lock cmpxchg (a loop for the read-modify-write ones), so they stay
+    /// atomic against other host threads that share the memory. A misaligned address goes to kwemu.
+    /// </summary>
+    private void Atomic(Insn i)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        Ld(R.Rax, i.Rn, true);
+        if (bytes > 1)
+        {
+            a.TestImm(R.Rax, bytes - 1, false);
+            a.J(CC.NE, ExitHere());
+        }
+        Access(bytes, true);
+        var m = new Mem(R.Rdx);
+        if (i.Excl == 3)
+        {
+            // rax = the compare value (Rs's low bytes, zero-extended); it ends up the old value.
+            Ld(R.Rax, i.Rs, false, bytes == 8);
+            ZeroExtend(R.Rax, bytes);
+            a.LockCmpxchg(m, In(R.R11, i.Rt), bytes);
+            ZeroExtend(R.Rax, bytes);
+            St(i.Rs, R.Rax);
+            return;
+        }
+        // rax = the old value, rcx = the new one; again until no other thread changed it between.
+        a.Load(R.Rax, m, bytes);
+        var src = In(R.R11, i.Rs);
+        int again = a.NewLabel();
+        a.Bind(again);
+        switch (i.Mode2)
+        {
+            case 0:
+                a.Mov(R.Rcx, src);
+                a.Alu(X64.Add, R.Rcx, R.Rax);
+                break;
+            case 1:
+                a.Mov(R.Rcx, src);
+                a.Not(R.Rcx);
+                a.Alu(X64.And, R.Rcx, R.Rax);
+                break;
+            case 2:
+                a.Mov(R.Rcx, src);
+                a.Alu(X64.Xor, R.Rcx, R.Rax);
+                break;
+            case 3:
+                a.Mov(R.Rcx, src);
+                a.Alu(X64.Or, R.Rcx, R.Rax);
+                break;
+            default:
+                a.Mov(R.Rcx, src);
+                break;
+        }
+        a.LockCmpxchg(m, R.Rcx, bytes);
+        a.J(CC.NE, again);
+        ZeroExtend(R.Rax, bytes);
+        St(i.Rt, R.Rax);
+    }
+
+    /// <summary>
+    /// An instruction <see cref="SimdFp"/> runs: the general registers it reads to the state, the
+    /// call (kwemu runs it if that refuses), and the one it writes back.
+    /// </summary>
+    private void Helper(Insn i)
+    {
+        var a = _a;
+        if ((i.HFlags & SimdFp.ReadsFlags) != 0) Materialize();
+        for (int r = 0; r < 31; r++)
+            if ((i.XRead >> r & 1) != 0 && Mapped(r)) a.Store(XMem(r), _map[r]);
+        int exit = ExitHere();
+        a.MovImm(R.R11, (ulong)i.Hop << 32 | i.W);
+        a.CallTo(_code.HelperStub);
+        a.Test(R.Rax, R.Rax, false);
+        a.J(CC.NE, exit);
+        if (i.XWrite >= 0 && Mapped(i.XWrite)) a.Load(_map[i.XWrite], XMem(i.XWrite));
+        if ((i.HFlags & SimdFp.WritesFlags) != 0) _fl = Flags.Mat;
+    }
+
+    private void ZeroExtend(R r, int bytes)
+    {
+        if (bytes == 1) _a.Movzx8(r, r);
+        else if (bytes == 2) _a.Movzx16(r, r);
     }
 }

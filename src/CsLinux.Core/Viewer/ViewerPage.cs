@@ -77,6 +77,7 @@ function status() {
   parts.push(mode.w ? `${mode.w}x${mode.h} · ${fps} updates/s` : "no picture yet: waiting for a program to open /dev/fb0");
   parts.push(open & KEYBOARD ? "keyboard: guest" : "keyboard: console");
   if (hasSound) parts.push(!audio || audio.state !== "running" ? "sound: click the picture to turn it on" : "sound: on");
+  if (glLoading) parts.push(gl ? "GL: " + gl.mine.size + " clients" : glWhat || "GL: loading");
   if (open & TABLET) parts.push("pointer: tablet");
   else if (open & MOUSE) parts.push(document.pointerLockElement === canvas ? "mouse: locked (Esc frees it)" : "mouse: click the picture to lock");
   bar.textContent = parts.join("  ·  ");
@@ -98,6 +99,7 @@ function onMessage(ev) {
       mode = { w: v.getUint16(1, true), h: v.getUint16(3, true) };
       if (mode.w) { canvas.width = mode.w; canvas.height = mode.h; }
       ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      if (gpuR) gpuR.drawFrame(ctx, true);
       fit(); status();
       break;
     case 2: {
@@ -128,6 +130,255 @@ function onMessage(ev) {
     case 4:
       play(v);
       break;
+    case 5:
+      glData(new Uint8Array(ev.data, 1));
+      break;
+    case 6:
+      glReset();
+      break;
+    case 7:
+      vaOpen(v.getUint32(1, true));
+      break;
+    case 9: {
+      const c = vaConns.get(v.getUint32(1, true));
+      if (c) c.push(new Uint8Array(ev.data.slice(5)));
+      break;
+    }
+    case 10: {
+      const c = vaConns.get(v.getUint32(1, true));
+      if (c) c.end();
+      break;
+    }
+    case 11:
+      gpuRequest(ev.data, v);
+      break;
+  }
+}
+
+// virtio-gpu 3D (--gpu with --gl): unkernel's GpuRenderer (bundled in /unkernel.js) runs the
+// guest's virtio-gpu commands on the shared virglrenderer and presents the scanout here; the
+// host sends each command in order and gets the answers of the ones it waits for.
+let gpuR = null, gpuLoading = null;
+function gpuRenderer() {
+  return gpuLoading ??= import("/unkernel.js").then((m) => {
+    const r = new m.GpuRenderer(() => loadVirgl().then((c) => ({ gpu: c.gpu, gl: c.gl })), { log: (s) => console.log(s) });
+    r.onFrame = () => {
+      const s = r.scanout;
+      if (!s) return;
+      if (canvas.width !== s.width || canvas.height !== s.height) { canvas.width = s.width; canvas.height = s.height; fit(); }
+      if (r.drawFrame(ctx, true)) frames++;
+    };
+    gpuR = r;
+    return r;
+  });
+}
+const gpuQueue = [];
+let gpuBusy = false;
+function gpuRequest(buf, v) {
+  gpuQueue.push([buf, v]);
+  if (!gpuBusy) gpuRun();
+}
+// In order: the renderer module loads once, then every request goes to it as it came.
+async function gpuRun() {
+  gpuBusy = true;
+  const r = gpuR ?? await gpuRenderer();
+  while (gpuQueue.length) {
+    const [buf, v] = gpuQueue.shift();
+    const op = v.getUint8(1), seq = v.getUint32(2, true), n = v.getUint32(6, true);
+    const cmd = new Uint8Array(buf, 10, n), readLen = v.getUint32(10 + n, true);
+    const data = buf.byteLength > 14 + n ? new Uint8Array(buf, 14 + n) : undefined;
+    const req = { cmd, data, readLen: readLen || undefined };
+    try {
+      if (op === 2) {
+        r.start();
+        r.init.then((init) => gpuReady(init), (e) => console.error("gpu:", e));
+      } else if (op === 3) r.reset();
+      else if (op === 0) r.post(req);
+      else Promise.resolve(r.call(req)).then((x) => gpuReply(seq, x.code, x.data), () => gpuReply(seq, 0x1200));
+    } catch (e) {
+      console.error("gpu:", e);
+      if (op === 1) gpuReply(seq, 0x1200);
+    }
+  }
+  gpuBusy = false;
+}
+function gpuReply(seq, code, data) {
+  if (!ws || ws.readyState !== 1) return;
+  const b = new Uint8Array(9 + (data ? data.length : 0));
+  b[0] = 11;
+  const dv = new DataView(b.buffer);
+  dv.setUint32(1, seq, true);
+  dv.setUint32(5, code, true);
+  if (data) b.set(data, 9);
+  ws.send(b);
+}
+function gpuReady(init) {
+  if (!ws || ws.readyState !== 1) return;
+  let n = 1 + 4 + 4 + init.formats.length * 4;
+  for (const c of init.capsets) n += 12 + c.data.length;
+  const b = new Uint8Array(n), dv = new DataView(b.buffer);
+  b[0] = 12;
+  let o = 1;
+  dv.setUint32(o, init.capsets.length, true); o += 4;
+  for (const c of init.capsets) {
+    dv.setUint32(o, c.id, true); dv.setUint32(o + 4, c.version, true); dv.setUint32(o + 8, c.data.length, true); o += 12;
+    b.set(c.data, o); o += c.data.length;
+  }
+  dv.setUint32(o, init.formats.length, true); o += 4;
+  for (const f of init.formats) { dv.setUint32(o, f, true); o += 4; }
+  ws.send(b);
+}
+
+// Guest video decoding (--va): the guest's VA-API driver connects over vsock; each connection
+// is opened here and served by unkernel's VaHost (js/core/va.ts, bundled as /va.js), which
+// decodes the pictures with WebCodecs and answers on the same connection.
+const vaConns = new Map();
+let vaHost = null, vaListen = null;
+function vaOpen(id) {
+  let ctl;
+  const sendClose = () => { if (ws && ws.readyState === 1) { const b = new Uint8Array(5); b[0] = 10; new DataView(b.buffer).setUint32(1, id, true); ws.send(b); } };
+  const conn = {
+    readable: new ReadableStream({ start(c) { ctl = c; } }),
+    writable: new WritableStream({
+      write(chunk) {
+        if (!ws || ws.readyState !== 1) throw new Error("the viewer is disconnected");
+        const b = new Uint8Array(5 + chunk.length);
+        b[0] = 9;
+        new DataView(b.buffer).setUint32(1, id, true);
+        b.set(chunk, 5);
+        ws.send(b);
+      },
+      close() { sendClose(); vaConns.delete(id); },
+      abort() { sendClose(); vaConns.delete(id); },
+    }),
+    reset() { sendClose(); vaConns.delete(id); try { ctl.error(new Error("reset")); } catch {} },
+    push(b) { try { ctl.enqueue(b); } catch {} },
+    end() { vaConns.delete(id); try { ctl.close(); } catch {} },
+  };
+  vaConns.set(id, conn);
+  const serve = () => { if (vaListen) vaListen(conn); else conn.reset(); };
+  if (vaHost) return serve();
+  vaHost = import("/unkernel.js").then((m) => {
+    if (typeof VideoDecoder !== "function") throw new Error("no WebCodecs VideoDecoder in this browser");
+    const vsock = { listen(port, accept) { vaListen = accept; return { close() { vaListen = null; } }; } };
+    // With virtio-gpu 3D the pictures go straight into the guest's GL resources (zero copy).
+    new m.VaHost(vsock, {}, (s) => console.log(s), gpuR ?? undefined);
+  }).catch((e) => { console.error("va:", e); });
+  vaHost.then(serve);
+}
+
+// Guest GL (--gl): the guest's vtest forwarder streams its clients' commands here, framed as
+// unkernel's StreamHost (js/core/gl-stream.ts) reads them: u32 length, u32 client id, u8 type
+// (1 open, 2 data, 3 close, 4 ready, 5 log), payload. virglrenderer (unkernel's virgl.mjs,
+// loaded from this server on the first stream) runs them on this page's WebGL2.
+const MUX = { OPEN: 1, DATA: 2, CLOSE: 3, READY: 4, LOG: 5 };
+let gl = null;        // { renderer, mine: stream id -> renderer id, routes: renderer id -> stream id }
+let glLoading = null;
+let glQueue = [];     // stream bytes that came before the renderer
+let glBuf = new Uint8Array(1 << 16), glR = 0, glW = 0;
+let glNext = 1, glBusy = null, glGen = 0, glWhat = "";
+
+function glFrame(type, id, payload) {
+  const n = 5 + (payload ? payload.length : 0);
+  const b = new Uint8Array(1 + 4 + n);
+  const v = new DataView(b.buffer);
+  b[0] = 8;
+  v.setUint32(1, n, true);
+  v.setUint32(5, id, true);
+  b[9] = type;
+  if (payload) b.set(payload, 10);
+  if (ws && ws.readyState === 1) ws.send(b);
+}
+
+// The virglrenderer module and its WebGL2 context, shared by the vtest path and virtio-gpu 3D
+// (as unkernel's GlLoader shares them).
+let virglCore = null;
+function loadVirgl() {
+  return virglCore ??= (async () => {
+    const mod = await import("/virgl.mjs");
+    const M = await mod.default({ print: (s) => console.log("virgl:", s), printErr: (s) => console.log("virgl:", s), locateFile: (p) => p.endsWith(".wasm") ? "/virgl.wasm" : p });
+    const attrs = { alpha: false, depth: false, stencil: false, antialias: false, powerPreference: "high-performance" };
+    if (M.virgl.gpu && M.virgl.gpu.blit) Object.assign(attrs, { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: false });
+    const glc = new OffscreenCanvas(1, 1).getContext("webgl2", attrs);
+    if (!glc) throw new Error("no WebGL2 here");
+    M.virgl.init(glc);
+    return { M, gl: glc, gpu: M.virgl.gpu };
+  })();
+}
+
+async function glLoad() {
+  const { M, gl: ctx2 } = await loadVirgl();
+  const renderer = new M.virgl.Renderer(ctx2);
+  glWhat = await renderer.init();
+  const g = { renderer, mine: new Map(), routes: new Map() };
+  renderer.onreply = (rid, bytes) => { const id = g.routes.get(rid); if (id !== undefined) glFrame(MUX.DATA, id, bytes); };
+  renderer.onclose = (rid) => { const id = g.routes.get(rid); if (id === undefined) return; g.routes.delete(rid); g.mine.delete(id); glFrame(MUX.CLOSE, id); };
+  return g;
+}
+
+// A new stream: every client of the old one is gone; the forwarder waits for READY.
+function glReset() {
+  glGen++;
+  if (gl) {
+    for (const rid of gl.mine.values()) gl.renderer.close(rid);
+    gl.mine.clear(); gl.routes.clear();
+  }
+  glQueue = []; glR = glW = 0; glBusy = null;
+  if (!gl && !glLoading) {
+    glLoading = glLoad().then((g) => { gl = g; status(); glPump(); },
+      (e) => { glWhat = "GL: " + (e && e.message || e); console.error(e); status(); });
+  }
+  glFrame(MUX.READY, 0);
+  status();
+}
+
+function glData(bytes) {
+  glQueue.push(bytes.slice());
+  glPump();
+}
+
+// Feeds whole messages to the renderer; a busy renderer (a promise from feed) holds the rest.
+async function glPump() {
+  if (!gl || glBusy) return;
+  const gen = glGen;
+  while (glQueue.length) {
+    const chunk = glQueue.shift();
+    if (glW + chunk.length > glBuf.length) {
+      glBuf.copyWithin(0, glR, glW); glW -= glR; glR = 0;
+      if (glW + chunk.length > glBuf.length) {
+        const b = new Uint8Array(Math.max(glBuf.length * 2, glW + chunk.length));
+        b.set(glBuf.subarray(0, glW)); glBuf = b;
+      }
+    }
+    glBuf.set(chunk, glW); glW += chunk.length;
+    while (glW - glR >= 4) {
+      const n = new DataView(glBuf.buffer, glR, 4).getUint32(0, true);
+      if (n < 5) { console.error("GL stream: frame of", n, "bytes"); ws.close(); return; }
+      if (glW - glR - 4 < n) break;
+      const m = glBuf.slice(glR + 4, glR + 4 + n);
+      glR += 4 + n;
+      if (glR === glW) glR = glW = 0;
+      const id = new DataView(m.buffer).getUint32(0, true), type = m[4], payload = m.subarray(5);
+      const rid = gl.mine.get(id);
+      if (type === MUX.OPEN && rid === undefined) {
+        const r = glNext++;
+        gl.mine.set(id, r); gl.routes.set(r, id);
+        gl.renderer.open(r);
+      } else if (type === MUX.DATA && rid !== undefined) {
+        const busy = gl.renderer.feed(rid, payload);
+        if (busy) {
+          glBusy = busy;
+          await busy;
+          if (gen !== glGen) return;
+          glBusy = null;
+        }
+      } else if (type === MUX.CLOSE && rid !== undefined) {
+        gl.mine.delete(id); gl.routes.delete(rid);
+        gl.renderer.close(rid);
+      } else if (type === MUX.LOG) {
+        console.log("gl:", new TextDecoder().decode(payload));
+      }
+    }
   }
 }
 

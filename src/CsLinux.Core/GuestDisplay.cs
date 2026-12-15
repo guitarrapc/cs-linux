@@ -27,6 +27,14 @@ public readonly record struct DisplaySize(int Width, int Height)
 /// <param name="HasAlpha">The pixels are ARGB8888 with straight alpha; otherwise XRGB8888 (opaque).</param>
 public readonly record struct DisplayMode(int Width, int Height, int Stride, bool HasAlpha);
 
+/// <summary>A picture that takes the display over from kwfb (the virtio-gpu scanout).</summary>
+internal interface IScanout
+{
+    DisplayMode? Mode { get; }
+    /// <summary>Copies the picture into rows of Width * 4 bytes (B, G, R, X); null when there is none.</summary>
+    DisplayMode? Read(Span<byte> bgra);
+}
+
 /// <summary>Which of the guest's input devices some program has open.</summary>
 [Flags]
 public enum InputDevices
@@ -74,6 +82,7 @@ public sealed unsafe class GuestDisplay
     private int _open;
     private ulong _addr;
     private DisplayMode? _mode;
+    private IScanout? _scanout;
     private int _generation;
 
     internal GuestDisplay(Machine machine, DisplaySize size)
@@ -85,10 +94,23 @@ public sealed unsafe class GuestDisplay
     /// <summary>The size offered to the guest: what a program gets when it first opens <c>/dev/fb0</c>.</summary>
     public DisplaySize Size => _size;
 
-    /// <summary>The framebuffer's mode while a program has it open; null otherwise.</summary>
+    /// <summary>
+    /// The mode of what the display shows: the virtio-gpu scanout's while a KMS client has one,
+    /// else the framebuffer's while a program has it open; null otherwise.
+    /// </summary>
     public DisplayMode? Mode
     {
-        get { lock (_lock) return _mode; }
+        get
+        {
+            IScanout? scanout;
+            DisplayMode? mode;
+            lock (_lock)
+            {
+                scanout = _scanout;
+                mode = _mode;
+            }
+            return scanout is not null ? scanout.Mode : mode;
+        }
     }
 
     /// <summary>Changes each time the mode changes (an open, a close, a new mode).</summary>
@@ -113,6 +135,9 @@ public sealed unsafe class GuestDisplay
     {
         DisplayMode mode;
         ulong addr;
+        IScanout? scanout;
+        lock (_lock) scanout = _scanout;
+        if (scanout is not null) return scanout.Read(bgra);
         lock (_lock)
         {
             if (_mode is not { } m || _addr == 0) return null;
@@ -239,6 +264,24 @@ public sealed unsafe class GuestDisplay
     }
 
     // ------------------------------------------------------------------ the kernel's side
+
+    /// <summary>Lets the virtio-gpu scanout have the display, or gives it back to kwfb (null).</summary>
+    internal void SetScanout(IScanout? scanout)
+    {
+        lock (_lock)
+        {
+            if (scanout == _scanout) return;
+            _scanout = scanout;
+            _generation++;
+        }
+        try
+        {
+            ModeChanged?.Invoke(Mode);
+        }
+        catch (Exception)
+        {
+        }
+    }
 
     /// <summary>wasm_driver_fb_mode: the size wanted at the first open, width &lt;&lt; 16 | height.</summary>
     internal int FbMode() => (_size.Width << 16) | _size.Height;

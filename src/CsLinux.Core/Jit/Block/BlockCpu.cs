@@ -50,7 +50,8 @@ internal sealed unsafe class BlockCpu
     public const int Threshold = 16;
 
     /// <summary>Blocks before every translation is dropped (their methods are collected).</summary>
-    private const int MaxBlocks = 1 << 16;
+    // Guest dotnet new/build/run translates about a million blocks: fewer, and it starts over.
+    private const int MaxBlocks = 1 << 20;
 
     private const ulong InvalidTag = ulong.MaxValue;
 
@@ -230,7 +231,7 @@ internal sealed unsafe class BlockCpu
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
         if (NativeCode.Supported)
         {
-            _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative);
+            _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative);
             _xjump = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
         }
@@ -271,11 +272,12 @@ internal sealed unsafe class BlockCpu
     public void Free()
     {
         if (s_trace)
-            foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(25))
-                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(FetchPage(_cpu, pc, out var lin) ? string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (pc & 0xfff) + 4 * (ulong)k).ToString("x8"))) : "?")}]");
+            foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
+                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)}");
+        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit");
         if (s_trace) Console.Error.WriteLine("bbjit: unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
         NativeMemory.AlignedFree(_native);
@@ -472,8 +474,13 @@ internal sealed unsafe class BlockCpu
     private bool Cold(ulong cpu, ulong regs, ref ulong left, out uint ev)
     {
         _c.ColdCalls++;
-        if (s_trace) { ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out _); cc++; }
         if ((_pc & 3) != 0 || !FetchPage(cpu, _pc, out ulong lin)) return KwemuRun(cpu, regs, ref left, 1, out ev);
+        if (s_trace)
+        {
+            ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out bool had);
+            cc++;
+            if (!had) _coldWords[_pc] = string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (_pc & 0xfff) + 4 * (ulong)k).ToString("x8")));
+        }
         uint* code = (uint*)(_base + lin + (_pc & 0xfff));
         int n = (int)Math.Min((PageSize - (_pc & 0xfff)) / 4, MaxBlock);
         int k = 0;
@@ -504,6 +511,7 @@ internal sealed unsafe class BlockCpu
         ulong m = Math.Min((ulong)n, left);
         if (m == 0) return true;
         _c.KwemuCalls++;
+        if (s_fallbacks != null) CountFallbacks(cpu, m);
         StoreRegs(regs);
         InvalidateStoreTarget(cpu);
         Put64(cpu + CpuBudget, m);
@@ -879,6 +887,20 @@ internal sealed unsafe class BlockCpu
         }
     }
 
+    /// <summary>An instruction of native code's run by <see cref="SimdFp"/>: 0, or 1 for kwemu to run it.</summary>
+    [UnmanagedCallersOnly]
+    private static int HelperNative(nint state, uint w, int group)
+    {
+        try
+        {
+            return SimdFp.Exec(state, w, group);
+        }
+        catch
+        {
+            return 1;
+        }
+    }
+
     /// <summary>Puts a block that is ready in the jump cache translated code reads.</summary>
     private void CacheNative(Block b, int i)
     {
@@ -933,7 +955,6 @@ internal sealed unsafe class BlockCpu
             {
                 _byPc.Remove(pc);
                 Forget(b);
-                NewEpoch();
             }
         }
         known = _byPc.TryGetValue(pc, out b);
@@ -1191,7 +1212,9 @@ internal sealed unsafe class BlockCpu
             foreach (ulong t in next[..nn])
             {
                 if ((t & 3) != 0 || !seen.Add(t)) continue;
-                if (!_byPc.ContainsKey(t) && _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < Threshold / 2) continue;
+                // A block with a translation of its own is linked to, not taken in again: regions
+                // that took every known successor translated the same code about five times over.
+                if (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < Threshold / 2) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
@@ -1251,7 +1274,6 @@ internal sealed unsafe class BlockCpu
                 Forget(b);
             }
         }
-        NewEpoch();
     }
 
     /// <summary>Forgets the blocks of virtual page vpn translated from linear page lin.</summary>
@@ -1291,12 +1313,20 @@ internal sealed unsafe class BlockCpu
             if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b) _byPc.Remove(b.Pc);
             Forget(b);
         }
-        NewEpoch();
     }
 
+    /// <summary>
+    /// Drops a translation: from the jump caches (its own entry: a jump cache holds a translation
+    /// only at its pc's index) and, by a new link generation, from every link to it.
+    /// </summary>
     private void Forget(Block b)
     {
         Unlink("forget");
+        int ji = JumpIndex(b.Pc);
+        if (_jump[ji].Block == b) _jump[ji] = new JumpEntry { Tag = InvalidTag };
+        ulong tag = b.Pc ^ _epoch;
+        if (_native[4 * ji] == tag) _native[4 * ji] = InvalidTag;
+        if (_nc != null && _xjump[4 * ji] == tag) _xjump[4 * ji] = InvalidTag;
         ulong vpn = b.Pc >> 12;
         if (_vpages.TryGetValue(vpn, out var vp))
         {
@@ -1471,6 +1501,36 @@ internal sealed unsafe class BlockCpu
     }
 
     private readonly Dictionary<ulong, int> _coldHist = [];
+
+    /// <summary>
+    /// CSLINUX_BBJIT_FALLBACKS=file: counts the instructions kwemu runs that the translator does not
+    /// take, by word, and writes them to the file (most run first) when the process exits.
+    /// </summary>
+    private static readonly string? s_fallbackFile = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_FALLBACKS");
+    private static readonly Dictionary<uint, long>? s_fallbacks = s_fallbackFile != null ? [] : null;
+
+    static BlockCpu()
+    {
+        if (s_fallbacks != null)
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                lock (s_fallbacks)
+                    File.WriteAllLines(s_fallbackFile!, s_fallbacks.OrderByDescending(p => p.Value).Select(p => $"{p.Key:x8} {p.Value}"));
+            };
+    }
+
+    private void CountFallbacks(ulong cpu, ulong n)
+    {
+        if ((_pc & 3) != 0 || !FetchPage(cpu, _pc, out ulong lin)) return;
+        lock (s_fallbacks!)
+            for (ulong q = 0; q < n && (_pc & 0xfff) + 4 * q < PageSize; q++)
+            {
+                uint w = Le32(lin + (_pc & 0xfff) + 4 * q);
+                if (A64.Decode(w) is { Op: Op.Fallback } or { Op: Op.Simd, Sop: SimdOp.None })
+                    CollectionsMarshal.GetValueRefOrAddDefault(s_fallbacks, w, out _)++;
+            }
+    }
+    private readonly Dictionary<ulong, string> _coldWords = [];
     private long _watch;
     private static readonly bool s_trace2 = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "2";
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";

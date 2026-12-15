@@ -1,0 +1,1776 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using L = CsLinux.Jit.Block.StateLayout;
+
+namespace CsLinux.Jit.Block;
+
+/// <summary>The groups of <see cref="SimdFp"/>: each a part of the A64 encoding space.</summary>
+internal enum Hop : byte
+{
+    None,
+    /// <summary>AdvSIMD three same (vector and scalar), integer and floating point.</summary>
+    ThreeSame,
+    /// <summary>AdvSIMD two-register miscellaneous (vector and scalar).</summary>
+    TwoMisc,
+    /// <summary>AdvSIMD across lanes.</summary>
+    Across,
+    /// <summary>AdvSIMD scalar pairwise.</summary>
+    PairScalar,
+    /// <summary>AdvSIMD three different.</summary>
+    ThreeDiff,
+    /// <summary>AdvSIMD copy: DUP (element), SMOV, INS (element), and DUP (scalar).</summary>
+    Copy,
+    Permute,
+    Ext,
+    Table,
+    /// <summary>AdvSIMD shift by immediate (vector and scalar).</summary>
+    ShiftImm,
+    /// <summary>AdvSIMD by element (vector and scalar).</summary>
+    Element,
+    FpDp1,
+    FpDp2,
+    FpDp3,
+    FpCompare,
+    FpCondCompare,
+    FpSelect,
+    FpImm,
+    /// <summary>Conversions between floating point and integer registers (not FMOV).</summary>
+    FpInt,
+    FpFixed,
+    Aes,
+    Sha3,
+    Sha2,
+    Crc,
+}
+
+/// <summary>
+/// The guest's AdvSIMD, floating-point, crypto and CRC32 instructions the block translators call
+/// out for, on the guest registers in the state (V registers in struct kw_regs): an A64 decoder and
+/// executor of its own, written from the Arm ARM pseudocode. <see cref="Classify"/> takes the
+/// encodings it runs exactly (others stay with kwemu); <see cref="Exec"/> returns 1 where the
+/// instruction is left to kwemu after all (FPCR other than the default, half precision, ...).
+/// FPSR's cumulative exception flags are not kept (QC is).
+/// </summary>
+internal static unsafe class SimdFp
+{
+    /// <summary>Flags of <see cref="Insn.HFlags"/>: reads NZCV, writes NZCV.</summary>
+    public const int ReadsFlags = 1, WritesFlags = 2;
+
+    private struct Ctx
+    {
+        public byte* V;
+        public ulong* X;
+        public nint S;
+    }
+
+    private static uint Bits(uint w, int hi, int lo) => (w >> lo) & (uint)((1UL << (hi - lo + 1)) - 1);
+
+    /// <summary>Takes w if it is in a group this runs: <see cref="Insn.Hop"/> and the general registers and flags it uses.</summary>
+    public static bool Classify(uint w, ref Insn i)
+    {
+        var g = Group(w);
+        if (g == Hop.None || Run(g, w, null) != 0) return false;
+        i.Op = Op.Simd;
+        i.Sop = SimdOp.Helper;
+        i.Hop = g;
+        i.XWrite = -1;
+        int rd = (int)(w & 31), rn = (int)Bits(w, 9, 5), rm = (int)Bits(w, 20, 16);
+        switch (g)
+        {
+            case Hop.Copy when Bits(w, 29, 29) == 0 && Bits(w, 14, 11) == 5:
+                i.XWrite = (sbyte)rd; // SMOV
+                break;
+            case Hop.FpInt:
+            case Hop.FpFixed:
+                // SCVTF and UCVTF read a general register, the rest write one.
+                if (Bits(w, 18, 17) == 1) i.XRead = 1u << rn;
+                else i.XWrite = (sbyte)rd;
+                break;
+            case Hop.Crc:
+                i.XRead = 1u << rn | 1u << rm;
+                i.XWrite = (sbyte)rd;
+                break;
+            case Hop.FpCompare:
+                i.HFlags = WritesFlags;
+                break;
+            case Hop.FpCondCompare:
+                i.HFlags = ReadsFlags | WritesFlags;
+                break;
+            case Hop.FpSelect:
+                i.HFlags = ReadsFlags;
+                break;
+        }
+        if (i.XWrite == 31) i.XWrite = -1;
+        i.XRead &= 0x7fffffff;
+        return true;
+    }
+
+    private static Hop Group(uint w)
+    {
+        if ((w & 0x7fe0e000) == 0x1ac04000) return Hop.Crc;
+        if ((w & 0x0e000000) != 0x0e000000) return Hop.None;
+        if ((w & 0x9f200400) == 0x0e200400 || (w & 0xdf200400) == 0x5e200400) return Hop.ThreeSame;
+        if ((w & 0x9f3e0c00) == 0x0e200800 || (w & 0xdf3e0c00) == 0x5e200800) return Hop.TwoMisc;
+        if ((w & 0x9f3e0c00) == 0x0e300800) return Hop.Across;
+        if ((w & 0xdf3e0c00) == 0x5e300800) return Hop.PairScalar;
+        if ((w & 0x9f200c00) == 0x0e200000) return Hop.ThreeDiff;
+        if ((w & 0x9fe08400) == 0x0e000400 || (w & 0xffe0fc00) == 0x5e000400) return Hop.Copy;
+        if ((w & 0xbf208c00) == 0x0e000800) return Hop.Permute;
+        if ((w & 0xbfe08400) == 0x2e000000) return Hop.Ext;
+        if ((w & 0xbfe08c00) == 0x0e000000) return Hop.Table;
+        if (((w & 0x9f800400) == 0x0f000400 || (w & 0xdf800400) == 0x5f000400) && Bits(w, 22, 19) != 0) return Hop.ShiftImm;
+        if ((w & 0x9f000400) == 0x0f000000 || (w & 0xdf000400) == 0x5f000000) return Hop.Element;
+        if ((w & 0xff3e0c00) == 0x4e280800) return Hop.Aes;
+        if ((w & 0xff208c00) == 0x5e000000) return Hop.Sha3;
+        if ((w & 0xff3e0c00) == 0x5e280800) return Hop.Sha2;
+        if ((w & 0xff207c00) == 0x1e204000) return Hop.FpDp1;
+        if ((w & 0xff20fc07) == 0x1e202000) return Hop.FpCompare;
+        if ((w & 0xff201fe0) == 0x1e201000) return Hop.FpImm;
+        if ((w & 0xff200c00) == 0x1e200400) return Hop.FpCondCompare;
+        if ((w & 0xff200c00) == 0x1e200800) return Hop.FpDp2;
+        if ((w & 0xff200c00) == 0x1e200c00) return Hop.FpSelect;
+        if ((w & 0xff000000) == 0x1f000000) return Hop.FpDp3;
+        if ((w & 0x7f20fc00) == 0x1e200000) return Hop.FpInt;
+        if ((w & 0x7f200000) == 0x1e000000) return Hop.FpFixed;
+        return Hop.None;
+    }
+
+    /// <summary>Runs w (of group g) on the state at s: 0, or 1 where kwemu is to run it.</summary>
+    public static int Exec(nint s, uint w, int g)
+    {
+        var c = new Ctx { S = s, X = (ulong*)(s + L.X), V = *(byte**)(s + L.VRegs) };
+        return Run((Hop)g, w, &c);
+    }
+
+    /// <summary>With c null, only whether it runs w (0) or not; else runs it.</summary>
+    private static int Run(Hop g, uint w, Ctx* c)
+    {
+        if (c != null && g is not (Hop.Crc or Hop.Aes or Hop.Sha3 or Hop.Sha2 or Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table))
+        {
+            // Floating point other than round to nearest, no flush to zero, no default NaN: kwemu.
+            if ((*(uint*)(c->V - 20) & 0x07c00000) != 0) return 1;
+        }
+        return g switch
+        {
+            Hop.ThreeSame => ThreeSame(w, c),
+            Hop.TwoMisc => TwoMisc(w, c),
+            Hop.Across => Across(w, c),
+            Hop.PairScalar => PairScalar(w, c),
+            Hop.ThreeDiff => ThreeDiff(w, c),
+            Hop.Copy => Copy(w, c),
+            Hop.Permute => Permute(w, c),
+            Hop.Ext => Ext(w, c),
+            Hop.Table => Table(w, c),
+            Hop.ShiftImm => ShiftImm(w, c),
+            Hop.Element => Element(w, c),
+            Hop.FpDp1 => FpDp1(w, c),
+            Hop.FpDp2 => FpDp2(w, c),
+            Hop.FpDp3 => FpDp3(w, c),
+            Hop.FpCompare => FpCompare(w, c),
+            Hop.FpCondCompare => FpCondCompare(w, c),
+            Hop.FpSelect => FpSelect(w, c),
+            Hop.FpImm => FpImm(w, c),
+            Hop.FpInt => FpInt(w, c),
+            Hop.FpFixed => FpFixed(w, c),
+            Hop.Aes => Aes(w, c),
+            Hop.Sha3 => Sha3(w, c),
+            Hop.Sha2 => Sha2(w, c),
+            Hop.Crc => Crc(w, c),
+            _ => 1,
+        };
+    }
+
+    // ---- lanes -------------------------------------------------------------------------------
+
+    private static byte* Reg(Ctx* c, int n) => c->V + 16 * n;
+
+    private static ulong Get(byte* p, int i, int es) => es switch
+    {
+        1 => p[i],
+        2 => ((ushort*)p)[i],
+        4 => ((uint*)p)[i],
+        _ => ((ulong*)p)[i],
+    };
+
+    private static long GetS(byte* p, int i, int es) => es switch
+    {
+        1 => (sbyte)p[i],
+        2 => ((short*)p)[i],
+        4 => ((int*)p)[i],
+        _ => ((long*)p)[i],
+    };
+
+    private static void Set(byte* p, int i, int es, ulong v)
+    {
+        switch (es)
+        {
+            case 1: p[i] = (byte)v; break;
+            case 2: ((ushort*)p)[i] = (ushort)v; break;
+            case 4: ((uint*)p)[i] = (uint)v; break;
+            default: ((ulong*)p)[i] = v; break;
+        }
+    }
+
+    /// <summary>Vd = the result's low bytes (8 or 16), the rest of the register zero.</summary>
+    private static void Put(Ctx* c, int d, byte* r, int bytes)
+    {
+        var p = (ulong*)Reg(c, d);
+        p[0] = ((ulong*)r)[0];
+        p[1] = bytes == 16 ? ((ulong*)r)[1] : 0;
+    }
+
+    private static ulong Mask(int es) => es == 8 ? ulong.MaxValue : (1UL << (8 * es)) - 1;
+
+    private static void Qc(Ctx* c) => *(uint*)(c->V - 16) |= 1u << 27;
+
+    private static long SMax(int es) => es == 8 ? long.MaxValue : (1L << (8 * es - 1)) - 1;
+
+    private static long SMin(int es) => es == 8 ? long.MinValue : -(1L << (8 * es - 1));
+
+    /// <summary>v saturated to a signed es-byte value (QC set if it did not fit).</summary>
+    private static ulong SatS(Ctx* c, Int128 v, int es)
+    {
+        if (v > SMax(es)) { Qc(c); return (ulong)SMax(es) & Mask(es); }
+        if (v < SMin(es)) { Qc(c); return (ulong)SMin(es) & Mask(es); }
+        return (ulong)(long)v & Mask(es);
+    }
+
+    private static ulong SatU(Ctx* c, Int128 v, int es)
+    {
+        if (v > (Int128)Mask(es)) { Qc(c); return Mask(es); }
+        if (v < 0) { Qc(c); return 0; }
+        return (ulong)v;
+    }
+
+    private static Int128 Val(byte* p, int i, int es, bool unsigned) => unsigned ? (Int128)Get(p, i, es) : (Int128)GetS(p, i, es);
+
+    // ---- three same -------------------------------------------------------------------------
+
+    private static int ThreeSame(uint w, Ctx* c)
+    {
+        bool scalar = Bits(w, 28, 28) == 1, q = Bits(w, 30, 30) == 1, u = Bits(w, 29, 29) == 1;
+        uint size = Bits(w, 23, 22), opc = Bits(w, 15, 11);
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        if (opc >= 0x18) return FpThreeSame(w, c, scalar, q, u, d, n, m);
+        if (opc == 3)
+        {
+            // Logic: AND BIC ORR ORN / EOR BSL BIT BIF (the translators take most).
+            if (scalar) return 1;
+            if (c == null) return 0;
+            ulong* a = (ulong*)Reg(c, n), b = (ulong*)Reg(c, m), dd = (ulong*)Reg(c, d);
+            ulong* r = stackalloc ulong[2];
+            for (int k = 0; k < 2; k++)
+            {
+                ulong x = a[k], y = b[k], z = dd[k];
+                r[k] = ((u ? 4u : 0u) | size) switch
+                {
+                    0 => x & y,
+                    1 => x & ~y,
+                    2 => x | y,
+                    3 => x | ~y,
+                    4 => x ^ y,
+                    5 => y ^ ((x ^ y) & z),
+                    6 => z ^ ((x ^ z) & y),
+                    _ => z ^ ((x ^ z) & ~y),
+                };
+            }
+            Put(c, d, (byte*)r, q ? 16 : 8);
+            return 0;
+        }
+        int es = 1 << (int)size;
+        // Which sizes each operation has.
+        bool vec = q || size != 3;
+        bool ok = opc switch
+        {
+            0 or 2 or 4 or 0x0c or 0x0d or 0x0e or 0x0f or 0x12 or 0x14 or 0x15 => !scalar && size != 3,
+            1 or 5 or 9 or 0x0b => scalar || vec,
+            6 or 7 or 8 or 0x0a or 0x10 or 0x11 => scalar ? size == 3 : vec,
+            0x13 => !scalar && (u ? size == 0 : size != 3),
+            0x16 => size is 1 or 2,
+            0x17 => !scalar && !u && vec,
+            _ => false,
+        };
+        if (!ok) return 1;
+        if (c == null) return 0;
+        int bytes = scalar ? es : q ? 16 : 8, lanes = bytes / es;
+        byte* a2 = Reg(c, n), b2 = Reg(c, m), d2 = Reg(c, d);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        if (opc is 0x14 or 0x15 or 0x17)
+        {
+            // Pairwise: lanes of n then m, adjacent pairs.
+            int half = lanes / 2;
+            for (int k = 0; k < lanes; k++)
+            {
+                byte* src = k < half ? a2 : b2;
+                int j = 2 * (k % half);
+                ulong x = Get(src, j, es), y = Get(src, j + 1, es);
+                long sx = GetS(src, j, es), sy = GetS(src, j + 1, es);
+                ulong r = opc switch
+                {
+                    0x17 => x + y,
+                    0x14 => u ? Math.Max(x, y) : (ulong)Math.Max(sx, sy),
+                    _ => u ? Math.Min(x, y) : (ulong)Math.Min(sx, sy),
+                };
+                Set(res, k, es, r & Mask(es));
+            }
+            Put(c, d, res, bytes);
+            return 0;
+        }
+        int bits = 8 * es;
+        for (int k = 0; k < lanes; k++)
+        {
+            ulong x = Get(a2, k, es), y = Get(b2, k, es), z = Get(d2, k, es);
+            long sx = GetS(a2, k, es), sy = GetS(b2, k, es);
+            ulong r;
+            switch (opc)
+            {
+                case 0: r = u ? (x + y) >> 1 : (ulong)((sx + sy) >> 1); break;
+                case 1: r = u ? SatU(c, (Int128)x + y, es) : SatS(c, (Int128)sx + sy, es); break;
+                case 2: r = u ? (x + y + 1) >> 1 : (ulong)((sx + sy + 1) >> 1); break;
+                case 4: r = u ? (ulong)(((long)x - (long)y) >> 1) : (ulong)((sx - sy) >> 1); break;
+                case 5: r = u ? SatU(c, (Int128)x - y, es) : SatS(c, (Int128)sx - sy, es); break;
+                case 6: r = (u ? x > y : sx > sy) ? ulong.MaxValue : 0; break;
+                case 7: r = (u ? x >= y : sx >= sy) ? ulong.MaxValue : 0; break;
+                case 8: case 9: case 0x0a: case 0x0b:
+                    r = ShiftReg(c, x, sx, (sbyte)y, es, u, round: opc is 0x0a or 0x0b, sat: opc is 9 or 0x0b);
+                    break;
+                case 0x0c: r = u ? Math.Max(x, y) : (ulong)Math.Max(sx, sy); break;
+                case 0x0d: r = u ? Math.Min(x, y) : (ulong)Math.Min(sx, sy); break;
+                case 0x0e: r = u ? (x > y ? x - y : y - x) : (ulong)Math.Abs(sx - sy); break;
+                case 0x0f: r = z + (u ? (x > y ? x - y : y - x) : (ulong)Math.Abs(sx - sy)); break;
+                case 0x10: r = u ? x - y : x + y; break;
+                case 0x11: r = (u ? x == y : (x & y) != 0) ? ulong.MaxValue : 0; break;
+                case 0x12: r = u ? z - x * y : z + x * y; break;
+                case 0x13: r = u ? Pmul(x, y, bits) : x * y; break;
+                default:
+                {
+                    // SQDMULH, SQRDMULH: (2ab (+ rounding)) >> bits, saturated.
+                    Int128 p = (Int128)sx * sy * 2 + (u ? (Int128)1 << (bits - 1) : 0);
+                    r = SatS(c, p >> bits, es);
+                    break;
+                }
+            }
+            Set(res, k, es, r & Mask(es));
+        }
+        Put(c, d, res, bytes);
+        return 0;
+    }
+
+    private static ulong Pmul(ulong x, ulong y, int bits)
+    {
+        ulong r = 0;
+        for (int b = 0; b < bits; b++)
+            if ((y >> b & 1) != 0) r ^= x << b;
+        return r;
+    }
+
+    /// <summary>SSHL/USHL and their rounding and saturating forms: x shifted by sh (negative: right).</summary>
+    private static ulong ShiftReg(Ctx* c, ulong x, long sx, int sh, int es, bool unsigned, bool round, bool sat)
+    {
+        int bits = 8 * es;
+        Int128 v = unsigned ? (Int128)x : (Int128)sx;
+        Int128 r;
+        if (sh >= 0)
+        {
+            r = sh >= bits ? (v == 0 ? 0 : (v > 0 ? (Int128)1 << (bits + 1) : -((Int128)1 << (bits + 1)))) : v << sh;
+        }
+        else
+        {
+            int s = -sh;
+            if (round)
+            {
+                r = s > bits + 1 ? 0 : (v + ((Int128)1 << (s - 1))) >> s;
+            }
+            else
+            {
+                r = s >= bits + 1 ? (v < 0 ? -1 : 0) : v >> s;
+            }
+        }
+        if (sat) return unsigned ? SatU(c, r, es) : SatS(c, r, es);
+        return Lo(r) & Mask(es);
+    }
+
+    private static ulong Lo(Int128 v) => unchecked((ulong)v);
+
+    // ---- floating point ----------------------------------------------------------------------
+
+    private const ulong DefaultNaN64 = 0x7ff8000000000000, DefaultNaN32 = 0x7fc00000;
+
+    private static bool IsNaN(ulong v, int es) => es == 8 ? (v & 0x7fffffffffffffff) > 0x7ff0000000000000 : (v & 0x7fffffff) > 0x7f800000;
+
+    private static bool IsSNaN(ulong v, int es) => IsNaN(v, es) && (es == 8 ? (v & 0x0008000000000000) == 0 : (v & 0x00400000) == 0);
+
+    private static ulong Quiet(ulong v, int es) => v | (es == 8 ? 0x0008000000000000UL : 0x00400000UL);
+
+    private static ulong DefNaN(int es) => es == 8 ? DefaultNaN64 : DefaultNaN32;
+
+    private static ulong SignBit(int es) => es == 8 ? 1UL << 63 : 1UL << 31;
+
+    private static bool IsZero(ulong v, int es) => (v & ~SignBit(es) & Mask(es)) == 0;
+
+    private static bool IsInf(ulong v, int es) => es == 8 ? (v & 0x7fffffffffffffff) == 0x7ff0000000000000 : (v & 0x7fffffff) == 0x7f800000;
+
+    private static double Dbl(ulong v, int es) => es == 8 ? BitConverter.UInt64BitsToDouble(v) : BitConverter.UInt32BitsToSingle((uint)v);
+
+    private static ulong Raw(double v, int es) => es == 8 ? BitConverter.DoubleToUInt64Bits(v) : BitConverter.SingleToUInt32Bits((float)v);
+
+    /// <summary>FPProcessNaNs: the NaN result of an operation on a and b (one at least a NaN).</summary>
+    private static ulong NaNs(ulong a, ulong b, int es)
+    {
+        if (IsSNaN(a, es)) return Quiet(a, es);
+        if (IsSNaN(b, es)) return Quiet(b, es);
+        if (IsNaN(a, es)) return a;
+        return b;
+    }
+
+    private static ulong NaNs3(ulong a, ulong b, ulong d, int es)
+    {
+        if (IsSNaN(a, es)) return Quiet(a, es);
+        if (IsSNaN(b, es)) return Quiet(b, es);
+        if (IsSNaN(d, es)) return Quiet(d, es);
+        if (IsNaN(a, es)) return a;
+        if (IsNaN(b, es)) return b;
+        return d;
+    }
+
+    private static ulong Arith(double r, int es) => double.IsNaN(r) ? DefNaN(es) : Raw(r, es);
+
+    private const int FAdd = 0, FSub = 1, FMul = 2, FDiv = 3, FMax = 4, FMin = 5, FMaxNm = 6, FMinNm = 7, FMulX = 8, FAbd = 9, FNMul = 10;
+
+    /// <summary>A two-operand floating-point operation on es-byte values.</summary>
+    private static ulong Bin(int op, ulong a, ulong b, int es)
+    {
+        if (op is FMaxNm or FMinNm)
+        {
+            bool qa = IsNaN(a, es) && !IsSNaN(a, es), qb = IsNaN(b, es) && !IsSNaN(b, es);
+            if (qa && !IsNaN(b, es)) a = b;
+            else if (qb && !IsNaN(a, es)) b = a;
+            op = op == FMaxNm ? FMax : FMin;
+        }
+        if (IsNaN(a, es) || IsNaN(b, es))
+        {
+            ulong n = NaNs(a, b, es);
+            return op switch
+            {
+                FAbd => n & ~SignBit(es),
+                FNMul => n ^ SignBit(es),
+                _ => n,
+            };
+        }
+        double x = Dbl(a, es), y = Dbl(b, es);
+        switch (op)
+        {
+            case FAdd: return Arith(es == 8 ? x + y : (float)x + (float)y, es);
+            case FSub: return Arith(es == 8 ? x - y : (float)x - (float)y, es);
+            case FMul: return Arith(es == 8 ? x * y : (float)x * (float)y, es);
+            case FNMul: return Arith(es == 8 ? x * y : (float)x * (float)y, es) ^ SignBit(es);
+            case FMulX:
+                if (IsInf(a, es) && IsZero(b, es) || IsZero(a, es) && IsInf(b, es))
+                    return Raw(2.0, es) | ((a ^ b) & SignBit(es));
+                return Arith(es == 8 ? x * y : (float)x * (float)y, es);
+            case FDiv: return Arith(es == 8 ? x / y : (float)x / (float)y, es);
+            case FAbd: return Arith(es == 8 ? x - y : (float)x - (float)y, es) & ~SignBit(es);
+            case FMax:
+                if (IsZero(a, es) && IsZero(b, es)) return a & b;
+                return x > y ? a : b;
+            default:
+                if (IsZero(a, es) && IsZero(b, es)) return a | b;
+                return x < y ? a : b;
+        }
+    }
+
+    /// <summary>FPMulAdd: addend + n * m, fused.</summary>
+    private static ulong MulAdd(ulong add, ulong n, ulong m, int es)
+    {
+        bool invalidProduct = IsInf(n, es) && IsZero(m, es) || IsZero(n, es) && IsInf(m, es);
+        if (IsNaN(add, es) || IsNaN(n, es) || IsNaN(m, es))
+        {
+            if (IsNaN(add, es) && !IsSNaN(add, es) && invalidProduct && !IsSNaN(n, es) && !IsSNaN(m, es)) return DefNaN(es);
+            return NaNs3(add, n, m, es);
+        }
+        if (es == 8) return Arith(Math.FusedMultiplyAdd(Dbl(n, 8), Dbl(m, 8), Dbl(add, 8)), 8);
+        return Arith(MathF.FusedMultiplyAdd((float)Dbl(n, 4), (float)Dbl(m, 4), (float)Dbl(add, 4)), 4);
+    }
+
+    /// <summary>FRECPS (3 - 1 = 2) and FRSQRTS: (k - n * m) (halved for FRSQRTS), fused.</summary>
+    private static ulong Step(ulong n, ulong m, int es, bool rsqrt)
+    {
+        n ^= SignBit(es);
+        if (IsNaN(n, es) || IsNaN(m, es)) return NaNs(n, m, es);
+        if (IsInf(n, es) && IsZero(m, es) || IsZero(n, es) && IsInf(m, es)) return Raw(rsqrt ? 1.5 : 2.0, es);
+        if (es == 8)
+        {
+            double r = Math.FusedMultiplyAdd(Dbl(n, 8), Dbl(m, 8), rsqrt ? 3.0 : 2.0);
+            return Arith(rsqrt ? r / 2 : r, 8);
+        }
+        float f = MathF.FusedMultiplyAdd((float)Dbl(n, 4), (float)Dbl(m, 4), rsqrt ? 3f : 2f);
+        return Arith(rsqrt ? f / 2 : f, 4);
+    }
+
+    /// <summary>FCMEQ/FCMGE/FCMGT (0, 1, 2) and FACGE/FACGT (3, 4): all ones or zero.</summary>
+    private static ulong FCmp(int op, ulong a, ulong b, int es)
+    {
+        if (IsNaN(a, es) || IsNaN(b, es)) return 0;
+        double x = Dbl(a, es), y = Dbl(b, es);
+        if (op >= 3)
+        {
+            x = Math.Abs(x);
+            y = Math.Abs(y);
+        }
+        bool r = op switch
+        {
+            0 => x == y,
+            1 or 3 => x >= y,
+            _ => x > y,
+        };
+        return r ? Mask(es) : 0;
+    }
+
+    private static int FpThreeSame(uint w, Ctx* c, bool scalar, bool q, bool u, int d, int n, int m)
+    {
+        bool hi = Bits(w, 23, 23) == 1, sz = Bits(w, 22, 22) == 1;
+        uint opc = Bits(w, 15, 11) & 7;
+        int es = sz ? 8 : 4;
+        if (!scalar && sz && !q) return 1;
+        // (op, kind): kind 0 arithmetic, 1 compare, 2 multiply-add, 3 step, 4 pairwise.
+        int op, kind = 0;
+        switch ((u ? 1 : 0, hi ? 1 : 0, opc))
+        {
+            case (0, 0, 0): op = FMaxNm; break;
+            case (0, 0, 1): (op, kind) = (0, 2); break;
+            case (0, 0, 2): op = FAdd; break;
+            case (0, 0, 3): op = FMulX; break;
+            case (0, 0, 4): (op, kind) = (0, 1); break;
+            case (0, 0, 6): op = FMax; break;
+            case (0, 0, 7): (op, kind) = (0, 3); break;
+            case (0, 1, 0): op = FMinNm; break;
+            case (0, 1, 1): (op, kind) = (1, 2); break;
+            case (0, 1, 2): op = FSub; break;
+            case (0, 1, 6): op = FMin; break;
+            case (0, 1, 7): (op, kind) = (1, 3); break;
+            case (1, 0, 0): (op, kind) = (FMaxNm, 4); break;
+            case (1, 0, 2): (op, kind) = (FAdd, 4); break;
+            case (1, 0, 3): op = FMul; break;
+            case (1, 0, 4): (op, kind) = (1, 1); break;
+            case (1, 0, 5): (op, kind) = (3, 1); break;
+            case (1, 0, 6): (op, kind) = (FMax, 4); break;
+            case (1, 0, 7): op = FDiv; break;
+            case (1, 1, 0): (op, kind) = (FMinNm, 4); break;
+            case (1, 1, 2): op = FAbd; break;
+            case (1, 1, 4): (op, kind) = (2, 1); break;
+            case (1, 1, 5): (op, kind) = (4, 1); break;
+            case (1, 1, 6): (op, kind) = (FMin, 4); break;
+            default: return 1;
+        }
+        // Scalar forms: FMULX, FRECPS, FRSQRTS, the compares, FABD.
+        if (scalar && !(op == FMulX && kind == 0 || kind is 1 or 3 || op == FAbd && kind == 0)) return 1;
+        if (c == null) return 0;
+        int bytes = scalar ? es : q ? 16 : 8, lanes = bytes / es;
+        byte* a2 = Reg(c, n), b2 = Reg(c, m), d2 = Reg(c, d);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        for (int k = 0; k < lanes; k++)
+        {
+            ulong r;
+            if (kind == 4)
+            {
+                byte* src = k < lanes / 2 ? a2 : b2;
+                int j = 2 * (k % (lanes / 2));
+                r = Bin(op, Get(src, j, es), Get(src, j + 1, es), es);
+            }
+            else
+            {
+                ulong x = Get(a2, k, es), y = Get(b2, k, es);
+                r = kind switch
+                {
+                    0 => Bin(op, x, y, es),
+                    1 => FCmp(op, x, y, es),
+                    2 => MulAdd(Get(d2, k, es), op == 1 ? x ^ SignBit(es) : x, y, es),
+                    _ => Step(x, y, es, op == 1),
+                };
+            }
+            Set(res, k, es, r);
+        }
+        Put(c, d, res, bytes);
+        return 0;
+    }
+
+    // ---- two-register miscellaneous ---------------------------------------------------------
+
+    private static int TwoMisc(uint w, Ctx* c)
+    {
+        bool scalar = Bits(w, 28, 28) == 1, q = Bits(w, 30, 30) == 1, u = Bits(w, 29, 29) == 1;
+        uint size = Bits(w, 23, 22), opc = Bits(w, 16, 12);
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        int es = 1 << (int)size;
+        if (opc >= 0x0c && opc != 0x12 && opc != 0x13 && opc != 0x14 || opc is 0x16 or 0x17)
+            return FpTwoMisc(w, c, scalar, q, u, d, n);
+        bool ok = (u ? 1 : 0, opc) switch
+        {
+            (0, 0) => !scalar && size != 3,
+            (1, 0) => !scalar && size <= 1,
+            (0, 1) => !scalar && size == 0,
+            (_, 2) or (_, 6) => !scalar && size != 3,
+            (_, 3) or (_, 7) => scalar || q || size != 3,
+            (_, 4) => !scalar && size != 3,
+            (0, 5) => !scalar && size == 0,
+            (1, 5) => !scalar && size <= 1,
+            (_, 8) or (_, 9) or (0, 0x0a) or (_, 0x0b) => scalar ? size == 3 : q || size != 3,
+            (_, 0x12) => !scalar ? size != 3 : u && size != 3,
+            (1, 0x13) => !scalar && size != 3,
+            (_, 0x14) => size != 3,
+            _ => false,
+        };
+        if (opc == 0x12 && !u && scalar) ok = false;
+        if (!ok) return 1;
+        if (c == null) return 0;
+        byte* a = Reg(c, n), dd = Reg(c, d);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        int bytes = scalar ? es : q ? 16 : 8, lanes = bytes / es;
+        switch (opc)
+        {
+            case 0:
+            case 1:
+            {
+                // REV64 / REV32 / REV16: element order reversed within each container.
+                int container = opc == 1 ? 2 : u ? 4 : 8, per = container / es;
+                for (int k = 0; k < lanes; k++)
+                    Set(res, k, es, Get(a, (k / per) * per + (per - 1 - k % per), es));
+                break;
+            }
+            case 2:
+            case 6:
+            {
+                // SADDLP/UADDLP (and accumulating SADALP/UADALP): pairs to double width.
+                int ew = 2 * es, wl = bytes / ew;
+                for (int k = 0; k < wl; k++)
+                {
+                    ulong v = u ? Get(a, 2 * k, es) + Get(a, 2 * k + 1, es) : (ulong)(GetS(a, 2 * k, es) + GetS(a, 2 * k + 1, es));
+                    if (opc == 6) v += Get(dd, k, ew);
+                    Set(res, k, ew, v & Mask(ew));
+                }
+                break;
+            }
+            case 3:
+                // SUQADD (unsigned into signed) / USQADD (signed into unsigned).
+                for (int k = 0; k < lanes; k++)
+                    Set(res, k, es, u ? SatU(c, (Int128)Get(dd, k, es) + GetS(a, k, es), es) : SatS(c, (Int128)GetS(dd, k, es) + Get(a, k, es), es));
+                break;
+            case 4:
+                for (int k = 0; k < lanes; k++)
+                {
+                    int bits = 8 * es;
+                    ulong x = Get(a, k, es);
+                    int r;
+                    if (u) r = x == 0 ? bits : BitOperations.LeadingZeroCount(x) - (64 - bits);
+                    else
+                    {
+                        ulong y = (x ^ (x >> 1)) & (Mask(es) >> 1);
+                        r = y == 0 ? bits - 1 : BitOperations.LeadingZeroCount(y) - (64 - bits) - 1;
+                    }
+                    Set(res, k, es, (ulong)r);
+                }
+                break;
+            case 5:
+                for (int k = 0; k < bytes; k++)
+                {
+                    ulong x = Get(a, k, 1);
+                    Set(res, k, 1, !u ? (ulong)BitOperations.PopCount(x) : size == 0 ? ~x & 0xff : (ulong)(byte)(ReverseBits((byte)x)));
+                }
+                break;
+            case 7:
+                for (int k = 0; k < lanes; k++)
+                {
+                    Int128 v = GetS(a, k, es);
+                    Set(res, k, es, SatS(c, u ? -v : v < 0 ? -v : v, es));
+                }
+                break;
+            case 8: case 9: case 0x0a: case 0x0b:
+                for (int k = 0; k < lanes; k++)
+                {
+                    long x = GetS(a, k, es);
+                    ulong r = (u ? 1 : 0, opc) switch
+                    {
+                        (0, 8) => x > 0 ? ulong.MaxValue : 0,
+                        (1, 8) => x >= 0 ? ulong.MaxValue : 0,
+                        (0, 9) => x == 0 ? ulong.MaxValue : 0,
+                        (1, 9) => x <= 0 ? ulong.MaxValue : 0,
+                        (0, 0x0a) => x < 0 ? ulong.MaxValue : 0,
+                        (0, 0x0b) => (ulong)(x < 0 ? -x : x),
+                        _ => (ulong)-x,
+                    };
+                    Set(res, k, es, r & Mask(es));
+                }
+                break;
+            case 0x12:
+            case 0x14:
+            {
+                // XTN, SQXTUN, SQXTN, UQXTN: to half width, into the low or (Q, "2") high half.
+                int src = 2 * es, nl = 8 / es, at = !scalar && q ? 8 : 0;
+                if (scalar) nl = 1;
+                if (!scalar && q) *(ulong*)res = *(ulong*)dd;
+                for (int k = 0; k < nl; k++)
+                {
+                    ulong r;
+                    if (opc == 0x12 && !u) r = Get(a, k, src) & Mask(es);
+                    else if (opc == 0x12) r = SatU(c, GetS(a, k, src), es);
+                    else r = u ? SatU(c, Get(a, k, src), es) : SatS(c, GetS(a, k, src), es);
+                    Set(res + at, k, es, r);
+                }
+                Put(c, d, res, scalar ? es : q ? 16 : 8);
+                return 0;
+            }
+            default:
+            {
+                // SHLL: widen by the element size.
+                int nl = 8 / es, from = q ? 8 : 0;
+                for (int k = 0; k < nl; k++) Set(res, k, 2 * es, Get(a + from, k, es) << (8 * es));
+                Put(c, d, res, 16);
+                return 0;
+            }
+        }
+        Put(c, d, res, bytes);
+        return 0;
+    }
+
+    private static uint ReverseBits(byte b) => (uint)(((b * 0x0202020202UL) & 0x010884422010UL) % 1023);
+
+    /// <summary>Rounds x per mode: 0 to nearest even, 1 toward +inf, 2 toward -inf, 3 toward zero, 4 to nearest away from zero.</summary>
+    private static double RoundMode(double x, int mode) => mode switch
+    {
+        0 => Math.Round(x, MidpointRounding.ToEven),
+        1 => Math.Ceiling(x),
+        2 => Math.Floor(x),
+        3 => Math.Truncate(x),
+        _ => Math.Round(x, MidpointRounding.AwayFromZero),
+    };
+
+    /// <summary>FRINT*: x rounded to an integral value, the sign of a zero result kept.</summary>
+    private static ulong RoundInt(ulong v, int es, int mode)
+    {
+        if (IsNaN(v, es)) return IsSNaN(v, es) ? Quiet(v, es) : v;
+        if (IsInf(v, es) || IsZero(v, es)) return v;
+        double r = RoundMode(Dbl(v, es), mode);
+        ulong b = Raw(r, es);
+        if (r == 0) b = (b & ~SignBit(es)) | (v & SignBit(es));
+        return b;
+    }
+
+    /// <summary>FCVT*S / FCVT*U: v to an integer of ibits, rounded per mode, saturated (NaN: 0).</summary>
+    private static ulong ToInt(ulong v, int es, int mode, int ibits, bool unsigned, int fbits = 0)
+    {
+        if (IsNaN(v, es)) return 0;
+        double x = Dbl(v, es);
+        if (fbits != 0) x = Math.ScaleB(x, fbits);
+        x = RoundMode(x, mode);
+        if (unsigned)
+        {
+            if (x <= 0) return 0;
+            double max = Math.ScaleB(1.0, ibits);
+            if (x >= max) return ibits == 64 ? ulong.MaxValue : (1UL << ibits) - 1;
+            return (ulong)x;
+        }
+        double lim = Math.ScaleB(1.0, ibits - 1);
+        if (x >= lim) return ibits == 64 ? (ulong)long.MaxValue : (1UL << (ibits - 1)) - 1;
+        if (x < -lim) return ibits == 64 ? 1UL << 63 : (ulong)(-(1L << (ibits - 1))) & ((1UL << ibits) - 1);
+        long r = (long)x;
+        return ibits == 64 ? (ulong)r : (ulong)r & ((1UL << ibits) - 1);
+    }
+
+    /// <summary>SCVTF / UCVTF: an integer (fbits fraction bits) to es bytes, rounded to nearest once.</summary>
+    private static ulong FromInt(ulong v, bool unsigned, int es, int fbits = 0)
+    {
+        if (es == 8)
+        {
+            double r = unsigned && v > long.MaxValue ? (double)(long)((v >> 1) | (v & 1)) * 2.0 : (double)(long)v;
+            return Raw(fbits != 0 ? Math.ScaleB(r, -fbits) : r, 8);
+        }
+        float f;
+        if (unsigned && v > long.MaxValue) f = (float)(long)((v >> 1) | (v & 1)) * 2f;
+        else f = unsigned ? (float)(long)v : (float)(long)v;
+        if (fbits != 0) f = MathF.ScaleB(f, -fbits);
+        return BitConverter.SingleToUInt32Bits(f);
+    }
+
+    private static ulong Sqrt(ulong v, int es)
+    {
+        if (IsNaN(v, es)) return IsSNaN(v, es) ? Quiet(v, es) : v;
+        if (IsZero(v, es)) return v;
+        if ((v & SignBit(es)) != 0) return DefNaN(es);
+        return Raw(es == 8 ? Math.Sqrt(Dbl(v, 8)) : MathF.Sqrt((float)Dbl(v, 4)), es);
+    }
+
+    /// <summary>FCVT between single (4) and double (8) precision.</summary>
+    private static ulong Convert(ulong v, int from, int to)
+    {
+        if (IsNaN(v, from))
+        {
+            ulong sign = (v & SignBit(from)) != 0 ? SignBit(to) : 0;
+            if (from == 8)
+                return sign | 0x7fc00000 | (v >> 29 & 0x3fffff);
+            return sign | 0x7ff8000000000000 | ((v & 0x3fffff) << 29);
+        }
+        return to == 8 ? BitConverter.DoubleToUInt64Bits(BitConverter.UInt32BitsToSingle((uint)v)) : BitConverter.SingleToUInt32Bits((float)BitConverter.UInt64BitsToDouble(v));
+    }
+
+    private static int FpTwoMisc(uint w, Ctx* c, bool scalar, bool q, bool u, int d, int n)
+    {
+        bool hi = Bits(w, 23, 23) == 1, sz = Bits(w, 22, 22) == 1;
+        uint opc = Bits(w, 16, 12);
+        int es = sz ? 8 : 4;
+        if (!scalar && sz && !q && opc is not (0x16 or 0x17)) return 1;
+        // kind: 1 compare with zero (op), 2 FABS/FNEG, 3 FRINT (mode), 4 FCVT to int (mode), 5 int to FP, 6 FSQRT, 7 FCVTN/FCVTL.
+        int kind, op = 0;
+        switch ((u ? 1 : 0, hi ? 1 : 0, opc))
+        {
+            case (0, 1, 0x0c): (kind, op) = (1, 2); break; // FCMGT #0
+            case (1, 1, 0x0c): (kind, op) = (1, 1); break; // FCMGE #0
+            case (0, 1, 0x0d): (kind, op) = (1, 0); break; // FCMEQ #0
+            case (1, 1, 0x0d): (kind, op) = (1, 5); break; // FCMLE #0
+            case (0, 1, 0x0e): (kind, op) = (1, 6); break; // FCMLT #0
+            case (0, 1, 0x0f): (kind, op) = (2, 0); break;
+            case (1, 1, 0x0f): (kind, op) = (2, 1); break;
+            case (0, 0, 0x18): (kind, op) = (3, 0); break;
+            case (0, 1, 0x18): (kind, op) = (3, 1); break;
+            case (0, 0, 0x19): (kind, op) = (3, 2); break;
+            case (0, 1, 0x19): (kind, op) = (3, 3); break;
+            case (1, 0, 0x18): (kind, op) = (3, 4); break;
+            case (1, 0, 0x19): (kind, op) = (3, 0); break; // FRINTX (FPCR's mode: nearest)
+            case (1, 1, 0x19): (kind, op) = (3, 0); break; // FRINTI
+            case (_, 0, 0x1a): (kind, op) = (4, 0); break;
+            case (_, 1, 0x1a): (kind, op) = (4, 1); break;
+            case (_, 0, 0x1b): (kind, op) = (4, 2); break;
+            case (_, 1, 0x1b): (kind, op) = (4, 3); break;
+            case (_, 0, 0x1c): (kind, op) = (4, 4); break;
+            case (_, 0, 0x1d): kind = 5; break;
+            case (1, 1, 0x1f): kind = 6; break;
+            case (0, 0, 0x16): case (0, 0, 0x17): kind = 7; break;
+            default: return 1;
+        }
+        if (scalar && kind is 2 or 3 or 6 or 7) return 1;
+        if (kind == 7 && scalar) return 1;
+        if (c == null) return 0;
+        byte* a = Reg(c, n);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        if (kind == 7)
+        {
+            // FCVTN (double to single into the low or high half) and FCVTL (single to double from either half).
+            if (!sz) return 1; // half precision
+            if (opc == 0x16)
+            {
+                if (q) *(ulong*)res = *(ulong*)Reg(c, d);
+                for (int k = 0; k < 2; k++) Set(res + (q ? 8 : 0), k, 4, Convert(Get(a, k, 8), 8, 4));
+                Put(c, d, res, q ? 16 : 8);
+            }
+            else
+            {
+                for (int k = 0; k < 2; k++) Set(res, k, 8, Convert(Get(a + (q ? 8 : 0), k, 4), 4, 8));
+                Put(c, d, res, 16);
+            }
+            return 0;
+        }
+        int bytes = scalar ? es : q ? 16 : 8, lanes = bytes / es;
+        for (int k = 0; k < lanes; k++)
+        {
+            ulong x = Get(a, k, es), r;
+            switch (kind)
+            {
+                case 1:
+                    r = op switch
+                    {
+                        5 => FCmp(1, 0, x, es), // 0 >= x
+                        6 => FCmp(2, 0, x, es), // 0 > x
+                        _ => FCmp(op, x, 0, es),
+                    };
+                    break;
+                case 2: r = op == 0 ? x & ~SignBit(es) : x ^ SignBit(es); break;
+                case 3: r = RoundInt(x, es, op); break;
+                case 4: r = ToInt(x, es, op switch { 0 => 0, 1 => 1, 2 => 2, 3 => 3, _ => 4 }, 8 * es, u); break;
+                case 5: r = FromInt(es == 8 ? x : (u ? x : (ulong)(long)(int)x), u, es); break;
+                default: r = Sqrt(x, es); break;
+            }
+            Set(res, k, es, r);
+        }
+        Put(c, d, res, bytes);
+        return 0;
+    }
+
+    // ---- across lanes, pairwise ---------------------------------------------------------------
+
+    private static int Across(uint w, Ctx* c)
+    {
+        bool q = Bits(w, 30, 30) == 1, u = Bits(w, 29, 29) == 1;
+        uint size = Bits(w, 23, 22), opc = Bits(w, 16, 12);
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), es = 1 << (int)size;
+        if (opc is 0x0c or 0x0f)
+        {
+            // FMAXNMV, FMINNMV, FMAXV, FMINV (4S).
+            if (!u || !q || (size & 1) != 0) return 1;
+            if (c == null) return 0;
+            int op = opc == 0x0c ? (size == 0 ? FMaxNm : FMinNm) : (size == 0 ? FMax : FMin);
+            byte* v = Reg(c, n);
+            ulong r = Bin(op, Bin(op, Get(v, 0, 4), Get(v, 1, 4), 4), Bin(op, Get(v, 2, 4), Get(v, 3, 4), 4), 4);
+            byte* rr = stackalloc byte[16];
+            new Span<byte>(rr, 16).Clear();
+            Set(rr, 0, 4, r);
+            Put(c, d, rr, 16);
+            return 0;
+        }
+        bool ok = opc switch
+        {
+            3 or 0x0a or 0x1a => size != 3 && (q || size != 2),
+            0x1b => !u && size != 3 && (q || size != 2),
+            _ => false,
+        };
+        if (!ok) return 1;
+        if (c == null) return 0;
+        byte* a = Reg(c, n);
+        int lanes = (q ? 16 : 8) / es;
+        Int128 acc = Val(a, 0, es, u);
+        for (int k = 1; k < lanes; k++)
+        {
+            Int128 x = Val(a, k, es, u);
+            acc = opc switch
+            {
+                3 or 0x1b => acc + x,
+                0x0a => acc > x ? acc : x,
+                _ => acc < x ? acc : x,
+            };
+        }
+        int oes = opc == 3 ? 2 * es : es;
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        Set(res, 0, oes, Lo(acc) & Mask(oes));
+        Put(c, d, res, 16);
+        return 0;
+    }
+
+    private static int PairScalar(uint w, Ctx* c)
+    {
+        bool u = Bits(w, 29, 29) == 1;
+        uint size = Bits(w, 23, 22), opc = Bits(w, 16, 12);
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        ulong r;
+        if (!u)
+        {
+            if (opc != 0x1b || size != 3) return 1;
+            if (c == null) return 0;
+            byte* v = Reg(c, n);
+            r = Get(v, 0, 8) + Get(v, 1, 8);
+            ((ulong*)Reg(c, d))[0] = r;
+            ((ulong*)Reg(c, d))[1] = 0;
+            return 0;
+        }
+        int es = (size & 1) != 0 ? 8 : 4;
+        int op;
+        switch ((size >> 1, opc))
+        {
+            case (0, 0x0c): op = FMaxNm; break;
+            case (0, 0x0d): op = FAdd; break;
+            case (0, 0x0f): op = FMax; break;
+            case (1, 0x0c): op = FMinNm; break;
+            case (1, 0x0f): op = FMin; break;
+            default: return 1;
+        }
+        if (c == null) return 0;
+        byte* a = Reg(c, n);
+        r = Bin(op, Get(a, 0, es), Get(a, 1, es), es);
+        ulong* p = (ulong*)Reg(c, d);
+        p[0] = r;
+        p[1] = 0;
+        return 0;
+    }
+
+    // ---- three different ----------------------------------------------------------------------
+
+    private static int ThreeDiff(uint w, Ctx* c)
+    {
+        bool q = Bits(w, 30, 30) == 1, u = Bits(w, 29, 29) == 1;
+        uint size = Bits(w, 23, 22), opc = Bits(w, 15, 12);
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16), es = 1 << (int)size;
+        bool ok = opc switch
+        {
+            0 or 1 or 2 or 3 or 4 or 5 or 6 or 7 or 8 or 0x0a or 0x0c => size != 3,
+            9 or 0x0b or 0x0d => !u && size is 1 or 2,
+            0x0e => !u && size is 0 or 3,
+            _ => false,
+        };
+        if (!ok) return 1;
+        if (opc == 0x0e && size == 3 && !System.Runtime.Intrinsics.X86.Pclmulqdq.IsSupported) return 1;
+        if (c == null) return 0;
+        byte* a = Reg(c, n), b = Reg(c, m), dd = Reg(c, d);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        int ew = 2 * es, half = q ? 8 : 0;
+        if (opc == 0x0e && size == 3)
+        {
+            var x = System.Runtime.Intrinsics.Vector128.Create(Get(a, q ? 1 : 0, 8), 0);
+            var y = System.Runtime.Intrinsics.Vector128.Create(Get(b, q ? 1 : 0, 8), 0);
+            var p = System.Runtime.Intrinsics.X86.Pclmulqdq.CarrylessMultiply(x, y, 0);
+            *(System.Runtime.Intrinsics.Vector128<ulong>*)res = p;
+            Put(c, d, res, 16);
+            return 0;
+        }
+        if (opc is 4 or 6)
+        {
+            // ADDHN, RADDHN, SUBHN, RSUBHN: the high halves of wide sums, into the low or high half.
+            if (q) *(ulong*)res = *(ulong*)dd;
+            for (int k = 0; k < 8 / es; k++)
+            {
+                UInt128 s = opc == 4 ? (UInt128)Get(a, k, ew) + Get(b, k, ew) : (UInt128)Get(a, k, ew) - Get(b, k, ew);
+                if (u) s += (UInt128)1 << (8 * es - 1);
+                Set(res + half, k, es, (ulong)(s >> (8 * es)) & Mask(es));
+            }
+            Put(c, d, res, q ? 16 : 8);
+            return 0;
+        }
+        for (int k = 0; k < 8 / es; k++)
+        {
+            Int128 x = Val(a + half, k, es, u), y = Val(b + half, k, es, u);
+            if (opc is 1 or 3) x = Val(a, k, ew, u);
+            Int128 acc = Val(dd, k, ew, u);
+            Int128 r = opc switch
+            {
+                0 or 1 => x + y,
+                2 or 3 => x - y,
+                5 => acc + (x > y ? x - y : y - x),
+                7 => x > y ? x - y : y - x,
+                8 => acc + x * y,
+                0x0a => acc - x * y,
+                0x0c => x * y,
+                9 => SatS2(c, acc + SatS2(c, 2 * x * y, ew), ew),
+                0x0b => SatS2(c, acc - SatS2(c, 2 * x * y, ew), ew),
+                0x0d => SatS2(c, 2 * x * y, ew),
+                _ => (Int128)Pmul(Get(a + half, k, 1), Get(b + half, k, 1), 8),
+            };
+            Set(res, k, ew, Lo(r) & Mask(ew));
+        }
+        Put(c, d, res, 16);
+        return 0;
+    }
+
+    /// <summary>v saturated to signed es bytes, as a signed value.</summary>
+    private static Int128 SatS2(Ctx* c, Int128 v, int es)
+    {
+        if (v > SMax(es)) { Qc(c); return SMax(es); }
+        if (v < SMin(es)) { Qc(c); return SMin(es); }
+        return v;
+    }
+
+    // ---- copy, permute, EXT, TBL ---------------------------------------------------------------
+
+    private static int Copy(uint w, Ctx* c)
+    {
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        uint imm5 = Bits(w, 20, 16);
+        if ((imm5 & 0xf) == 0) return 1;
+        int log = BitOperations.TrailingZeroCount(imm5), es = 1 << log;
+        int idx = (int)(imm5 >> (log + 1));
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        if (Bits(w, 28, 28) == 1)
+        {
+            // DUP (scalar, element) = MOV Vd(scalar), Vn.T[i].
+            if (c == null) return 0;
+            Set(res, 0, es, Get(Reg(c, n), idx, es));
+            Put(c, d, res, 16);
+            return 0;
+        }
+        bool q = Bits(w, 30, 30) == 1, op = Bits(w, 29, 29) == 1;
+        uint imm4 = Bits(w, 14, 11);
+        if (op)
+        {
+            // INS (element): Vd.T[i] = Vn.T[j].
+            if (!q) return 1;
+            if (c == null) return 0;
+            int j = (int)(imm4 >> log);
+            Set(Reg(c, d), idx, es, Get(Reg(c, n), j, es));
+            return 0;
+        }
+        if (imm4 == 0)
+        {
+            if (es == 8 && !q) return 1;
+            if (c == null) return 0;
+            ulong v = Get(Reg(c, n), idx, es);
+            for (int k = 0; k < (q ? 16 : 8) / es; k++) Set(res, k, es, v);
+            Put(c, d, res, q ? 16 : 8);
+            return 0;
+        }
+        if (imm4 == 5)
+        {
+            // SMOV Wd/Xd, Vn.T[i].
+            if (es == 8 || es == 4 && !q) return 1;
+            if (c == null) return 0;
+            long v = GetS(Reg(c, n), idx, es);
+            if (d != 31) c->X[d] = q ? (ulong)v : (uint)v;
+            return 0;
+        }
+        return 1;
+    }
+
+    private static int Permute(uint w, Ctx* c)
+    {
+        bool q = Bits(w, 30, 30) == 1;
+        uint size = Bits(w, 23, 22), opc = Bits(w, 14, 12);
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16), es = 1 << (int)size;
+        if (opc is 0 or 4 || size == 3 && !q) return 1;
+        if (c == null) return 0;
+        byte* a = Reg(c, n), b = Reg(c, m);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        int lanes = (q ? 16 : 8) / es, half = lanes / 2, part = (int)(opc >> 2 & 1);
+        for (int k = 0; k < lanes; k++)
+        {
+            ulong v;
+            switch (opc & 3)
+            {
+                case 1: // UZP
+                {
+                    int j = 2 * k + part;
+                    v = j < lanes ? Get(a, j, es) : Get(b, j - lanes, es);
+                    break;
+                }
+                case 2: // TRN
+                    v = (k & 1) == 0 ? Get(a, (k & ~1) + part, es) : Get(b, (k & ~1) + part, es);
+                    break;
+                default: // ZIP
+                {
+                    int j = part * half + k / 2;
+                    v = (k & 1) == 0 ? Get(a, j, es) : Get(b, j, es);
+                    break;
+                }
+            }
+            Set(res, k, es, v);
+        }
+        Put(c, d, res, q ? 16 : 8);
+        return 0;
+    }
+
+    private static int Ext(uint w, Ctx* c)
+    {
+        bool q = Bits(w, 30, 30) == 1;
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16), pos = (int)Bits(w, 14, 11);
+        if (!q && pos >= 8) return 1;
+        if (c == null) return 0;
+        int bytes = q ? 16 : 8;
+        byte* cat = stackalloc byte[32];
+        Buffer.MemoryCopy(Reg(c, n), cat, 16, bytes);
+        Buffer.MemoryCopy(Reg(c, m), cat + bytes, 16, bytes);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        Buffer.MemoryCopy(cat + pos, res, 16, bytes);
+        Put(c, d, res, bytes);
+        return 0;
+    }
+
+    private static int Table(uint w, Ctx* c)
+    {
+        bool q = Bits(w, 30, 30) == 1, tbx = Bits(w, 12, 12) == 1;
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16), regs = (int)Bits(w, 14, 13) + 1;
+        if (c == null) return 0;
+        byte* table = stackalloc byte[64];
+        for (int k = 0; k < regs; k++) Buffer.MemoryCopy(Reg(c, (n + k) & 31), table + 16 * k, 16, 16);
+        byte* idx = stackalloc byte[16];
+        Buffer.MemoryCopy(Reg(c, m), idx, 16, 16);
+        byte* res = stackalloc byte[16];
+        Buffer.MemoryCopy(Reg(c, d), res, 16, 16);
+        int bytes = q ? 16 : 8;
+        for (int k = 0; k < bytes; k++)
+        {
+            int i = idx[k];
+            if (i < 16 * regs) res[k] = table[i];
+            else if (!tbx) res[k] = 0;
+        }
+        Put(c, d, res, bytes);
+        return 0;
+    }
+
+    // ---- shifts by immediate ----------------------------------------------------------------
+
+    private static int ShiftImm(uint w, Ctx* c)
+    {
+        bool scalar = Bits(w, 28, 28) == 1, q = Bits(w, 30, 30) == 1, u = Bits(w, 29, 29) == 1;
+        uint immh = Bits(w, 22, 19), immhb = Bits(w, 22, 16), opc = Bits(w, 15, 11);
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        int log = 31 - BitOperations.LeadingZeroCount(immh), es = 1 << log, bits = 8 * es;
+        int right = 2 * bits - (int)immhb, left = (int)immhb - bits;
+        bool narrow = opc is 0x10 or 0x11 or 0x12 or 0x13, widen = opc == 0x14;
+        if (narrow)
+        {
+            // Source elements of twice es: es here is the destination's.
+            if (immh >= 8) return 1;
+            right = 2 * bits - (int)immhb;
+        }
+        bool ok = (u ? 1 : 0, opc) switch
+        {
+            (_, 0) or (_, 2) or (_, 4) or (_, 6) => scalar ? immh >= 8 : q || immh < 8,
+            (1, 8) => scalar ? immh >= 8 : q || immh < 8,
+            (_, 0x0a) => scalar ? immh >= 8 : q || immh < 8,
+            (1, 0x0c) or (_, 0x0e) => q || scalar || immh < 8,
+            (0, 0x10) or (0, 0x11) => !scalar,
+            (1, 0x10) or (1, 0x11) or (_, 0x12) or (_, 0x13) => true,
+            (_, 0x14) => !scalar && immh < 8,
+            (_, 0x1c) or (_, 0x1f) => immh >= 4 && (scalar || q || immh < 8),
+            _ => false,
+        };
+        if (!ok) return 1;
+        if (c == null) return 0;
+        byte* a = Reg(c, n), dd = Reg(c, d);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        if (narrow)
+        {
+            int src = 2 * es, nl = scalar ? 1 : 8 / es, at = !scalar && q ? 8 : 0;
+            if (!scalar && q) *(ulong*)res = *(ulong*)dd;
+            bool round = (opc & 1) == 1;
+            for (int k = 0; k < nl; k++)
+            {
+                // SHRN/RSHRN: unsigned source; SQSHRUN/SQRSHRUN: signed; the others by U.
+                bool srcUnsigned = opc is 0x10 or 0x11 ? !u : u;
+                Int128 v = srcUnsigned ? (Int128)Get(a, k, src) : (Int128)GetS(a, k, src);
+                if (round) v += (Int128)1 << (right - 1);
+                v >>= right;
+                ulong r = (u ? 1 : 0, opc) switch
+                {
+                    (0, 0x10) or (0, 0x11) => Lo(v) & Mask(es),
+                    (1, 0x10) or (1, 0x11) => SatU(c, v, es),
+                    (0, _) => SatS(c, v, es),
+                    _ => SatU(c, v, es),
+                };
+                Set(res + at, k, es, r);
+            }
+            Put(c, d, res, scalar ? es : q ? 16 : 8);
+            return 0;
+        }
+        if (widen)
+        {
+            int from = q ? 8 : 0;
+            for (int k = 0; k < 8 / es; k++)
+            {
+                ulong v = u ? Get(a + from, k, es) : (ulong)GetS(a + from, k, es);
+                Set(res, k, 2 * es, (v << left) & Mask(2 * es));
+            }
+            Put(c, d, res, 16);
+            return 0;
+        }
+        int bytes = scalar ? es : q ? 16 : 8, lanes = bytes / es;
+        for (int k = 0; k < lanes; k++)
+        {
+            ulong x = Get(a, k, es), z = Get(dd, k, es);
+            long sx = GetS(a, k, es);
+            ulong r;
+            switch (opc)
+            {
+                case 0: case 2: case 4: case 6:
+                {
+                    Int128 v = u ? (Int128)x : (Int128)sx;
+                    if (opc is 4 or 6) v += (Int128)1 << (right - 1);
+                    v >>= right;
+                    r = Lo(v);
+                    if (opc is 2 or 6) r += z;
+                    break;
+                }
+                case 8: // SRI
+                {
+                    ulong mask = right >= 64 ? 0 : Mask(es) >> right;
+                    r = (z & ~mask) | (right >= 64 ? 0 : x >> right);
+                    break;
+                }
+                case 0x0a:
+                    if (!u) r = x << left;
+                    else
+                    {
+                        ulong mask = (Mask(es) << left) & Mask(es);
+                        r = (z & ~mask) | (x << left); // SLI
+                    }
+                    break;
+                case 0x0c: r = SatU(c, (Int128)sx << left, es); break; // SQSHLU
+                case 0x0e: r = u ? SatU(c, (Int128)x << left, es) : SatS(c, (Int128)sx << left, es); break;
+                case 0x1c:
+                    r = FromInt(es == 8 ? x : u ? x : (ulong)(long)(int)x, u, es, right);
+                    break;
+                default:
+                    r = ToInt(x, es, 3, bits, u, right);
+                    break;
+            }
+            Set(res, k, es, r & Mask(es));
+        }
+        Put(c, d, res, bytes);
+        return 0;
+    }
+
+    // ---- by element -------------------------------------------------------------------------
+
+    private static int Element(uint w, Ctx* c)
+    {
+        bool scalar = Bits(w, 28, 28) == 1, q = Bits(w, 30, 30) == 1, u = Bits(w, 29, 29) == 1;
+        uint size = Bits(w, 23, 22), opc = Bits(w, 15, 12), lb = Bits(w, 21, 21), mb = Bits(w, 20, 20), hb = Bits(w, 11, 11);
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        bool fp = opc is 1 or 5 or 9;
+        int es, index, m;
+        if (fp)
+        {
+            if (size == 0 || size == 1) return 1; // half precision / reserved
+            es = size == 3 ? 8 : 4;
+            if (es == 8 && (lb == 1 || !q && !scalar)) return 1;
+            index = es == 8 ? (int)hb : (int)(hb << 1 | lb);
+            m = (int)Bits(w, 20, 16);
+            if (opc != 9 && u) return 1; // FMLA/FMLS have U 0
+        }
+        else
+        {
+            if (size is 0 or 3) return 1;
+            es = 1 << (int)size;
+            index = size == 1 ? (int)(hb << 2 | lb << 1 | mb) : (int)(hb << 1 | lb);
+            m = size == 1 ? (int)Bits(w, 19, 16) : (int)Bits(w, 20, 16);
+            bool ok = (u ? 1 : 0, opc) switch
+            {
+                (0, 8) or (1, 0) or (1, 4) => !scalar,
+                (_, 0x0a) or (_, 2) or (_, 6) => !scalar,
+                (0, 0x0c) or (0, 0x0d) => true,
+                (_, 0x0e) => !scalar && size == 2,
+                _ => false,
+            };
+            if (!ok) return 1;
+        }
+        if (c == null) return 0;
+        byte* a = Reg(c, n), b = Reg(c, m), dd = Reg(c, d);
+        byte* res = stackalloc byte[16];
+        new Span<byte>(res, 16).Clear();
+        int bytes = scalar ? es : q ? 16 : 8, lanes = bytes / es;
+        if (fp)
+        {
+            ulong y = Get(b, index, es);
+            for (int k = 0; k < lanes; k++)
+            {
+                ulong x = Get(a, k, es);
+                ulong r = opc switch
+                {
+                    1 => MulAdd(Get(dd, k, es), x, y, es),
+                    5 => MulAdd(Get(dd, k, es), x ^ SignBit(es), y, es),
+                    _ => Bin(u ? FMulX : FMul, x, y, es),
+                };
+                Set(res, k, es, r);
+            }
+            Put(c, d, res, bytes);
+            return 0;
+        }
+        if (opc == 0x0e)
+        {
+            // SDOT / UDOT by element: each 32-bit lane adds four byte products.
+            for (int k = 0; k < lanes; k++)
+            {
+                long s = (int)Get(dd, k, 4);
+                for (int j = 0; j < 4; j++)
+                    s += u ? (long)Get(a, 4 * k + j, 1) * (long)Get(b, 4 * index + j, 1) : (long)GetS(a, 4 * k + j, 1) * GetS(b, 4 * index + j, 1);
+                Set(res, k, 4, (ulong)s & 0xffffffff);
+            }
+            Put(c, d, res, bytes);
+            return 0;
+        }
+        if (opc is 0x0a or 2 or 6)
+        {
+            // SMULL/UMULL, SMLAL/UMLAL, SMLSL/UMLSL by element: long results.
+            int ew = 2 * es, half = q ? 8 : 0;
+            Int128 y2 = Val(b, index, es, u);
+            for (int k = 0; k < 8 / es; k++)
+            {
+                Int128 x = Val(a + half, k, es, u), acc = Val(dd, k, ew, u);
+                Int128 r = opc switch { 0x0a => x * y2, 2 => acc + x * y2, _ => acc - x * y2 };
+                Set(res, k, ew, Lo(r) & Mask(ew));
+            }
+            Put(c, d, res, 16);
+            return 0;
+        }
+        long ys = GetS(b, index, es);
+        ulong yu = Get(b, index, es);
+        for (int k = 0; k < lanes; k++)
+        {
+            ulong x = Get(a, k, es), z = Get(dd, k, es);
+            ulong r = opc switch
+            {
+                8 => x * yu,
+                0 => z + x * yu,
+                4 => z - x * yu,
+                _ => SatS(c, ((Int128)GetS(a, k, es) * ys * 2 + (opc == 0x0d ? (Int128)1 << (8 * es - 1) : 0)) >> (8 * es), es),
+            };
+            Set(res, k, es, r & Mask(es));
+        }
+        Put(c, d, res, bytes);
+        return 0;
+    }
+
+    // ---- scalar floating point --------------------------------------------------------------
+
+    private static int Ftype(uint w) => Bits(w, 23, 22) switch { 0 => 4, 1 => 8, _ => 0 };
+
+    private static void PutScalar(Ctx* c, int d, ulong v)
+    {
+        ulong* p = (ulong*)Reg(c, d);
+        p[0] = v;
+        p[1] = 0;
+    }
+
+    private static int FpDp1(uint w, Ctx* c)
+    {
+        int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        uint opc = Bits(w, 20, 15);
+        if (es == 0 || Bits(w, 31, 24) != 0x1e) return 1;
+        bool ok = opc switch
+        {
+            0 or 1 or 2 or 3 => true,
+            4 => es == 8,
+            5 => es == 4,
+            8 or 9 or 0x0a or 0x0b or 0x0c or 0x0e or 0x0f => true,
+            _ => false,
+        };
+        if (!ok) return 1;
+        if (c == null) return 0;
+        ulong x = Get(Reg(c, n), 0, es), r;
+        int oes = es;
+        switch (opc)
+        {
+            case 0: r = x; break;
+            case 1: r = x & ~SignBit(es); break;
+            case 2: r = x ^ SignBit(es); break;
+            case 3: r = Sqrt(x, es); break;
+            case 4: r = Convert(x, 8, 4); oes = 4; break;
+            case 5: r = Convert(x, 4, 8); oes = 8; break;
+            case 8: r = RoundInt(x, es, 0); break;
+            case 9: r = RoundInt(x, es, 1); break;
+            case 0x0a: r = RoundInt(x, es, 2); break;
+            case 0x0b: r = RoundInt(x, es, 3); break;
+            case 0x0c: r = RoundInt(x, es, 4); break;
+            default: r = RoundInt(x, es, 0); break;
+        }
+        PutScalar(c, d, r & Mask(oes));
+        return 0;
+    }
+
+    private static int FpDp2(uint w, Ctx* c)
+    {
+        int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        uint opc = Bits(w, 15, 12);
+        if (es == 0 || Bits(w, 31, 24) != 0x1e || opc > 8) return 1;
+        if (c == null) return 0;
+        int op = opc switch { 0 => FMul, 1 => FDiv, 2 => FAdd, 3 => FSub, 4 => FMax, 5 => FMin, 6 => FMaxNm, 7 => FMinNm, _ => FNMul };
+        PutScalar(c, d, Bin(op, Get(Reg(c, n), 0, es), Get(Reg(c, m), 0, es), es));
+        return 0;
+    }
+
+    private static int FpDp3(uint w, Ctx* c)
+    {
+        int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16), a = (int)Bits(w, 14, 10);
+        if (es == 0) return 1;
+        if (c == null) return 0;
+        bool o1 = Bits(w, 21, 21) == 1, o0 = Bits(w, 15, 15) == 1;
+        ulong va = Get(Reg(c, a), 0, es), vn = Get(Reg(c, n), 0, es), vm = Get(Reg(c, m), 0, es);
+        if (o1) va ^= SignBit(es);
+        if (o0 != o1) vn ^= SignBit(es);
+        PutScalar(c, d, MulAdd(va, vn, vm, es));
+        return 0;
+    }
+
+    /// <summary>FCMP's NZCV for a and b.</summary>
+    private static uint CompareFlags(ulong a, ulong b, int es)
+    {
+        if (IsNaN(a, es) || IsNaN(b, es)) return 0x30000000;
+        double x = Dbl(a, es), y = Dbl(b, es);
+        if (x == y) return 0x60000000;
+        return x < y ? 0x80000000 : 0x20000000;
+    }
+
+    private static void SetNzcv(Ctx* c, uint nzcv)
+    {
+        *(uint*)(c->S + L.Nzcv) = nzcv;
+        *(int*)(c->S + L.FlagKind) = 0;
+    }
+
+    private static uint Nzcv(Ctx* c) => *(uint*)(c->S + L.Nzcv);
+
+    private static bool Holds(uint nzcv, uint cond)
+    {
+        bool n = (nzcv >> 31 & 1) != 0, z = (nzcv >> 30 & 1) != 0, cf = (nzcv >> 29 & 1) != 0, v = (nzcv >> 28 & 1) != 0;
+        bool r = (cond >> 1) switch
+        {
+            0 => z,
+            1 => cf,
+            2 => n,
+            3 => v,
+            4 => cf && !z,
+            5 => n == v,
+            6 => n == v && !z,
+            _ => true,
+        };
+        return (cond & 1) == 1 && cond != 15 ? !r : r;
+    }
+
+    private static int FpCompare(uint w, Ctx* c)
+    {
+        int es = Ftype(w), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        bool zero = Bits(w, 3, 3) == 1;
+        if (es == 0 || zero && m != 0) return 1;
+        if (c == null) return 0;
+        SetNzcv(c, CompareFlags(Get(Reg(c, n), 0, es), zero ? 0 : Get(Reg(c, m), 0, es), es));
+        return 0;
+    }
+
+    private static int FpCondCompare(uint w, Ctx* c)
+    {
+        int es = Ftype(w), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        if (es == 0) return 1;
+        if (c == null) return 0;
+        uint cond = Bits(w, 15, 12);
+        SetNzcv(c, Holds(Nzcv(c), cond) ? CompareFlags(Get(Reg(c, n), 0, es), Get(Reg(c, m), 0, es), es) : Bits(w, 3, 0) << 28);
+        return 0;
+    }
+
+    private static int FpSelect(uint w, Ctx* c)
+    {
+        int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        if (es == 0) return 1;
+        if (c == null) return 0;
+        PutScalar(c, d, Get(Reg(c, Holds(Nzcv(c), Bits(w, 15, 12)) ? n : m), 0, es));
+        return 0;
+    }
+
+    private static int FpImm(uint w, Ctx* c)
+    {
+        int es = Ftype(w), d = (int)(w & 31);
+        if (es == 0 || Bits(w, 9, 5) != 0) return 1;
+        if (c == null) return 0;
+        PutScalar(c, d, ExpandImm(Bits(w, 20, 13), es));
+        return 0;
+    }
+
+    /// <summary>VFPExpandImm: FMOV's 8-bit constant as single or double.</summary>
+    public static ulong ExpandImm(uint imm8, int es)
+    {
+        ulong sign = imm8 >> 7, b6 = imm8 >> 6 & 1, mid = imm8 >> 4 & 3, frac = imm8 & 15;
+        if (es == 8)
+            return sign << 63 | (b6 ^ 1) << 62 | (b6 != 0 ? 0xffUL << 54 : 0) | mid << 52 | frac << 48;
+        return sign << 31 | (b6 ^ 1) << 30 | (b6 != 0 ? 0x1fUL << 25 : 0) | mid << 23 | frac << 19;
+    }
+
+    private static int FpInt(uint w, Ctx* c)
+    {
+        int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        bool sf = Bits(w, 31, 31) == 1;
+        uint rmode = Bits(w, 20, 19), opc = Bits(w, 18, 16);
+        if (es == 0 || Bits(w, 29, 29) != 0) return 1;
+        bool toInt = opc is 0 or 1 || opc is 4 or 5 && rmode == 0;
+        bool fromInt = opc is 2 or 3 && rmode == 0;
+        if (!toInt && !fromInt) return 1;
+        if (c == null) return 0;
+        if (fromInt)
+        {
+            ulong v = n == 31 ? 0 : c->X[n];
+            if (!sf) v = opc == 2 ? (ulong)(long)(int)v : (uint)v;
+            PutScalar(c, d, FromInt(v, opc == 3, es));
+            return 0;
+        }
+        int mode = opc >= 4 ? 4 : rmode switch { 0 => 0, 1 => 1, 2 => 2, _ => 3 };
+        ulong r = ToInt(Get(Reg(c, n), 0, es), es, mode, sf ? 64 : 32, (opc & 1) == 1);
+        if (d != 31) c->X[d] = r;
+        return 0;
+    }
+
+    private static int FpFixed(uint w, Ctx* c)
+    {
+        int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        bool sf = Bits(w, 31, 31) == 1;
+        uint rmode = Bits(w, 20, 19), opc = Bits(w, 18, 16), scale = Bits(w, 15, 10);
+        if (es == 0 || Bits(w, 29, 29) != 0 || !sf && scale < 32) return 1;
+        int fbits = 64 - (int)scale;
+        bool fromInt = rmode == 0 && opc is 2 or 3, toInt = rmode == 3 && opc is 0 or 1;
+        if (!fromInt && !toInt) return 1;
+        if (c == null) return 0;
+        if (fromInt)
+        {
+            ulong v = n == 31 ? 0 : c->X[n];
+            if (!sf) v = opc == 2 ? (ulong)(long)(int)v : (uint)v;
+            PutScalar(c, d, FromInt(v, opc == 3, es, fbits));
+            return 0;
+        }
+        ulong r = ToInt(Get(Reg(c, n), 0, es), es, 3, sf ? 64 : 32, opc == 1, fbits);
+        if (d != 31) c->X[d] = r;
+        return 0;
+    }
+
+    // ---- crypto, CRC32 ----------------------------------------------------------------------
+
+    private static int Aes(uint w, Ctx* c)
+    {
+        uint opc = Bits(w, 16, 12);
+        if (opc is < 4 or > 7 || Bits(w, 23, 22) != 0) return 1;
+        if (!System.Runtime.Intrinsics.X86.Aes.IsSupported) return 1;
+        if (c == null) return 0;
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        var pd = (System.Runtime.Intrinsics.Vector128<byte>*)Reg(c, d);
+        var vn = *(System.Runtime.Intrinsics.Vector128<byte>*)Reg(c, n);
+        var zero = System.Runtime.Intrinsics.Vector128<byte>.Zero;
+        *pd = opc switch
+        {
+            4 => System.Runtime.Intrinsics.X86.Aes.EncryptLast(*pd ^ vn, zero),
+            5 => System.Runtime.Intrinsics.X86.Aes.DecryptLast(*pd ^ vn, zero),
+            6 => System.Runtime.Intrinsics.X86.Aes.Encrypt(System.Runtime.Intrinsics.X86.Aes.DecryptLast(vn, zero), zero),
+            _ => System.Runtime.Intrinsics.X86.Aes.InverseMixColumns(vn),
+        };
+        return 0;
+    }
+
+    private static uint Ror(uint x, int n) => BitOperations.RotateRight(x, n);
+
+    private static uint Sha1Choose(uint x, uint y, uint z) => ((y ^ z) & x) ^ z;
+
+    private static uint Sha1Majority(uint x, uint y, uint z) => (x & y) | ((x | y) & z);
+
+    private static uint Sha1Parity(uint x, uint y, uint z) => x ^ y ^ z;
+
+    private static int Sha3(uint w, Ctx* c)
+    {
+        uint opc = Bits(w, 14, 12);
+        if (opc == 7 || Bits(w, 23, 22) != 0) return 1;
+        if (c == null) return 0;
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        uint* x = stackalloc uint[4], y = stackalloc uint[4], wv = stackalloc uint[4];
+        Buffer.MemoryCopy(Reg(c, d), x, 16, 16);
+        Buffer.MemoryCopy(Reg(c, n), y, 16, 16);
+        Buffer.MemoryCopy(Reg(c, m), wv, 16, 16);
+        uint* r = stackalloc uint[4];
+        switch (opc)
+        {
+            case 0: case 1: case 2:
+            {
+                // SHA1C, SHA1P, SHA1M: four rounds; Sn holds e.
+                uint e = y[0];
+                for (int k = 0; k < 4; k++)
+                {
+                    uint t = opc switch { 0 => Sha1Choose(x[1], x[2], x[3]), 1 => Sha1Parity(x[1], x[2], x[3]), _ => Sha1Majority(x[1], x[2], x[3]) };
+                    e += BitOperations.RotateLeft(x[0], 5) + t + wv[k];
+                    x[1] = BitOperations.RotateLeft(x[1], 30);
+                    (x[0], x[1], x[2], x[3], e) = (e, x[0], x[1], x[2], x[3]);
+                }
+                Buffer.MemoryCopy(x, r, 16, 16);
+                break;
+            }
+            case 3:
+                // SHA1SU0: (Vd[1]:Vd[0]... ) ^ Vd ^ Vm
+                r[0] = x[2] ^ x[0] ^ wv[0];
+                r[1] = x[3] ^ x[1] ^ wv[1];
+                r[2] = y[0] ^ x[2] ^ wv[2];
+                r[3] = y[1] ^ x[3] ^ wv[3];
+                break;
+            case 4:
+            case 5:
+            {
+                // SHA256H (Qd = X ABCD, Qn = Y EFGH) and SHA256H2 (the other half).
+                uint* xs = stackalloc uint[4], ys = stackalloc uint[4];
+                Buffer.MemoryCopy(opc == 4 ? x : y, xs, 16, 16);
+                Buffer.MemoryCopy(opc == 4 ? y : x, ys, 16, 16);
+                for (int k = 0; k < 4; k++)
+                {
+                    uint chs = (ys[0] & ys[1]) ^ (~ys[0] & ys[2]);
+                    uint maj = (xs[0] & xs[1]) | ((xs[0] | xs[1]) & xs[2]);
+                    uint t = ys[3] + (Ror(ys[0], 6) ^ Ror(ys[0], 11) ^ Ror(ys[0], 25)) + chs + wv[k];
+                    xs[3] += t;
+                    ys[3] = t + (Ror(xs[0], 2) ^ Ror(xs[0], 13) ^ Ror(xs[0], 22)) + maj;
+                    // ROL the 256-bit Y:X by 32.
+                    uint ty = ys[3], tx = xs[3];
+                    ys[3] = ys[2]; ys[2] = ys[1]; ys[1] = ys[0]; ys[0] = tx;
+                    xs[3] = xs[2]; xs[2] = xs[1]; xs[1] = xs[0]; xs[0] = ty;
+                }
+                Buffer.MemoryCopy(opc == 4 ? xs : ys, r, 16, 16);
+                break;
+            }
+            default:
+            {
+                // SHA256SU1.
+                uint s1(uint v) => Ror(v, 17) ^ Ror(v, 19) ^ (v >> 10);
+                uint t0 = x[0] + y[1] + 0, t1 = x[1] + y[2], t2 = x[2] + y[3], t3 = x[3] + wv[0];
+                r[0] = t0 + s1(wv[2]);
+                r[1] = t1 + s1(wv[3]);
+                r[2] = t2 + s1(r[0]);
+                r[3] = t3 + s1(r[1]);
+                break;
+            }
+        }
+        Buffer.MemoryCopy(r, Reg(c, d), 16, 16);
+        return 0;
+    }
+
+    private static int Sha2(uint w, Ctx* c)
+    {
+        uint opc = Bits(w, 16, 12);
+        if (opc > 2 || Bits(w, 23, 22) != 0) return 1;
+        if (c == null) return 0;
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5);
+        uint* x = stackalloc uint[4], y = stackalloc uint[4], r = stackalloc uint[4];
+        Buffer.MemoryCopy(Reg(c, d), x, 16, 16);
+        Buffer.MemoryCopy(Reg(c, n), y, 16, 16);
+        switch (opc)
+        {
+            case 0:
+                r[0] = BitOperations.RotateLeft(y[0], 30);
+                r[1] = r[2] = r[3] = 0;
+                break;
+            case 1:
+            {
+                // SHA1SU1.
+                uint t0 = x[0] ^ y[1], t1 = x[1] ^ y[2], t2 = x[2] ^ y[3], t3 = x[3];
+                r[0] = BitOperations.RotateLeft(t0, 1);
+                r[1] = BitOperations.RotateLeft(t1, 1);
+                r[2] = BitOperations.RotateLeft(t2, 1);
+                r[3] = BitOperations.RotateLeft(t3, 1) ^ BitOperations.RotateLeft(t0, 2);
+                break;
+            }
+            default:
+            {
+                // SHA256SU0.
+                uint s0(uint v) => Ror(v, 7) ^ Ror(v, 18) ^ (v >> 3);
+                r[0] = x[0] + s0(x[1]);
+                r[1] = x[1] + s0(x[2]);
+                r[2] = x[2] + s0(x[3]);
+                r[3] = x[3] + s0(y[0]);
+                break;
+            }
+        }
+        Buffer.MemoryCopy(r, Reg(c, d), 16, 16);
+        return 0;
+    }
+
+    private static readonly uint[] s_crc = MakeCrc(0xedb88320), s_crcC = MakeCrc(0x82f63b78);
+
+    private static uint[] MakeCrc(uint poly)
+    {
+        var t = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint r = i;
+            for (int k = 0; k < 8; k++) r = (r & 1) != 0 ? (r >> 1) ^ poly : r >> 1;
+            t[i] = r;
+        }
+        return t;
+    }
+
+    private static int Crc(uint w, Ctx* c)
+    {
+        bool sf = Bits(w, 31, 31) == 1;
+        int sz = (int)Bits(w, 11, 10);
+        if (sf != (sz == 3)) return 1;
+        if (c == null) return 0;
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        uint acc = n == 31 ? 0 : (uint)c->X[n];
+        ulong val = m == 31 ? 0 : c->X[m];
+        var t = Bits(w, 12, 12) == 1 ? s_crcC : s_crc;
+        for (int k = 0; k < 1 << sz; k++)
+        {
+            acc = t[(acc ^ (byte)(val >> (8 * k))) & 0xff] ^ (acc >> 8);
+        }
+        if (d != 31) c->X[d] = acc;
+        return 0;
+    }
+}

@@ -54,6 +54,8 @@ internal enum SimdOp : byte
     /// <summary>FMOV between a general register and Dd, Sd or Vd.D[1].</summary>
     FmovTo,
     FmovFrom,
+    /// <summary>Run by <see cref="SimdFp"/> (<see cref="Insn.Hop"/>), with the general registers and flags it names.</summary>
+    Helper,
 }
 
 /// <summary>Addressing modes of loads and stores.</summary>
@@ -85,13 +87,27 @@ internal struct Insn
     /// <summary>Branches, ADR and literal loads: the target relative to the instruction (ADRP: to its page).</summary>
     public long Off;
 
-    /// <summary>Loads and stores: 1 exclusive (LDXR, STXR and their acquire/release forms, with status register <see cref="Rs"/>), 2 load-acquire or store-release.</summary>
+    /// <summary>
+    /// Loads and stores: 1 exclusive (LDXR, STXR and their acquire/release forms, with status register
+    /// <see cref="Rs"/>), 2 load-acquire or store-release, 3 CAS (compare and old value in Rs, new in
+    /// Rt), 4 an LSE atomic (LDADD, LDCLR, LDEOR, LDSET or SWP by <see cref="Mode2"/> 0, 1, 2, 3, 8:
+    /// operand Rs, old value to Rt).
+    /// </summary>
     public int Excl, Rs;
 
     // SIMD: the operation, element size in bytes, index, Q (128 bits), and a mode.
     public SimdOp Sop;
     public int Esize, Index, Mode2;
     public bool Q;
+
+    /// <summary>
+    /// <see cref="SimdOp.Helper"/>: the group, the general registers it reads (a mask, never sp), the
+    /// one it writes (-1: none) and whether it reads or writes NZCV (<see cref="SimdFp.ReadsFlags"/>).
+    /// </summary>
+    public Hop Hop;
+    public uint XRead;
+    public sbyte XWrite;
+    public byte HFlags;
 
     /// <summary>MRS/MSR: 1 TPIDR_EL0, 2 NZCV, 3 a constant (<see cref="Const"/>).</summary>
     public int Sys;
@@ -126,6 +142,7 @@ internal static class A64
         else if ((w & 0x0a000000) == 0x08000000) DecodeLoadStore(ref i);
         else if ((w & 0x0e000000) == 0x0a000000) DecodeDPReg(ref i);
         else if ((w & 0x0e000000) == 0x0e000000) DecodeSimd(ref i);
+        if (i.Op == Op.Fallback) SimdFp.Classify(w, ref i);
         return i;
     }
 
@@ -325,6 +342,10 @@ internal static class A64
                     i.Op = Op.DcZva;
                     i.Rt = (int)rt;
                 }
+                else if (l == 0 && op1 == 3 && crn == 7 && crm is 10 or 11 or 14 && op2 == 1)
+                {
+                    i.Op = Op.Nop; // DC CVAC, CVAU, CIVAC: memory is coherent (IC IVAU stays with kwemu)
+                }
                 break;
             case 3:
                 if (op1 == 3 && crn == 13 && crm == 0 && op2 == 2) i.Sys = 1;
@@ -367,6 +388,7 @@ internal static class A64
             i.Op = Op.LoadStore;
         }
         else if ((w & 0x3f000000) == 0x08000000) DecodeExclusive(ref i);
+        else if ((w & 0x3f200c00) == 0x38200000) DecodeAtomic(ref i);
         else if ((w & 0x38000000) == 0x28000000) DecodePair(ref i);
         else if ((w & 0x3b000000) == 0x38000000 || (w & 0x3b000000) == 0x39000000) DecodeSingle(ref i);
     }
@@ -376,6 +398,17 @@ internal static class A64
     {
         uint w = i.W, o2 = Bits(w, 23, 23), l = Bits(w, 22, 22), o1 = Bits(w, 21, 21), o0 = Bits(w, 15, 15);
         int rs = (int)Bits(w, 20, 16), rt2 = (int)Bits(w, 14, 10);
+        if (o2 == 1 && o1 == 1 && rt2 == 31)
+        {
+            // CAS, CASA, CASL, CASAL (ARMv8.1 LSE), any size.
+            i.Rt = (int)Bits(w, 4, 0);
+            i.Rn = (int)Bits(w, 9, 5);
+            i.Rs = rs;
+            i.Size = (int)Bits(w, 31, 30);
+            i.Excl = 3;
+            i.Op = Op.LoadStore;
+            return;
+        }
         if (o1 != 0 || rt2 != 31) return;
         i.Rt = (int)Bits(w, 4, 0);
         i.Rn = (int)Bits(w, 9, 5);
@@ -400,6 +433,21 @@ internal static class A64
             i.Excl = 1;
             i.Rs = rs;
         }
+        i.Op = Op.LoadStore;
+    }
+
+    /// <summary>LDADD, LDCLR, LDEOR, LDSET and SWP (ARMv8.1 LSE, any size and ordering); the min/max forms and LDAPR stay with kwemu.</summary>
+    private static void DecodeAtomic(ref Insn i)
+    {
+        uint w = i.W, o3 = Bits(w, 15, 15), opc = Bits(w, 14, 12);
+        if (o3 == 0 && opc <= 3) i.Mode2 = (int)opc;
+        else if (o3 == 1 && opc == 0) i.Mode2 = 8;
+        else return;
+        i.Rt = (int)Bits(w, 4, 0);
+        i.Rn = (int)Bits(w, 9, 5);
+        i.Rs = (int)Bits(w, 20, 16);
+        i.Size = (int)Bits(w, 31, 30);
+        i.Excl = 4;
         i.Op = Op.LoadStore;
     }
 
@@ -434,7 +482,17 @@ internal static class A64
         {
             uint op = Bits(w, 29, 29), cmode = Bits(w, 15, 12);
             if (Bits(w, 11, 11) == 1) return; // FMOV (half precision)
-            if (cmode == 15) return; // FMOV (vector, immediate)
+            if (cmode == 15)
+            {
+                // FMOV (vector, immediate): single or (op 1, 2D) double constants.
+                uint imm8f = Bits(w, 18, 16) << 5 | Bits(w, 9, 5);
+                if (op == 1 && !i.Q) return;
+                ulong f = SimdFp.ExpandImm(imm8f, op == 1 ? 8 : 4);
+                i.Const = op == 1 ? f : f | f << 32;
+                i.Sop = SimdOp.MovImm;
+                i.Op = Op.Simd;
+                return;
+            }
             ulong imm8 = Bits(w, 18, 16) << 5 | Bits(w, 9, 5);
             ulong imm;
             switch (cmode >> 1)

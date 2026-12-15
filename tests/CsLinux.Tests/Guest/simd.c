@@ -1,0 +1,101 @@
+// AdvSIMD, floating point (NaNs, infinities, subnormals, rounding), AES, SHA-1, SHA-256, PMULL
+// and CRC32 results folded into one hash: the interpreter and the block JIT must print the same.
+// -DTRACE prints each value instead. Built (no libc) with:
+//   clang --target=aarch64-linux-gnu -march=armv8.2-a+crypto+crc+aes+sha2 -O2 -ffreestanding \
+//     -nostdlib -static -fno-stack-protector -fuse-ld=lld -fno-math-errno simd.c -o simd && llvm-strip simd
+#include <arm_neon.h>
+#include <arm_acle.h>
+typedef unsigned long u64; typedef unsigned int u32;
+static long sys(long n, long a, long b, long c){ register long x8 asm("x8")=n; register long x0 asm("x0")=a; register long x1 asm("x1")=b; register long x2 asm("x2")=c; asm volatile("svc 0":"+r"(x0):"r"(x8),"r"(x1),"r"(x2):"memory"); return x0; }
+static u64 seed = 0x123456789abcdefULL;
+static u64 rnd(void){ seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return seed; }
+static u64 h = 1469598103934665603ULL;
+static char tb[1<<16]; static int tn;
+static void flush(void){ sys(64,1,(long)tb,tn); tn=0; }
+static void mixl(u64 v, int id){ h = (h ^ v) * 1099511628211ULL;
+#ifdef TRACE
+  if (tn > (1<<16) - 64) flush();
+  for (int k = 0; k < 4; k++) tb[tn++] = "0123456789abcdef"[(id >> (12 - 4*k)) & 15]; tb[tn++] = ' ';
+  for (int k = 0; k < 16; k++) tb[tn++] = "0123456789abcdef"[(v >> (60 - 4*k)) & 15]; tb[tn++] = '\n';
+#endif
+}
+#define mix(v) mixl((v), __COUNTER__)
+static void mixvl(uint8x16_t v, int id){ mixl(vgetq_lane_u64(vreinterpretq_u64_u8(v),0), id); mixl(vgetq_lane_u64(vreinterpretq_u64_u8(v),1), id); }
+#define mixv(v) mixvl((v), __COUNTER__)
+#define MV(x) mixv(vreinterpretq_u8_##x)
+static double rd(void){ u64 r = rnd(); switch (r & 15) { case 0: return 0.0; case 1: return -0.0; case 2: return 1.0/0.0; case 3: return -1.0/0.0; case 4: { union{u64 u; double d;} x; x.u = 0x7ff0000000000001ULL | (r & 0x8000000000000000ULL); return x.d; } case 5: { union{u64 u; double d;} x; x.u = 0x7ff8000000000123ULL; return x.d; } case 6: return (double)(long)(r >> 8) ; case 7: { union{u64 u; double d;} x; x.u = r >> 12; return x.d; } default: { union{u64 u; double d;} x; x.u = (r & 0x800fffffffffffffULL) | ((u64)(1023 - 40 + ((r >> 52) & 63)) << 52); return x.d; } } }
+static float rf(void){ return (float)rd(); }
+static uint8x16_t rv(void){ return vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(rnd()), vcreate_u64(rnd()))); }
+__attribute__((noinline)) static void fp(void){
+  double a = rd(), b = rd(), c = rd(); float fa = rf(), fb = rf(), fc = rf();
+  union{double d; u64 u;} r; union{float f; u32 u;} s;
+#define D(e) r.d = (e); mix(r.u);
+#define F(e) s.f = (e); mix(s.u);
+  D(a+b) D(a-b) D(a*b) D(a/b) D(__builtin_fma(a,b,c)) D(__builtin_fma(-a,b,c)) D(-__builtin_fma(a,b,c)) D(__builtin_sqrt(a))
+  D(__builtin_fmax(a,b)) D(__builtin_fmin(a,b)) D(__builtin_floor(a)) D(__builtin_ceil(a)) D(__builtin_trunc(a)) D(__builtin_round(a)) D(__builtin_rint(a)) D(-(a*b)) D(__builtin_fabs(a)) D((double)fa)
+  F(fa+fb) F(fa*fb) F(fa/fb) F(__builtin_fmaf(fa,fb,fc)) F(__builtin_sqrtf(fa)) F((float)a) F(__builtin_floorf(fa)) F(__builtin_roundf(fa))
+  mix(a < b); mix(a == b); mix(a >= b); mix(fa > fb); mix(a != a); mix(a < b ? 1 : 2); r.d = a < b ? a : c; mix(r.u);
+  mix((u64)(long)a); mix((u64)(unsigned long)a); mix((u64)(int)a); mix((u64)(unsigned)a); mix((u64)(long)fa); mix((u64)(unsigned)fa);
+  long li = (long)rnd(); unsigned long lu = rnd(); D((double)li) D((double)lu) F((float)li) F((float)lu) D((double)(int)li) F((float)(unsigned)lu)
+  mix((u64)__builtin_lround(a)); mix((u64)__builtin_llrint(a));
+  D(vget_lane_f64(vrndn_f64(vdup_n_f64(a)),0)) D(vget_lane_f64(vrnda_f64(vdup_n_f64(a)),0)) D(vget_lane_f64(vrndp_f64(vdup_n_f64(a)),0))
+  mix(vcvtnd_s64_f64(a)); mix(vcvtpd_s64_f64(a)); mix(vcvtmd_u64_f64(a)); mix(vcvtad_s64_f64(a)); mix(vcvtd_n_s64_f64(a, 10)); D(vcvtd_n_f64_s64(li, 20))
+}
+__attribute__((noinline)) static void vec(void){
+  uint8x16_t a = rv(), b = rv(), c = rv(); uint8x8_t a8 = vget_low_u8(a), b8 = vget_low_u8(b);
+  int sh = (int)(rnd() & 15);
+  mixv(vaddq_u8(a,b)); MV(u16(vsubq_u16(vreinterpretq_u16_u8(a),vreinterpretq_u16_u8(b)))); MV(u32(vmulq_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b))));
+  mixv(vmaxq_u8(a,b)); MV(u32(vminq_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b)))); MV(s16(vmaxq_s16(vreinterpretq_s16_u8(a),vreinterpretq_s16_u8(b)))); MV(s32(vminq_s32(vreinterpretq_s32_u8(a),vreinterpretq_s32_u8(b))));
+  MV(u32(vpmaxq_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b)))); MV(u32(vpminq_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b)))); MV(s16(vpminq_s16(vreinterpretq_s16_u8(a),vreinterpretq_s16_u8(b)))); mixv(vpmaxq_u8(a,b)); MV(u64(vpaddq_u64(vreinterpretq_u64_u8(a),vreinterpretq_u64_u8(b))));
+  mixv(vcgtq_u8(a,b)); MV(u32(vcgtq_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b)))); MV(u16(vcgeq_u16(vreinterpretq_u16_u8(a),vreinterpretq_u16_u8(b)))); MV(u16(vtstq_u16(vreinterpretq_u16_u8(a),vreinterpretq_u16_u8(b)))); mixv((vcgtq_s8(vreinterpretq_s8_u8(a),vreinterpretq_s8_u8(b)))); MV(u64(vcgtq_s64(vreinterpretq_s64_u8(a),vreinterpretq_s64_u8(b))));
+  mixv(vqsubq_u8(a,b)); mixv(vqaddq_u8(a,b)); MV(s16(vqaddq_s16(vreinterpretq_s16_u8(a),vreinterpretq_s16_u8(b)))); MV(s64(vqsubq_s64(vreinterpretq_s64_u8(a),vreinterpretq_s64_u8(b))));
+  mixv(vabdq_u8(a,b)); MV(s16(vabdq_s16(vreinterpretq_s16_u8(a),vreinterpretq_s16_u8(b)))); mixv(vhaddq_u8(a,b)); mixv(vrhaddq_u8(a,b)); MV(s8(vhsubq_s8(vreinterpretq_s8_u8(a),vreinterpretq_s8_u8(b))));
+  MV(s8(vshlq_s8(vreinterpretq_s8_u8(a),vreinterpretq_s8_u8(b)))); mixv(vshlq_u8(a,vreinterpretq_s8_u8(b))); MV(u64(vshlq_u64(vreinterpretq_u64_u8(a),vreinterpretq_s64_u8(b)))); MV(s32(vrshlq_s32(vreinterpretq_s32_u8(a),vreinterpretq_s32_u8(b)))); mixv(vqshlq_u8(a,vreinterpretq_s8_u8(b)));
+  MV(u16(vmlaq_u16(vreinterpretq_u16_u8(c),vreinterpretq_u16_u8(a),vreinterpretq_u16_u8(b)))); MV(u32(vmlsq_u32(vreinterpretq_u32_u8(c),vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b)))); MV(s16(vqdmulhq_s16(vreinterpretq_s16_u8(a),vreinterpretq_s16_u8(b)))); MV(s32(vqrdmulhq_s32(vreinterpretq_s32_u8(a),vreinterpretq_s32_u8(b)))); MV(p8(vmulq_p8(vreinterpretq_p8_u8(a),vreinterpretq_p8_u8(b))));
+  mixv(vcntq_u8(a)); mix(vaddv_u8(vcnt_u8(a8))); mix(vaddvq_u32(vreinterpretq_u32_u8(a))); mix(vaddvq_u16(vreinterpretq_u16_u8(a))); mix(vmaxvq_u8(a)); mix(vminvq_s16(vreinterpretq_s16_u8(a))); mix(vmaxv_u16(vreinterpret_u16_u8(a8))); mix(vaddlvq_u8(a)); mix(vaddlvq_s16(vreinterpretq_s16_u8(a)));
+  mixv(vrev64q_u8(a)); MV(u16(vrev32q_u16(vreinterpretq_u16_u8(a)))); MV(u32(vrev64q_u32(vreinterpretq_u32_u8(a)))); mixv(vrev16q_u8(a)); mixv(vmvnq_u8(a)); mixv(vrbitq_u8(a)); MV(u16(vclzq_u16(vreinterpretq_u16_u8(a)))); MV(s32(vclsq_s32(vreinterpretq_s32_u8(a))));
+  MV(s16(vnegq_s16(vreinterpretq_s16_u8(a)))); MV(s64(vabsq_s64(vreinterpretq_s64_u8(a)))); MV(s8(vqabsq_s8(vreinterpretq_s8_u8(a)))); mixv((vceqzq_s8(vreinterpretq_s8_u8(a)))); MV(u16(vcltzq_s16(vreinterpretq_s16_u8(a)))); MV(u32(vcgezq_s32(vreinterpretq_s32_u8(a))));
+  MV(u16(vpaddlq_u8(a))); MV(s32(vpaddlq_s16(vreinterpretq_s16_u8(a)))); MV(u32(vpadalq_u16(vreinterpretq_u32_u8(c),vreinterpretq_u16_u8(a))));
+  mixv(vcombine_u8(vmovn_u16(vreinterpretq_u16_u8(a)), vqmovn_u16(vreinterpretq_u16_u8(b)))); mixv(vcombine_u8(vqmovun_s16(vreinterpretq_s16_u8(a)), vshrn_n_u16(vreinterpretq_u16_u8(b), 4))); MV(s16(vcombine_s16(vqmovn_s32(vreinterpretq_s32_u8(a)), vrshrn_n_s32(vreinterpretq_s32_u8(b), 7))));
+  mixv(vmovn_high_u16(a8, vreinterpretq_u16_u8(b))); mixv(vqshrun_high_n_s16(b8, vreinterpretq_s16_u8(a), 3)); mixv(vcombine_u8(vqrshrn_n_u16(vreinterpretq_u16_u8(a), 5), b8));
+  MV(u16(vmovl_u8(a8))); MV(u16(vmovl_high_u8(a))); MV(s32(vshll_n_s16(vreinterpret_s16_u8(a8), 3))); MV(u64(vmovl_high_u32(vreinterpretq_u32_u8(a)))); MV(u16(vshll_n_u8(a8, 8)));
+  mixv(vzip1q_u8(a,b)); mixv(vzip2q_u8(a,b)); MV(u32(vuzp1q_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b)))); mixv(vuzp2q_u8(a,b)); MV(u32(vtrn1q_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b)))); MV(u16(vtrn2q_u16(vreinterpretq_u16_u8(a),vreinterpretq_u16_u8(b)))); mixv((vcombine_u8(vzip1_u8(a8,b8), vuzp2_u8(a8,b8))));
+  mixv(vextq_u8(a,b,3)); mixv(vextq_u8(a,b,8)); mixv(vcombine_u8(vext_u8(a8,b8,5), a8));
+  mixv(vqtbl1q_u8(a, vandq_u8(b, vdupq_n_u8(31)))); uint8x16x2_t t2 = {{a,c}}; mixv(vqtbl2q_u8(t2, vandq_u8(b, vdupq_n_u8(63)))); uint8x16x4_t t4 = {{a,b,c,a}}; mixv(vqtbx4q_u8(c, t4, b)); mixv(vcombine_u8(vqtbl1_u8(a, b8), a8));
+  mixv(vshrq_n_u8(a,3)); MV(s8(vshrq_n_s8(vreinterpretq_s8_u8(a),4))); MV(u64(vshlq_n_u64(vreinterpretq_u64_u8(a),3))); MV(u64(vshrq_n_u64(vreinterpretq_u64_u8(a),3))); MV(u16(vshlq_n_u16(vreinterpretq_u16_u8(a),8))); MV(u32(vsraq_n_u32(vreinterpretq_u32_u8(c),vreinterpretq_u32_u8(a),5))); MV(s16(vrshrq_n_s16(vreinterpretq_s16_u8(a),3)));
+  mixv(vsliq_n_u8(a,b,3)); MV(u32(vsriq_n_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b),9))); mixv(vqshlq_n_u8(a,2)); MV(u16(vqshluq_n_s16(vreinterpretq_s16_u8(a),4))); MV(u64(vshrq_n_u64(vreinterpretq_u64_u8(a),64))); MV(s64(vshrq_n_s64(vreinterpretq_s64_u8(a),64)));
+  MV(u16(vaddl_u8(a8,b8))); MV(u16(vaddw_u8(vreinterpretq_u16_u8(c),a8))); MV(s32(vsubl_s16(vreinterpret_s16_u8(a8),vreinterpret_s16_u8(b8)))); MV(u16(vmull_u8(a8,b8))); MV(s64(vmull_high_s32(vreinterpretq_s32_u8(a),vreinterpretq_s32_u8(b)))); MV(u16(vmlal_u8(vreinterpretq_u16_u8(c),a8,b8))); MV(u16(vabdl_u8(a8,b8))); MV(s32(vqdmull_s16(vreinterpret_s16_u8(a8),vreinterpret_s16_u8(b8))));
+  MV(p16(vmull_p8(vreinterpret_p8_u8(a8),vreinterpret_p8_u8(b8)))); mixv(vcombine_u8(vaddhn_u16(vreinterpretq_u16_u8(a),vreinterpretq_u16_u8(b)), vraddhn_u16(vreinterpretq_u16_u8(a),vreinterpretq_u16_u8(c))));
+  MV(u16(vmulq_laneq_u16(vreinterpretq_u16_u8(a),vreinterpretq_u16_u8(b),5))); MV(u32(vmlaq_laneq_u32(vreinterpretq_u32_u8(c),vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b),3))); MV(s32(vmull_laneq_s16(vreinterpret_s16_u8(a8),vreinterpretq_s16_u8(b),6))); MV(s16(vqdmulhq_laneq_s16(vreinterpretq_s16_u8(a),vreinterpretq_s16_u8(b),2)));
+  mixv(vdupq_laneq_u8(a, 9)); MV(u32(vdupq_laneq_u32(vreinterpretq_u32_u8(a), 3))); MV(u64(vdupq_laneq_u64(vreinterpretq_u64_u8(a), 1))); MV(u32(vcopyq_laneq_u32(vreinterpretq_u32_u8(a),1,vreinterpretq_u32_u8(b),3))); mix((u64)(long)vgetq_lane_s8(vreinterpretq_s8_u8(a), 7)); mix((u64)(long)vgetq_lane_s16(vreinterpretq_s16_u8(a), 3));
+  mixv((vshlq_u8(a, vdupq_n_s8((signed char)sh - 8))));
+  // floating point vectors
+  float32x4_t fa = vreinterpretq_f32_u8(a), fb = vreinterpretq_f32_u8(b), fc = vreinterpretq_f32_u8(c);
+  float rr[4] = { rf(), rf(), rf(), rf() }; float32x4_t fr = vld1q_f32(rr); double dd[2] = { rd(), rd() }; float64x2_t dr = vld1q_f64(dd), dr2 = vreinterpretq_f64_u8(b);
+  MV(f32(vaddq_f32(fr,fa))); MV(f32(vmulq_f32(fr,fb))); MV(f32(vdivq_f32(fr,fc))); MV(f32(vfmaq_f32(fc,fr,fa))); MV(f32(vfmsq_f32(fc,fr,fa))); MV(f32(vmaxq_f32(fr,fa))); MV(f32(vminnmq_f32(fr,fa))); MV(f32(vabdq_f32(fr,fa))); MV(f32(vpaddq_f32(fr,fa)));
+  MV(f64(vaddq_f64(dr,dr2))); MV(f64(vsubq_f64(dr,dr2))); MV(f64(vmulq_f64(dr,dr2))); MV(f64(vdivq_f64(dr,dr2))); MV(f64(vfmaq_f64(dr2,dr,dr))); MV(f64(vmaxnmq_f64(dr,dr2))); MV(f64(vpmaxq_f64(dr,dr2))); MV(f64(vsqrtq_f64(dr))); MV(f64(vrndaq_f64(dr))); MV(f64(vrndmq_f64(dr))); MV(f64(vabsq_f64(dr))); MV(f64(vnegq_f64(dr)));
+  MV(u32(vcgtq_f32(fr,fa))); MV(u64(vceqq_f64(dr,dr2))); MV(u32(vcageq_f32(fr,fb))); MV(u32(vcltzq_f32(fr))); MV(u64(vclezq_f64(dr))); MV(u32(vcgezq_f32(fr)));
+  MV(s32(vcvtq_s32_f32(fr))); MV(u32(vcvtq_u32_f32(fr))); MV(s64(vcvtnq_s64_f64(dr))); MV(f32(vcvtq_f32_s32(vreinterpretq_s32_u8(a)))); MV(f64(vcvtq_f64_u64(vreinterpretq_u64_u8(a)))); MV(f64(vcvt_f64_f32(vget_low_f32(fr)))); MV(f32(vcvt_high_f32_f64(vget_low_f32(fr), dr))); MV(f32(vcvtq_n_f32_s32(vreinterpretq_s32_u8(a), 12))); MV(s32(vcvtq_n_s32_f32(fr, 4)));
+  MV(f32(vmulq_laneq_f32(fr, fa, 2))); MV(f64(vfmaq_laneq_f64(dr2, dr, dr, 1))); MV(f32(vrecpsq_f32(fr,fa))); MV(f32(vrsqrtsq_f32(fr,fa))); MV(f64(vmulxq_f64(dr,dr2)));
+  mix(vmaxvq_f32(fr) == vmaxvq_f32(fr)); { float m = vmaxnmvq_f32(fr); union{float f; u32 u;} q; q.f = m; mix(q.u); q.f = vminvq_f32(fr); mix(q.u); }
+  { double x = vpaddd_f64(dr); union{double f; u64 u;} q; q.f = x; mix(q.u); q.f = vpmaxnmqd_f64(dr); mix(q.u); }
+  // scalar SIMD
+  mix(vaddd_u64(rnd(), rnd())); mix(vcgtd_s64(rnd(), rnd())); mix(vshld_n_u64(rnd(), 7)); mix(vshrd_n_u64(rnd(), 9)); mix(vqaddd_s64(rnd(), rnd())); mix(vqsubb_u8((unsigned char)rnd(), (unsigned char)rnd())); mix(vqmovnd_u64(rnd())); mix(vabsd_s64(rnd())); mix(vnegd_s64(rnd()));
+}
+__attribute__((noinline)) static void crypto(void){
+  uint8x16_t a = rv(), k = rv();
+  mixv(vaeseq_u8(a,k)); mixv(vaesdq_u8(a,k)); mixv(vaesmcq_u8(a)); mixv(vaesimcq_u8(a));
+  uint32x4_t x = vreinterpretq_u32_u8(a), y = vreinterpretq_u32_u8(k), z = vreinterpretq_u32_u8(rv()); u32 e = (u32)rnd();
+  MV(u32(vsha1cq_u32(x,e,y))); MV(u32(vsha1pq_u32(x,e,y))); MV(u32(vsha1mq_u32(x,e,y))); mix(vsha1h_u32(e)); MV(u32(vsha1su0q_u32(x,y,z))); MV(u32(vsha1su1q_u32(x,y)));
+  MV(u32(vsha256hq_u32(x,y,z))); MV(u32(vsha256h2q_u32(x,y,z))); MV(u32(vsha256su0q_u32(x,y))); MV(u32(vsha256su1q_u32(x,y,z)));
+  MV(p128(vmull_p64(rnd(), rnd()))); 
+  u64 v = rnd(); u32 c = (u32)rnd(); mix(__crc32b(c,(unsigned char)v)); mix(__crc32h(c,(unsigned short)v)); mix(__crc32w(c,(u32)v)); mix(__crc32d(c,v)); mix(__crc32cb(c,(unsigned char)v)); mix(__crc32cd(c,v));
+}
+void _start(void){
+  for (int i = 0; i < 400; i++) { fp(); vec(); crypto(); }
+#ifdef TRACE
+  flush();
+#endif
+  char buf[17]; for (int k = 0; k < 16; k++) buf[k] = "0123456789abcdef"[(h >> (60 - 4*k)) & 15]; buf[16] = '\n';
+  sys(64, 1, (long)buf, 17); sys(93, 0, 0, 0); for(;;);
+}

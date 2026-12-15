@@ -34,6 +34,10 @@ public sealed unsafe partial class Machine : IDisposable
     private int _pendingIrqs;
     private readonly GuestDisplay? _display;
     private readonly GuestSound? _sound;
+    private readonly CsLinux.Virtio.VirtioHost? _virtio;
+    private readonly CsLinux.Viewer.GlRelay? _gl;
+    private readonly CsLinux.Viewer.PageVsock? _va;
+    private readonly CsLinux.Viewer.PageGpuLink? _gpuLink;
     private Exception? _fault;
 
     public Machine(MachineConfig? config = null) : this(config ?? new MachineConfig(), null)
@@ -61,6 +65,26 @@ public sealed unsafe partial class Machine : IDisposable
         StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
         _sound = _config.Sound ? new GuestSound(this) : null;
+        if (_config.Gpu)
+        {
+            if (_display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
+            _virtio = new CsLinux.Virtio.VirtioHost(new CsLinux.Virtio.LinearMemoryView(_memory), () => RaiseIrqs(1 << CsLinux.Virtio.VirtioHost.Irq));
+            // With Gl, 3D too: virglrenderer in the viewer page renders and presents.
+            if (_config.Gl) _gpuLink = new CsLinux.Viewer.PageGpuLink();
+            var gpu = new CsLinux.Virtio.VirtioGpu(_virtio.Memory, _display, _gpuLink is null ? null : new CsLinux.Virtio.VirglBackend(_gpuLink, _virtio.Memory));
+            gpu.ConfigChanged = () => _virtio.ConfigChanged(gpu);
+            _virtio.Add(gpu);
+        }
+        if (_config.Gl)
+        {
+            if (_display is null) throw new ArgumentException("MachineConfig.Gl needs a Display");
+            _gl = new CsLinux.Viewer.GlRelay(this);
+        }
+        if (_config.Va)
+        {
+            if (_virtio is null) throw new ArgumentException("MachineConfig.Va needs Gpu");
+            _va = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.VaPort);
+        }
         _host = new Host(this, _config);
         _jit = new Jit.JitHost(this, _config.Jit == GuestJit.Region);
         _tasks = new Tasks(this);
@@ -86,6 +110,11 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>The guest's sound card; null without <see cref="MachineConfig.Sound"/>.</summary>
     public GuestSound? Sound => _sound;
+
+    internal CsLinux.Virtio.VirtioHost? Virtio => _virtio;
+    internal CsLinux.Viewer.GlRelay? Gl => _gl;
+    internal CsLinux.Viewer.PageVsock? Va => _va;
+    internal CsLinux.Viewer.PageGpuLink? GpuLink => _gpuLink;
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>
@@ -112,6 +141,7 @@ public sealed unsafe partial class Machine : IDisposable
         _tasks.Start(() => Entry(_kernel, resume));
         // Mounts and host programs are put in place as soon as the guest is up.
         if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || _config.Network.Name is not null || resume) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
+        _gl?.StartForwarder();
         return _exit.Task;
     }
 
@@ -205,6 +235,8 @@ public sealed unsafe partial class Machine : IDisposable
         _kernel.Interrupt();
         _p9Listener?.Dispose();
         _programListener?.Dispose();
+        _gl?.Dispose();
+        _va?.Dispose();
         _vsock.Close();
         _net?.Close();
         _config.Network.Join?.Leave(this);
