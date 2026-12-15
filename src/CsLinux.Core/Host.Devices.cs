@@ -100,15 +100,18 @@ internal sealed unsafe partial class Host
 
     // ------------------------------------------------------------------ absent devices
 
-    public int wasm_driver_virtio_init(KernelModule m, int p0) => Enodev;
-    public long wasm_driver_virtio_features(KernelModule m, int p0) => Absent<long>(nameof(wasm_driver_virtio_features));
-    public int wasm_driver_virtio_set_features(KernelModule m, int p0, long p1) => Absent<int>(nameof(wasm_driver_virtio_set_features));
-    public void wasm_driver_virtio_config(KernelModule m, int p0, int p1, long p2, int p3, int p4) => Absent<int>(nameof(wasm_driver_virtio_config));
-    public void wasm_driver_virtio_status(KernelModule m, int p0, int p1) => Absent<int>(nameof(wasm_driver_virtio_status));
-    public int wasm_driver_virtio_queue_max(KernelModule m, int p0, int p1) => Absent<int>(nameof(wasm_driver_virtio_queue_max));
-    public int wasm_driver_virtio_queue_set(KernelModule m, int p0, int p1, int p2, long p3, long p4, long p5) => Absent<int>(nameof(wasm_driver_virtio_queue_set));
-    public int wasm_driver_virtio_interrupt(KernelModule m, int p0) => Absent<int>(nameof(wasm_driver_virtio_interrupt));
-    public void wasm_driver_virtio_notify(KernelModule m, int p0, int p1) => Absent<int>(nameof(wasm_driver_virtio_notify));
+    // ------------------------------------------------------------------ virtio (kwvirtio): virtio-gpu
+
+    public int wasm_driver_virtio_init(KernelModule m, int index) => machine.Virtio?.Init(index) ?? 0;
+    public long wasm_driver_virtio_features(KernelModule m, int dev) => machine.Virtio?.DeviceFeatures(dev) ?? 0;
+    public int wasm_driver_virtio_set_features(KernelModule m, int dev, long features) => machine.Virtio?.SetFeatures(dev, features) ?? Enodev;
+    public void wasm_driver_virtio_config(KernelModule m, int dev, int offset, long buf, int len, int write) => machine.Virtio?.Config(dev, offset, buf, len, write != 0);
+    public void wasm_driver_virtio_status(KernelModule m, int dev, int status) => machine.Virtio?.SetStatus(dev, status);
+    public int wasm_driver_virtio_queue_max(KernelModule m, int dev, int index) => machine.Virtio?.QueueMax(dev, index) ?? 0;
+    public int wasm_driver_virtio_queue_set(KernelModule m, int dev, int index, int num, long desc, long avail, long used) =>
+        machine.Virtio?.QueueSet(dev, index, num, desc, avail, used) ?? -2;
+    public int wasm_driver_virtio_interrupt(KernelModule m, int dev) => machine.Virtio?.Interrupt(dev) ?? 0;
+    public void wasm_driver_virtio_notify(KernelModule m, int dev, int index) => machine.Virtio?.Notify(dev, index);
 
     public int wasm_driver_serial_init(KernelModule m) => Enodev;
     public void wasm_driver_serial_set_signals(KernelModule m, int p0, int p1) => Absent<int>(nameof(wasm_driver_serial_set_signals));

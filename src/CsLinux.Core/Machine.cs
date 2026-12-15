@@ -34,6 +34,7 @@ public sealed unsafe partial class Machine : IDisposable
     private int _pendingIrqs;
     private readonly GuestDisplay? _display;
     private readonly GuestSound? _sound;
+    private readonly CsLinux.Virtio.VirtioHost? _virtio;
     private Exception? _fault;
 
     public Machine(MachineConfig? config = null) : this(config ?? new MachineConfig(), null)
@@ -61,6 +62,14 @@ public sealed unsafe partial class Machine : IDisposable
         StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
         _sound = _config.Sound ? new GuestSound(this) : null;
+        if (_config.Gpu)
+        {
+            if (_display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
+            _virtio = new CsLinux.Virtio.VirtioHost(new CsLinux.Virtio.LinearMemoryView(_memory), () => RaiseIrqs(1 << CsLinux.Virtio.VirtioHost.Irq));
+            var gpu = new CsLinux.Virtio.VirtioGpu(_virtio.Memory, _display);
+            gpu.ConfigChanged = () => _virtio.ConfigChanged(gpu);
+            _virtio.Add(gpu);
+        }
         _host = new Host(this, _config);
         _jit = new Jit.JitHost(this, _config.Jit == GuestJit.Region);
         _tasks = new Tasks(this);
@@ -86,6 +95,8 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>The guest's sound card; null without <see cref="MachineConfig.Sound"/>.</summary>
     public GuestSound? Sound => _sound;
+
+    internal CsLinux.Virtio.VirtioHost? Virtio => _virtio;
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>

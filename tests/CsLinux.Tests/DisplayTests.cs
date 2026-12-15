@@ -87,6 +87,18 @@ public sealed class DisplayTests
     }
 
     [Fact]
+    public async Task VirtioGpuGivesAKmsDevice()
+    {
+        var m = new Machine(new MachineConfig { Display = new DisplaySize(800, 600), Gpu = true, ExecTimeout = TimeSpan.FromSeconds(60) });
+        using var _m = m;
+        _ = m.RunAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c",
+            "cat /sys/class/drm/card0/device/uevent | grep -c virtio; test -c /dev/dri/card0 && ls /sys/class/drm | grep -c card0-Virtual-1"), cts.Token);
+        Assert.Equal("1\n1\n", r.Stdout);
+    }
+
+    [Fact]
     public async Task ViewerServesThePageAndRefusesOtherOrigins()
     {
         var (m, _) = await Boot(new DisplaySize(320, 200));
