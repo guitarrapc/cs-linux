@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+
 namespace CsLinux.Jit.Block;
 
 /// <summary>x64 general registers, by their encoding.</summary>
@@ -32,12 +35,25 @@ internal sealed class X64
 
     public ReadOnlySpan<byte> Code => _buf.AsSpan(0, Length);
 
+    // Translation writes every byte through these (1.4% of the SDK workload's time when Byte was a
+    // call): they inline, the buffer grows out of line.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Byte(int b)
     {
         int at = Length;
-        if ((uint)at >= (uint)_buf.Length) Array.Resize(ref _buf, _buf.Length * 2);
-        _buf[at] = (byte)b;
+        byte[] buf = _buf;
+        if ((uint)at >= (uint)buf.Length) buf = Grow(1);
+        buf[at] = (byte)b;
         Length = at + 1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private byte[] Grow(int n)
+    {
+        int size = _buf.Length * 2;
+        while (size < Length + n) size *= 2;
+        Array.Resize(ref _buf, size);
+        return _buf;
     }
 
     /// <summary>Empties the buffer for new code (its memory kept).</summary>
@@ -49,12 +65,14 @@ internal sealed class X64
         _abs.Clear();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void I32(int v)
     {
-        Byte(v);
-        Byte(v >> 8);
-        Byte(v >> 16);
-        Byte(v >> 24);
+        int at = Length;
+        byte[] buf = _buf;
+        if ((uint)at > (uint)(buf.Length - 4)) buf = Grow(4);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(at, 4), v);
+        Length = at + 4;
     }
 
     private void I64(ulong v)
