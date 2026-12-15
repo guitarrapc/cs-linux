@@ -6,6 +6,10 @@ workflows:
     '.github/workflows/actions-lock.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/gh-actions-lock@verify/v0.5.1'
+    '.github/workflows/bench.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-dotnet@v6.1.0'
+        - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-dotnet@v6.1.0'

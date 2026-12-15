@@ -1,6 +1,7 @@
 # Comparison documents
 
-Tables comparing cs-linux with [goccy/go-linux](https://github.com/goccy/go-linux), the project it follows.
+Tables comparing cs-linux with [goccy/go-linux](https://github.com/goccy/go-linux), the project it follows, and with
+[mayuki/Rulidot](https://github.com/mayuki/Rulidot), another .NET host of the same kernel and the one to beat on speed.
 They are updated together with the code. The comparison of wasm2go and wasm2cs is in
 [wasm2cs's docs/comparison](https://github.com/guitarrapc/wasm2cs/tree/main/docs/comparison).
 
@@ -8,6 +9,8 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 | --- | --- |
 | [go-linux-cs-linux-features.md](go-linux-cs-linux-features.md) | go-linux and cs-linux, feature by feature (what each can do) |
 | [go-linux-cs-linux-implementation.md](go-linux-cs-linux-implementation.md) | go-linux and cs-linux, implementation by implementation (how each does it) |
+| [rulidot-cs-linux.md](rulidot-cs-linux.md) | Rulidot and cs-linux: how each runs the kernel and the guest's CPU, isolation, features |
+| [speed.md](speed.md) | the same workloads on cs-linux, go-linux and Rulidot, with the results so far |
 
 ## Versions compared
 
@@ -15,6 +18,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 | --- | --- |
 | goccy/go-linux | 5ae4ccd (2026-12-13), linuxwasm2go v0.2.0 |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
+| mayuki/Rulidot | 8f0b9aa (2026-12-14) |
 | cs-linux | this repository as it is (the kernel: the LinuxWasm2Cs package it references) |
 
 ## Symbols
