@@ -75,6 +75,19 @@ internal sealed class X64
 
     public bool Bound(int label) => _labels[label] >= 0;
 
+    /// <summary>dst = the address the code starts at (lea dst, [rip - here]).</summary>
+    public void LeaStart(R dst)
+    {
+        int r = (int)dst;
+        Byte(0x48 | (r >= 8 ? 4 : 0));
+        Byte(0x8d);
+        Byte(0x05 | (r & 7) << 3);
+        I32(-(Length + 4));
+    }
+
+    /// <summary>Where a bound label is, from the start of the code.</summary>
+    public int Offset(int label) => _labels[label];
+
     /// <summary>Patches the jumps to their labels; every label used must be bound.</summary>
     public void Resolve()
     {

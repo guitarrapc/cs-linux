@@ -94,7 +94,7 @@ internal sealed unsafe class BlockCpu
     private struct Counters
     {
         public int Translated, Refused, Dropped, Resets, Misses;
-        public long GuestInsns, Native, Kwemu;
+        public long GuestInsns, Native, Kwemu, Guards;
         public long Native2, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
@@ -207,6 +207,14 @@ internal sealed unsafe class BlockCpu
         public nint Fn;
         /// <summary>Its x64 code (<see cref="NativeEmitter"/>), if it has some.</summary>
         public nint Native;
+        /// <summary>
+        /// x64 code only: where its entry jumps once guarded (<see cref="Guard"/>), and the arena's
+        /// generation the code is in.
+        /// </summary>
+        public nint Stale;
+        public int ArenaGen;
+        /// <summary>Its entry jumps to <see cref="Stale"/>: links to it stop there.</summary>
+        public bool Guarded;
         public object? Target;
         public Func<nint, ulong>? Del;
         /// <summary>No instruction writes memory or ends in an SVC (<see cref="Verify"/> can check it).</summary>
@@ -238,6 +246,7 @@ internal sealed unsafe class BlockCpu
             *(long*)(_s + L.A64MissW) = _nc.MissStub[1];
             *(long*)(_s + L.A64Helper) = _nc.HelperStub;
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
+            if (!NativeCode.IsArm64) _nc.AddStaleStub((long)_xjump);
         }
         *(ulong*)(_s + L.Gen) = _gen;
         *(ulong*)(_s + L.LinkGen) = 1;
@@ -280,7 +289,7 @@ internal sealed unsafe class BlockCpu
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit");
-        if (s_trace) Console.Error.WriteLine("bbjit: unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
+        if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
@@ -391,6 +400,8 @@ internal sealed unsafe class BlockCpu
             int ji = JumpIndex(_pc);
             if (b.Native != 0)
             {
+                // It holds (Lookup found it so): links into it run it again.
+                Unguard(b);
                 if (_xjump[4 * ji] != (_pc ^ _epoch)) CacheX(b, ji);
             }
             else if (_native[4 * ji] != (_pc ^ _epoch) && b.Fn != 0) CacheNative(b, ji);
@@ -820,6 +831,31 @@ internal sealed unsafe class BlockCpu
 
     // ---- blocks --------------------------------------------------------------------
 
+    /// <summary>
+    /// Stops the links to b's x64 code at its entry, which jumps on to the jump cache's code for its
+    /// pc instead (or out): a link generation for one translation. False where b's code has no such
+    /// entry (arm64), and the links have to end (<see cref="Unlink()"/>).
+    /// </summary>
+    private bool Guard(Block b)
+    {
+        if (b.Stale == 0 || b.ArenaGen != _nc!.Generation) return false;
+        if (!b.Guarded)
+        {
+            _nc.Guard(b.Native, b.Stale);
+            b.Guarded = true;
+            _c.Guards++;
+        }
+        return true;
+    }
+
+    /// <summary>Lets links into b's x64 code run it again: b holds (it is cached or about to run).</summary>
+    private void Unguard(Block b)
+    {
+        if (!b.Guarded) return;
+        if (b.ArenaGen == _nc!.Generation) _nc.Unguard(b.Native);
+        b.Guarded = false;
+    }
+
     /// <summary>Ends the native code's links (<see cref="L.LinkGen"/>): their targets are looked up again.</summary>
     private void Unlink() => ++*(ulong*)(_s + L.LinkGen);
 
@@ -876,6 +912,7 @@ internal sealed unsafe class BlockCpu
     /// <summary>Puts a block with native code in the jump cache native code reads.</summary>
     private void CacheX(Block b, int i)
     {
+        Unguard(b);
         if (s_verify) return;
         _xjump[4 * i + 1] = (ulong)b.Native;
         _xjump[4 * i + 2] = (ulong)b.Cell;
@@ -1056,7 +1093,10 @@ internal sealed unsafe class BlockCpu
             return false;
         }
         long start = Stopwatch.GetTimestamp();
-        nint code = NativeCode.IsArm64 ? Arm64Emitter.Emit(_nc, (long)_xjump, blocks) : NativeEmitter.Emit(_nc, (long)_xjump, blocks);
+        nint stale = 0;
+        nint code = NativeCode.IsArm64 ? Arm64Emitter.Emit(_nc, (long)_xjump, blocks) : NativeEmitter.Emit(_nc, (long)_xjump, blocks, out stale);
+        b.Stale = stale;
+        b.ArenaGen = _nc.Generation;
         _compileTicks += Stopwatch.GetElapsedTime(start).Ticks;
         if (code == 0) return false;
         b.Native = code;
@@ -1306,7 +1346,8 @@ internal sealed unsafe class BlockCpu
                     _native[4 * i] = InvalidTag;
                     if (_nc != null) _xjump[4 * i] = InvalidTag;
                 }
-                dropped = true;
+                // Only native code links to native code; x64 code stops links at its entry.
+                if (b.Native != 0 && !Guard(b)) dropped = true;
             }
             if (dropped) Unlink("vpage");
         }
@@ -1330,7 +1371,7 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     private void Forget(Block b)
     {
-        Unlink("forget");
+        if (b.Native != 0 && !Guard(b)) Unlink("forget");
         int ji = JumpIndex(b.Pc);
         if (_jump[ji].Block == b) _jump[ji] = new JumpEntry { Tag = InvalidTag };
         ulong tag = b.Pc ^ _epoch;

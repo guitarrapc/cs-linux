@@ -235,17 +235,71 @@ internal sealed class NativeEmitter
         return true;
     }
 
-    /// <summary>The region's code in the arena; 0 if the arena is full.</summary>
-    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    /// <summary>
+    /// The region's code in the arena; 0 if the arena is full. Its entry starts with a
+    /// <see cref="GuardSize"/>-byte no-op that <see cref="NativeCode.Guard"/> turns into a jump to
+    /// stale, so that links to code that no longer holds stop at it.
+    /// </summary>
+    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks, out nint stale)
     {
         var e = new NativeEmitter(code, jump, blocks);
         e.EmitAll();
-        return code.Add(e._a, blocks[0].Pc);
+        nint at = code.Add(e._a, blocks[0].Pc);
+        stale = at == 0 ? 0 : at + e._a.Offset(e._stale);
+        return at;
+    }
+
+    /// <summary>The no-op every region's code starts with (nopl 0(rax,rax)), as long as a jmp rel32.</summary>
+    public const int GuardSize = 5;
+    public static ReadOnlySpan<byte> GuardNop => [0x0f, 0x1f, 0x44, 0x00, 0x00];
+
+    private int _stale;
+
+    /// <summary>
+    /// Where a link to the region goes once it no longer holds (<see cref="NativeCode.Guard"/>):
+    /// on to the jump cache's code for the region's pc if that is other code, else out to the
+    /// dispatcher. Nothing of the region has run: no pool to store.
+    /// </summary>
+    private void EmitStale()
+    {
+        _a.LeaStart(R.R11);
+        _a.MovImm(R.Rax, _blocks[0].Pc);
+        _a.JmpTo(_code.StaleStub);
+    }
+
+    /// <summary>
+    /// The stub of <see cref="EmitStale"/>, shared: rax the pc, r11 the guarded code. The jump
+    /// cache's code for the pc if it holds and is other code, else out to the dispatcher.
+    /// </summary>
+    public static void EmitStaleStub(X64 a, long exit, long jump)
+    {
+        a.Mov(R.Rcx, R.Rax);
+        a.Shift(X64.Shr, R.Rcx, 2);
+        a.MovImm(R.Rdx, L.JumpHash);
+        a.Imul(R.Rcx, R.Rdx);
+        a.Shift(X64.Shr, R.Rcx, 64 - L.JumpBits);
+        a.Shift(X64.Shl, R.Rcx, 5, false);
+        a.MovImm(R.Rdx, (ulong)jump);
+        a.Alu(X64.Add, R.Rcx, R.Rdx);
+        a.Mov(R.Rdx, R.Rax);
+        a.Alu(X64.Xor, R.Rdx, S(L.Epoch));
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx));
+        a.JTo(CC.NE, exit);
+        a.Load(R.Rdx, new Mem(R.Rcx, 16));
+        a.Load(R.Rdx, new Mem(R.Rdx));
+        a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
+        a.JTo(CC.NE, exit);
+        a.Load(R.Rdx, new Mem(R.Rcx, 8));
+        // The guarded code itself (it holds again): the dispatcher, which lets links in again.
+        a.Alu(X64.Cmp, R.Rdx, R.R11);
+        a.JTo(CC.E, exit);
+        a.JmpReg(R.Rdx);
     }
 
     private void EmitAll()
     {
         var a = _a;
+        foreach (byte b in GuardNop) a.Byte(b);
         foreach (int g in _lent) a.Store(XMem(g), NativeCode.Map[g]);
         foreach (int g in _pooled) a.Load(_map[g], XMem(g));
         var before = WrittenBefore();
@@ -286,6 +340,9 @@ internal sealed class NativeEmitter
         }
         // Cold paths may add others.
         for (int i = 0; i < _cold.Count; i++) _cold[i]();
+        _stale = a.NewLabel();
+        a.Bind(_stale);
+        EmitStale();
     }
 
     // ---- operands ------------------------------------------------------------------
@@ -484,14 +541,17 @@ internal sealed class NativeEmitter
             Chain();
             return;
         }
-        // Linked: the code the slot holds, if made in this link generation; else through the jump
+        // Linked: the code the slot holds while the page it is in holds (its cell is this flush
+        // generation's: code that no longer holds is guarded at its entry); else through the jump
         // cache, which links it.
+        _code.ZeroCells(slot, 1);
         StorePool();
         Count(0);
         int unlinked = a.NewLabel();
         a.MovImm(R.Rcx, (ulong)slot);
-        a.Load(R.Rdx, S(L.LinkGen));
-        a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 8));
+        a.Load(R.Rdx, new Mem(R.Rcx, 8));
+        a.Load(R.Rdx, new Mem(R.Rdx));
+        a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
         a.J(CC.NE, unlinked);
         a.JmpMem(new Mem(R.Rcx));
         _cold.Add(() =>
@@ -557,15 +617,17 @@ internal sealed class NativeEmitter
         long slot = _code.NewSlot(3);
         if (slot != 0)
         {
-            // Two targets remembered, {code, link generation, pc} each; a third one replaces the older.
+            // Two targets remembered, {code, cell, pc} each; a third one replaces the older.
+            _code.ZeroCells(slot, 3);
             StorePool();
             Count(16);
             int second = a.NewLabel(), other = a.NewLabel();
             a.MovImm(R.Rcx, (ulong)slot);
             a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 16));
             a.J(CC.NE, second);
-            a.Load(R.Rdx, S(L.LinkGen));
-            a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 8));
+            a.Load(R.Rdx, new Mem(R.Rcx, 8));
+            a.Load(R.Rdx, new Mem(R.Rdx));
+            a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
             a.J(CC.NE, other);
             a.JmpMem(new Mem(R.Rcx));
             _cold.Add(() =>
@@ -573,8 +635,9 @@ internal sealed class NativeEmitter
                 a.Bind(second);
                 a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 40));
                 a.J(CC.NE, other);
-                a.Load(R.Rdx, S(L.LinkGen));
-                a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 32));
+                a.Load(R.Rdx, new Mem(R.Rcx, 32));
+                a.Load(R.Rdx, new Mem(R.Rdx));
+                a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
                 a.J(CC.NE, other);
                 a.JmpMem(new Mem(R.Rcx, 24));
                 a.Bind(other);
@@ -631,7 +694,7 @@ internal sealed class NativeEmitter
             }
         a.Load(R.Rdx, new Mem(e, 8));
         a.Store(new Mem(slot), R.Rdx);
-        a.Load(R.Rdx, S(L.LinkGen));
+        a.Load(R.Rdx, new Mem(e, 16));
         a.Store(new Mem(slot, 8), R.Rdx);
         if (dynamic) a.Store(new Mem(slot, 16), R.Rax);
         a.JmpMem(new Mem(slot));
