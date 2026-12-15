@@ -2,6 +2,11 @@
   <PropertyGroup>
     <RootNamespace>CsLinux</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
+    <!-- The library's package. The tool is CsLinux.Cli: NuGet ids ignore case, so the tool can't be
+         `cslinux` while the library is CsLinux. -->
+    <PackageId>CsLinux</PackageId>
+    <Description>Run a Linux machine inside a .NET process: the Linux kernel translated into C# (LinuxWasm2Cs) with devices, file sharing, networking and OCI images. The kernel comes from the LinuxWasm2Cs package (GPL-2.0-only); see THIRD-PARTY.md.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="CsLinux.Tests" />

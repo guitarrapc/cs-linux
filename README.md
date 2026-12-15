@@ -66,6 +66,14 @@ How each feature compares with go-linux, row by row, is in
 
 ## Synopsis
 
+The library is the NuGet package `CsLinux` (namespace `CsLinux`), and
+the `cslinux` command is the .NET tool `CsLinux.Cli` (see
+[From the command line](#from-the-command-line)).
+
+```sh
+dotnet add package CsLinux
+```
+
 ```csharp
 using System.Net;
 using CsLinux;
@@ -190,6 +198,15 @@ zip), one native binary (NativeAOT) in an archive with the licenses and notices 
 ```sh
 curl -fsSLO https://github.com/guitarrapc/cs-linux/releases/download/v0.1.0/cslinux_v0.1.0_linux_amd64.tar.gz
 tar xzf cslinux_v0.1.0_linux_amd64.tar.gz && cd cslinux_v0.1.0_linux_amd64 && ./cslinux version
+```
+
+It is also a .NET tool on nuget.org, `CsLinux.Cli`: the same native
+binary, one package for each system, so the tool needs no .NET runtime
+to run.
+
+```sh
+dotnet tool install -g CsLinux.Cli
+cslinux version
 ```
 
 ```sh
