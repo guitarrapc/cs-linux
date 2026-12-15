@@ -115,4 +115,13 @@ public sealed class DistroImageTests(DistroImageFixture fixture) : IClassFixture
         _ = m.RunAsync();
         Assert.Equal("db\n", await ShAsync(m, "hostname"));
     }
+
+    [Fact]
+    public async Task DistrosNameUnkernelsImages()
+    {
+        Assert.Equal(["alpine", "debian"], Distros.Names);
+        Assert.True(Distros.IsName("debian"));
+        Assert.False(Distros.IsName("debian.erofs"));
+        await Assert.ThrowsAsync<ArgumentException>(() => Distros.FetchAsync("ubuntu"));
+    }
 }

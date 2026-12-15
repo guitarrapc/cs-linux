@@ -29,8 +29,10 @@ const string Usage = """
                               or a tar of one), a docker save archive, or a converted image.
                               The cache is CSLINUX_IMAGE_CACHE, or the user's cache directory;
                               CSLINUX_REGISTRY_USER and CSLINUX_REGISTRY_PASSWORD log in to pull
-          --distro <file>     boot a distribution image (erofs or ext4 labelled kwroot, as unkernel
-                              publishes them) as the root, under an overlay kept in memory
+          --distro <name|file> boot a distribution as the root, under an overlay kept in memory:
+                              alpine (apk) or debian (apt), downloaded once from unkernel's release
+                              and cached, or an image file (erofs or ext4 labelled kwroot). Without
+                              it the root is the base system (BusyBox, no package manager)
           --jit[=region|block]
                               compile the guest's code to .NET code: region (the default) compiles
                               hot regions through the guest CPU's JIT, block translates each basic
@@ -175,7 +177,7 @@ try
             case "--disk": config.Disks.Add(new Disk(File.Open(Next(), FileMode.Open, FileAccess.ReadWrite))); break;
             case "--disk-ro": config.Disks.Add(new Disk(File.OpenRead(Next()), readOnly: true)); break;
             case "--image": config.Image = OpenImage(Next()); break;
-            case "--distro": config.Image = DistroImage.Open(Next()); break;
+            case "--distro": config.Image = DistroImage.Open(DistroPath(Next())); break;
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "-v" or "--volume": config.Mounts.Add(ParseVolume(Next())); break;
@@ -247,6 +249,10 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     if (e is ArgumentException or FormatException) Console.Error.WriteLine(Usage);
     return 2;
 }
+
+// Where a package manager would not work, say why once (on stderr, before the machine starts).
+string? hint = Hint(config.Image is null, allow.Count > 0, program);
+if (hint != null) Console.Error.WriteLine("cslinux: " + hint);
 
 // The console's shell on the base system: exit and Ctrl-D stop the machine instead of respawning it.
 if (program == null && config.Initrd == null && config.Image == null)
@@ -623,6 +629,27 @@ static (string, string) SplitPair(string v, bool hostFirst)
 }
 
 /// <summary>An image from a path (a converted image file, or one to convert and cache), or a reference (cached, or pulled).</summary>
+// --distro's value: a file, else a distribution's name (fetched once into the cache).
+static string DistroPath(string value)
+{
+    if (File.Exists(value) || !Distros.IsName(value)) return value;
+    return Distros.FetchAsync(value, (file, size) => Console.Error.WriteLine($"cslinux: downloading {file} ({size / 1048576.0:F0} MB) from unkernel {Distros.Release}"))
+        .GetAwaiter().GetResult();
+}
+
+// A hint when apk or apt would fail: the base system has neither, and without --allow the
+// guest has no network. Only for the console and for commands that use them.
+static string? Hint(bool baseSystem, bool network, string[]? program)
+{
+    bool console = program == null;
+    bool packages = program != null && System.Text.RegularExpressions.Regex.IsMatch(string.Join(' ', program), @"\b(apk|apt|apt-get)\b");
+    if (!console && !packages) return null;
+    if (baseSystem && console) return "the base system is BusyBox, with no package manager: --distro alpine (apk) or --distro debian (apt) boots one, --allow '*' gives it the network";
+    if (baseSystem) return "the base system has no apk or apt: add --distro alpine or --distro debian (and --allow '*' for the network)";
+    if (!network) return "the guest has no network, so apk and apt can't download: add --allow '*' (or --allow <host> for each mirror)";
+    return null;
+}
+
 static CsLinux.Oci.OciImage OpenImage(string path)
 {
     var options = ImageOptions();

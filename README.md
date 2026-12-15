@@ -216,12 +216,19 @@ cslinux -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
 cslinux -p 8080:80 -c 'printf "HTTP/1.0 200 OK\r\n\r\nhello\n" | nc -l -p 80'
 cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
 cslinux --image alpine -c 'cat /etc/os-release'      # pulled from Docker Hub once, then cached
+cslinux --distro debian --allow '*'                   # Debian with apt (Alpine: --distro alpine, apk), downloaded once
 cslinux run -p 8080:80 nginx                          # docker-like: run, pull, save -o, images, rmi
 ```
 
 The machine has no network unless `--allow` names what it may reach,
 and a published port is on 127.0.0.1 unless the flag names another
-address.
+address. Without `--distro` or `--image` the root is the base system,
+BusyBox with no package manager; `--distro alpine` and `--distro debian`
+boot unkernel's Alpine (apk) and Debian (apt) images instead, downloaded
+from the unkernel release the kernel comes from on first use, checked
+against pinned digests and cached (`CSLINUX_CACHE` moves the cache).
+cslinux says so on stderr when its console, or a command that calls apk
+or apt, would find no package manager or no network.
 
 | option | meaning |
 | --- | --- |
@@ -229,7 +236,7 @@ address.
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
-| `--distro <file>` | boot a distribution image (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) as the root, under an overlay kept in memory |
+| `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `--jit`, `--jit=block` | compile the guest's hot code: `--jit` (or `--jit=region`) the region JIT, `--jit=block` the basic-block JIT; without it the guest CPU interprets |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
@@ -264,7 +271,7 @@ with the fbdev and evdev drivers uses it as it is
 (`/etc/X11/xorg.conf.d/10-kw-fb.conf`):
 
 ```sh
-cslinux --distro debian.erofs -m 1024 --display --sound -c glimmer
+cslinux --distro debian -m 1024 --display --sound -c glimmer
 ```
 
 With `--gl`, the page runs the guest's GL commands on the browser's
@@ -277,7 +284,7 @@ time, and GL programs wait while no page is open (`glxgears` is in Debian's
 `mesa-utils`):
 
 ```sh
-cslinux --distro debian.erofs -m 2048 --display --gl --jit \
+cslinux --distro debian -m 2048 --display --gl --jit \
   -c 'sudo X :0 & sleep 5; DISPLAY=:0 GALLIUM_DRIVER=virpipe glxgears'
 ```
 
@@ -293,7 +300,7 @@ image uses fbdev for X by default; for modesetting, point X at a
 configuration directory with a `Driver "modesetting"` device:
 
 ```sh
-cslinux --distro debian.erofs -m 2048 --display --gpu --gl --jit \
+cslinux --distro debian -m 2048 --display --gpu --gl --jit \
   -c 'mkdir /tmp/x; printf "Section \"Device\"\n Identifier \"g\"\n Driver \"modesetting\"\nEndSection\n" > /tmp/x/ms.conf;
       cp /etc/X11/xorg.conf.d/20-kw-input.conf /tmp/x; sudo X :0 -configdir /tmp/x & sleep 5; DISPLAY=:0 glxgears'
 ```
@@ -306,7 +313,7 @@ through `--va` (cloud x64 host, `--jit`, headless Chromium's software
 decoder; `ffmpeg` and `vainfo` installed from Debian):
 
 ```sh
-cslinux --distro debian.erofs -m 2048 --display --va --jit \
+cslinux --distro debian -m 2048 --display --va --jit \
   -c 'vainfo --display drm; ffmpeg -hwaccel vaapi -i clip.webm -f null -'
 ```
 
@@ -321,7 +328,7 @@ decoder, showing about 0.3 frames per second, and at real time with
 second (same host as above):
 
 ```sh
-cslinux --distro debian.erofs -m 3500 --display --gpu --gl --va --jit -c '
+cslinux --distro debian -m 3500 --display --gpu --gl --va --jit -c '
   export XDG_RUNTIME_DIR=/tmp/xdg LIBSEAT_BACKEND=noop WLR_RENDERER=gles2 \
          WLR_NO_HARDWARE_CURSORS=1
   mkdir -p -m 700 $XDG_RUNTIME_DIR
