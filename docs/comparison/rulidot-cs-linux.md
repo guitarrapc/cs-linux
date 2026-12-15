@@ -22,7 +22,7 @@ The version compared is in the [README](README.md).
 | | Rulidot | cs-linux |
 | --- | --- | --- |
 | Guest memory | 8 GiB reserved behind it, accesses unchecked by default (`--checked-memory` checks them) | a guarded reservation (4 GiB + guard pages), faults trapped |
-| Generated machine code | written by the engine; no verifier or W^X documented | W^X arena (one memory mapped twice), Spectre v1 address forming (a guest page's host address plus the offset in the page); on arm64 hosts each translation's machine code is checked before it runs (instructions, branch targets, memory accesses, no host address reaching the guest); x64: not yet |
+| Generated machine code | written by the engine; no verifier or W^X documented | W^X arena (one memory mapped twice), Spectre v1 address forming (a guest page's host address plus the offset in the page); each translation's machine code (arm64 and x64) is checked before it runs (instructions, branch targets, memory accesses, no host address reaching the guest) |
 | Network | a user-mode NAT to anything by default (`--no-net` turns it off) | nothing unless `--allow` names it; rules judged per connection |
 | Host files | 9p over vsock, read-write or read-only | 9p, confined (no `..` or symbolic link out) |
 

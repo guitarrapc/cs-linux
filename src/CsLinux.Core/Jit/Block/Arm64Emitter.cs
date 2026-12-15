@@ -146,16 +146,6 @@ internal sealed class Arm64Emitter
         return true;
     }
 
-    /// <summary>Regions whose code <see cref="Arm64Verifier"/> refused.</summary>
-    public static int Refused;
-
-    /// <summary>Regions checked, and the time it took.</summary>
-    public static int Checked;
-
-    public static long CheckTicks;
-
-    private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
-
     /// <summary>The region's code in the arena; 0 if the arena is full, the checker refuses it (or a branch is out of reach).</summary>
     /// <remarks>dry: checks the code and returns 1 if it passes, without adding it (CSLINUX_BBJIT_A64DRY on x64).</remarks>
     public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks, bool dry = false)
@@ -166,14 +156,8 @@ internal sealed class Arm64Emitter
         if (code.Verifier is { } v)
         {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
-            string? why = v.Verify(e._a.Words, jump);
-            CheckTicks += System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks;
-            Checked++;
-            if (why == null) return dry ? 1 : code.Add(e._a, blocks[0].Pc);
-            // Never runs: kwemu does instead.
-            Refused++;
-            if (s_trace) Console.Error.WriteLine($"bbjit: arm64 code refused at {blocks[0].Pc:x}: {why}");
-            return 0;
+            // Code that fails never runs: kwemu runs the region instead.
+            if (!CodeCheck.Done(start, v.Verify(e._a.Words, jump), "arm64", blocks[0].Pc)) return 0;
         }
         return dry ? 1 : code.Add(e._a, blocks[0].Pc);
     }
