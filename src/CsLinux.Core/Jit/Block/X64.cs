@@ -34,8 +34,19 @@ internal sealed class X64
 
     public void Byte(int b)
     {
-        if (Length == _buf.Length) Array.Resize(ref _buf, _buf.Length * 2);
-        _buf[Length++] = (byte)b;
+        int at = Length;
+        if ((uint)at >= (uint)_buf.Length) Array.Resize(ref _buf, _buf.Length * 2);
+        _buf[at] = (byte)b;
+        Length = at + 1;
+    }
+
+    /// <summary>Empties the buffer for new code (its memory kept).</summary>
+    public void Reset()
+    {
+        Length = 0;
+        _labels.Clear();
+        _fixups.Clear();
+        _abs.Clear();
     }
 
     private void I32(int v)
