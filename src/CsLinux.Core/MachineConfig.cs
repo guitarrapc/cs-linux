@@ -219,6 +219,15 @@ public sealed class MachineConfig
     /// </summary>
     public bool Gl { get; set; }
 
+    /// <summary>
+    /// Decodes the guest's video in the browser that shows <see cref="Display"/>, as unkernel's
+    /// <c>va</c> option does: the base's VA-API driver (kw_drv_video.so, which libva loads for the
+    /// virtio-gpu device) sends each picture over vsock to the page, where unkernel's VA host
+    /// (js/core/va.ts) feeds a WebCodecs VideoDecoder and sends the pictures back. Needs
+    /// <see cref="Gpu"/> (the driver opens its render node).
+    /// </summary>
+    public bool Va { get; set; }
+
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
 

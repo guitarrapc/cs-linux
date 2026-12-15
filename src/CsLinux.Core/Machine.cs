@@ -36,6 +36,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly GuestSound? _sound;
     private readonly CsLinux.Virtio.VirtioHost? _virtio;
     private readonly CsLinux.Viewer.GlRelay? _gl;
+    private readonly CsLinux.Viewer.PageVsock? _va;
     private Exception? _fault;
 
     public Machine(MachineConfig? config = null) : this(config ?? new MachineConfig(), null)
@@ -76,6 +77,11 @@ public sealed unsafe partial class Machine : IDisposable
             if (_display is null) throw new ArgumentException("MachineConfig.Gl needs a Display");
             _gl = new CsLinux.Viewer.GlRelay(this);
         }
+        if (_config.Va)
+        {
+            if (_virtio is null) throw new ArgumentException("MachineConfig.Va needs Gpu");
+            _va = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.VaPort);
+        }
         _host = new Host(this, _config);
         _jit = new Jit.JitHost(this, _config.Jit == GuestJit.Region);
         _tasks = new Tasks(this);
@@ -104,6 +110,7 @@ public sealed unsafe partial class Machine : IDisposable
 
     internal CsLinux.Virtio.VirtioHost? Virtio => _virtio;
     internal CsLinux.Viewer.GlRelay? Gl => _gl;
+    internal CsLinux.Viewer.PageVsock? Va => _va;
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>
@@ -225,6 +232,7 @@ public sealed unsafe partial class Machine : IDisposable
         _p9Listener?.Dispose();
         _programListener?.Dispose();
         _gl?.Dispose();
+        _va?.Dispose();
         _vsock.Close();
         _net?.Close();
         _config.Network.Join?.Leave(this);

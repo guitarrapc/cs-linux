@@ -236,6 +236,7 @@ address.
 | `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
 | `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0`, KMS; 2D) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
 | `--gl` | offload the guest's GL to the display page's WebGL2 (unkernel's vtest path): programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`) render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
+| `--va` | decode the guest's video in the display page's WebCodecs `VideoDecoder` (VA-API: VP9, H.264, AV1; the base's `kw_drv_video.so`, which libva loads for the virtio-gpu device); implies `--gpu` (needs `--display`) |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
 | `-- <program> [args...]` | run a program in the guest the same way |
@@ -278,6 +279,18 @@ time, and GL programs wait while no page is open (`glxgears` is in Debian's
 ```sh
 cslinux --distro debian.erofs -m 2048 --display --gl --jit \
   -c 'sudo X :0 & sleep 5; DISPLAY=:0 GALLIUM_DRIVER=virpipe glxgears'
+```
+
+With `--va`, programs that decode with VA-API (ffmpeg's and mpv's
+`vaapi` hwaccel) hand each picture to the page, whose WebCodecs decoder
+(in hardware where the browser has one) sends it back. A 360p VP9 clip
+of 600 frames took 36.7 s to decode in software in the guest and 7.3 s
+through `--va` (cloud x64 host, `--jit`, headless Chromium's software
+decoder; `ffmpeg` and `vainfo` installed from Debian):
+
+```sh
+cslinux --distro debian.erofs -m 2048 --display --va --jit \
+  -c 'vainfo --display drm; ffmpeg -hwaccel vaapi -i clip.webm -f null -'
 ```
 
 `cslinux run [options] IMAGE [ARG...]` takes the options above plus
@@ -334,6 +347,7 @@ itself. Each property gives it one thing:
 | `Display` | a display (`/dev/fb0`) of that size and evdev input devices; `Machine.Display` reads its frames and sends keys and pointer events, and `Viewer.DisplayViewer` shows it in a web browser |
 | `Gpu` | a virtio-gpu (KMS, 2D) on the display: a KMS client's scanout is shown instead of the framebuffer while it has one |
 | `Gl` | the guest's GL rendered by the viewer page's WebGL2: the base's vtest forwarder (`kwbox vtest bridge`) is started at boot and its stream goes to one viewer page at a time |
+| `Va` | the guest's VA-API decoding done by the viewer page's WebCodecs (unkernel's VA host, bundled); needs `Gpu` |
 | `Sound` | a sound card (playback); `Machine.Sound` hands over what the guest plays, and the viewer page plays it |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 

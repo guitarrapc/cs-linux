@@ -128,6 +128,14 @@ public sealed class DisplayViewer : IDisposable
                 await Respond(stream, "200 OK", path.EndsWith(".wasm") ? "application/wasm" : "text/javascript", body);
                 return;
             }
+            if (_machine.Va is not null && path == "/va.js")
+            {
+                using var res = typeof(DisplayViewer).Assembly.GetManifestResourceStream("viewer/va.js")!;
+                using var ms = new MemoryStream();
+                await res.CopyToAsync(ms);
+                await Respond(stream, "200 OK", "text/javascript", ms.ToArray());
+                return;
+            }
             if (path is "/" or "/index.html")
             {
                 await Respond(stream, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(ViewerPage.Html));
@@ -205,6 +213,9 @@ public sealed class DisplayViewer : IDisposable
     // move (i16 dx, i16 dy), 6 console input (bytes), 7 release every key and button.
     // GL (MachineConfig.Gl, one page at a time): to the page 5 GL stream bytes, 6 a new stream
     // starts (load the renderer, forget every client); from the page 8 GL stream bytes.
+    // VA (MachineConfig.Va, one page at a time): to the page 7 a guest connection opens
+    // (u32 connection), 9 its bytes (u32 connection, bytes), 10 it closed (u32 connection); from
+    // the page 9 bytes for a connection (u32 connection, bytes), 10 close it (u32 connection).
 
     private async Task RunSession(WebSocket ws)
     {
@@ -224,7 +235,28 @@ public sealed class DisplayViewer : IDisposable
                 () => Send(ws, sendLock, new byte[] { 6 }, cts.Token));
             if (relay.Attach(r)) gl = r;
         }
-        var receive = Task.Run(() => ReceiveLoop(ws, gl, cts.Token));
+        PageVsock.Page? va = null;
+        if (_machine.Va is { } vaRelay)
+        {
+            static byte[] Head(byte type, uint id, int extra)
+            {
+                var m = new byte[5 + extra];
+                m[0] = type;
+                BinaryPrimitives.WriteUInt32LittleEndian(m.AsSpan(1), id);
+                return m;
+            }
+            var p = new PageVsock.Page(
+                id => Send(ws, sendLock, Head(7, id, 0), cts.Token),
+                (id, bytes) =>
+                {
+                    var m = Head(9, id, bytes.Length);
+                    bytes.Span.CopyTo(m.AsSpan(5));
+                    return Send(ws, sendLock, m, cts.Token);
+                },
+                id => Send(ws, sendLock, Head(10, id, 0), cts.Token));
+            if (vaRelay.Attach(p)) va = p;
+        }
+        var receive = Task.Run(() => ReceiveLoop(ws, gl, va, cts.Token));
         // Sound: the kernel's thread hands over each chunk; a bounded queue (about 2 s at most)
         // carries it to this page, dropping the oldest when the page falls behind.
         var sound = System.Threading.Channels.Channel.CreateBounded<byte[]>(new System.Threading.Channels.BoundedChannelOptions(256)
@@ -263,6 +295,7 @@ public sealed class DisplayViewer : IDisposable
         {
             if (played != null) _machine.Sound!.Played -= played;
             if (gl != null) _machine.Gl!.Detach(gl);
+            if (va != null) _machine.Va!.Detach(va);
             cts.Cancel();
             _display.ReleaseAll();
         }
@@ -374,7 +407,7 @@ public sealed class DisplayViewer : IDisposable
         return count;
     }
 
-    private async Task ReceiveLoop(WebSocket ws, GlRelay.Renderer? gl, CancellationToken ct)
+    private async Task ReceiveLoop(WebSocket ws, GlRelay.Renderer? gl, PageVsock.Page? va, CancellationToken ct)
     {
         var buf = new byte[4096];
         while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -388,11 +421,11 @@ public sealed class DisplayViewer : IDisposable
                 n += r.Count;
             } while (!r.EndOfMessage);
             if (r.MessageType == WebSocketMessageType.Close) return;
-            if (n > 0) Handle(buf.AsSpan(0, n), gl);
+            if (n > 0) Handle(buf.AsSpan(0, n), gl, va);
         }
     }
 
-    private void Handle(ReadOnlySpan<byte> m, GlRelay.Renderer? gl)
+    private void Handle(ReadOnlySpan<byte> m, GlRelay.Renderer? gl, PageVsock.Page? va)
     {
         bool tablet = (_display.OpenDevices & InputDevices.Tablet) != 0;
         switch (m[0])
@@ -424,6 +457,12 @@ public sealed class DisplayViewer : IDisposable
                 break;
             case 8 when gl != null:
                 _machine.Gl!.FromPage(gl, m[1..]);
+                break;
+            case 9 when va != null && m.Length >= 5:
+                _machine.Va!.FromPage(va, BinaryPrimitives.ReadUInt32LittleEndian(m[1..]), m[5..]);
+                break;
+            case 10 when va != null && m.Length >= 5:
+                _machine.Va!.CloseFromPage(va, BinaryPrimitives.ReadUInt32LittleEndian(m[1..]));
                 break;
         }
     }
