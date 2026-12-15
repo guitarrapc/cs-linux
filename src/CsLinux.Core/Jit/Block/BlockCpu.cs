@@ -271,8 +271,8 @@ internal sealed unsafe class BlockCpu
     public void Free()
     {
         if (s_trace)
-            foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(25))
-                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(FetchPage(_cpu, pc, out var lin) ? string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (pc & 0xfff) + 4 * (ulong)k).ToString("x8"))) : "?")}]");
+            foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
+                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit");
         if (s_trace) Console.Error.WriteLine("bbjit: unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
@@ -473,8 +473,13 @@ internal sealed unsafe class BlockCpu
     private bool Cold(ulong cpu, ulong regs, ref ulong left, out uint ev)
     {
         _c.ColdCalls++;
-        if (s_trace) { ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out _); cc++; }
         if ((_pc & 3) != 0 || !FetchPage(cpu, _pc, out ulong lin)) return KwemuRun(cpu, regs, ref left, 1, out ev);
+        if (s_trace)
+        {
+            ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out bool had);
+            cc++;
+            if (!had) _coldWords[_pc] = string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (_pc & 0xfff) + 4 * (ulong)k).ToString("x8")));
+        }
         uint* code = (uint*)(_base + lin + (_pc & 0xfff));
         int n = (int)Math.Min((PageSize - (_pc & 0xfff)) / 4, MaxBlock);
         int k = 0;
@@ -1472,6 +1477,7 @@ internal sealed unsafe class BlockCpu
     }
 
     private readonly Dictionary<ulong, int> _coldHist = [];
+    private readonly Dictionary<ulong, string> _coldWords = [];
     private long _watch;
     private static readonly bool s_trace2 = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "2";
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
