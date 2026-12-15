@@ -1233,6 +1233,9 @@ internal sealed class NativeEmitter
                 Access(64, true);
                 for (int k = 0; k < 64; k += 8) a.StoreImm(new Mem(R.Rdx, k), 0);
                 break;
+            case Op.Simd when i.Sop == SimdOp.Helper:
+                Helper(i);
+                break;
             case Op.Simd:
                 Simd(i, rd, rn, rm);
                 break;
@@ -1777,6 +1780,25 @@ internal sealed class NativeEmitter
         a.J(CC.NE, again);
         ZeroExtend(R.Rax, bytes);
         St(i.Rt, R.Rax);
+    }
+
+    /// <summary>
+    /// An instruction <see cref="SimdFp"/> runs: the general registers it reads to the state, the
+    /// call (kwemu runs it if that refuses), and the one it writes back.
+    /// </summary>
+    private void Helper(Insn i)
+    {
+        var a = _a;
+        if ((i.HFlags & SimdFp.ReadsFlags) != 0) Materialize();
+        for (int r = 0; r < 31; r++)
+            if ((i.XRead >> r & 1) != 0 && Mapped(r)) a.Store(XMem(r), _map[r]);
+        int exit = ExitHere();
+        a.MovImm(R.R11, (ulong)i.Hop << 32 | i.W);
+        a.CallTo(_code.HelperStub);
+        a.Test(R.Rax, R.Rax, false);
+        a.J(CC.NE, exit);
+        if (i.XWrite >= 0 && Mapped(i.XWrite)) a.Load(_map[i.XWrite], XMem(i.XWrite));
+        if ((i.HFlags & SimdFp.WritesFlags) != 0) _fl = Flags.Mat;
     }
 
     private void ZeroExtend(R r, int bytes)
