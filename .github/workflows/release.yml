@@ -2,7 +2,7 @@ name: Release
 
 # A v* tag builds the cslinux command (NativeAOT, one native binary) for each host system and
 # publishes the archives, their checksums and their build provenance as the tag's GitHub Release.
-# A pull request that changes this workflow builds the Linux archive without releasing it.
+# A pull request that changes this workflow builds the Linux archives without releasing them.
 on:
   push:
     tags:
@@ -25,11 +25,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # linux-arm64 and osx-arm64 join once LinuxWasm2Cs carries wasm2cs's split MakeRef
-          # (guitarrapc/wasm2cs#43): NativeAOT on arm64 miscompiled the kernel's 1.3 MB MakeRef.
           - { rid: linux-x64, os: linux, arch: amd64, runner: ubuntu-latest }
+          - { rid: linux-arm64, os: linux, arch: arm64, runner: ubuntu-24.04-arm }
           # macOS runners cost ten times the minutes while the repository is private: they run
           # only for a tag, or for any event once the repository is public.
+          - { rid: osx-arm64, os: darwin, arch: arm64, runner: macos-15, mac: true }
           - { rid: osx-x64, os: darwin, arch: amd64, runner: macos-15-intel, mac: true }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
