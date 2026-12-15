@@ -10,7 +10,7 @@ cannot change what runs here.
 | Workflow | Runs on | Does |
 |---|---|---|
 | `ci.yml` | push, pull request | Publishes `cslinux` (ReadyToRun), runs the smoke test and the tests |
-| `release.yml` | `v*` tag; pull request changing it | Publishes `cslinux` (NativeAOT) for linux-x64 and osx-x64, runs the smoke test on each, and makes the tag's GitHub Release with the archives, `checksums.txt` and, once the repository is public, build provenance. A pull request builds the Linux archive only; macOS runners run only for a tag while the repository is private |
+| `release.yml` | `v*` tag; pull request changing it | Publishes `cslinux` (NativeAOT) for linux-x64, linux-arm64, osx-arm64 and osx-x64, runs the smoke test on each, and makes the tag's GitHub Release with the archives, `checksums.txt` and, once the repository is public, build provenance. A pull request builds the Linux archives only; macOS runners run only for a tag while the repository is private |
 | `actions-lock.yml` | push to main, pull request | `gh actions-lock --verify`: fails when `actions.lock` is stale or does not match upstream |
 
 ## Updating an action
