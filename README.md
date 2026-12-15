@@ -426,7 +426,11 @@ CPU. The Region JIT and the IL path need dynamic code and are off there.
   check. Floating-point, SIMD and system instructions call kwemu's own
   functions through the kernel's table, and an exit to another compiled
   region jumps straight to it (a .NET tail call; `CSLINUX_JIT_CHAIN=0`
-  turns both off). Regions too big for .NET to optimize are refused and
+  turns both off, as go-linux offers them: caps 1). kwemu also counts
+  these chained exits towards growing a region, so a region along them
+  is compiled again and again for longer: `sha256sum` right after the
+  shell loop takes about 5% longer (254 → 268 ms; run alone, no change),
+  while the loop, `/proc/uptime` and sort take 10–15% less. Regions too big for .NET to optimize are refused and
   interpreted. `Machine.JitStats` counts what it did. Each region .NET
   compiles would hold back its recompiling of the kernel's hot methods
   (it waits for 100 ms without a new method), so the CLI and the bench
