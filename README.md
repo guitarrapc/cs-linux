@@ -30,7 +30,7 @@ command is `cslinux`, after go-linux's `golinux`.
 - **JIT.** Two opt-in JITs compile the guest's code: `GuestJit.BasicBlock`
   translates each hot basic block (a shell loop 13.9 times as fast,
   `sha256sum` 16.8 times, process spawning 1.54 times, straight to x64
-  machine code on Linux x64 and to IL elsewhere), and `GuestJit.Region` compiles regions of hot code
+  machine code on Linux and Windows x64 and to IL elsewhere), and `GuestJit.Region` compiles regions of hot code
   through WebAssembly and IL (2.8 and 6.8 times). Both run on x64 and
   arm64 hosts.
 - **Docker compatible.** OCI images from any registry or from `docker
@@ -515,7 +515,7 @@ emulator's dispatch functions are very large, and the .NET JIT compiles
 methods over its size limits without optimization.
 
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
-default. Under NativeAOT the BasicBlock JIT runs on Linux x64, where it
+default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64, where it
 writes machine code itself; blocks it cannot write stay with the guest
 CPU. The Region JIT and the IL path need dynamic code and are off there.
 
@@ -537,7 +537,7 @@ rounds: this host's slow memory phases, described below.)
   `kw_run` (wasm2cs's `--table-calls` routes the kernel's calls to it)
   and translates each basic block of the guest's code that has run 16
   times, with the hot blocks on its page that it branches or returns to
-  (up to 32 blocks, 512 instructions). On Linux x64 it emits x64
+  (up to 32 blocks, 512 instructions). On Linux and Windows x64 it emits x64
   machine code straight into an executable arena, with sp, x30, x0-x3,
   x19, x20 and x29 kept in host registers and flags taken from the
   host's; on arm64 hosts, and with `CSLINUX_BBJIT_NATIVE=0`, it emits
@@ -644,7 +644,8 @@ out/cslinux
 
 ### Host systems
 
-Linux x64 is tested in CI (`dotnet test` and the smoke test). Each
+Linux x64 is tested in CI (`dotnet test` and the smoke test), and
+Windows x64 runs the NativeAOT binary with `--jit=block` in CI. Each
 release builds the NativeAOT binary for linux-x64, linux-arm64,
 osx-arm64, osx-x64, win-x64 and win-arm64 and runs the smoke test
 (`scripts/smoke-test.sh`) on each, on its own runner. Windows x64 is also

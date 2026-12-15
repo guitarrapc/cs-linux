@@ -5,7 +5,7 @@ using L = CsLinux.Jit.Block.StateLayout;
 namespace CsLinux.Jit.Block;
 
 /// <summary>
-/// Executable memory for <see cref="NativeEmitter"/>'s code (x64 Linux), and the stubs that code
+/// Executable memory for <see cref="NativeEmitter"/>'s code (x64 Linux and Windows), and the stubs that code
 /// shares: the entry from the dispatcher, the exit back to it, and the one that makes NZCV of the
 /// flags in the state.
 /// </summary>
@@ -49,8 +49,9 @@ internal sealed unsafe class NativeCode : IDisposable
         return map;
     }
 
-    /// <summary>Whether this host runs the code: Linux on x64 with LZCNT.</summary>
-    public static bool Supported => OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt
+    /// <summary>Whether this host runs the code: Linux or Windows on x64 with LZCNT.</summary>
+    public static bool Supported => (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
+        && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt
         && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
 
     /// <summary>
@@ -69,9 +70,14 @@ internal sealed unsafe class NativeCode : IDisposable
         }
     }
 
+    /// <summary>The host's calling convention is Win64 (arguments in rcx, rdx, r8; rsi and rdi callee-saved; 32 bytes of shadow space).</summary>
+    private static readonly bool s_win64 = OperatingSystem.IsWindows();
+
     private const nuint ArenaSize = 512 << 20;
+    /// <summary>Windows: the arena is reserved whole and committed in steps of this many bytes as code fills it.</summary>
+    private const int CommitStep = 16 << 20;
     private readonly byte* _arena;
-    private int _used, _stubsEnd;
+    private int _used, _stubsEnd, _committed;
     /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
     private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
     private int _slotsUsed;
@@ -100,15 +106,29 @@ internal sealed unsafe class NativeCode : IDisposable
 
     public NativeCode(long miss, long helper)
     {
-        _arena = (byte*)Mmap(0, ArenaSize, 7, 0x22, -1, 0);
-        if ((nint)_arena == -1) throw new InvalidOperationException("bbjit: mmap of executable memory failed");
+        if (s_win64)
+        {
+            _arena = (byte*)VirtualAlloc(0, ArenaSize, MemReserve, PageNoAccess);
+            if (_arena == null) throw new InvalidOperationException("bbjit: VirtualAlloc of executable memory failed");
+            Commit(CommitStep);
+        }
+        else
+        {
+            _arena = (byte*)Mmap(0, ArenaSize, 7, 0x22, -1, 0);
+            if ((nint)_arena == -1) throw new InvalidOperationException("bbjit: mmap of executable memory failed");
+            _committed = (int)ArenaSize;
+        }
         Miss = miss;
-        // The stubs, at the arena's start.
+        // The stubs, at the arena's start. Win64 keeps rsi and rdi too (which hold guest registers here):
+        // eight registers and 8 bytes leave rsp aligned as six and 8 do on System V.
+        var saved = s_win64
+            ? (ReadOnlySpan<R>)[R.Rbx, R.Rbp, R.Rsi, R.Rdi, R.R12, R.R13, R.R14, R.R15]
+            : (ReadOnlySpan<R>)[R.Rbx, R.Rbp, R.R12, R.R13, R.R14, R.R15];
         var a = new X64();
-        foreach (var r in (ReadOnlySpan<R>)[R.Rbx, R.Rbp, R.R12, R.R13, R.R14, R.R15]) a.Push(r);
+        foreach (var r in saved) a.Push(r);
         a.AluImm(X64.Sub, R.Rsp, 8);
-        a.Mov(R.R15, R.Rdi);
-        a.Mov(R.R11, R.Rsi);
+        a.Mov(R.R15, s_win64 ? R.Rcx : R.Rdi);
+        a.Mov(R.R11, s_win64 ? R.Rdx : R.Rsi);
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Load(Map[g], new Mem(R.R15, L.X + 8 * g));
         a.Load(Budget, new Mem(R.R15, L.Budget));
@@ -118,7 +138,7 @@ internal sealed unsafe class NativeCode : IDisposable
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Store(new Mem(R.R15, L.X + 8 * g), Map[g]);
         a.AluImm(X64.Add, R.Rsp, 8);
-        foreach (var r in (ReadOnlySpan<R>)[R.R15, R.R14, R.R13, R.R12, R.Rbp, R.Rbx]) a.Pop(r);
+        for (int k = saved.Length - 1; k >= 0; k--) a.Pop(saved[k]);
         a.Ret();
         int flags = a.Length;
         EmitFlagsStub(a);
@@ -145,6 +165,7 @@ internal sealed unsafe class NativeCode : IDisposable
     public nint Add(X64 code, ulong pc = 0)
     {
         if (_used + code.Length > (int)ArenaSize) return 0;
+        if (_used + code.Length > _committed) Commit(_used + code.Length);
         byte* at = _arena + _used;
         code.CopyTo(at);
         if (s_dump != null)
@@ -183,9 +204,22 @@ internal sealed unsafe class NativeCode : IDisposable
         return (long)slot;
     }
 
+    /// <summary>Windows: commits the arena up to at least <paramref name="end"/> bytes (executable and writable).</summary>
+    private void Commit(int end)
+    {
+        int to = (int)Math.Min((long)ArenaSize, ((long)end + CommitStep - 1) / CommitStep * CommitStep);
+        if (VirtualAlloc((nint)(_arena + _committed), (nuint)(to - _committed), MemCommit, PageExecuteReadWrite) == 0)
+            throw new InvalidOperationException("bbjit: VirtualAlloc could not commit executable memory");
+        _committed = to;
+    }
+
     public void Dispose()
     {
-        if (_arena != null) Munmap((nint)_arena, ArenaSize);
+        if (_arena != null)
+        {
+            if (s_win64) VirtualFree((nint)_arena, 0, MemRelease);
+            else Munmap((nint)_arena, ArenaSize);
+        }
         NativeMemory.Free(_slots);
     }
 
@@ -205,15 +239,26 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Bind(slow);
         // Translated code runs with rsp 16-byte aligned: with the return address, six registers
         // and 8 bytes leave it aligned again at the call.
+        // Win64 also wants 32 bytes of shadow space above the return address.
+        int frame = s_win64 ? 8 + 32 : 8;
         foreach (var r in (ReadOnlySpan<R>)[R.Rax, R.Rsi, R.Rdi, R.R8, R.R9, R.R10]) a.Push(r);
-        a.AluImm(X64.Sub, R.Rsp, 8);
-        a.Mov(R.Rdi, R.R15);
-        a.Mov(R.Rsi, R.Rax);
-        a.Mov(R.Rdx, R.R11, false);
+        a.AluImm(X64.Sub, R.Rsp, frame);
+        if (s_win64)
+        {
+            a.Mov(R.R8, R.R11, false);
+            a.Mov(R.Rdx, R.Rax);
+            a.Mov(R.Rcx, R.R15);
+        }
+        else
+        {
+            a.Mov(R.Rdi, R.R15);
+            a.Mov(R.Rsi, R.Rax);
+            a.Mov(R.Rdx, R.R11, false);
+        }
         a.MovImm(R.R11, (ulong)miss);
         a.CallReg(R.R11);
         a.Mov(R.Rdx, R.Rax);
-        a.AluImm(X64.Add, R.Rsp, 8);
+        a.AluImm(X64.Add, R.Rsp, frame);
         foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
         a.Ret();
     }
@@ -222,12 +267,24 @@ internal sealed unsafe class NativeCode : IDisposable
     {
         // The return address and five registers leave rsp aligned at the call.
         foreach (var r in (ReadOnlySpan<R>)[R.Rsi, R.Rdi, R.R8, R.R9, R.R10]) a.Push(r);
-        a.Mov(R.Rdi, R.R15);
-        a.Mov(R.Rsi, R.R11, false);
-        a.Mov(R.Rdx, R.R11);
-        a.Shift(X64.Shr, R.Rdx, 32);
+        if (s_win64)
+        {
+            a.AluImm(X64.Sub, R.Rsp, 32);
+            a.Mov(R.R8, R.R11);
+            a.Shift(X64.Shr, R.R8, 32);
+            a.Mov(R.Rdx, R.R11, false);
+            a.Mov(R.Rcx, R.R15);
+        }
+        else
+        {
+            a.Mov(R.Rdi, R.R15);
+            a.Mov(R.Rsi, R.R11, false);
+            a.Mov(R.Rdx, R.R11);
+            a.Shift(X64.Shr, R.Rdx, 32);
+        }
         a.MovImm(R.R11, (ulong)helper);
         a.CallReg(R.R11);
+        if (s_win64) a.AluImm(X64.Add, R.Rsp, 32);
         foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi]) a.Pop(r);
         a.Ret();
     }
@@ -298,4 +355,13 @@ internal sealed unsafe class NativeCode : IDisposable
 
     [DllImport("libc", EntryPoint = "munmap")]
     private static extern int Munmap(nint addr, nuint length);
+
+    private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000;
+    private const uint PageNoAccess = 0x01, PageExecuteReadWrite = 0x40;
+
+    [DllImport("kernel32", EntryPoint = "VirtualAlloc")]
+    private static extern nint VirtualAlloc(nint address, nuint size, uint allocationType, uint protect);
+
+    [DllImport("kernel32", EntryPoint = "VirtualFree")]
+    private static extern int VirtualFree(nint address, nuint size, uint freeType);
 }
