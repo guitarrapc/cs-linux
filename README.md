@@ -448,23 +448,28 @@ CPU. The Region JIT and the IL path need dynamic code and are off there.
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
 and over in one machine, as Go's `b.Loop()` does: each until its runs
 stop getting faster (.NET recompiles the kernel's hot methods for many
-seconds), then the median of its next runs. On x64 (4 cores), medians of
-three interleaved rounds:
+seconds), then the median of its next runs, with their 10th and 90th
+percentiles (`CSLINUX_BENCH_TRACE=1` prints every run, with what .NET
+and the guest JIT compiled and ran during it). On x64 (4 cores, kernel
+package 0.4.0, the IL path), medians of three interleaved rounds:
 
 | | interpreter | `--jit` (region) | `--jit=block` | go-linux (arm64): RegionJIT / BasicBlockJIT |
 | --- | ---: | ---: | ---: | ---: |
-| shell loop, 100,000 iterations | 12.2 s | 4.06 s (2.8×) | 0.88 s (13.9×) | 2.1× / 12.8× |
-| `/proc/uptime` read, 20,000 times | 3.16 s | 1.24 s (2.4×) | 0.26 s (12.2×) | |
-| `seq 100000 \| sort -r` | 4.41 s | 1.92 s (2.2×) | 0.77 s (5.8×) | 1.7× / 4.1× |
-| `dd 16M \| sha256sum` | 2.06 s | 0.28 s (6.8×) | 0.123 s (16.8×) | 6× / 12× |
-| `dd 32M` to a file, `cat`, `rm` | 14.9 ms | 11.2 ms (1.09×) | 13.7 ms (1.09×) | — / 1.1× |
-| `/bin/true` 300 times | 112 ms | 137 ms (0.75×) | 72.7 ms (1.54×) | — / 1.4× |
+| shell loop, 100,000 iterations | 12.3 s | 4.11 s (3.0×) | 0.86 s (14.3×) | 2.1× / 12.8× |
+| `/proc/uptime` read, 20,000 times | 3.33 s | 1.27 s (2.6×) | 0.26 s (12.9×) | |
+| `seq 100000 \| sort -r` | 5.09 s | 1.93 s (2.6×) | 0.73 s (7.0×) | 1.7× / 4.1× |
+| `dd 16M \| sha256sum` | 2.31 s | 0.28 s (8.1×) | 0.117 s (19.8×) | 6× / 12× |
+| `dd 32M` to a file, `cat`, `rm` | 11.7 ms | 11.4 ms (1.03×) | 10.7 ms (1.09×) | — / 1.1× |
+| `/bin/true` 300 times | 117 ms | 162 ms (0.72×) | 59.9 ms (1.95×) | — / 1.4× |
 
-The region JIT's column is from a later run of three rounds, and its
-factors are against that run's interpreter (loop 11.2 s, `/proc/uptime`
-2.96 s, sort 4.14 s, sha256sum 1.91 s, files 12.2 ms, spawning 102 ms).
-The timings of this machine vary by 10 to 20% from run to run, more for
-the short ones (spawning: 2.3×, 1.6× and 1.54× in the three rounds).
+The long workloads repeat within 2 to 5% from round to round; the short
+ones do not (block JIT spawning: 59.0, 59.9 and 92.5 ms). This machine
+is a shared VM whose memory latency changes about twofold for tens of
+seconds at a time (a pointer chase over 4 MiB: 25 or 55 ns an access),
+and compiled guest code, which waits on memory more than the
+interpreter, slows down with it: in the slow phases the block JIT runs
+the same native instructions per run (11.5 million for 300 spawns) and
+takes 1.5× as long, while the interpreter stays within a few percent.
 The region JIT spawns processes more slowly than the interpreter: in a
 short-lived process most entries into compiled code run one block and
 leave, often at a system call, and the region JIT's mode of kwemu costs
