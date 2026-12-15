@@ -173,8 +173,8 @@ try
             case "--allow-private-ip": allowPrivate = true; break;
             case "--console": showConsole = true; break;
             case "-t" or "--tty": tty = true; break;
-            case "--put": { var (a, b) = SplitPair(Next()); puts.Add((a, b)); break; }
-            case "--get": { var (a, b) = SplitPair(Next()); gets.Add((a, b)); break; }
+            case "--put": { var (a, b) = SplitPair(Next(), hostFirst: true); puts.Add((a, b)); break; }
+            case "--get": { var (a, b) = SplitPair(Next(), hostFirst: false); gets.Add((a, b)); break; }
             case "--timeout": timeout = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--" when !runMode: program = args[(i + 1)..]; i = args.Length; break;
             case "--entrypoint" when runMode: entrypoint = Next(); break;
@@ -534,9 +534,13 @@ static Mount ParseVolume(string v)
     return new Mount(host, v[(i + 1)..], readOnly);
 }
 
-static (string, string) SplitPair(string v)
+/// <summary>
+/// Splits <c>from:to</c> at the colon that ends or starts the guest path: the host path may hold
+/// colons itself (C:\dir), so --put splits at the last colon and --get at the first.
+/// </summary>
+static (string, string) SplitPair(string v, bool hostFirst)
 {
-    int i = v.LastIndexOf(':');
+    int i = hostFirst ? v.LastIndexOf(':') : v.IndexOf(':');
     if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <from>:<to>, got '{v}'");
     return (v[..i], v[(i + 1)..]);
 }
@@ -618,7 +622,7 @@ static class Terminal
 
     public static bool TryEnterRaw()
     {
-        if (OperatingSystem.IsWindows()) return false;
+        if (OperatingSystem.IsWindows()) return WindowsConsole.TryEnterRaw();
         s_saved = Stty("-g")?.Trim();
         if (string.IsNullOrEmpty(s_saved)) return false;
         Stty("raw -echo");
@@ -627,6 +631,7 @@ static class Terminal
 
     public static void Restore()
     {
+        if (OperatingSystem.IsWindows()) WindowsConsole.Restore();
         if (s_saved != null) Stty(s_saved);
         s_saved = null;
     }
