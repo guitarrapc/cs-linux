@@ -24,7 +24,14 @@ env:
 
 jobs:
   compare:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, runner: ubuntu-latest }
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
+    name: compare (${{ matrix.rid }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
@@ -34,7 +41,7 @@ jobs:
         with:
           dotnet-version: "11.0.x"
       - name: cs-linux (NativeAOT)
-        run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out-aot
+        run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
       - name: go-linux
         run: |
           git clone --depth 1 https://github.com/goccy/go-linux "$RUNNER_TEMP/go-linux"
@@ -51,7 +58,8 @@ jobs:
         run: |
           echo "cs-linux $(git rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
           {
-            echo "## $(date -u +%Y-%m-%d), $(nproc) cores ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs))"
+            cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs || true)
+            echo "## $(date -u +%Y-%m-%d), ${{ matrix.rid }}, $(nproc) cores${cpu:+ ($cpu)}"
             echo
             sed 's/^/- /' "$RUNNER_TEMP/versions"
             echo
@@ -61,5 +69,5 @@ jobs:
           cat speed.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: speed
+          name: speed-${{ matrix.rid }}
           path: speed.md
