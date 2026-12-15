@@ -233,6 +233,10 @@ internal sealed unsafe class BlockCpu
         {
             _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative);
             _xjump = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
+            *(long*)(_s + L.A64Exit) = _nc.Exit;
+            *(long*)(_s + L.A64Miss) = _nc.MissStub[0];
+            *(long*)(_s + L.A64MissW) = _nc.MissStub[1];
+            *(long*)(_s + L.A64Helper) = _nc.HelperStub;
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
         }
         *(ulong*)(_s + L.Gen) = _gen;
@@ -860,7 +864,12 @@ internal sealed unsafe class BlockCpu
     /// <summary>Runs a ready block from the dispatcher: the guest pc to go on at (the reason in the state).</summary>
     private ulong Invoke(Block b)
     {
-        if (b.Native != 0) return ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
+        if (b.Native != 0)
+        {
+            // The arm64 code keeps NZCV in the host's flags, from the state's (not lazy ones).
+            if (NativeCode.IsArm64 && *(int*)(_s + L.FlagKind) != 0) BlockOps.LoadFlags((nint)_s);
+            return ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
+        }
         return JitCode.Direct ? ((delegate*<object, nint, ulong>)b.Fn)(b.Target!, (nint)_s) : b.Del!((nint)_s);
     }
 
@@ -1041,13 +1050,13 @@ internal sealed unsafe class BlockCpu
     {
         if (_nc == null) return false;
         (ulong Pc, Insn[] Code)[] blocks = [(b.Pc, b.Code!), .. b.More ?? []];
-        if (!NativeEmitter.Handles(blocks, out uint refused))
+        if (!(NativeCode.IsArm64 ? Arm64Emitter.Handles(blocks, out uint refused) : NativeEmitter.Handles(blocks, out refused)))
         {
             if (s_trace) Console.Error.WriteLine($"bbjit: not native {b.Pc:x}: {refused:x8}");
             return false;
         }
         long start = Stopwatch.GetTimestamp();
-        nint code = NativeEmitter.Emit(_nc, (long)_xjump, blocks);
+        nint code = NativeCode.IsArm64 ? Arm64Emitter.Emit(_nc, (long)_xjump, blocks) : NativeEmitter.Emit(_nc, (long)_xjump, blocks);
         _compileTicks += Stopwatch.GetElapsedTime(start).Ticks;
         if (code == 0) return false;
         b.Native = code;

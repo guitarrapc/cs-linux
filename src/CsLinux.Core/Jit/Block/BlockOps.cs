@@ -65,6 +65,14 @@ internal static class StateLayout
     /// equals the one the link was made in; anything that may end a jump cache entry moves it on.
     /// </summary>
     public const int LinkGen = 464;
+    /// <summary>
+    /// The arm64 code's stubs, called through these (a branch reaches 128 MiB, the arena is larger):
+    /// the exit, the TLB miss of a read and of a write, and the <see cref="SimdFp"/> call.
+    /// </summary>
+    public const int A64Exit = 472;
+    public const int A64Miss = 480;
+    public const int A64MissW = 488;
+    public const int A64Helper = 496;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
