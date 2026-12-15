@@ -50,8 +50,13 @@ jobs:
       - name: Rulidot
         run: |
           git clone --depth 1 https://github.com/mayuki/Rulidot "$RUNNER_TEMP/Rulidot"
-          dotnet build "$RUNNER_TEMP/Rulidot/src/Rulidot.Cli" -c Release -o "$RUNNER_TEMP/rulidot"
-          echo "Rulidot $(git -C "$RUNNER_TEMP/Rulidot" rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
+          # Its main branch may not build at any one time: then the table goes without it.
+          if dotnet build "$RUNNER_TEMP/Rulidot/src/Rulidot.Cli" -c Release -o "$RUNNER_TEMP/rulidot"; then
+            echo "RULIDOT=$RUNNER_TEMP/rulidot/Rulidot.Cli" >> "$GITHUB_ENV"
+            echo "Rulidot $(git -C "$RUNNER_TEMP/Rulidot" rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
+          else
+            echo "::warning::Rulidot $(git -C "$RUNNER_TEMP/Rulidot" rev-parse --short HEAD) did not build; compared without it"
+          fi
       - name: Compare
         env:
           DOTNET_ROWS: ${{ inputs.dotnet && '--dotnet' || '' }}
@@ -63,7 +68,7 @@ jobs:
             echo
             sed 's/^/- /' "$RUNNER_TEMP/versions"
             echo
-            CSLINUX=out-aot/cslinux GOLINUX="$RUNNER_TEMP/golinux" RULIDOT="$RUNNER_TEMP/rulidot/Rulidot.Cli" \
+            CSLINUX=out-aot/cslinux GOLINUX="$RUNNER_TEMP/golinux" RULIDOT="${RULIDOT:-}" \
               scripts/bench/compare.sh -n 3 $DOTNET_ROWS
           } | tee speed.md
           cat speed.md >> "$GITHUB_STEP_SUMMARY"
