@@ -513,15 +513,11 @@ README; its JITs run only on arm64.
 
 ## Requirements
 
-The .NET 11 SDK, and a classic personal access token with
-`read:packages` in `GH_PACKAGES_TOKEN`: the translated kernel,
-[linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs), is the NuGet
-package `LinuxWasm2Cs` on GitHub Packages, which needs a sign-in even to
-restore, and `nuget.config` reads the token from that variable (CI sets
-it from `GITHUB_TOKEN`).
+The .NET 11 SDK. The translated kernel,
+[linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs), comes from
+nuget.org as the package `LinuxWasm2Cs`.
 
 ```sh
-export GH_PACKAGES_TOKEN=<token>
 git clone https://github.com/guitarrapc/cs-linux
 cd cs-linux
 dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~29 MB)

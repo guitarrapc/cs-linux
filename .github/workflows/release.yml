@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -56,10 +55,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental == true }}
     timeout-minutes: 60
-    env:
-      # LinuxWasm2Cs (the translated kernel) is in GitHub Packages; nuget.config reads the token
-      # from GH_PACKAGES_TOKEN (see ci.yml).
-      GH_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
