@@ -5,6 +5,13 @@ set -euo pipefail
 bin="${1:?usage: smoke-test.sh <cslinux>}"
 fail() { echo "smoke-test: $*" >&2; exit 1; }
 
+# Git Bash on Windows: give cslinux Windows paths (C:/...), pass guest paths (/tmp) unconverted,
+# and make real symbolic links (which need Developer Mode).
+if command -v cygpath >/dev/null 2>&1; then
+  export MSYS_NO_PATHCONV=1 MSYS=winsymlinks:nativestrict
+  mktemp() { cygpath -m "$(command mktemp "$@")"; }
+fi
+
 out=$("$bin" --timeout 120 -c 'uname -m')
 [ "$out" = aarch64 ] || fail "uname -m: got '$out'"
 
@@ -93,7 +100,7 @@ wait "$pub" || fail "publish: guest exited with $?: $(cat "$tmp/publish.txt")"
 
 # Network (--allow): DHCP, a TCP download from a host server, UDP, DNS and the rules. The guest
 # reaches the host on its own non-loopback address, a private one: --allow-private-ip.
-hostip=$(hostname -I 2>/dev/null | awk '{print $1}')
+hostip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
 if [ -n "$hostip" ] && command -v python3 >/dev/null; then
   mkdir -p "$tmp/www"
   head -c 2000000 /dev/urandom > "$tmp/www/blob"
