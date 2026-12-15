@@ -32,7 +32,7 @@ internal static class StateLayout
     public const int Jump = 320;
     /// <summary>The jump cache's epoch, in bits 48-63: a new one empties it.</summary>
     public const int Epoch = 328;
-    public const int JumpBits = 16;
+    public const int JumpBits = 18;
 
     /// <summary>The jump cache's hash multiplier (Fibonacci hashing: nearby and page-aliased pcs spread).</summary>
     public const ulong JumpHash = 0x9E3779B97F4A7C15;

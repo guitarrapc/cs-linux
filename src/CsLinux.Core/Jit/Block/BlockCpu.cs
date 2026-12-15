@@ -50,8 +50,8 @@ internal sealed unsafe class BlockCpu
     public const int Threshold = 16;
 
     /// <summary>Blocks before every translation is dropped (their methods are collected).</summary>
-    // Guest dotnet runs through ~200k blocks: fewer slots, and it translated all again many times.
-    private const int MaxBlocks = 1 << 18;
+    // Guest dotnet new/build/run translates about a million blocks: fewer, and it starts over.
+    private const int MaxBlocks = 1 << 20;
 
     private const ulong InvalidTag = ulong.MaxValue;
 
@@ -955,7 +955,6 @@ internal sealed unsafe class BlockCpu
             {
                 _byPc.Remove(pc);
                 Forget(b);
-                NewEpoch();
             }
         }
         known = _byPc.TryGetValue(pc, out b);
@@ -1213,7 +1212,9 @@ internal sealed unsafe class BlockCpu
             foreach (ulong t in next[..nn])
             {
                 if ((t & 3) != 0 || !seen.Add(t)) continue;
-                if (!_byPc.ContainsKey(t) && _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < Threshold / 2) continue;
+                // A block with a translation of its own is linked to, not taken in again: regions
+                // that took every known successor translated the same code about five times over.
+                if (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < Threshold / 2) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
@@ -1273,7 +1274,6 @@ internal sealed unsafe class BlockCpu
                 Forget(b);
             }
         }
-        NewEpoch();
     }
 
     /// <summary>Forgets the blocks of virtual page vpn translated from linear page lin.</summary>
@@ -1313,12 +1313,20 @@ internal sealed unsafe class BlockCpu
             if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b) _byPc.Remove(b.Pc);
             Forget(b);
         }
-        NewEpoch();
     }
 
+    /// <summary>
+    /// Drops a translation: from the jump caches (its own entry: a jump cache holds a translation
+    /// only at its pc's index) and, by a new link generation, from every link to it.
+    /// </summary>
     private void Forget(Block b)
     {
         Unlink("forget");
+        int ji = JumpIndex(b.Pc);
+        if (_jump[ji].Block == b) _jump[ji] = new JumpEntry { Tag = InvalidTag };
+        ulong tag = b.Pc ^ _epoch;
+        if (_native[4 * ji] == tag) _native[4 * ji] = InvalidTag;
+        if (_nc != null && _xjump[4 * ji] == tag) _xjump[4 * ji] = InvalidTag;
         ulong vpn = b.Pc >> 12;
         if (_vpages.TryGetValue(vpn, out var vp))
         {
