@@ -500,9 +500,12 @@ rounds: this host's slow memory phases, described below.)
   x19, x20 and x29 kept in host registers and flags taken from the
   host's; on arm64 hosts, and with `CSLINUX_BBJIT_NATIVE=0`, it emits
   IL (`DynamicMethod`). Loads and stores go through a two-way software
-  TLB of the guest's page tables, checked inline. What it does not
-  translate (floating point, system instructions, faults and system
-  calls) runs on the guest CPU. Blocks are compiled on the thread pool,
+  TLB of the guest's page tables, checked inline. AdvSIMD, floating
+  point, AES, SHA-1/SHA-256 and CRC32 instructions it calls out for to a
+  C# implementation on the same registers (FPCR other than the default
+  goes to the guest CPU, and FPSR's exception flags are not kept). What
+  it does not translate (SIMD loads and stores of structures, system
+  instructions, faults and system calls) runs on the guest CPU. Blocks are compiled on the thread pool,
   the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
   block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
   store-free region, with the blocks it takes in).

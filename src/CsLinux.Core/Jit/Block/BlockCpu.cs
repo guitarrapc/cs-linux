@@ -231,7 +231,7 @@ internal sealed unsafe class BlockCpu
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
         if (NativeCode.Supported)
         {
-            _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative);
+            _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative);
             _xjump = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
         }
@@ -884,6 +884,20 @@ internal sealed unsafe class BlockCpu
         catch
         {
             return 0;
+        }
+    }
+
+    /// <summary>An instruction of native code's run by <see cref="SimdFp"/>: 0, or 1 for kwemu to run it.</summary>
+    [UnmanagedCallersOnly]
+    private static int HelperNative(nint state, uint w, int group)
+    {
+        try
+        {
+            return SimdFp.Exec(state, w, group);
+        }
+        catch
+        {
+            return 1;
         }
     }
 

@@ -92,7 +92,13 @@ internal sealed unsafe class NativeCode : IDisposable
     /// </summary>
     public long[] MissStub { get; } = new long[2];
 
-    public NativeCode(long miss)
+    /// <summary>
+    /// The <see cref="SimdFp"/> stub: called with r11 = group &lt;&lt; 32 | instruction word, the
+    /// registers it reads in the state; returns eax 0, or 1 for kwemu to run it. Uses rcx, rdx, r11.
+    /// </summary>
+    public long HelperStub { get; }
+
+    public NativeCode(long miss, long helper)
     {
         _arena = (byte*)Mmap(0, ArenaSize, 7, 0x22, -1, 0);
         if ((nint)_arena == -1) throw new InvalidOperationException("bbjit: mmap of executable memory failed");
@@ -122,11 +128,14 @@ internal sealed unsafe class NativeCode : IDisposable
             missAt[w] = a.Length;
             EmitMissStub(a, w == 1, miss);
         }
+        int helperAt = a.Length;
+        EmitHelperStub(a, helper);
         a.CopyTo(_arena);
         Entry = (nint)_arena;
         Exit = (long)_arena + exit;
         Flags = (long)_arena + flags;
         for (int w = 0; w < 2; w++) MissStub[w] = (long)_arena + missAt[w];
+        HelperStub = (long)_arena + helperAt;
         _used = _stubsEnd = (a.Length + 63) & ~63;
     }
 
@@ -206,6 +215,20 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Mov(R.Rdx, R.Rax);
         a.AluImm(X64.Add, R.Rsp, 8);
         foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
+        a.Ret();
+    }
+
+    private static void EmitHelperStub(X64 a, long helper)
+    {
+        // The return address and five registers leave rsp aligned at the call.
+        foreach (var r in (ReadOnlySpan<R>)[R.Rsi, R.Rdi, R.R8, R.R9, R.R10]) a.Push(r);
+        a.Mov(R.Rdi, R.R15);
+        a.Mov(R.Rsi, R.R11, false);
+        a.Mov(R.Rdx, R.R11);
+        a.Shift(X64.Shr, R.Rdx, 32);
+        a.MovImm(R.R11, (ulong)helper);
+        a.CallReg(R.R11);
+        foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi]) a.Pop(r);
         a.Ret();
     }
 

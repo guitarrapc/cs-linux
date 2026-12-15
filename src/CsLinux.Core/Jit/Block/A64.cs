@@ -54,6 +54,8 @@ internal enum SimdOp : byte
     /// <summary>FMOV between a general register and Dd, Sd or Vd.D[1].</summary>
     FmovTo,
     FmovFrom,
+    /// <summary>Run by <see cref="SimdFp"/> (<see cref="Insn.Hop"/>), with the general registers and flags it names.</summary>
+    Helper,
 }
 
 /// <summary>Addressing modes of loads and stores.</summary>
@@ -98,6 +100,15 @@ internal struct Insn
     public int Esize, Index, Mode2;
     public bool Q;
 
+    /// <summary>
+    /// <see cref="SimdOp.Helper"/>: the group, the general registers it reads (a mask, never sp), the
+    /// one it writes (-1: none) and whether it reads or writes NZCV (<see cref="SimdFp.ReadsFlags"/>).
+    /// </summary>
+    public Hop Hop;
+    public uint XRead;
+    public sbyte XWrite;
+    public byte HFlags;
+
     /// <summary>MRS/MSR: 1 TPIDR_EL0, 2 NZCV, 3 a constant (<see cref="Const"/>).</summary>
     public int Sys;
     public ulong Const;
@@ -131,6 +142,7 @@ internal static class A64
         else if ((w & 0x0a000000) == 0x08000000) DecodeLoadStore(ref i);
         else if ((w & 0x0e000000) == 0x0a000000) DecodeDPReg(ref i);
         else if ((w & 0x0e000000) == 0x0e000000) DecodeSimd(ref i);
+        if (i.Op == Op.Fallback) SimdFp.Classify(w, ref i);
         return i;
     }
 
@@ -470,7 +482,17 @@ internal static class A64
         {
             uint op = Bits(w, 29, 29), cmode = Bits(w, 15, 12);
             if (Bits(w, 11, 11) == 1) return; // FMOV (half precision)
-            if (cmode == 15) return; // FMOV (vector, immediate)
+            if (cmode == 15)
+            {
+                // FMOV (vector, immediate): single or (op 1, 2D) double constants.
+                uint imm8f = Bits(w, 18, 16) << 5 | Bits(w, 9, 5);
+                if (op == 1 && !i.Q) return;
+                ulong f = SimdFp.ExpandImm(imm8f, op == 1 ? 8 : 4);
+                i.Const = op == 1 ? f : f | f << 32;
+                i.Sop = SimdOp.MovImm;
+                i.Op = Op.Simd;
+                return;
+            }
             ulong imm8 = Bits(w, 18, 16) << 5 | Bits(w, 9, 5);
             ulong imm;
             switch (cmode >> 1)

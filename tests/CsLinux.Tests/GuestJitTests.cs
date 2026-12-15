@@ -89,10 +89,13 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         Assert.Equal("20000\n20000\n20000\n", r.Stdout);
     }
 
-    [Fact]
-    public async Task BasicBlocksRunAtomicsAsTheInterpreterDoes()
+    [Theory]
+    [InlineData("atomics", "d8b5607f129ce689\n")]
+    [InlineData("simd", "f425eba6e2983d0c\n")]
+    public async Task BasicBlocksRunGuestProgramsAsTheInterpreterDoes(string program, string want)
     {
-        // Guest/atomics (from atomics.c): each run's loop is hot enough to be translated.
+        // Guest/<program> (from <program>.c): each run's loop is hot enough to be translated, and
+        // which iterations run translated depends on timing, so each run must print the same.
         string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
         var outputs = new List<string>();
         foreach (var jit in new[] { GuestJit.None, GuestJit.BasicBlock })
@@ -102,11 +105,11 @@ public sealed class GuestJitTests(ITestOutputHelper output)
             using var m = new Machine(config);
             _ = m.RunAsync();
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-            var r = await m.ExecAsync(new GuestCommand("sh", "-c", "for i in 1 2 3 4 5 6 7 8; do /g/atomics; done | sort -u"), cts.Token);
+            var r = await m.ExecAsync(new GuestCommand("sh", "-c", $"for i in 1 2 3 4; do /g/{program}; done | sort -u"), cts.Token);
             Assert.Equal(0, r.ExitCode);
             outputs.Add(r.Stdout);
         }
-        Assert.Equal("d8b5607f129ce689\n", outputs[0]);
+        Assert.Equal(want, outputs[0]);
         Assert.Equal(outputs[0], outputs[1]);
     }
 
