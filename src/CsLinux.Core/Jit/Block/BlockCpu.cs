@@ -288,7 +288,7 @@ internal sealed unsafe class BlockCpu
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)}");
-        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit");
+        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         if (_self.IsAllocated) _self.Free();
@@ -603,7 +603,7 @@ internal sealed unsafe class BlockCpu
         if (second[0] == vpn)
         {
             (first[0], first[1], second[0], second[1]) = (second[0], second[1], first[0], first[1]);
-            return (nint)(first[1] + va);
+            return (nint)(first[1] + (va & 0xfff));
         }
         _c.Misses++;
         if (!Walk(_cpu, va, write ? AccWrite : AccRead, out ulong lin)) return 0;
@@ -613,7 +613,7 @@ internal sealed unsafe class BlockCpu
             DropPage(lin);
             return 0;
         }
-        SetTlb(vpn, (ulong)_base + lin - (vpn << 12), write);
+        SetTlb(vpn, (ulong)_base + lin, write);
         return (nint)(_base + lin + (va & 0xfff));
     }
 
@@ -824,7 +824,7 @@ internal sealed unsafe class BlockCpu
             for (int i = 0; i < L.TlbSets; i++)
             {
                 ulong* e = (ulong*)(_s + way + i * L.TlbEntry);
-                if (e[2] != InvalidTag && e[3] + (e[2] << 12) == host) (e[2], e[3]) = (InvalidTag, 0);
+                if (e[2] != InvalidTag && e[3] == host) (e[2], e[3]) = (InvalidTag, 0);
             }
         }
     }
