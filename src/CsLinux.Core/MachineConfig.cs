@@ -210,6 +210,15 @@ public sealed class MachineConfig
     /// </summary>
     public bool Gpu { get; set; }
 
+    /// <summary>
+    /// Offloads the guest's GL to the browser that shows <see cref="Display"/>, as unkernel's
+    /// <c>--gl</c> does: the guest's Mesa (<c>GALLIUM_DRIVER=virpipe</c>) sends its commands through
+    /// the distribution's vtest forwarder (<c>kwbox vtest bridge</c>, started at boot) to the page,
+    /// where virglrenderer (unkernel's build, downloaded once) runs them on WebGL2. Needs a
+    /// Display and a distribution that has the forwarder (unkernel's Debian).
+    /// </summary>
+    public bool Gl { get; set; }
+
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
 

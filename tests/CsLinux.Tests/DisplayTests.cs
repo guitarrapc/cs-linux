@@ -124,4 +124,45 @@ public sealed class DisplayTests
         var second = await own.ReceiveAsync(buf, CancellationToken.None);
         Assert.Equal(new byte[] { 1, 0, 0, 0, 0 }, buf[..second.Count]);
     }
+
+    [Fact]
+    public async Task GlStreamReachesThePage()
+    {
+        var m = new Machine(new MachineConfig { Display = new DisplaySize(320, 200), Gl = true, ExecTimeout = TimeSpan.FromSeconds(60) });
+        using var _m = m;
+        _ = m.RunAsync();
+        using var viewer = CsLinux.Viewer.DisplayViewer.Start(m, new IPEndPoint(IPAddress.Loopback, 0));
+        using var page = new ClientWebSocket();
+        page.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
+        await page.ConnectAsync(new Uri($"ws://{viewer.Address.Authority}/ws"), CancellationToken.None);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var buf = new byte[1 << 16];
+        async Task<byte[]> Next(byte type)
+        {
+            while (true)
+            {
+                var r = await page.ReceiveAsync(buf, cts.Token);
+                Assert.True(r.EndOfMessage);
+                if (r.Count > 0 && buf[0] == type) return buf[1..r.Count];
+            }
+        }
+        // The guest's forwarder connects: the page is told a stream starts, and answers READY
+        // (u32 length 5, u32 client 0, u8 type 4) as unkernel's StreamHost does.
+        await Next(6);
+        await page.SendAsync(new byte[] { 8, 5, 0, 0, 0, 0, 0, 0, 0, 4 }, WebSocketMessageType.Binary, true, cts.Token);
+        // On READY it makes its vtest socket and says so in a LOG frame (type 5).
+        var text = new System.Text.StringBuilder();
+        while (!text.ToString().Contains("ready"))
+        {
+            var d = await Next(5);
+            for (int o = 0; o + 9 <= d.Length;)
+            {
+                int n = BitConverter.ToInt32(d, o);
+                if (d[o + 8] == 5) text.Append(System.Text.Encoding.UTF8.GetString(d, o + 9, n - 5));
+                o += 4 + n;
+            }
+        }
+        var socket = await m.ExecAsync(new GuestCommand("sh", "-c", "test -S /tmp/.virgl_test && echo ok"), cts.Token);
+        Assert.Equal("ok\n", socket.Stdout);
+    }
 }

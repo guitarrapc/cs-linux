@@ -77,6 +77,7 @@ function status() {
   parts.push(mode.w ? `${mode.w}x${mode.h} · ${fps} updates/s` : "no picture yet: waiting for a program to open /dev/fb0");
   parts.push(open & KEYBOARD ? "keyboard: guest" : "keyboard: console");
   if (hasSound) parts.push(!audio || audio.state !== "running" ? "sound: click the picture to turn it on" : "sound: on");
+  if (glLoading) parts.push(gl ? "GL: " + gl.mine.size + " clients" : glWhat || "GL: loading");
   if (open & TABLET) parts.push("pointer: tablet");
   else if (open & MOUSE) parts.push(document.pointerLockElement === canvas ? "mouse: locked (Esc frees it)" : "mouse: click the picture to lock");
   bar.textContent = parts.join("  ·  ");
@@ -128,6 +129,116 @@ function onMessage(ev) {
     case 4:
       play(v);
       break;
+    case 5:
+      glData(new Uint8Array(ev.data, 1));
+      break;
+    case 6:
+      glReset();
+      break;
+  }
+}
+
+// Guest GL (--gl): the guest's vtest forwarder streams its clients' commands here, framed as
+// unkernel's StreamHost (js/core/gl-stream.ts) reads them: u32 length, u32 client id, u8 type
+// (1 open, 2 data, 3 close, 4 ready, 5 log), payload. virglrenderer (unkernel's virgl.mjs,
+// loaded from this server on the first stream) runs them on this page's WebGL2.
+const MUX = { OPEN: 1, DATA: 2, CLOSE: 3, READY: 4, LOG: 5 };
+let gl = null;        // { renderer, mine: stream id -> renderer id, routes: renderer id -> stream id }
+let glLoading = null;
+let glQueue = [];     // stream bytes that came before the renderer
+let glBuf = new Uint8Array(1 << 16), glR = 0, glW = 0;
+let glNext = 1, glBusy = null, glGen = 0, glWhat = "";
+
+function glFrame(type, id, payload) {
+  const n = 5 + (payload ? payload.length : 0);
+  const b = new Uint8Array(1 + 4 + n);
+  const v = new DataView(b.buffer);
+  b[0] = 8;
+  v.setUint32(1, n, true);
+  v.setUint32(5, id, true);
+  b[9] = type;
+  if (payload) b.set(payload, 10);
+  if (ws && ws.readyState === 1) ws.send(b);
+}
+
+async function glLoad() {
+  const mod = await import("/virgl.mjs");
+  const M = await mod.default({ print: (s) => console.log("virgl:", s), printErr: (s) => console.log("virgl:", s), locateFile: (p) => p.endsWith(".wasm") ? "/virgl.wasm" : p });
+  const attrs = { alpha: false, depth: false, stencil: false, antialias: false, powerPreference: "high-performance" };
+  if (M.virgl.gpu && M.virgl.gpu.blit) Object.assign(attrs, { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: false });
+  const ctx2 = new OffscreenCanvas(1, 1).getContext("webgl2", attrs);
+  if (!ctx2) throw new Error("no WebGL2 here");
+  const renderer = new M.virgl.Renderer(ctx2);
+  glWhat = await renderer.init();
+  const g = { renderer, mine: new Map(), routes: new Map() };
+  renderer.onreply = (rid, bytes) => { const id = g.routes.get(rid); if (id !== undefined) glFrame(MUX.DATA, id, bytes); };
+  renderer.onclose = (rid) => { const id = g.routes.get(rid); if (id === undefined) return; g.routes.delete(rid); g.mine.delete(id); glFrame(MUX.CLOSE, id); };
+  return g;
+}
+
+// A new stream: every client of the old one is gone; the forwarder waits for READY.
+function glReset() {
+  glGen++;
+  if (gl) {
+    for (const rid of gl.mine.values()) gl.renderer.close(rid);
+    gl.mine.clear(); gl.routes.clear();
+  }
+  glQueue = []; glR = glW = 0; glBusy = null;
+  if (!gl && !glLoading) {
+    glLoading = glLoad().then((g) => { gl = g; status(); glPump(); },
+      (e) => { glWhat = "GL: " + (e && e.message || e); console.error(e); status(); });
+  }
+  glFrame(MUX.READY, 0);
+  status();
+}
+
+function glData(bytes) {
+  glQueue.push(bytes.slice());
+  glPump();
+}
+
+// Feeds whole messages to the renderer; a busy renderer (a promise from feed) holds the rest.
+async function glPump() {
+  if (!gl || glBusy) return;
+  const gen = glGen;
+  while (glQueue.length) {
+    const chunk = glQueue.shift();
+    if (glW + chunk.length > glBuf.length) {
+      glBuf.copyWithin(0, glR, glW); glW -= glR; glR = 0;
+      if (glW + chunk.length > glBuf.length) {
+        const b = new Uint8Array(Math.max(glBuf.length * 2, glW + chunk.length));
+        b.set(glBuf.subarray(0, glW)); glBuf = b;
+      }
+    }
+    glBuf.set(chunk, glW); glW += chunk.length;
+    while (glW - glR >= 4) {
+      const n = new DataView(glBuf.buffer, glR, 4).getUint32(0, true);
+      if (n < 5) { console.error("GL stream: frame of", n, "bytes"); ws.close(); return; }
+      if (glW - glR - 4 < n) break;
+      const m = glBuf.slice(glR + 4, glR + 4 + n);
+      glR += 4 + n;
+      if (glR === glW) glR = glW = 0;
+      const id = new DataView(m.buffer).getUint32(0, true), type = m[4], payload = m.subarray(5);
+      const rid = gl.mine.get(id);
+      if (type === MUX.OPEN && rid === undefined) {
+        const r = glNext++;
+        gl.mine.set(id, r); gl.routes.set(r, id);
+        gl.renderer.open(r);
+      } else if (type === MUX.DATA && rid !== undefined) {
+        const busy = gl.renderer.feed(rid, payload);
+        if (busy) {
+          glBusy = busy;
+          await busy;
+          if (gen !== glGen) return;
+          glBusy = null;
+        }
+      } else if (type === MUX.CLOSE && rid !== undefined) {
+        gl.mine.delete(id); gl.routes.delete(rid);
+        gl.renderer.close(rid);
+      } else if (type === MUX.LOG) {
+        console.log("gl:", new TextDecoder().decode(payload));
+      }
+    }
   }
 }
 
