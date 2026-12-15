@@ -7,6 +7,13 @@ fail() { echo "smoke-test: $*" >&2; exit 1; }
 # timeout(1) is GNU coreutils': macOS has none, so perl's alarm (kept across exec) stands in.
 with_timeout() { if command -v timeout >/dev/null; then timeout "$@"; else perl -e 'alarm shift; exec @ARGV or die' "$@"; fi; }
 
+# Git Bash on Windows: give cslinux Windows paths (C:/...), pass guest paths (/tmp) unconverted,
+# and make real symbolic links (which need Developer Mode).
+if command -v cygpath >/dev/null 2>&1; then
+  export MSYS_NO_PATHCONV=1 MSYS=winsymlinks:nativestrict
+  mktemp() { cygpath -m "$(command mktemp "$@")"; }
+fi
+
 out=$("$bin" --timeout 120 -c 'uname -m')
 [ "$out" = aarch64 ] || fail "uname -m: got '$out'"
 
