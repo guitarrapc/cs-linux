@@ -123,8 +123,6 @@ jobs:
   packages:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      GH_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
