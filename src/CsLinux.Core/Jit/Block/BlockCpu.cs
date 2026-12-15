@@ -232,6 +232,8 @@ internal sealed unsafe class BlockCpu
         /// <summary>No instruction writes memory or ends in an SVC (<see cref="Verify"/> can check it).</summary>
         public bool Pure = code != null && Array.TrueForAll(code, i => !i.Stores && i.Op != Op.Svc);
         public uint[]? Words;
+        /// <summary>The <see cref="_resetGen"/> it was made in: the native worker drops it after a reset.</summary>
+        public int ResetGen;
     }
 
     private const ulong Dead = ulong.MaxValue;
@@ -307,6 +309,7 @@ internal sealed unsafe class BlockCpu
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
+        StopNative();
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
         NativeMemory.AlignedFree(_native);
@@ -416,6 +419,13 @@ internal sealed unsafe class BlockCpu
             int ji = JumpIndex(_pc);
             if (b.Native != 0)
             {
+                // Code the native worker added since this thread last ran new code: made visible.
+                int published = Volatile.Read(ref _published);
+                if (published != _synced)
+                {
+                    _synced = published;
+                    _nc!.Synchronize();
+                }
                 // It holds (Lookup found it so): links into it run it again.
                 Unguard(b);
                 if (_xjump[4 * ji] != (_pc ^ _epoch)) CacheX(b, ji);
@@ -1084,7 +1094,15 @@ internal sealed unsafe class BlockCpu
             _c.Translated++;
             _c.GuestInsns += code.Length;
             if (nb.More != null) foreach (var (_, c) in nb.More) _c.GuestInsns += c.Length;
-            if (!TryNative(nb) && RuntimeFeature.IsDynamicCodeSupported) Enqueue(nb);
+            if (_nc != null && s_async)
+            {
+                nb.ResetGen = _resetGen;
+                NativeEnqueue(nb);
+            }
+            else if (!TryNative(nb) && RuntimeFeature.IsDynamicCodeSupported)
+            {
+                Enqueue(nb);
+            }
         }
         if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
         ref var page = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, pc >> 12, out _);
@@ -1114,13 +1132,14 @@ internal sealed unsafe class BlockCpu
         nint code = NativeCode.IsArm64 ? Arm64Emitter.Emit(_nc, (long)_xjump, blocks) : NativeEmitter.Emit(_nc, (long)_xjump, blocks, out stale);
         b.Stale = stale;
         b.ArenaGen = _nc.Generation;
-        _compileTicks += Stopwatch.GetElapsedTime(start).Ticks;
+        Interlocked.Add(ref _compileTicks, Stopwatch.GetElapsedTime(start).Ticks);
         if (code == 0) return false;
         b.Native = code;
         b.Code = null;
         b.More = null;
+        // Last: the dispatcher runs the code once it sees it ready (volatile: the rest before).
         b.Ready = true;
-        _c.Native2++;
+        Interlocked.Increment(ref _c.Native2);
         return true;
     }
 
@@ -1419,6 +1438,16 @@ internal sealed unsafe class BlockCpu
 
     private void Reset()
     {
+        // The native worker is not adding code meanwhile; what it has queued is dropped.
+        lock (_nlock)
+        {
+            _resetGen++;
+            ResetLocked();
+        }
+    }
+
+    private void ResetLocked()
+    {
         _c.Resets++;
         _byPc.Clear();
         _pages.Clear();
@@ -1443,6 +1472,72 @@ internal sealed unsafe class BlockCpu
     }
 
     // ---- compiling ------------------------------------------------------------------
+
+    /// <summary>
+    /// Native code is made on a thread of its own (CSLINUX_BBJIT_ASYNC=0: on the guest's, when the
+    /// block is translated): the guest runs the block on kwemu meanwhile, and the making and the
+    /// checking of the code (<see cref="CodeCheck"/>) stay off its path.
+    /// </summary>
+    private static readonly bool s_async = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ASYNC") != "0" && Environment.ProcessorCount > 1;
+
+    private readonly ConcurrentQueue<Block> _nqueue = new();
+    private readonly SemaphoreSlim _nsignal = new(0);
+    /// <summary>Held while the worker makes code, and by <see cref="Reset"/>.</summary>
+    private readonly object _nlock = new();
+    private Thread? _nworker;
+    private volatile bool _nstop;
+    private int _resetGen;
+    /// <summary>Blocks the worker made code for, and how many of those this thread has synchronized with.</summary>
+    private int _published, _synced;
+
+    private void NativeEnqueue(Block b)
+    {
+        _nqueue.Enqueue(b);
+        if (_nworker == null)
+        {
+            _nworker = new Thread(NativeWork) { IsBackground = true, Name = "bbjit native" };
+            _nworker.Start();
+        }
+        _nsignal.Release();
+    }
+
+    private void NativeWork()
+    {
+        while (true)
+        {
+            _nsignal.Wait();
+            if (_nstop) return;
+            while (_nqueue.TryDequeue(out var b))
+            {
+                if (_nstop) return;
+                if (b.Gen == Dead || _machine.Exited || Interlocked.Exchange(ref b.Claimed, 1) != 0) continue;
+                bool made, live;
+                lock (_nlock)
+                {
+                    live = b.ResetGen == _resetGen && b.Gen != Dead;
+                    made = live && TryNative(b);
+                }
+                if (made)
+                {
+                    Interlocked.Increment(ref _published);
+                }
+                else if (live && RuntimeFeature.IsDynamicCodeSupported)
+                {
+                    Volatile.Write(ref b.Claimed, 0);
+                    Enqueue(b);
+                }
+            }
+        }
+    }
+
+    /// <summary>Stops the native worker (before the arena goes).</summary>
+    private void StopNative()
+    {
+        if (_nworker == null) return;
+        _nstop = true;
+        _nsignal.Release();
+        _nworker.Join();
+    }
 
     /// <summary>Threads of the pool that compile at once.</summary>
     private static readonly int s_workers = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);

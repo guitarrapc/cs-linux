@@ -162,11 +162,15 @@ internal sealed unsafe class NativeCode : IDisposable
             EmitArm64Call(arm, helper, false, false);
             int flush = arm.Count;
             EmitArm64Flush(arm);
+            int isb = arm.Count;
+            arm.Isb();
+            arm.Ret();
             arm.Resolve();
             JitWritable(true);
             arm.CopyTo(_write);
             JitWritable(false);
             _flush = (nint)(_arena + 4 * flush);
+            _isb = (nint)(_arena + 4 * isb);
             FlushCache(_write, _arena, arm.Length);
             Entry = (nint)_arena;
             Exit = (long)_arena + 4 * exitA;
@@ -259,7 +263,17 @@ internal sealed unsafe class NativeCode : IDisposable
     private X64Verifier? _x64Check;
 
     /// <summary>arm64: the stub that makes code written through the writable view visible to instruction fetch.</summary>
-    private nint _flush;
+    private nint _flush, _isb;
+
+    /// <summary>
+    /// Makes this thread see the code another thread added since it last ran any (cross-modifying
+    /// code): ISB on arm64, a serializing CPUID on x64.
+    /// </summary>
+    public void Synchronize()
+    {
+        if (IsArm64) ((delegate* unmanaged<void>)_isb)();
+        else if (System.Runtime.Intrinsics.X86.X86Base.IsSupported) System.Runtime.Intrinsics.X86.X86Base.CpuId(0, 0);
+    }
 
     private void FlushCache(byte* write, byte* exec, int length)
     {
