@@ -73,6 +73,11 @@ internal static class StateLayout
     public const int A64Miss = 480;
     public const int A64MissW = 488;
     public const int A64Helper = 496;
+    /// <summary>
+    /// x64: set by an exit that is not linked yet to its link site's number plus one (a 32-bit word),
+    /// for the dispatcher to link it to the code it runs next (<see cref="NativeCode.Link"/>).
+    /// </summary>
+    public const int LinkSite = 504;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed

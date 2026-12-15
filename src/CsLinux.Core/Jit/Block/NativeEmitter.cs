@@ -253,6 +253,7 @@ internal sealed class NativeEmitter
             if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump), "x64", blocks[0].Pc)) return 0;
         }
         nint at = code.Add(e._a, blocks[0].Pc);
+        if (at != 0) code.AddSites(at, e._sites);
         stale = at == 0 ? 0 : at + e._a.Offset(e._stale);
         return at;
     }
@@ -540,6 +541,47 @@ internal sealed class NativeEmitter
             if (!end || j != _bi + 1) a.Jmp(_starts[j]);
             return;
         }
+        if (!s_direct)
+        {
+            ExitSlot(pc);
+            return;
+        }
+        // A direct link (NativeCode.Link): the dispatcher points it at the code for pc.
+        {
+            StorePool();
+            Count(0);
+            int unlinked = a.NewLabel();
+            int mov = a.Length;
+            a.MovAbs(R.Rdx, (ulong)_code.ZeroCell);
+            a.Load(R.Rdx, new Mem(R.Rdx));
+            a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
+            a.J(CC.NE, unlinked);
+            int jmp = a.Length;
+            a.Jmp(unlinked);
+            int n = _code.SiteCount + _sites.Count;
+            _sites.Add((mov, jmp));
+            _cold.Add(() =>
+            {
+                a.Bind(unlinked);
+                Count(8);
+                a.MovImm(R.Rax, pc);
+                a.StoreImm(S(L.LinkSite), n + 1, 4);
+                a.JmpTo(_code.Exit);
+            });
+            return;
+        }
+    }
+
+    /// <summary>The link sites of the region's exits (offsets of their mov and jmp).</summary>
+    private readonly List<(int Mov, int Jmp)> _sites = [];
+
+    /// <summary>CSLINUX_BBJIT_DIRECT=0: static exits link through {code, cell} slots, not directly.</summary>
+    private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DIRECT") != "0";
+
+    /// <summary>Continues at a static pc through a {code, cell} slot (CSLINUX_BBJIT_DIRECT=0).</summary>
+    private void ExitSlot(ulong pc)
+    {
+        var a = _a;
         int i = L.JumpIndex(pc);
         long slot = _code.NewSlot();
         if (slot == 0)

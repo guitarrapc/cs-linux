@@ -259,6 +259,15 @@ internal sealed class X64
         }
     }
 
+    /// <summary>mov dst, imm64 in its 10-byte form, whatever the value (an immediate patched later).</summary>
+    public void MovAbs(R dst, ulong imm)
+    {
+        RexRR(true, 0, (int)dst);
+        Byte(0xb8 + ((int)dst & 7));
+        I32((int)imm);
+        I32((int)(imm >> 32));
+    }
+
     /// <summary>mov dst, imm (the shortest form).</summary>
     public void MovImm(R dst, ulong imm)
     {
