@@ -16,8 +16,8 @@ namespace CsLinux.Jit.Block;
 /// BasicBlockJIT): <see cref="Run"/> takes kwemu's kw_run in the kernel's function table, and
 /// the TLB hooks follow kw_set_pgd, kw_flush_tlb_all and kw_flush_tlb_range. A block (straight-line
 /// code up to a branch) that has started <see cref="Threshold"/> times is translated to IL, which
-/// .NET compiles on a thread of the pool; until then, and for what the translator does not take,
-/// kwemu runs the guest's code.
+/// .NET compiles on a thread of the pool (to x64 after <see cref="X64Threshold"/>); until then,
+/// and for what the translator does not take, kwemu runs the guest's code.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -46,8 +46,20 @@ internal sealed unsafe class BlockCpu
 
     private const int MaxBlock = 64, PageSize = 4096;
 
-    /// <summary>How many times a block starts on kwemu before it is translated.</summary>
+    /// <summary>How many times a block starts on kwemu before it is translated to IL (.NET compiles it).</summary>
     public const int Threshold = 16;
+
+    /// <summary>
+    /// How many times before it is translated to x64: each start of a cold block on kwemu costs a call
+    /// into kw_run, and x64 links do not end when code is dropped (it is guarded), so more code costs
+    /// less than it did. The SDK's new and build took 10-15% less than with <see cref="Threshold"/>; 2
+    /// was no better.
+    /// arm64's links still end on every drop (<see cref="L.LinkGen"/>): it keeps <see cref="Threshold"/>.
+    /// </summary>
+    public const int X64Threshold = 4;
+
+    /// <summary>This CPU's threshold: <see cref="X64Threshold"/> with x64 code, else <see cref="Threshold"/>.</summary>
+    private readonly int _threshold = Threshold;
 
     /// <summary>Blocks before every translation is dropped (their methods are collected).</summary>
     // Guest dotnet new/build/run translates about a million blocks: fewer, and it starts over.
@@ -246,7 +258,11 @@ internal sealed unsafe class BlockCpu
             *(long*)(_s + L.A64MissW) = _nc.MissStub[1];
             *(long*)(_s + L.A64Helper) = _nc.HelperStub;
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
-            if (!NativeCode.IsArm64) _nc.AddStaleStub((long)_xjump);
+            if (!NativeCode.IsArm64)
+            {
+                _nc.AddStaleStub((long)_xjump);
+                _threshold = X64Threshold;
+            }
         }
         *(ulong*)(_s + L.Gen) = _gen;
         *(ulong*)(_s + L.LinkGen) = 1;
@@ -1007,7 +1023,7 @@ internal sealed unsafe class BlockCpu
         if (!known)
         {
             ref byte count = ref _counts[(int)((pc * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))];
-            if (count < Threshold - 1)
+            if (count < _threshold - 1)
             {
                 count++;
                 return null;
@@ -1263,7 +1279,7 @@ internal sealed unsafe class BlockCpu
                 if ((t & 3) != 0 || !seen.Add(t)) continue;
                 // A block with a translation of its own is linked to, not taken in again: regions
                 // that took every known successor translated the same code about five times over.
-                if (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < Threshold / 2) continue;
+                if (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < _threshold / 2) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
