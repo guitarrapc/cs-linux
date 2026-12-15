@@ -234,8 +234,8 @@ address.
 | `--jit`, `--jit=block` | compile the guest's hot code: `--jit` (or `--jit=region`) the region JIT, `--jit=block` the basic-block JIT; without it the guest CPU interprets |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
 | `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
-| `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0`, KMS; 2D) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
-| `--gl` | offload the guest's GL to the display page's WebGL2 (unkernel's vtest path): programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`) render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
+| `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
+| `--gl` | offload the guest's GL to the display page's WebGL2: with `--gpu` the virtio-gpu has virgl 3D, so Mesa's `virgl` driver (X's modesetting with glamor, Wayland compositors, GL programs) renders there; without it, programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`, unkernel's vtest path) do. Either way they render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
 | `--va` | decode the guest's video in the display page's WebCodecs `VideoDecoder` (VA-API: VP9, H.264, AV1; the base's `kw_drv_video.so`, which libva loads for the virtio-gpu device); implies `--gpu` (needs `--display`) |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
@@ -279,6 +279,23 @@ time, and GL programs wait while no page is open (`glxgears` is in Debian's
 ```sh
 cslinux --distro debian.erofs -m 2048 --display --gl --jit \
   -c 'sudo X :0 & sleep 5; DISPLAY=:0 GALLIUM_DRIVER=virpipe glxgears'
+```
+
+With `--gpu --gl` the guest's virtio-gpu has virgl 3D: the stock
+virtio_gpu DRM driver and Mesa's `virgl` driver send their commands to
+the page (unkernel's GpuRenderer on the same virglrenderer), which also
+presents the scanout, so frames never cross the socket. X's modesetting
+driver renders with glamor there and GL programs need no environment
+variable. The renderer's state lives in the page: open it before GL
+programs start (capsets fail at once while no page is open, and Mesa
+falls back to software), and restart them after reloading it. Debian's
+image uses fbdev for X by default; for modesetting, point X at a
+configuration directory with a `Driver "modesetting"` device:
+
+```sh
+cslinux --distro debian.erofs -m 2048 --display --gpu --gl --jit \
+  -c 'mkdir /tmp/x; printf "Section \"Device\"\n Identifier \"g\"\n Driver \"modesetting\"\nEndSection\n" > /tmp/x/ms.conf;
+      cp /etc/X11/xorg.conf.d/20-kw-input.conf /tmp/x; sudo X :0 -configdir /tmp/x & sleep 5; DISPLAY=:0 glxgears'
 ```
 
 With `--va`, programs that decode with VA-API (ffmpeg's and mpv's
@@ -345,7 +362,7 @@ itself. Each property gives it one thing:
 | `ExecTimeout`, `MaxExecOutputBytes` | a time limit and an output limit for `ExecAsync` |
 | `Jit` | how the guest's code runs: `GuestJit.None` (the default, interpreted), `GuestJit.Region` or `GuestJit.BasicBlock` |
 | `Display` | a display (`/dev/fb0`) of that size and evdev input devices; `Machine.Display` reads its frames and sends keys and pointer events, and `Viewer.DisplayViewer` shows it in a web browser |
-| `Gpu` | a virtio-gpu (KMS, 2D) on the display: a KMS client's scanout is shown instead of the framebuffer while it has one |
+| `Gpu` | a virtio-gpu (KMS) on the display: a KMS client's scanout is shown instead of the framebuffer while it has one; with `Gl` it has virgl 3D, rendered and presented by one viewer page (unkernel's GpuRenderer) |
 | `Gl` | the guest's GL rendered by the viewer page's WebGL2: the base's vtest forwarder (`kwbox vtest bridge`) is started at boot and its stream goes to one viewer page at a time |
 | `Va` | the guest's VA-API decoding done by the viewer page's WebCodecs (unkernel's VA host, bundled); needs `Gpu` |
 | `Sound` | a sound card (playback); `Machine.Sound` hands over what the guest plays, and the viewer page plays it |

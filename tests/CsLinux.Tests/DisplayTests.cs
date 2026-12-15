@@ -182,7 +182,7 @@ public sealed class DisplayTests
         page.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
         await page.ConnectAsync(new Uri($"ws://{viewer.Address.Authority}/ws"), CancellationToken.None);
         using var http = new HttpClient();
-        Assert.Contains("VaHost", await http.GetStringAsync(new Uri(viewer.Address, "/va.js")));
+        Assert.Contains("VaHost", await http.GetStringAsync(new Uri(viewer.Address, "/unkernel.js")));
 
         var exec = m.ExecAsync(new GuestCommand("sh", "-c", "(echo ping; sleep 10) | kwbox vsock connect 1024 2"), cts.Token);
         var buf = new byte[1 << 16];
@@ -202,5 +202,18 @@ public sealed class DisplayTests
         await page.SendAsync((byte[])[10, .. open], WebSocketMessageType.Binary, true, cts.Token);
         var r = await exec;
         Assert.Equal("pong\n", r.Stdout);
+    }
+
+    [Fact]
+    public async Task VirtioGpuOffersVirglWithGl()
+    {
+        foreach (bool gl in new[] { false, true })
+        {
+            using var m = new Machine(new MachineConfig { Display = new DisplaySize(320, 200), Gpu = true, Gl = gl, ExecTimeout = TimeSpan.FromSeconds(60) });
+            _ = m.RunAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+            var r = await m.ExecAsync(new GuestCommand("sh", "-c", "dmesg | grep -o '[+-]virgl'"), cts.Token);
+            Assert.Equal(gl ? "+virgl\n" : "-virgl\n", r.Stdout);
+        }
     }
 }

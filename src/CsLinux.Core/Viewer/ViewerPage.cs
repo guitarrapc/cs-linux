@@ -99,6 +99,7 @@ function onMessage(ev) {
       mode = { w: v.getUint16(1, true), h: v.getUint16(3, true) };
       if (mode.w) { canvas.width = mode.w; canvas.height = mode.h; }
       ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      if (gpuR) gpuR.drawFrame(ctx, true);
       fit(); status();
       break;
     case 2: {
@@ -148,7 +149,84 @@ function onMessage(ev) {
       if (c) c.end();
       break;
     }
+    case 11:
+      gpuRequest(ev.data, v);
+      break;
   }
+}
+
+// virtio-gpu 3D (--gpu with --gl): unkernel's GpuRenderer (bundled in /unkernel.js) runs the
+// guest's virtio-gpu commands on the shared virglrenderer and presents the scanout here; the
+// host sends each command in order and gets the answers of the ones it waits for.
+let gpuR = null, gpuLoading = null;
+function gpuRenderer() {
+  return gpuLoading ??= import("/unkernel.js").then((m) => {
+    const r = new m.GpuRenderer(() => loadVirgl().then((c) => ({ gpu: c.gpu, gl: c.gl })), { log: (s) => console.log(s) });
+    r.onFrame = () => {
+      const s = r.scanout;
+      if (!s) return;
+      if (canvas.width !== s.width || canvas.height !== s.height) { canvas.width = s.width; canvas.height = s.height; fit(); }
+      if (r.drawFrame(ctx, true)) frames++;
+    };
+    gpuR = r;
+    return r;
+  });
+}
+const gpuQueue = [];
+let gpuBusy = false;
+function gpuRequest(buf, v) {
+  gpuQueue.push([buf, v]);
+  if (!gpuBusy) gpuRun();
+}
+// In order: the renderer module loads once, then every request goes to it as it came.
+async function gpuRun() {
+  gpuBusy = true;
+  const r = gpuR ?? await gpuRenderer();
+  while (gpuQueue.length) {
+    const [buf, v] = gpuQueue.shift();
+    const op = v.getUint8(1), seq = v.getUint32(2, true), n = v.getUint32(6, true);
+    const cmd = new Uint8Array(buf, 10, n), readLen = v.getUint32(10 + n, true);
+    const data = buf.byteLength > 14 + n ? new Uint8Array(buf, 14 + n) : undefined;
+    const req = { cmd, data, readLen: readLen || undefined };
+    try {
+      if (op === 2) {
+        r.start();
+        r.init.then((init) => gpuReady(init), (e) => console.error("gpu:", e));
+      } else if (op === 3) r.reset();
+      else if (op === 0) r.post(req);
+      else Promise.resolve(r.call(req)).then((x) => gpuReply(seq, x.code, x.data), () => gpuReply(seq, 0x1200));
+    } catch (e) {
+      console.error("gpu:", e);
+      if (op === 1) gpuReply(seq, 0x1200);
+    }
+  }
+  gpuBusy = false;
+}
+function gpuReply(seq, code, data) {
+  if (!ws || ws.readyState !== 1) return;
+  const b = new Uint8Array(9 + (data ? data.length : 0));
+  b[0] = 11;
+  const dv = new DataView(b.buffer);
+  dv.setUint32(1, seq, true);
+  dv.setUint32(5, code, true);
+  if (data) b.set(data, 9);
+  ws.send(b);
+}
+function gpuReady(init) {
+  if (!ws || ws.readyState !== 1) return;
+  let n = 1 + 4 + 4 + init.formats.length * 4;
+  for (const c of init.capsets) n += 12 + c.data.length;
+  const b = new Uint8Array(n), dv = new DataView(b.buffer);
+  b[0] = 12;
+  let o = 1;
+  dv.setUint32(o, init.capsets.length, true); o += 4;
+  for (const c of init.capsets) {
+    dv.setUint32(o, c.id, true); dv.setUint32(o + 4, c.version, true); dv.setUint32(o + 8, c.data.length, true); o += 12;
+    b.set(c.data, o); o += c.data.length;
+  }
+  dv.setUint32(o, init.formats.length, true); o += 4;
+  for (const f of init.formats) { dv.setUint32(o, f, true); o += 4; }
+  ws.send(b);
 }
 
 // Guest video decoding (--va): the guest's VA-API driver connects over vsock; each connection
@@ -180,10 +258,11 @@ function vaOpen(id) {
   vaConns.set(id, conn);
   const serve = () => { if (vaListen) vaListen(conn); else conn.reset(); };
   if (vaHost) return serve();
-  vaHost = import("/va.js").then((m) => {
+  vaHost = import("/unkernel.js").then((m) => {
     if (typeof VideoDecoder !== "function") throw new Error("no WebCodecs VideoDecoder in this browser");
     const vsock = { listen(port, accept) { vaListen = accept; return { close() { vaListen = null; } }; } };
-    new m.VaHost(vsock, {}, (s) => console.log(s));
+    // With virtio-gpu 3D the pictures go straight into the guest's GL resources (zero copy).
+    new m.VaHost(vsock, {}, (s) => console.log(s), gpuR ?? undefined);
   }).catch((e) => { console.error("va:", e); });
   vaHost.then(serve);
 }
@@ -211,13 +290,24 @@ function glFrame(type, id, payload) {
   if (ws && ws.readyState === 1) ws.send(b);
 }
 
+// The virglrenderer module and its WebGL2 context, shared by the vtest path and virtio-gpu 3D
+// (as unkernel's GlLoader shares them).
+let virglCore = null;
+function loadVirgl() {
+  return virglCore ??= (async () => {
+    const mod = await import("/virgl.mjs");
+    const M = await mod.default({ print: (s) => console.log("virgl:", s), printErr: (s) => console.log("virgl:", s), locateFile: (p) => p.endsWith(".wasm") ? "/virgl.wasm" : p });
+    const attrs = { alpha: false, depth: false, stencil: false, antialias: false, powerPreference: "high-performance" };
+    if (M.virgl.gpu && M.virgl.gpu.blit) Object.assign(attrs, { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: false });
+    const glc = new OffscreenCanvas(1, 1).getContext("webgl2", attrs);
+    if (!glc) throw new Error("no WebGL2 here");
+    M.virgl.init(glc);
+    return { M, gl: glc, gpu: M.virgl.gpu };
+  })();
+}
+
 async function glLoad() {
-  const mod = await import("/virgl.mjs");
-  const M = await mod.default({ print: (s) => console.log("virgl:", s), printErr: (s) => console.log("virgl:", s), locateFile: (p) => p.endsWith(".wasm") ? "/virgl.wasm" : p });
-  const attrs = { alpha: false, depth: false, stencil: false, antialias: false, powerPreference: "high-performance" };
-  if (M.virgl.gpu && M.virgl.gpu.blit) Object.assign(attrs, { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: false });
-  const ctx2 = new OffscreenCanvas(1, 1).getContext("webgl2", attrs);
-  if (!ctx2) throw new Error("no WebGL2 here");
+  const { M, gl: ctx2 } = await loadVirgl();
   const renderer = new M.virgl.Renderer(ctx2);
   glWhat = await renderer.init();
   const g = { renderer, mine: new Map(), routes: new Map() };

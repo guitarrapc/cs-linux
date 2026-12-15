@@ -128,9 +128,9 @@ public sealed class DisplayViewer : IDisposable
                 await Respond(stream, "200 OK", path.EndsWith(".wasm") ? "application/wasm" : "text/javascript", body);
                 return;
             }
-            if (_machine.Va is not null && path == "/va.js")
+            if ((_machine.Va is not null || _machine.GpuLink is not null) && path == "/unkernel.js")
             {
-                using var res = typeof(DisplayViewer).Assembly.GetManifestResourceStream("viewer/va.js")!;
+                using var res = typeof(DisplayViewer).Assembly.GetManifestResourceStream("viewer/unkernel.js")!;
                 using var ms = new MemoryStream();
                 await res.CopyToAsync(ms);
                 await Respond(stream, "200 OK", "text/javascript", ms.ToArray());
@@ -216,6 +216,8 @@ public sealed class DisplayViewer : IDisposable
     // VA (MachineConfig.Va, one page at a time): to the page 7 a guest connection opens
     // (u32 connection), 9 its bytes (u32 connection, bytes), 10 it closed (u32 connection); from
     // the page 9 bytes for a connection (u32 connection, bytes), 10 close it (u32 connection).
+    // virtio-gpu 3D (MachineConfig.Gpu with Gl, one page at a time): to the page 11 a request for
+    // its renderer (PageGpuLink); from the page 11 a call's answer, 12 the renderer is up.
 
     private async Task RunSession(WebSocket ws)
     {
@@ -256,7 +258,23 @@ public sealed class DisplayViewer : IDisposable
                 id => Send(ws, sendLock, Head(10, id, 0), cts.Token));
             if (vaRelay.Attach(p)) va = p;
         }
-        var receive = Task.Run(() => ReceiveLoop(ws, gl, va, cts.Token));
+        PageGpuLink.Page? gpu = null;
+        var gpuOut = System.Threading.Channels.Channel.CreateUnbounded<byte[]>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
+        Task gpuPump = Task.CompletedTask;
+        if (_machine.GpuLink is { } link)
+        {
+            var p = new PageGpuLink.Page(m => gpuOut.Writer.TryWrite(m));
+            if (link.Attach(p))
+            {
+                gpu = p;
+                gpuPump = Task.Run(async () =>
+                {
+                    await foreach (var m in gpuOut.Reader.ReadAllAsync(cts.Token))
+                        await Send(ws, sendLock, m, cts.Token);
+                });
+            }
+        }
+        var receive = Task.Run(() => ReceiveLoop(ws, gl, va, gpu, cts.Token));
         // Sound: the kernel's thread hands over each chunk; a bounded queue (about 2 s at most)
         // carries it to this page, dropping the oldest when the page falls behind.
         var sound = System.Threading.Channels.Channel.CreateBounded<byte[]>(new System.Threading.Channels.BoundedChannelOptions(256)
@@ -296,8 +314,17 @@ public sealed class DisplayViewer : IDisposable
             if (played != null) _machine.Sound!.Played -= played;
             if (gl != null) _machine.Gl!.Detach(gl);
             if (va != null) _machine.Va!.Detach(va);
+            if (gpu != null) _machine.GpuLink!.Detach(gpu);
+            gpuOut.Writer.TryComplete();
             cts.Cancel();
             _display.ReleaseAll();
+        }
+        try
+        {
+            await gpuPump;
+        }
+        catch (Exception)
+        {
         }
         try
         {
@@ -407,7 +434,7 @@ public sealed class DisplayViewer : IDisposable
         return count;
     }
 
-    private async Task ReceiveLoop(WebSocket ws, GlRelay.Renderer? gl, PageVsock.Page? va, CancellationToken ct)
+    private async Task ReceiveLoop(WebSocket ws, GlRelay.Renderer? gl, PageVsock.Page? va, PageGpuLink.Page? gpu, CancellationToken ct)
     {
         var buf = new byte[4096];
         while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -421,11 +448,11 @@ public sealed class DisplayViewer : IDisposable
                 n += r.Count;
             } while (!r.EndOfMessage);
             if (r.MessageType == WebSocketMessageType.Close) return;
-            if (n > 0) Handle(buf.AsSpan(0, n), gl, va);
+            if (n > 0) Handle(buf.AsSpan(0, n), gl, va, gpu);
         }
     }
 
-    private void Handle(ReadOnlySpan<byte> m, GlRelay.Renderer? gl, PageVsock.Page? va)
+    private void Handle(ReadOnlySpan<byte> m, GlRelay.Renderer? gl, PageVsock.Page? va, PageGpuLink.Page? gpu)
     {
         bool tablet = (_display.OpenDevices & InputDevices.Tablet) != 0;
         switch (m[0])
@@ -463,6 +490,12 @@ public sealed class DisplayViewer : IDisposable
                 break;
             case 10 when va != null && m.Length >= 5:
                 _machine.Va!.CloseFromPage(va, BinaryPrimitives.ReadUInt32LittleEndian(m[1..]));
+                break;
+            case 11 when gpu != null:
+                _machine.GpuLink!.Reply(gpu, m[1..]);
+                break;
+            case 12 when gpu != null:
+                _machine.GpuLink!.Ready(gpu, m[1..]);
                 break;
         }
     }
