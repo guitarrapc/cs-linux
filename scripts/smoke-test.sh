@@ -104,8 +104,11 @@ wait "$pub" || fail "publish: guest exited with $?: $(cat "$tmp/publish.txt")"
 # reaches the host on its own non-loopback address, a private one: --allow-private-ip.
 # hostname -I is Linux's; macOS has none (and under pipefail its failure would end the script
 # here without a word), so ipconfig names the address of the default route's interface there.
+# Windows' hostname and ipconfig take other arguments and print other things: whatever is not an
+# IPv4 address leaves hostip empty, and the check skipped.
 hostip=$({ hostname -I 2>/dev/null ||
-  ipconfig getifaddr "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null || true; } | awk '{print $1}')
+  { [ "$(uname -s)" = Darwin ] && ipconfig getifaddr "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null; } ||
+  true; } | awk '{print $1}' | grep -E '^[0-9]+(\.[0-9]+){3}$' || true)
 if [ -n "$hostip" ] && command -v python3 >/dev/null; then
   mkdir -p "$tmp/www"
   head -c 2000000 /dev/urandom > "$tmp/www/blob"
@@ -121,6 +124,11 @@ while True:
     d, a = s.recvfrom(2048)
     s.sendto(b"echo:" + d, a)' "$hostip" "$udpport" >/dev/null 2>&1 &
   udpd=$!
+  # The HTTP server can take longer than a second to listen (macOS's Intel runners did).
+  for _ in $(seq 1 50); do
+    if { exec 4<>"/dev/tcp/$hostip/$httpport"; } 2>/dev/null; then exec 4>&-; break; fi
+    sleep 0.2
+  done
   sleep 1
   out=$("$bin" --timeout 120 --allow "$hostip" --allow-private-ip -c "
 ip -4 addr show eth0 | grep -o 'inet [0-9./]*'
