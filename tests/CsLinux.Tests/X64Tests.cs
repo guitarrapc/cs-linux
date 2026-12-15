@@ -12,7 +12,7 @@ public sealed class X64Tests
         emit(a);
         a.Resolve();
         var buf = new byte[a.Length];
-        fixed (byte* p = buf) a.CopyTo(p);
+        fixed (byte* p = buf) a.CopyTo(p, p);
         return Convert.ToHexString(buf).ToLowerInvariant();
     }
 

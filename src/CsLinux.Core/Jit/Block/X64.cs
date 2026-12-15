@@ -473,14 +473,17 @@ internal sealed class X64
         I32(0);
     }
 
-    /// <summary>Copies the code to dst (where it runs), fixing jumps to absolute addresses.</summary>
-    public unsafe void CopyTo(byte* dst)
+    /// <summary>
+    /// Copies the code to dst, where it is written, for it to run at runAt (the same memory through
+    /// another mapping), fixing jumps to absolute addresses.
+    /// </summary>
+    public unsafe void CopyTo(byte* dst, byte* runAt)
     {
         Resolve();
         Code.CopyTo(new Span<byte>(dst, Length));
         foreach (var (at, target) in _abs)
         {
-            long rel = target - ((long)dst + at + 4);
+            long rel = target - ((long)runAt + at + 4);
             if (rel is < int.MinValue or > int.MaxValue) throw new InvalidOperationException("x64: jump out of reach");
             *(int*)(dst + at) = (int)rel;
         }

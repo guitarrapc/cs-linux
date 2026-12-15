@@ -76,7 +76,8 @@ internal sealed unsafe class NativeCode : IDisposable
     private const nuint ArenaSize = 512 << 20;
     /// <summary>Windows: the arena is reserved whole and committed in steps of this many bytes as code fills it.</summary>
     private const int CommitStep = 16 << 20;
-    private readonly byte* _arena;
+    /// <summary>The arena where code runs (read-execute) and where it is written (read-write).</summary>
+    private readonly byte* _arena, _write;
     private int _used, _stubsEnd, _committed;
     /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
     private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
@@ -108,14 +109,33 @@ internal sealed unsafe class NativeCode : IDisposable
     {
         if (s_win64)
         {
-            _arena = (byte*)VirtualAlloc(0, ArenaSize, MemReserve, PageNoAccess);
-            if (_arena == null) throw new InvalidOperationException("bbjit: VirtualAlloc of executable memory failed");
+            // A section of reserved pages, committed as code fills it.
+            nint h = CreateFileMapping(-1, 0, PageExecuteReadWrite | SecReserve, (uint)((ulong)ArenaSize >> 32), (uint)ArenaSize, 0);
+            if (h == 0) throw new InvalidOperationException($"bbjit: CreateFileMapping failed ({Marshal.GetLastPInvokeError()})");
+            _write = (byte*)MapViewOfFile(h, FileMapWrite, 0, 0, ArenaSize);
+            _arena = (byte*)MapViewOfFile(h, FileMapRead | FileMapExecute, 0, 0, ArenaSize);
+            CloseHandle(h);
+            if (_write == null || _arena == null) throw new InvalidOperationException($"bbjit: MapViewOfFile failed ({Marshal.GetLastPInvokeError()})");
             Commit(CommitStep);
         }
         else
         {
-            _arena = (byte*)Mmap(0, ArenaSize, 7, 0x22, -1, 0);
-            if ((nint)_arena == -1) throw new InvalidOperationException("bbjit: mmap of executable memory failed");
+            // MFD_EXEC where the kernel knows it (vm.memfd_noexec may make memfds non-executable by default).
+            int fd = MemfdCreate("cslinux-bbjit", MfdCloexec | MfdExec);
+            if (fd < 0) fd = MemfdCreate("cslinux-bbjit", MfdCloexec);
+            if (fd < 0) throw new InvalidOperationException($"bbjit: memfd_create failed ({Marshal.GetLastPInvokeError()})");
+            try
+            {
+                if (Ftruncate(fd, (long)ArenaSize) != 0) throw new InvalidOperationException($"bbjit: ftruncate failed ({Marshal.GetLastPInvokeError()})");
+                _write = (byte*)Mmap(0, ArenaSize, ProtRead | ProtWrite, MapShared, fd, 0);
+                _arena = (byte*)Mmap(0, ArenaSize, ProtRead | ProtExec, MapShared, fd, 0);
+                if ((nint)_write == -1 || (nint)_arena == -1)
+                    throw new InvalidOperationException($"bbjit: mmap of the code arena failed ({Marshal.GetLastPInvokeError()})");
+            }
+            finally
+            {
+                Close(fd);
+            }
             _committed = (int)ArenaSize;
         }
         Miss = miss;
@@ -150,7 +170,7 @@ internal sealed unsafe class NativeCode : IDisposable
         }
         int helperAt = a.Length;
         EmitHelperStub(a, helper);
-        a.CopyTo(_arena);
+        a.CopyTo(_write, _arena);
         Entry = (nint)_arena;
         Exit = (long)_arena + exit;
         Flags = (long)_arena + flags;
@@ -167,7 +187,7 @@ internal sealed unsafe class NativeCode : IDisposable
         if (_used + code.Length > (int)ArenaSize) return 0;
         if (_used + code.Length > _committed) Commit(_used + code.Length);
         byte* at = _arena + _used;
-        code.CopyTo(at);
+        code.CopyTo(_write + _used, at);
         if (s_dump != null)
         {
             // Profiling: {address, length, guest pc, code} records.
@@ -177,7 +197,7 @@ internal sealed unsafe class NativeCode : IDisposable
             System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(head[8..], code.Length);
             System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head[12..], pc);
             f.Write(head);
-            f.Write(new ReadOnlySpan<byte>(at, code.Length));
+            f.Write(new ReadOnlySpan<byte>(_write + (at - _arena), code.Length));
         }
         _used = (_used + code.Length + 15) & ~15;
         return (nint)at;
@@ -204,12 +224,14 @@ internal sealed unsafe class NativeCode : IDisposable
         return (long)slot;
     }
 
-    /// <summary>Windows: commits the arena up to at least <paramref name="end"/> bytes (executable and writable).</summary>
+    /// <summary>Windows: commits the section up to at least <paramref name="end"/> bytes, in both views.</summary>
     private void Commit(int end)
     {
         int to = (int)Math.Min((long)ArenaSize, ((long)end + CommitStep - 1) / CommitStep * CommitStep);
-        if (VirtualAlloc((nint)(_arena + _committed), (nuint)(to - _committed), MemCommit, PageExecuteReadWrite) == 0)
-            throw new InvalidOperationException("bbjit: VirtualAlloc could not commit executable memory");
+        nuint n = (nuint)(to - _committed);
+        if (VirtualAlloc((nint)(_write + _committed), n, MemCommit, PageReadWrite) == 0
+            || VirtualAlloc((nint)(_arena + _committed), n, MemCommit, PageExecuteRead) == 0)
+            throw new InvalidOperationException($"bbjit: VirtualAlloc could not commit the code arena ({Marshal.GetLastPInvokeError()})");
         _committed = to;
     }
 
@@ -217,8 +239,16 @@ internal sealed unsafe class NativeCode : IDisposable
     {
         if (_arena != null)
         {
-            if (s_win64) VirtualFree((nint)_arena, 0, MemRelease);
-            else Munmap((nint)_arena, ArenaSize);
+            if (s_win64)
+            {
+                UnmapViewOfFile((nint)_arena);
+                UnmapViewOfFile((nint)_write);
+            }
+            else
+            {
+                Munmap((nint)_arena, ArenaSize);
+                Munmap((nint)_write, ArenaSize);
+            }
         }
         NativeMemory.Free(_slots);
     }
@@ -356,12 +386,34 @@ internal sealed unsafe class NativeCode : IDisposable
     [DllImport("libc", EntryPoint = "munmap")]
     private static extern int Munmap(nint addr, nuint length);
 
-    private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000;
-    private const uint PageNoAccess = 0x01, PageExecuteReadWrite = 0x40;
+    private const int ProtRead = 1, ProtWrite = 2, ProtExec = 4, MapShared = 1;
+    private const uint MfdCloexec = 1, MfdExec = 0x10;
 
-    [DllImport("kernel32", EntryPoint = "VirtualAlloc")]
+    [DllImport("libc", EntryPoint = "memfd_create", SetLastError = true)]
+    private static extern int MemfdCreate([MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint flags);
+
+    [DllImport("libc", EntryPoint = "ftruncate", SetLastError = true)]
+    private static extern int Ftruncate(int fd, long length);
+
+    [DllImport("libc", EntryPoint = "close")]
+    private static extern int Close(int fd);
+
+    private const uint MemCommit = 0x1000;
+    private const uint PageReadWrite = 0x04, PageExecuteRead = 0x20, PageExecuteReadWrite = 0x40, SecReserve = 0x4000000;
+    private const uint FileMapWrite = 0x2, FileMapRead = 0x4, FileMapExecute = 0x20;
+
+    [DllImport("kernel32", EntryPoint = "VirtualAlloc", SetLastError = true)]
     private static extern nint VirtualAlloc(nint address, nuint size, uint allocationType, uint protect);
 
-    [DllImport("kernel32", EntryPoint = "VirtualFree")]
-    private static extern int VirtualFree(nint address, nuint size, uint freeType);
+    [DllImport("kernel32", EntryPoint = "CreateFileMappingW", SetLastError = true)]
+    private static extern nint CreateFileMapping(nint file, nint attributes, uint protect, uint sizeHigh, uint sizeLow, nint name);
+
+    [DllImport("kernel32", EntryPoint = "MapViewOfFile", SetLastError = true)]
+    private static extern nint MapViewOfFile(nint mapping, uint access, uint offsetHigh, uint offsetLow, nuint size);
+
+    [DllImport("kernel32", EntryPoint = "UnmapViewOfFile")]
+    private static extern int UnmapViewOfFile(nint address);
+
+    [DllImport("kernel32", EntryPoint = "CloseHandle")]
+    private static extern int CloseHandle(nint handle);
 }

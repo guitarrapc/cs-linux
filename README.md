@@ -579,11 +579,13 @@ reaches guest memory only through the software TLB, filled from the
 guest's page tables with kwemu's permission checks, and the guest's
 memory lies in a reservation with guard pages on both sides, so that an
 access a bug lets through faults there instead of reaching the host's
-memory. Two things go-linux's BasicBlockJIT has are still missing: the
-native code is written into a read-write-execute arena (not W^X), and a
+memory. The native code's arena is W^X: the same memory is mapped twice,
+read-write where code is copied in and read-execute where it runs (a
+memfd on Linux, a section on Windows), so no page is both writable and
+executable. One thing go-linux's BasicBlockJIT has is still missing: a
 translation runs without being proved first on its machine code (that
 its memory accesses go through the checks and its branches stay in the
-block or go to the runtime's entry points). Both are planned, with
+block or go to the runtime's entry points). It is planned, with
 Spectre variant 1 hardening (an address formed as a guest page's host
 address plus the offset within the page) and differential tests of the
 translator against the interpreter. `CSLINUX_BBJIT_VERIFY` checks
