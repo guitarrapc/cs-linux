@@ -13,6 +13,18 @@
     <PublishAot>true</PublishAot>
     <PublishReadyToRun Condition="'$(PublishAot)' != 'true'">true</PublishReadyToRun>
   </PropertyGroup>
+  <PropertyGroup>
+    <!-- A .NET tool (dotnet tool install -g CsLinux.Cli), one NativeAOT package per runtime id:
+         `dotnet pack` makes the top package that points to them, and `dotnet pack -r <rid>` on a
+         host of that system makes each one (the release workflow does both). -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>cslinux</ToolCommandName>
+    <ToolPackageRuntimeIdentifiers>linux-x64;linux-arm64;osx-arm64;osx-x64;win-x64;win-arm64</ToolPackageRuntimeIdentifiers>
+    <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
+    <Description>cslinux: run Linux commands and OCI images in a Linux machine inside a .NET process, without a VM or container runtime. One native binary per system.</Description>
+    <!-- The binary carries the kernel (GPL-2.0-only), see THIRD-PARTY.md. -->
+    <PackageLicenseExpression>MIT AND GPL-2.0-only</PackageLicenseExpression>
+  </PropertyGroup>
   <ItemGroup>
     <!-- .NET recompiles hot methods only once no new method has run for 100 ms; each region the
          region JIT compiles counts as one, so with the region JIT the kernel's methods waited in their
