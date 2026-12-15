@@ -38,6 +38,13 @@ not carry them: it downloads them from the release on first use, checks
 their SHA-256 digests, and caches them. The page's stream handling
 follows unkernel's `js/core/gl-stream.ts` (MIT).
 
+## The VA-API host of the display page
+
+`src/CsLinux.Core/Viewer/Assets/va.js` is unkernel's VA-API host
+(`js/core/va.ts` and the codec modules it imports) at the same unkernel
+release, bundled for the page by `scripts/build-va-js.sh`. It is MIT
+licensed, Copyright (C) 2026 Pooya Parsa.
+
 ## go-linux
 
 Parts of cs-linux are ports of [go-linux](https://github.com/goccy/go-linux):

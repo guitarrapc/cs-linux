@@ -165,4 +165,42 @@ public sealed class DisplayTests
         var socket = await m.ExecAsync(new GuestCommand("sh", "-c", "test -S /tmp/.virgl_test && echo ok"), cts.Token);
         Assert.Equal("ok\n", socket.Stdout);
     }
+
+    [Fact]
+    public async Task VaConnectionsGoToThePage()
+    {
+        var m = new Machine(new MachineConfig { Display = new DisplaySize(320, 200), Gpu = true, Va = true, ExecTimeout = TimeSpan.FromSeconds(60) });
+        using var _m = m;
+        _ = m.RunAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        // No page: the guest's connection is refused, as with no VA host.
+        var refused = await m.ExecAsync(new GuestCommand("sh", "-c", "echo ping | kwbox vsock connect 1024 2; echo done"), cts.Token);
+        Assert.Equal("done\n", refused.Stdout);
+
+        using var viewer = CsLinux.Viewer.DisplayViewer.Start(m, new IPEndPoint(IPAddress.Loopback, 0));
+        using var page = new ClientWebSocket();
+        page.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
+        await page.ConnectAsync(new Uri($"ws://{viewer.Address.Authority}/ws"), CancellationToken.None);
+        using var http = new HttpClient();
+        Assert.Contains("VaHost", await http.GetStringAsync(new Uri(viewer.Address, "/va.js")));
+
+        var exec = m.ExecAsync(new GuestCommand("sh", "-c", "(echo ping; sleep 10) | kwbox vsock connect 1024 2"), cts.Token);
+        var buf = new byte[1 << 16];
+        async Task<byte[]> Next(byte type)
+        {
+            while (true)
+            {
+                var r = await page.ReceiveAsync(buf, cts.Token);
+                if (r.Count > 0 && buf[0] == type) return buf[1..r.Count];
+            }
+        }
+        var open = await Next(7);
+        var data = await Next(9);
+        Assert.Equal(open, data[..4]);
+        Assert.Equal("ping\n", System.Text.Encoding.ASCII.GetString(data, 4, data.Length - 4));
+        await page.SendAsync((byte[])[9, .. open, .. "pong\n"u8], WebSocketMessageType.Binary, true, cts.Token);
+        await page.SendAsync((byte[])[10, .. open], WebSocketMessageType.Binary, true, cts.Token);
+        var r = await exec;
+        Assert.Equal("pong\n", r.Stdout);
+    }
 }

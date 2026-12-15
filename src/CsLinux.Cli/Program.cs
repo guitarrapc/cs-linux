@@ -44,6 +44,8 @@ const string Usage = """
           --gl                offload the guest's GL (Mesa's virpipe driver) to the display page's
                               WebGL2 through unkernel's virglrenderer, downloaded on first use
                               (needs --display and a distro with kwbox, such as unkernel's Debian)
+          --va                decode the guest's video (VA-API: VP9, H.264, AV1, HEVC) with the
+                              display page's WebCodecs; implies --gpu (needs --display)
           --display-listen [<ip>:]<port>
                               where that page is served (default 127.0.0.1:6080; port 0: any)
       -v, --volume <host>:<guest>[:ro]
@@ -193,6 +195,7 @@ try
             case "--sound": config.Sound = true; break;
             case "--gpu": config.Gpu = true; break;
             case "--gl": config.Gl = true; break;
+            case "--va": config.Va = config.Gpu = true; break;
             case "-t" or "--tty": tty = true; break;
             case "--put": { var (a, b) = SplitPair(Next(), hostFirst: true); puts.Add((a, b)); break; }
             case "--get": { var (a, b) = SplitPair(Next(), hostFirst: false); gets.Add((a, b)); break; }
@@ -233,6 +236,7 @@ try
         if (config.Display is null) throw new ArgumentException("--display-listen needs --display");
     if (config.Gpu && config.Display is null) throw new ArgumentException("--gpu needs --display");
     if (config.Gl && config.Display is null) throw new ArgumentException("--gl needs --display (its page renders the GL)");
+    if (config.Va && config.Display is null) throw new ArgumentException("--va needs --display (its page decodes the video)");
     if (config.Sound && config.Display is null) throw new ArgumentException("--sound needs --display (its page plays the sound)");
     if (program == null && (tty || puts.Count > 0 || gets.Count > 0)) throw new ArgumentException("-t, --put and --get need a command (-c or --)");
 }

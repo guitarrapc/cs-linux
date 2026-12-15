@@ -135,7 +135,57 @@ function onMessage(ev) {
     case 6:
       glReset();
       break;
+    case 7:
+      vaOpen(v.getUint32(1, true));
+      break;
+    case 9: {
+      const c = vaConns.get(v.getUint32(1, true));
+      if (c) c.push(new Uint8Array(ev.data.slice(5)));
+      break;
+    }
+    case 10: {
+      const c = vaConns.get(v.getUint32(1, true));
+      if (c) c.end();
+      break;
+    }
   }
+}
+
+// Guest video decoding (--va): the guest's VA-API driver connects over vsock; each connection
+// is opened here and served by unkernel's VaHost (js/core/va.ts, bundled as /va.js), which
+// decodes the pictures with WebCodecs and answers on the same connection.
+const vaConns = new Map();
+let vaHost = null, vaListen = null;
+function vaOpen(id) {
+  let ctl;
+  const sendClose = () => { if (ws && ws.readyState === 1) { const b = new Uint8Array(5); b[0] = 10; new DataView(b.buffer).setUint32(1, id, true); ws.send(b); } };
+  const conn = {
+    readable: new ReadableStream({ start(c) { ctl = c; } }),
+    writable: new WritableStream({
+      write(chunk) {
+        if (!ws || ws.readyState !== 1) throw new Error("the viewer is disconnected");
+        const b = new Uint8Array(5 + chunk.length);
+        b[0] = 9;
+        new DataView(b.buffer).setUint32(1, id, true);
+        b.set(chunk, 5);
+        ws.send(b);
+      },
+      close() { sendClose(); vaConns.delete(id); },
+      abort() { sendClose(); vaConns.delete(id); },
+    }),
+    reset() { sendClose(); vaConns.delete(id); try { ctl.error(new Error("reset")); } catch {} },
+    push(b) { try { ctl.enqueue(b); } catch {} },
+    end() { vaConns.delete(id); try { ctl.close(); } catch {} },
+  };
+  vaConns.set(id, conn);
+  const serve = () => { if (vaListen) vaListen(conn); else conn.reset(); };
+  if (vaHost) return serve();
+  vaHost = import("/va.js").then((m) => {
+    if (typeof VideoDecoder !== "function") throw new Error("no WebCodecs VideoDecoder in this browser");
+    const vsock = { listen(port, accept) { vaListen = accept; return { close() { vaListen = null; } }; } };
+    new m.VaHost(vsock, {}, (s) => console.log(s));
+  }).catch((e) => { console.error("va:", e); });
+  vaHost.then(serve);
 }
 
 // Guest GL (--gl): the guest's vtest forwarder streams its clients' commands here, framed as
