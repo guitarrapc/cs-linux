@@ -93,6 +93,7 @@ jobs:
           out=$(head -c 1000000 /dev/zero | CSLINUX_BBJIT_TRACE=1 $bin --jit=block --timeout 300 -- sha256sum 2>trace.txt); echo "jit: $out"; grep "code" trace.txt || true
           [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ] || { echo "::error::--jit=block under NativeAOT: $out"; cat trace.txt; exit 1; }
           grep -q "^bbjit: [a-z0-9]* code [1-9]" trace.txt || { echo "::error::no native code"; cat trace.txt; exit 1; }
+          grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused" trace.txt; exit 1; }
           time $bin --jit=block --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
           time $bin --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
           scripts/smoke-test.sh $bin

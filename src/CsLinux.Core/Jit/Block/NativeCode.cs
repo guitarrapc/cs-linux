@@ -249,6 +249,13 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>The assembler <see cref="Arm64Emitter"/> writes each translation with, reused.</summary>
     public Arm64 Arm { get; } = new();
 
+    /// <summary>The checker of arm64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
+    public Arm64Verifier? Verifier => _verifier ??= Environment.GetEnvironmentVariable("CSLINUX_BBJIT_CHECK") == "0"
+        ? null
+        : new Arm64Verifier((long)_slots, (long)(_slots + 2 * SlotCount));
+
+    private Arm64Verifier? _verifier;
+
     /// <summary>arm64: the stub that makes code written through the writable view visible to instruction fetch.</summary>
     private nint _flush;
 
