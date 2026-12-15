@@ -228,6 +228,7 @@ address.
 | `--allow <host>[:<port>]` | let the guest reach a host: a name, `*.suffix`, an address, a prefix or `*` (repeatable; default: no network) |
 | `--deny <host>[:<port>]` | block a host whatever `--allow` says (repeatable) |
 | `--allow-private-ip` | let the `--allow` rules cover private and loopback addresses too |
+| `--proxy <url>` | make the guest's TCP connections through an HTTP proxy (CONNECT), which resolves the names too: for a host that reaches the internet only through one (`--proxy "$HTTPS_PROXY"`); UDP is refused |
 | `--console` | with a command, also show the guest's console (boot log) on stderr |
 | `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
 
@@ -292,7 +293,7 @@ itself. Each property gives it one thing:
 | `Image` | its root file system: a distribution image (`DistroImage.Open`, an erofs or ext4 file system labelled `kwroot`) or an OCI image (`OciImage`) |
 | `Mounts` | directories of the host at guest paths; read-only if asked |
 | `Disks` | block devices, read-write or read-only |
-| `Network` | what it may reach: `Allow` and `Deny` rules (`new NetworkRule("*.nuget.org", 443)`), and `Permit`, a delegate for what no rule decides; nothing by default. `Connect` carries an allowed connection, to the host's network or to a server in the process. `Join`, `Name` and `Aliases` put it on a `MachineNetwork` |
+| `Network` | what it may reach: `Allow` and `Deny` rules (`new NetworkRule("*.nuget.org", 443)`), and `Permit`, a delegate for what no rule decides; nothing by default. `Connect` carries an allowed connection, to the host's network or to a server in the process. `Join`, `Name` and `Aliases` put it on a `MachineNetwork`. `Proxy` sends the connections through an HTTP proxy, which resolves the names |
 | `Programs` | .NET delegates of the host that run as processes of the guest; `MaxHostPrograms` bounds how many run at once |
 | `MemoryBytes` | the guest's memory (256 MiB by default) |
 | `ExecTimeout`, `MaxExecOutputBytes` | a time limit and an output limit for `ExecAsync` |

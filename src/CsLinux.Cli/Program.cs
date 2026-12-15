@@ -60,6 +60,8 @@ const string Usage = """
           --deny <host>[:<port>]
                               block a host whatever --allow says (repeatable)
           --allow-private-ip  let --allow rules cover private and loopback addresses too
+          --proxy <url>       make the guest's TCP connections through this HTTP proxy (CONNECT),
+                              which also resolves the names (e.g. --proxy "$HTTPS_PROXY"); UDP is refused
           --console           also show the guest's console (boot log) on stderr
           --timeout <sec>     stop the machine after this many seconds
 
@@ -178,6 +180,7 @@ try
             case "--allow": allow.Add(Next()); break;
             case "--deny": deny.Add(Next()); break;
             case "--allow-private-ip": allowPrivate = true; break;
+            case "--proxy": config.Network.Proxy = ParseProxy(Next()); break;
             case "--console": showConsole = true; break;
             case "--display": config.Display = DisplaySize.Default; break;
             case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
@@ -218,6 +221,7 @@ try
     foreach (var spec in allow) config.Network.Allow.Add(ParseRule("--allow", spec, allowPrivate));
     foreach (var spec in deny) config.Network.Deny.Add(ParseRule("--deny", spec, false));
     if (allowPrivate && allow.Count == 0) throw new ArgumentException("--allow-private-ip needs --allow");
+    if (config.Network.Proxy is not null && allow.Count == 0) throw new ArgumentException("--proxy needs --allow");
     if (displayListen.Port != 6080 || !displayListen.Address.Equals(System.Net.IPAddress.Loopback))
         if (config.Display is null) throw new ArgumentException("--display-listen needs --display");
     if (config.Sound && config.Display is null) throw new ArgumentException("--sound needs --display (its page plays the sound)");
@@ -539,6 +543,14 @@ static CsLinux.Viewer.DisplayViewer? StartViewer(Machine machine, System.Net.IPE
         Console.Error.WriteLine($"cslinux: --display-listen {endpoint}: {e.Message}");
         return null;
     }
+}
+
+/// <summary>An HTTP proxy's URL: http://[user:password@]host[:port].</summary>
+static Uri ParseProxy(string spec)
+{
+    if (!Uri.TryCreate(spec.Contains("://") ? spec : "http://" + spec, UriKind.Absolute, out var u) || u.Scheme != "http" || u.Host.Length == 0)
+        throw new FormatException($"--proxy {spec}: want http://host:port");
+    return u;
 }
 
 /// <summary>[ip:]port, the address a server listens on (127.0.0.1 without an ip).</summary>
