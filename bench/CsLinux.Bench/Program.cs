@@ -1,7 +1,9 @@
 // The guest's speed on go-linux's BenchmarkGuest scripts (guest_bench_test.go), each run in one
 // machine until its time per run settles, as Go's b.Loop does: compiled code is warm by then.
-// It prints the median time of the runs after that (and their mean).
-// Usage: CsLinux.Bench [--jit] [--seconds N] [name...]
+// It prints the median time of the runs after that (with their 10th and 90th percentiles and mean).
+// Usage: CsLinux.Bench [--jit | --jit=block] [--seconds N] [name...]
+// CSLINUX_BENCH_TRACE=1 prints each run on stderr: its time, and what .NET and the guest JIT compiled
+// and ran during it.
 using System.Diagnostics;
 using CsLinux;
 
@@ -16,6 +18,8 @@ using CsLinux;
 ];
 
 var jit = GuestJit.None;
+// CSLINUX_BENCH_TRACE=1: each run's time and the methods .NET compiled during it, on stderr.
+bool trace = Environment.GetEnvironmentVariable("CSLINUX_BENCH_TRACE") == "1";
 double seconds = 3;
 var only = new List<string>();
 for (int i = 0; i < args.Length; i++)
@@ -34,12 +38,17 @@ _ = m.RunAsync();
 foreach (var (name, script) in benchmarks)
 {
     if (only.Count > 0 && !only.Contains(name)) continue;
+    int run = 0;
     async Task<TimeSpan> RunOnce()
     {
+        long methods = System.Runtime.JitInfo.GetCompiledMethodCount();
+        var js = m.JitStats;
         var sw = Stopwatch.StartNew();
         var r = await m.ExecAsync(new GuestCommand("sh", "-c", script));
         if (r.ExitCode != 0) throw new InvalidOperationException($"{name}: exit {r.ExitCode}: {r.Stderr}");
-        return sw.Elapsed;
+        var t = sw.Elapsed;
+        if (trace) Console.Error.WriteLine($"{name} {++run} {t.TotalMilliseconds:F1} ms, at {Stopwatch.GetTimestamp()}, {System.Runtime.JitInfo.GetCompiledMethodCount() - methods} methods, {m.JitStats.Compiled - js.Compiled} compiles, native {(m.JitStats.NativeInstructions - js.NativeInstructions) / 1000}k interpreted {(m.JitStats.InterpretedInstructions - js.InterpretedInstructions) / 1000}k instructions");
+        return t;
     }
     var first = await RunOnce();
     // Warm up until the runs stop getting faster: .NET recompiles the kernel's and the emulator's
@@ -72,8 +81,11 @@ foreach (var (name, script) in benchmarks)
     runs.Sort();
     // The median: this machine's runs vary a lot (other load), and a few slow ones move the mean.
     double median = n % 2 == 1 ? runs[n / 2] : (runs[n / 2 - 1] + runs[n / 2]) / 2;
+    // The spread: on a shared host, memory latency can change twofold for tens of seconds (another
+    // tenant's load), and compiled code, which waits on memory more than the interpreter, with it.
+    double p10 = runs[(int)(0.1 * (n - 1))], p90 = runs[(int)Math.Ceiling(0.9 * (n - 1))];
     var after = m.JitStats;
-    Console.WriteLine($"{name,-8} {median,10:F1} ms/op  (median; mean {total.TotalMilliseconds / n:F1} ms, first {first.TotalMilliseconds:F0} ms, {warm.Count} warm-up and {n} runs{(after.Enabled ? $", {(after.Compiled - before.Compiled) / (double)n:F1} compiles/op, .NET JIT {(System.Runtime.JitInfo.GetCompilationTime() - jitTime).TotalMilliseconds / n:F0} ms/op" : "")}, GC {(GC.CollectionCount(0) - gen0) / (double)n:F1} gen0 {(GC.CollectionCount(2) - gen2) / (double)n:F2} gen2 /op)");
+    Console.WriteLine($"{name,-8} {median,10:F1} ms/op  (median; p10 {p10:F1}, p90 {p90:F1}, mean {total.TotalMilliseconds / n:F1} ms, first {first.TotalMilliseconds:F0} ms, {warm.Count} warm-up and {n} runs{(after.Enabled ? $", {(after.Compiled - before.Compiled) / (double)n:F1} compiles/op, .NET JIT {(System.Runtime.JitInfo.GetCompilationTime() - jitTime).TotalMilliseconds / n:F0} ms/op" : "")}, GC {(GC.CollectionCount(0) - gen0) / (double)n:F1} gen0 {(GC.CollectionCount(2) - gen2) / (double)n:F2} gen2 /op)");
 }
 var s = m.JitStats;
 if (s.Enabled) Console.WriteLine($"jit: {s} guest insns {s.GuestInstructions}, native {s.NativeInstructions}, interpreted {s.InterpretedInstructions}");
