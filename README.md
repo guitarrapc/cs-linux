@@ -312,8 +312,9 @@ cslinux --distro debian.erofs -m 2048 --display --va --jit \
 
 Browsers use `--va` too when they composite with the virtio-gpu's GL.
 Chromium does so on Wayland (as unkernel runs it), for example under the
-`cage` kiosk compositor (`cage` and `chromium` installed from Debian; the
-image has no udev, so cage runs without input devices for now). A 720p
+`cage` kiosk compositor (`cage`, `chromium` and `udev` installed from
+Debian; the image starts no udev daemon, and libinput finds the display's
+keyboard, mouse and tablet only through one). A 720p
 VP9 clip (30 fps) played at 0.1x real time with Chromium's software
 decoder, showing about 0.3 frames per second, and at real time with
 `--gpu --gl --va`, decoding about 20 and showing about 10 frames per
@@ -322,8 +323,9 @@ second (same host as above):
 ```sh
 cslinux --distro debian.erofs -m 3500 --display --gpu --gl --va --jit -c '
   export XDG_RUNTIME_DIR=/tmp/xdg LIBSEAT_BACKEND=noop WLR_RENDERER=gles2 \
-         WLR_NO_HARDWARE_CURSORS=1 WLR_LIBINPUT_NO_DEVICES=1
+         WLR_NO_HARDWARE_CURSORS=1
   mkdir -p -m 700 $XDG_RUNTIME_DIR
+  sudo /usr/lib/systemd/systemd-udevd --daemon; sudo udevadm trigger; sudo udevadm settle
   sudo -E cage -- chromium --no-sandbox --ozone-platform=wayland \
     --hardware-video-device-path=/dev/dri/renderD128 \
     --enable-features=VaapiVideoDecoder,VaapiIgnoreDriverChecks,VaapiVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxGL \
