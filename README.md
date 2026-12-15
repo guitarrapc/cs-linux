@@ -180,14 +180,23 @@ What does not work as with docker:
 
 ### From the command line
 
-`cslinux` runs a machine, a command or an image. No release is
-published yet; build it as in [Requirements](#requirements).
+`cslinux` runs a machine, a command or an image. Each
+[release](https://github.com/guitarrapc/cs-linux/releases) has it built
+for Linux and macOS on amd64 (arm64 to follow), one native binary (NativeAOT) in
+an archive with the licenses and notices of what it carries
+([THIRD-PARTY.md](THIRD-PARTY.md)); or build it as in
+[Requirements](#requirements). `cslinux version` tells which it is.
+
+```sh
+curl -fsSLO https://github.com/guitarrapc/cs-linux/releases/download/v0.1.0/cslinux_v0.1.0_linux_amd64.tar.gz
+tar xzf cslinux_v0.1.0_linux_amd64.tar.gz && cd cslinux_v0.1.0_linux_amd64 && ./cslinux version
+```
 
 ```sh
 cslinux                                               # interactive busybox shell; Ctrl-] stops the machine
 cslinux -c 'uname -a'                                 # run a command, then power off
 cslinux -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
-cslinux -p 8080:80 -c 'httpd -f -p 80'
+cslinux -p 8080:80 -c 'printf "HTTP/1.0 200 OK\r\n\r\nhello\n" | nc -l -p 80'
 cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
 cslinux --image alpine -c 'cat /etc/os-release'      # pulled from Docker Hub once, then cached
 cslinux run -p 8080:80 nginx                          # docker-like: run, pull, save -o, images, rmi

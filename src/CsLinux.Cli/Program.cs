@@ -8,6 +8,7 @@ const string Usage = """
            cslinux images
            cslinux rmi <image>...
            cslinux dockerd [-H <address>]
+           cslinux version
            cslinux [options]
            cslinux [options] -c <command>
            cslinux [options] -- <program> [args...]
@@ -69,7 +70,18 @@ const string Usage = """
       dockerd   serve the Docker Engine API, for the docker command and its libraries: each
                 container is a machine of this process. -H is tcp://HOST:PORT or unix://PATH
                 (default tcp://127.0.0.1:2375); use it with DOCKER_HOST set to the same
+      version   print cslinux's version
     """;
+
+if (args.Length == 1 && args[0] == "version")
+{
+    // The release's version, or "(devel)" for a build of a checkout.
+    string? version = null;
+    foreach (var m in System.Reflection.CustomAttributeExtensions.GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(Program).Assembly))
+        if (m.Key == "CslinuxVersion") version = "v" + m.Value;
+    Console.WriteLine("cslinux " + (version ?? "(devel)"));
+    return 0;
+}
 
 if (args.Length > 0 && args[0] is "pull" or "save" or "images" or "rmi")
 {
