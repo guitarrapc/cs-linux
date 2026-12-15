@@ -15,6 +15,36 @@ are added by hand, newest first.
 Targets: the .NET SDK steps at a realistic speed first, 70% of the host's speed in the end, and faster
 than Rulidot.
 
+## 2026-12-15 (night), Rulidot's SDK script on both, one machine
+
+The SDK rows above and Rulidot's own numbers do not measure the same thing. Rulidot's script
+(`eng/a64x/bench/sdk-bench.sh` in its repository) runs with invariant globalization, skips the first-run
+experience, restores separately and builds with `--no-restore --disable-build-servers`. Here both ran
+that script on the same 4-core Intel Xeon @ 2.3 GHz cloud container with the same linux-arm64 SDK, 11.0.101.
+
+- **cs-linux** 97097ce (#78; NativeAOT), `--jit=block`: `--image mcr.microsoft.com/dotnet/sdk:11.0 -m 2048`
+  with the image's `/usr/share/dotnet`. The script's `net10.0` paths read `net11.0`; nothing else changed.
+- **Rulidot** 9e4af00 (Release, its default engine: x64 machine code): `--distro debian --mem 2048
+  --precompile`, with the same SDK (`dotnet-sdk-11.0.101-linux-arm64`) mounted over 9p, as its docs do.
+
+One run each, in seconds:
+
+| | `--version` | csc (three runs) | The program | `new` | `restore` | `build` | `build --no-incremental` | The app | Whole script |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cs-linux --jit=block | 0.30 | 10.0, 9.2, 8.6 | 0.52, 0.45 | 10.6 | 17.3 | 42.5 | 43.3 | 0.41 | 143.5 |
+| Rulidot | 0.22 | 3.8, 2.6, 2.8 | 0.15, 0.13 | 3.2 | 5.1 | 12.0 | 11.8 | 0.09 | 41.7 |
+
+- Rulidot is about 3.4 times as fast on every step. That points at the speed of the translated code
+  itself, not at any one step: about 6 ns per guest instruction in cs-linux (`perf`), against about
+  1.4 ns in Rulidot (its docs: 28.8 billion instructions in about 40 s).
+- Rulidot's docs give QEMU's system mode 157 s and its older kwemu JIT 160 s on this script (SDK 10,
+  a host like this one). cs-linux is now about as fast as those.
+- Rulidot's `new` of 2.6 s, quoted below, is this script's `new`, not a first `dotnet new console` with
+  its restore.
+- Since #78 the x64 code translates a block after 4 starts instead of 16. A sooner translation now
+  pays (new 35.3 to 30.0 s, build 85.4 to 76.5 s in the SDK rows' steps), unlike the threshold of 1
+  measured below.
+
 ## 2026-12-15 (later), GitHub's runners: linux-x64 and linux-arm64
 
 The bench workflow on both runners, after the native block JIT got its arm64 back end (#71), W^X
