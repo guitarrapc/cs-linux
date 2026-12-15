@@ -476,6 +476,8 @@ rounds: this host's slow memory phases, described below.)
   the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
   block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
   store-free region, with the blocks it takes in).
+  `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the
+  guest CPU, by word and count, when the process exits.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly
