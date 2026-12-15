@@ -242,6 +242,9 @@ internal sealed class NativeEmitter
             _n = _insns.Length;
             _wmask = before[_bi];
             uint m0 = _wmask;
+            // A store exclusive goes back to its load exclusive only in the same block: _exK
+            // counts from the block's first instruction.
+            _exitK = _exK = -1;
             _fl = Flags.Incoming;
             _host = false;
             a.Bind(_starts[_bi]);
@@ -851,7 +854,8 @@ internal sealed class NativeEmitter
                 if (opc == 1 && rn == 31)
                 {
                     var d = Dest(rd);
-                    if (d != src) a.Mov(d, src, sf);
+                    // A 32-bit MOV zero-extends, even into the register it reads (mov w1, w1).
+                    if (d != src || !sf) a.Mov(d, src, sf);
                     if (d == R.Rax) St(rd, R.Rax);
                 }
                 else

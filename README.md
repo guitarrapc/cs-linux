@@ -450,7 +450,8 @@ rounds: this host's slow memory phases, described below.)
   translate (floating point, system instructions, faults and system
   calls) runs on the guest CPU. Blocks are compiled on the thread pool,
   the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
-  block both ways and compares.
+  block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
+  store-free region, with the blocks it takes in).
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly

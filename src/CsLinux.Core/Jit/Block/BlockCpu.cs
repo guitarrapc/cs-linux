@@ -924,7 +924,7 @@ internal sealed unsafe class BlockCpu
             // region over other pages too if they are as they were).
             if (b.Pages == null || b.Gen != Dead && PagesHold(cpu, b))
             {
-                (b.VP!.Gen, b.VP.Lin) = (_gen, lin);
+                Recheck(b.VP!, lin);
                 if (b.Pages != null) *b.Cell = _gen;
                 Cache(b);
                 return b;
@@ -971,7 +971,9 @@ internal sealed unsafe class BlockCpu
             }
             p.Blocks.Add(nb);
             Mark(p, lin, pc, code.Length);
-            if (!s_verify) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
+            if (!s_verify || s_verifyRegions) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
+            // Verify runs only what writes no memory: a region's other blocks too.
+            if (nb.More != null && !Array.TrueForAll(nb.More, m => Array.TrueForAll(m.Code, i => !i.Stores && i.Op != Op.Svc))) nb.Pure = false;
             if (nb.More != null)
                 foreach (var (mpc, mcode) in nb.More)
                     if (mpc >> 12 == pc >> 12) Mark(p, lin, mpc, mcode.Length);
@@ -1004,8 +1006,8 @@ internal sealed unsafe class BlockCpu
         if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
         ref var page = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, pc >> 12, out _);
         page ??= new VPage(NewCell());
+        Recheck(page, lin);
         page.Blocks.Add(nb);
-        (page.Gen, page.Lin) = (_gen, lin);
         nb.VP = page;
         if (nb.Pages == null) nb.Cell = page.Cell;
         _byPc[pc] = nb;
@@ -1253,6 +1255,33 @@ internal sealed unsafe class BlockCpu
     }
 
     /// <summary>Forgets the blocks of virtual page vpn translated from linear page lin.</summary>
+    /// <summary>
+    /// Marks a virtual page as checked in this generation, mapping lin. Its cell says only that:
+    /// blocks of the page made from another physical page (another process's code at the same
+    /// address) must not run through it, so they leave the jump caches and the links.
+    /// </summary>
+    private void Recheck(VPage vp, ulong lin)
+    {
+        if (vp.Lin != lin)
+        {
+            bool dropped = false;
+            foreach (var b in vp.Blocks)
+            {
+                if (b.Lin == lin || b.Pages != null) continue;
+                int i = JumpIndex(b.Pc);
+                if (_jump[i].Block == b)
+                {
+                    _jump[i] = new JumpEntry { Tag = InvalidTag };
+                    _native[4 * i] = InvalidTag;
+                    if (_nc != null) _xjump[4 * i] = InvalidTag;
+                }
+                dropped = true;
+            }
+            if (dropped) Unlink("vpage");
+        }
+        (vp.Gen, vp.Lin) = (_gen, lin);
+    }
+
     private void DropVPage(ulong vpn, ulong lin)
     {
         if (!_vpages.TryGetValue(vpn, out var vp)) return;
@@ -1372,7 +1401,10 @@ internal sealed unsafe class BlockCpu
         }
     }
 
-    private static readonly bool s_verify = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_VERIFY") == "1";
+    private static readonly bool s_verify = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_VERIFY") is "1" or "regions";
+
+    /// <summary>CSLINUX_BBJIT_VERIFY=regions: verifies regions of blocks too (a block alone with 1).</summary>
+    private static readonly bool s_verifyRegions = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_VERIFY") == "regions";
 
     /// <summary>
     /// Runs a block that writes no memory as translated, then the same instructions on kwemu from
