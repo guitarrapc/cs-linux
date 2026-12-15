@@ -593,13 +593,15 @@ access a bug lets through faults there instead of reaching the host's
 memory. The native code's arena is W^X: the same memory is mapped twice,
 read-write where code is copied in and read-execute where it runs (a
 memfd on Linux, a section on Windows), so no page is both writable and
-executable. One thing go-linux's BasicBlockJIT has is still missing: a
-translation runs without being proved first on its machine code (that
-its memory accesses go through the checks and its branches stay in the
-block or go to the runtime's entry points). It is planned, with
-Spectre variant 1 hardening (an address formed as a guest page's host
-address plus the offset within the page) and differential tests of the
-translator against the interpreter. `CSLINUX_BBJIT_VERIFY` checks
+executable. Every host address translated code forms is a guest page's
+host address plus the offset within the page, never the guest address
+plus something, so a mispredicted TLB look-up (Spectre variant 1) reaches
+no further than a page past guest memory. One thing go-linux's
+BasicBlockJIT has is still missing: a translation runs without being
+proved first on its machine code (that its memory accesses go through the
+checks and its branches stay in the block or go to the runtime's entry
+points). It is planned. The guest test programs (atomics, SIMD) run under
+both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
 translations against kwemu while a workload runs. Without a JIT, no
 code is made from what the guest runs.
 

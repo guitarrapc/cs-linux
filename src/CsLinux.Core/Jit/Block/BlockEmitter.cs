@@ -1595,6 +1595,9 @@ internal sealed class BlockEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldind_I);
         il.Emit(OpCodes.Ldloc, _va);
+        I4(0xfff);
+        il.Emit(OpCodes.Conv_U8);
+        il.Emit(OpCodes.And);
         il.Emit(OpCodes.Conv_I);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, _p);
@@ -1622,6 +1625,9 @@ internal sealed class BlockEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldind_I);
         il.Emit(OpCodes.Ldloc, _va);
+        I4(0xfff);
+        il.Emit(OpCodes.Conv_U8);
+        il.Emit(OpCodes.And);
         il.Emit(OpCodes.Conv_I);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, _p);

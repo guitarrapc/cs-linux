@@ -1462,13 +1462,15 @@ internal sealed class NativeEmitter
 
     /// <summary>
     /// rdx = the host address of the access of bytes at the guest address in rax (kept), write or
-    /// read, through the TLB; or leaves the block for kwemu to run the instruction. Uses rcx.
-    /// Folded: rdx = what to add to rax instead (the access at [rdx + rax], one add fewer).
+    /// read, through the TLB; or leaves the block for kwemu to run the instruction. Uses rcx. The
+    /// host address is a guest page's plus the offset in the page, never the guest address plus
+    /// something (Spectre variant 1: a mispredicted look-up stays within a page of guest memory).
+    /// With a base register (bas), the page its accesses last found is tried first.
     /// </summary>
-    private void Access(int bytes, bool write, bool fold = false, int bas = -1, int exit = -1)
+    private void Access(int bytes, bool write, int bas = -1, int exit = -1)
     {
         var a = _a;
-        if (bas >= 0 && fold)
+        if (bas >= 0)
         {
             // The page the base register's accesses last found first (one compare: the access lies in
             // it), else through the TLB, which then gives it. sp's goes through the write TLB.
@@ -1481,6 +1483,7 @@ internal sealed class NativeEmitter
             a.AluImm(X64.Cmp, R.Rcx, 4096 - bytes);
             a.J(CC.A, other);
             a.Load(R.Rdx, S(va + 8));
+            Offset();
             a.Bind(done);
             _cold.Add(() =>
             {
@@ -1489,16 +1492,23 @@ internal sealed class NativeEmitter
                 // A read through sp's page on a page it may not write (copy-on-write after a fork,
                 // say): through the read TLB, the page left as it was.
                 int read = fill && !write ? a.NewLabel() : kwemu;
-                Access(bytes, fill, true, -1, read);
+                int got = a.NewLabel();
+                Access(bytes, fill, -1, read);
+                a.Bind(got);
+                // The line: the page's guest address and host address.
+                a.Mov(R.Rcx, R.Rax, false);
+                a.AluImm(X64.And, R.Rcx, 0xfff, false);
+                a.Alu(X64.Sub, R.Rdx, R.Rcx);
+                a.Store(S(va + 8), R.Rdx);
+                a.Alu(X64.Add, R.Rdx, R.Rcx);
                 a.Mov(R.Rcx, R.Rax);
                 a.AluImm(X64.And, R.Rcx, -4096);
                 a.Store(S(va), R.Rcx);
-                a.Store(S(va + 8), R.Rdx);
                 a.Jmp(done);
                 if (read != kwemu)
                 {
                     a.Bind(read);
-                    Access(bytes, false, true, -1, kwemu);
+                    Access(bytes, false, -1, kwemu);
                     a.Jmp(done);
                 }
             });
@@ -1516,7 +1526,7 @@ internal sealed class NativeEmitter
         a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb + h, R.Rcx));
         a.J(CC.NE, miss);
         a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
-        if (!fold) a.Alu(X64.Add, R.Rdx, R.Rax);
+        Offset();
         a.Bind(hit);
         if (exit < 0) exit = ExitHere();
         int info = bytes | (write ? 1 << 16 : 0);
@@ -1528,9 +1538,16 @@ internal sealed class NativeEmitter
             a.CallTo(_code.MissStub[write ? 1 : 0]);
             a.Test(R.Rdx, R.Rdx);
             a.J(CC.E, exit);
-            if (fold) a.Alu(X64.Sub, R.Rdx, R.Rax);
             a.Jmp(hit);
         });
+    }
+
+    /// <summary>rdx += the offset of the guest address in rax in its page (uses rcx).</summary>
+    private void Offset()
+    {
+        _a.Mov(R.Rcx, R.Rax, false);
+        _a.AluImm(X64.And, R.Rcx, 0xfff, false);
+        _a.Alu(X64.Add, R.Rdx, R.Rcx);
     }
 
     /// <summary>Whether the innermost loop pc is in leaves register r as it is or steps it.</summary>
@@ -1583,13 +1600,12 @@ internal sealed class NativeEmitter
                 }
                 break;
         }
-        // Not folded for SIMD: its write-back comes first.
         // sp's page everywhere, a base register's in the loops that leave it or step it.
         ulong pc = _pc0 + 4 * (ulong)_k;
         bool line = i.Mode != Mode.Literal && (i.Rn == 31 || InLoopSteady(pc, i.Rn));
-        Access(total, !i.Load, !i.Simd, line ? i.Rn : -1);
+        Access(total, !i.Load, line ? i.Rn : -1);
 
-        Mem At(int disp) => i.Simd ? new(R.Rdx, disp) : new(R.Rdx, disp, R.Rax, 1);
+        Mem At(int disp) => new(R.Rdx, disp);
         if (i.Simd)
         {
             // Write-back first: the data moves touch only V registers.

@@ -324,7 +324,8 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Eor(10, 10, 11);
             a.Cbnz(10, slow);
             a.Ldr(16, 16, L.Tlb + h + 8);
-            a.Add(16, 16, 17);
+            a.Ubfx(10, 17, 0, 12);
+            a.Add(16, 16, 10);
             a.Ret();
         }
         a.Bind(slow);
@@ -470,7 +471,9 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb2 + h, R.Rcx));
         a.J(CC.NE, slow);
         a.Load(R.Rdx, new Mem(R.R15, L.Tlb2 + h + 8, R.Rcx));
-        a.Alu(X64.Add, R.Rdx, R.Rax);
+        a.Mov(R.Rcx, R.Rax, false);
+        a.AluImm(X64.And, R.Rcx, 0xfff, false);
+        a.Alu(X64.Add, R.Rdx, R.Rcx);
         a.Ret();
         a.Bind(slow);
         // Translated code runs with rsp 16-byte aligned: with the return address, six registers
