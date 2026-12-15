@@ -15,7 +15,7 @@ public sealed class HostProgramFixture : IAsyncLifetime
         // Echoes its arguments, its uid and what it reads, upper-cased; exits with the number of arguments.
         config.Programs.Add(new HostProgram("/usr/local/bin/shout", async (p, ct) =>
         {
-            var w = new StreamWriter(p.Stdout) { AutoFlush = true };
+            var w = new StreamWriter(p.Stdout) { AutoFlush = true, NewLine = "\n" };
             await w.WriteLineAsync($"args={string.Join(',', p.Args.Skip(1))} uid={p.Uid} pid>1={p.Pid > 1}");
             string input = await new StreamReader(p.Stdin).ReadToEndAsync(ct);
             await w.WriteAsync(input.ToUpperInvariant());
@@ -24,7 +24,7 @@ public sealed class HostProgramFixture : IAsyncLifetime
         // Works on files the way the calling process would.
         config.Programs.Add(new HostProgram("/usr/local/bin/files", async (p, ct) =>
         {
-            var w = new StreamWriter(p.Stdout) { AutoFlush = true };
+            var w = new StreamWriter(p.Stdout) { AutoFlush = true, NewLine = "\n" };
             string dir = await p.GetDirectoryAsync();
             await p.CreateDirectoryAsync("made");
             await using (var f = await p.CreateAsync("made/note"))
