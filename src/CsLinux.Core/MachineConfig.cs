@@ -197,6 +197,12 @@ public sealed class MachineConfig
     /// </summary>
     public DisplaySize? Display { get; set; }
 
+    /// <summary>
+    /// Gives the guest a sound card (ALSA <c>hw:0,0</c>, playback), as unkernel's <c>--sound</c>
+    /// does; the host gets what it plays from <see cref="Machine.Sound"/>.
+    /// </summary>
+    public bool Sound { get; set; }
+
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
 

@@ -216,6 +216,7 @@ address.
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `--jit`, `--jit=block` | compile the guest's hot code: `--jit` (or `--jit=region`) the region JIT, `--jit=block` the basic-block JIT; without it the guest CPU interprets |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
+| `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
 | `-- <program> [args...]` | run a program in the guest the same way |
@@ -233,14 +234,16 @@ address.
 With `--display`, cslinux prints the page's address
 (`http://127.0.0.1:6080/`): open it in a browser to see the guest's
 framebuffer and to type and point in it. Keys go to the guest's console
-until a guest program opens the keyboard. The page answers only to its
+until a guest program opens the keyboard. With `--sound`, the page plays
+what the guest plays once you click the picture or press a key in it
+(browsers start sound only then). The page answers only to its
 own address and origin, so other web sites cannot drive the guest. On
 unkernel's Debian image, `glimmer` is a small game on the display, and X
 with the fbdev and evdev drivers uses it as it is
 (`/etc/X11/xorg.conf.d/10-kw-fb.conf`):
 
 ```sh
-cslinux --distro debian.erofs -m 1024 --display -c glimmer
+cslinux --distro debian.erofs -m 1024 --display --sound -c glimmer
 ```
 
 `cslinux run [options] IMAGE [ARG...]` takes the options above plus
@@ -295,6 +298,7 @@ itself. Each property gives it one thing:
 | `ExecTimeout`, `MaxExecOutputBytes` | a time limit and an output limit for `ExecAsync` |
 | `Jit` | how the guest's code runs: `GuestJit.None` (the default, interpreted), `GuestJit.Region` or `GuestJit.BasicBlock` |
 | `Display` | a display (`/dev/fb0`) of that size and evdev input devices; `Machine.Display` reads its frames and sends keys and pointer events, and `Viewer.DisplayViewer` shows it in a web browser |
+| `Sound` | a sound card (playback); `Machine.Sound` hands over what the guest plays, and the viewer page plays it |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 
 `Mounts`, `Disks`, `Network` and `Programs` are the only ways a machine

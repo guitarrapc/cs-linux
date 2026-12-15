@@ -37,6 +37,8 @@ const string Usage = """
                               block; without it the guest CPU interprets
           --display[=<w>x<h>] give the guest a display (/dev/fb0, default 1024x768) with an evdev
                               keyboard, mouse and tablet, shown by a web page that cslinux serves
+          --sound             give the guest a sound card (ALSA hw:0,0, playback), played by the
+                              display's page (needs --display)
           --display-listen [<ip>:]<port>
                               where that page is served (default 127.0.0.1:6080; port 0: any)
       -v, --volume <host>:<guest>[:ro]
@@ -180,6 +182,7 @@ try
             case "--display": config.Display = DisplaySize.Default; break;
             case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
             case "--display-listen": displayListen = ParseListen(Next()); break;
+            case "--sound": config.Sound = true; break;
             case "-t" or "--tty": tty = true; break;
             case "--put": { var (a, b) = SplitPair(Next(), hostFirst: true); puts.Add((a, b)); break; }
             case "--get": { var (a, b) = SplitPair(Next(), hostFirst: false); gets.Add((a, b)); break; }
@@ -217,6 +220,7 @@ try
     if (allowPrivate && allow.Count == 0) throw new ArgumentException("--allow-private-ip needs --allow");
     if (displayListen.Port != 6080 || !displayListen.Address.Equals(System.Net.IPAddress.Loopback))
         if (config.Display is null) throw new ArgumentException("--display-listen needs --display");
+    if (config.Sound && config.Display is null) throw new ArgumentException("--sound needs --display (its page plays the sound)");
     if (program == null && (tty || puts.Count > 0 || gets.Count > 0)) throw new ArgumentException("-t, --put and --get need a command (-c or --)");
 }
 catch (Exception e) when (e is ArgumentException or FormatException or IOException or InvalidDataException)
