@@ -409,8 +409,17 @@ CPU. The Region JIT and the IL path need dynamic code and are off there.
 
 | NativeAOT, linux-x64 | interpreter | `--jit=block` |
 | --- | ---: | ---: |
-| shell loop, 100,000 iterations | 16.6 s | 1.28 s (13×) |
-| `dd 16M \| sha256sum` | 2.85 s | 0.18 s (16×) |
+| shell loop, 100,000 iterations | 12.5 s | 0.87 s (14.5×) |
+| `/proc/uptime` read, 20,000 times | 3.35 s | 0.27 s (12.6×) |
+| `seq 100000 \| sort -r` | 5.24 s | 0.78 s (6.7×) |
+| `dd 16M \| sha256sum` | 2.34 s | 0.119 s (19.8×) |
+| `dd 32M` to a file, `cat`, `rm` | 10.3 ms | 9.7 ms (1.06×) |
+| `/bin/true` 300 times | 121 ms | 85 ms (1.43×) |
+
+(`bench/CsLinux.Bench` published with `-p:PublishAot=true
+-p:PublishReadyToRun=false`, medians of three interleaved rounds as
+below. Spawning with the block JIT took 68, 85 and 99 ms in the three
+rounds: this host's slow memory phases, described below.)
 
 - `GuestJit.BasicBlock` (`--jit=block`) takes over the guest CPU's
   `kw_run` (wasm2cs's `--table-calls` routes the kernel's calls to it)
