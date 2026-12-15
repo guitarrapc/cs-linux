@@ -20,61 +20,71 @@ env:
   DOTNET_NOLOGO: "1"
 
 jobs:
+  # The targets to build. macOS and Windows runners cost ten and two times the minutes while the
+  # repository is private: their targets (tagonly) are built only for a tag, or for any event once
+  # the repository is public. Windows is new (x64 tested on one machine, arm64 not at all): a
+  # failing Windows build (experimental) leaves its archive out of the release instead of stopping it.
+  targets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          ALL: >-
+            [
+              {"rid": "linux-x64", "os": "linux", "arch": "amd64", "runner": "ubuntu-latest"},
+              {"rid": "linux-arm64", "os": "linux", "arch": "arm64", "runner": "ubuntu-24.04-arm"},
+              {"rid": "osx-arm64", "os": "darwin", "arch": "arm64", "runner": "macos-15", "tagonly": true},
+              {"rid": "osx-x64", "os": "darwin", "arch": "amd64", "runner": "macos-15-intel", "tagonly": true},
+              {"rid": "win-x64", "os": "windows", "arch": "amd64", "runner": "windows-latest", "tagonly": true, "exe": ".exe", "experimental": true},
+              {"rid": "win-arm64", "os": "windows", "arch": "arm64", "runner": "windows-11-arm", "tagonly": true, "exe": ".exe", "experimental": true}
+            ]
+          ALL_TARGETS: ${{ github.ref_type == 'tag' || !github.event.repository.private }}
+        run: |
+          if [ "$ALL_TARGETS" = true ]; then
+            echo "include=$ALL" >> "$GITHUB_OUTPUT"
+          else
+            echo "include=$(echo "$ALL" | jq -c 'map(select(.tagonly != true))')" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: targets
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { rid: linux-x64, os: linux, arch: amd64, runner: ubuntu-latest }
-          - { rid: linux-arm64, os: linux, arch: arm64, runner: ubuntu-24.04-arm }
-          # macOS runners cost ten times the minutes while the repository is private: they run
-          # only for a tag, or for any event once the repository is public.
-          - { rid: osx-arm64, os: darwin, arch: arm64, runner: macos-15, mac: true }
-          - { rid: osx-x64, os: darwin, arch: amd64, runner: macos-15-intel, mac: true }
+        include: ${{ fromJSON(needs.targets.outputs.include) }}
     runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental == true }}
     timeout-minutes: 60
     env:
       # LinuxWasm2Cs (the translated kernel) is in GitHub Packages; nuget.config reads the token
       # from GH_PACKAGES_TOKEN (see ci.yml).
       GH_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Skip macOS while private
-        id: gate
-        shell: bash
-        run: |
-          if [ "${{ matrix.mac }}" = true ] && [ "${{ github.event.repository.private }}" = true ] && [ "${{ github.ref_type }}" != tag ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/checkout@v7.0.1
-        if: steps.gate.outputs.run == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@v6.1.0
-        if: steps.gate.outputs.run == 'true'
         with:
           dotnet-version: "11.0.x"
       - name: Version
-        if: steps.gate.outputs.run == 'true'
         id: version
         shell: bash
         run: |
           if [ "${{ github.ref_type }}" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-pr${{ github.event.pull_request.number }}"; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Publish (NativeAOT)
-        if: steps.gate.outputs.run == 'true'
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -p:CslinuxVersion=${{ steps.version.outputs.version }} -o out
       - name: Smoke test (the binary alone)
-        if: steps.gate.outputs.run == 'true'
         shell: bash
         run: |
-          mkdir alone && cp out/cslinux alone/
-          out=$(alone/cslinux version)
+          mkdir alone && cp out/cslinux${{ matrix.exe }} alone/
+          out=$(alone/cslinux${{ matrix.exe }} version | tr -d '\r')
           [ "$out" = "cslinux v${{ steps.version.outputs.version }}" ] || { echo "::error::version: $out"; exit 1; }
-          scripts/smoke-test.sh alone/cslinux
+          scripts/smoke-test.sh alone/cslinux${{ matrix.exe }}
       - name: Archive
-        if: steps.gate.outputs.run == 'true'
         id: archive
         shell: bash
         run: |
@@ -82,19 +92,26 @@ jobs:
           mkdir -p "dist/$name"
           # The binary carries the kernel (GPL-2.0-only): its license, notices and the source's
           # whereabouts (THIRD-PARTY.md) travel with it.
-          cp alone/cslinux LICENSE README.md THIRD-PARTY.md "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          cp alone/cslinux${{ matrix.exe }} LICENSE README.md THIRD-PARTY.md "dist/$name/"
+          # A zip for Windows, as go-linux's releases have; a gzipped tar elsewhere.
+          if [ "${{ matrix.os }}" = windows ]; then
+            (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
+            file="$name.zip"
+          else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            file="$name.tar.gz"
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7.0.2
-        if: steps.gate.outputs.run == 'true'
         with:
           name: ${{ steps.archive.outputs.name }}
-          path: dist/${{ steps.archive.outputs.name }}.tar.gz
+          path: dist/${{ steps.archive.outputs.file }}
           if-no-files-found: error
 
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [targets, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -108,7 +125,8 @@ jobs:
           merge-multiple: true
       - name: Checksums
         working-directory: dist
-        run: sha256sum *.tar.gz > checksums.txt && cat checksums.txt
+        # No zip when the Windows builds failed (they are experimental).
+        run: shopt -s nullglob && sha256sum *.tar.gz *.zip > checksums.txt && cat checksums.txt
       # Attestations need a public repository (or GitHub Enterprise Cloud for a private one).
       - name: Attest build provenance
         if: ${{ !github.event.repository.private }}
@@ -116,6 +134,7 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/*.zip
             dist/checksums.txt
       - name: Create the release
         env:
@@ -123,5 +142,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # A tag with a pre-release part (v0.2.0-rc.1) makes a pre-release.
+          shopt -s nullglob
           pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $pre dist/*.tar.gz dist/checksums.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $pre dist/*.tar.gz dist/*.zip dist/checksums.txt
