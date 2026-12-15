@@ -25,7 +25,7 @@ internal static class ViewerPage
 const canvas = document.getElementById("screen");
 const ctx = canvas.getContext("2d", { alpha: false });
 const bar = document.getElementById("bar");
-let ws = null, mode = { w: 0, h: 0 }, open = 0, frames = 0, lastStat = performance.now(), fps = 0;
+let ws = null, mode = { w: 0, h: 0 }, open = 0, hasSound = false, audio = null, audioAt = 0, frames = 0, lastStat = performance.now(), fps = 0;
 const KEYBOARD = 1, MOUSE = 2, TABLET = 4;
 
 // Linux key codes by KeyboardEvent.code (a US-layout PC keyboard).
@@ -74,8 +74,9 @@ const sendText = (s) => { if (ws && ws.readyState === 1) { const t = new TextEnc
 
 function status() {
   const parts = [];
-  parts.push(mode.w ? `${mode.w}x${mode.h} · ${fps} fps` : "no picture yet: waiting for a program to open /dev/fb0");
+  parts.push(mode.w ? `${mode.w}x${mode.h} · ${fps} updates/s` : "no picture yet: waiting for a program to open /dev/fb0");
   parts.push(open & KEYBOARD ? "keyboard: guest" : "keyboard: console");
+  if (hasSound) parts.push(!audio || audio.state !== "running" ? "sound: click the picture to turn it on" : "sound: on");
   if (open & TABLET) parts.push("pointer: tablet");
   else if (open & MOUSE) parts.push(document.pointerLockElement === canvas ? "mouse: locked (Esc frees it)" : "mouse: click the picture to lock");
   bar.textContent = parts.join("  ·  ");
@@ -116,16 +117,49 @@ function onMessage(ev) {
         ctx.putImageData(new ImageData(new Uint8ClampedArray(src.buffer), w, h), x, y);
       }
       frames++;
-      const now = performance.now();
-      if (now - lastStat > 1000) { fps = Math.round(frames * 1000 / (now - lastStat)); frames = 0; lastStat = now; status(); }
       break;
     }
     case 3:
       open = v.getUint8(1);
+      hasSound = v.byteLength > 2 && v.getUint8(2) === 1;
       if (!(open & MOUSE) && document.pointerLockElement === canvas) document.exitPointerLock();
       status();
       break;
+    case 4:
+      play(v);
+      break;
   }
+}
+
+// Sound: browsers start it only after a click or a key press on the page. Each chunk is
+// scheduled right after the previous one; when the queue grows past half a second (the
+// guest's clock runs ahead of the audio device's), chunks are dropped to catch up.
+function startAudio() {
+  if (!hasSound) return;
+  if (!audio) audio = new AudioContext();
+  if (audio.state !== "running") audio.resume().then(status);
+}
+function play(v) {
+  if (!audio || audio.state !== "running") return;
+  const rate = v.getUint32(1, true), channels = v.getUint8(5), bits = v.getUint8(6);
+  const bytes = v.byteLength - 8, frames = Math.floor(bytes / (channels * bits / 8));
+  if (!frames || rate < 3000 || rate > 768000) return;
+  const now = audio.currentTime;
+  if (audioAt < now) audioAt = now + 0.05;
+  if (audioAt - now > 0.5) return;
+  const buf = audio.createBuffer(channels, frames, rate);
+  for (let c = 0; c < channels; c++) {
+    const out = buf.getChannelData(c);
+    for (let i = 0; i < frames; i++) {
+      const k = i * channels + c;
+      out[i] = bits === 16 ? v.getInt16(8 + k * 2, true) / 32768 : (v.getUint8(8 + k) - 128) / 128;
+    }
+  }
+  const src = audio.createBufferSource();
+  src.buffer = buf;
+  src.connect(audio.destination);
+  src.start(audioAt);
+  audioAt += frames / rate;
 }
 
 function connect() {
@@ -137,6 +171,7 @@ function connect() {
 }
 
 canvas.addEventListener("keydown", (e) => {
+  startAudio();
   if (open & KEYBOARD) {
     const code = KEYS[e.code];
     if (code) { send(1, [2, code], [1, 1]); e.preventDefault(); }
@@ -170,6 +205,7 @@ canvas.addEventListener("mousemove", (e) => {
 });
 canvas.addEventListener("mousedown", (e) => {
   canvas.focus();
+  startAudio();
   if (!(open & TABLET) && (open & MOUSE) && document.pointerLockElement !== canvas) { canvas.requestPointerLock(); return; }
   if (open & TABLET) position(e);
   if (BUTTONS[e.button]) send(3, [2, BUTTONS[e.button]], [1, 1]);
@@ -186,6 +222,12 @@ canvas.addEventListener("wheel", (e) => {
 }, { passive: false });
 document.addEventListener("pointerlockchange", status);
 
+// Picture updates a second (a still picture sends none).
+setInterval(() => {
+  const now = performance.now();
+  fps = Math.round(frames * 1000 / (now - lastStat)); frames = 0; lastStat = now;
+  if (ws && ws.readyState === 1) status();
+}, 1000);
 fit();
 connect();
 </script>

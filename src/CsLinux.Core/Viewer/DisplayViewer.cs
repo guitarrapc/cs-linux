@@ -183,7 +183,8 @@ public sealed class DisplayViewer : IDisposable
 
     // Messages to the page: 1 mode (u16 width, u16 height; 0x0 when nothing is shown),
     // 2 tiles (u16 count, then per tile u16 x, y, w, h and w*h*4 bytes of B, G, R, X),
-    // 3 input (u8 open devices: 1 keyboard, 2 mouse, 4 tablet).
+    // 3 input (u8 open devices: 1 keyboard, 2 mouse, 4 tablet; u8 1 when the guest has a sound card),
+    // 4 sound (u32 rate, u8 channels, u8 bits: 8 unsigned or 16 signed little endian, u8 0, PCM).
     // Messages from the page: 1 key (u16 code, u8 down), 2 pointer at (u16 x, u16 y: 0..65535
     // across the picture), 3 button (u16 code, u8 down), 4 wheel (i16 dy, i16 dx), 5 relative
     // move (i16 dx, i16 dy), 6 console input (bytes), 7 release every key and button.
@@ -191,18 +192,54 @@ public sealed class DisplayViewer : IDisposable
     private async Task RunSession(WebSocket ws)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, _machine.Done);
+        using var sendLock = new SemaphoreSlim(1, 1);
         var receive = Task.Run(() => ReceiveLoop(ws, cts.Token));
+        // Sound: the kernel's thread hands over each chunk; a bounded queue (about 2 s at most)
+        // carries it to this page, dropping the oldest when the page falls behind.
+        var sound = System.Threading.Channels.Channel.CreateBounded<byte[]>(new System.Threading.Channels.BoundedChannelOptions(256)
+        {
+            FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest, SingleReader = true,
+        });
+        Action<SoundFormat, ReadOnlySpan<byte>>? played = null;
+        Task audio = Task.CompletedTask;
+        if (_machine.Sound is { } card)
+        {
+            played = (f, pcm) =>
+            {
+                var m = new byte[8 + pcm.Length];
+                m[0] = 4;
+                BinaryPrimitives.WriteUInt32LittleEndian(m.AsSpan(1), (uint)f.Rate);
+                m[5] = (byte)f.Channels;
+                m[6] = (byte)f.Bits;
+                pcm.CopyTo(m.AsSpan(8));
+                sound.Writer.TryWrite(m);
+            };
+            card.Played += played;
+            audio = Task.Run(async () =>
+            {
+                await foreach (var m in sound.Reader.ReadAllAsync(cts.Token))
+                    await Send(ws, sendLock, m, cts.Token);
+            });
+        }
         try
         {
-            await SendLoop(ws, cts.Token);
+            await SendLoop(ws, sendLock, cts.Token);
         }
         catch (Exception)
         {
         }
         finally
         {
+            if (played != null) _machine.Sound!.Played -= played;
             cts.Cancel();
             _display.ReleaseAll();
+        }
+        try
+        {
+            await audio;
+        }
+        catch (Exception)
+        {
         }
         try
         {
@@ -213,7 +250,20 @@ public sealed class DisplayViewer : IDisposable
         }
     }
 
-    private async Task SendLoop(WebSocket ws, CancellationToken ct)
+    private static async Task Send(WebSocket ws, SemaphoreSlim sendLock, ReadOnlyMemory<byte> m, CancellationToken ct)
+    {
+        await sendLock.WaitAsync(ct);
+        try
+        {
+            await ws.SendAsync(m, WebSocketMessageType.Binary, true, ct);
+        }
+        finally
+        {
+            sendLock.Release();
+        }
+    }
+
+    private async Task SendLoop(WebSocket ws, SemaphoreSlim sendLock, CancellationToken ct)
     {
         byte[] frame = [], last = [];
         DisplayMode? shown = null;
@@ -227,7 +277,7 @@ public sealed class DisplayViewer : IDisposable
             if (open != inputs)
             {
                 inputs = open;
-                await ws.SendAsync(new byte[] { 3, (byte)open }, WebSocketMessageType.Binary, true, ct);
+                await Send(ws, sendLock, new byte[] { 3, (byte)open, _machine.Sound is null ? (byte)0 : (byte)1 }, ct);
             }
             var mode = _display.Mode;
             bool full = false;
@@ -240,7 +290,7 @@ public sealed class DisplayViewer : IDisposable
                 m[0] = 1;
                 BinaryPrimitives.WriteUInt16LittleEndian(m.AsSpan(1), (ushort)(mode?.Width ?? 0));
                 BinaryPrimitives.WriteUInt16LittleEndian(m.AsSpan(3), (ushort)(mode?.Height ?? 0));
-                await ws.SendAsync(m, WebSocketMessageType.Binary, true, ct);
+                await Send(ws, sendLock, m, ct);
                 if (mode is { } nm)
                 {
                     frame = new byte[nm.Width * nm.Height * 4];
@@ -256,7 +306,7 @@ public sealed class DisplayViewer : IDisposable
             if (count == 0) continue;
             var body = message.GetBuffer();
             BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(1), (ushort)count);
-            await ws.SendAsync(body.AsMemory(0, (int)message.Length), WebSocketMessageType.Binary, true, ct);
+            await Send(ws, sendLock, body.AsMemory(0, (int)message.Length), ct);
             (frame, last) = (last, frame);
         }
     }

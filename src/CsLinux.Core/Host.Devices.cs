@@ -180,11 +180,20 @@ internal sealed unsafe partial class Host
     public void wasm_driver_bt_close(KernelModule m, int p0) => Absent<int>(nameof(wasm_driver_bt_close));
     public int wasm_driver_bt_send(KernelModule m, int p0, long p1, int p2) => Absent<int>(nameof(wasm_driver_bt_send));
 
-    public long wasm_driver_sound_init(KernelModule m) => Enodev;
+    // ------------------------------------------------------------------ sound (kwsnd), playback only
+
+    /// <summary>The card's probe: the host's preferred rate (0: none); no capture bit, so no capture substream.</summary>
+    public long wasm_driver_sound_init(KernelModule m) => machine.Sound is null ? Enodev : 0;
     public void wasm_driver_sound_capture_event(KernelModule m, int p0, int p1, int p2, int p3) => Absent<int>(nameof(wasm_driver_sound_capture_event));
-    public void wasm_driver_sound_event(KernelModule m, int p0, int p1, int p2, int p3) => Absent<int>(nameof(wasm_driver_sound_event));
+
+    public void wasm_driver_sound_event(KernelModule m, int ev, int rate, int channels, int format)
+    {
+        if (machine.Sound is not { } s) Absent<int>(nameof(wasm_driver_sound_event));
+        else s.Event(ev, rate, channels, format);
+    }
+
     public long wasm_driver_sound_read(KernelModule m, long p0, long p1) => Absent<long>(nameof(wasm_driver_sound_read));
-    public long wasm_driver_sound_write(KernelModule m, long p0, long p1) => Absent<long>(nameof(wasm_driver_sound_write));
+    public long wasm_driver_sound_write(KernelModule m, long buf, long bytes) => machine.Sound?.Write((ulong)buf, bytes) ?? Absent<long>(nameof(wasm_driver_sound_write));
 
     /// <summary>vsock: the driver's probe, with the guest's CID and the largest packet it takes.</summary>
     public int wasm_driver_vsock_init(KernelModule m, int guestCid, int maxPacket)

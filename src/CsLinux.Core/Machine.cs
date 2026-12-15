@@ -33,6 +33,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
     private int _pendingIrqs;
     private readonly GuestDisplay? _display;
+    private readonly GuestSound? _sound;
     private Exception? _fault;
 
     public Machine(MachineConfig? config = null) : this(config ?? new MachineConfig(), null)
@@ -59,6 +60,7 @@ public sealed unsafe partial class Machine : IDisposable
         _vsock = new VsockHost(DeliverVsock);
         StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
+        _sound = _config.Sound ? new GuestSound(this) : null;
         _host = new Host(this, _config);
         _jit = new Jit.JitHost(this, _config.Jit == GuestJit.Region);
         _tasks = new Tasks(this);
@@ -81,6 +83,9 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;
+
+    /// <summary>The guest's sound card; null without <see cref="MachineConfig.Sound"/>.</summary>
+    public GuestSound? Sound => _sound;
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>

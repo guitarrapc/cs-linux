@@ -66,6 +66,27 @@ public sealed class DisplayTests
     }
 
     [Fact]
+    public async Task SoundCardPlaysWhatTheGuestWrites()
+    {
+        var m = new Machine(new MachineConfig { Sound = true, ExecTimeout = TimeSpan.FromSeconds(60) });
+        using var _m = m;
+        _ = m.RunAsync();
+        var card = m.Sound!;
+        long bytes = 0;
+        SoundFormat? format = null;
+        var states = new List<string>();
+        card.StateChanged += e => { lock (states) states.Add(e); };
+        card.Played += (f, pcm) => { format = f; Interlocked.Add(ref bytes, pcm.Length); };
+        // OSS's /dev/dsp defaults to 8000 Hz, 8 bit unsigned, mono: half a second of silence.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c", "head -c 4000 /dev/zero > /dev/dsp && echo ok"), cts.Token);
+        Assert.Equal("ok\n", r.Stdout);
+        Assert.Equal(new SoundFormat(8000, 1, 8), format);
+        Assert.InRange(Interlocked.Read(ref bytes), 3000, 8000);
+        lock (states) Assert.Equal(["open", "prepare", "start"], states.Take(3));
+    }
+
+    [Fact]
     public async Task ViewerServesThePageAndRefusesOtherOrigins()
     {
         var (m, _) = await Boot(new DisplaySize(320, 200));
@@ -87,7 +108,7 @@ public sealed class DisplayTests
         // The first messages say which input devices are open (none) and that nothing is shown.
         var buf = new byte[16];
         var first = await own.ReceiveAsync(buf, CancellationToken.None);
-        Assert.Equal(new byte[] { 3, 0 }, buf[..first.Count]);
+        Assert.Equal(new byte[] { 3, 0, 0 }, buf[..first.Count]);
         var second = await own.ReceiveAsync(buf, CancellationToken.None);
         Assert.Equal(new byte[] { 1, 0, 0, 0, 0 }, buf[..second.Count]);
     }
