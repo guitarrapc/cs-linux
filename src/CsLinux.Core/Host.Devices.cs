@@ -3,7 +3,7 @@ using KernelModule = LinuxWasm2Cs.Kernel;
 
 namespace CsLinux;
 
-/// <summary>Device hooks: block devices, and the devices this host does not provide.</summary>
+/// <summary>Device hooks: block devices, the display and its input, and the devices this host does not provide.</summary>
 internal sealed unsafe partial class Host
 {
     // ------------------------------------------------------------------ block devices (kwblk)
@@ -80,11 +80,25 @@ internal sealed unsafe partial class Host
         return 0;
     }
 
-    // ------------------------------------------------------------------ absent devices
+    // ------------------------------------------------------------------ display (kwfb) and input (kwinput)
 
-    public long wasm_driver_fb_init(KernelModule m) => Enodev;
-    public int wasm_driver_fb_mode(KernelModule m) => Absent<int>(nameof(wasm_driver_fb_mode));
-    public int wasm_driver_fb_attach(KernelModule m, long p0, int p1, int p2, int p3, int p4) => Absent<int>(nameof(wasm_driver_fb_attach));
+    public long wasm_driver_fb_init(KernelModule m) => machine.Display is null ? Enodev : 0;
+    public int wasm_driver_fb_mode(KernelModule m) => machine.Display?.FbMode() ?? Absent<int>(nameof(wasm_driver_fb_mode));
+
+    /// <summary>The framebuffer's pixels (0 at the last close) and mode; returns its physical size in mm (0: unknown).</summary>
+    public int wasm_driver_fb_attach(KernelModule m, long pixels, int width, int height, int stride, int format) =>
+        machine.Display?.FbAttach((ulong)pixels, (uint)width, (uint)height, (uint)stride, (uint)format) ?? Absent<int>(nameof(wasm_driver_fb_attach));
+
+    public long wasm_driver_input_init(KernelModule m) => machine.Display is null ? Enodev : 0;
+    public long wasm_driver_input_read(KernelModule m, long buf, long max) => machine.Display?.InputRead((ulong)buf, max) ?? Absent<long>(nameof(wasm_driver_input_read));
+
+    public void wasm_driver_input_state(KernelModule m, int mask)
+    {
+        if (machine.Display is not { } d) Absent<int>(nameof(wasm_driver_input_state));
+        else d.InputState(mask);
+    }
+
+    // ------------------------------------------------------------------ absent devices
 
     public int wasm_driver_virtio_init(KernelModule m, int p0) => Enodev;
     public long wasm_driver_virtio_features(KernelModule m, int p0) => Absent<long>(nameof(wasm_driver_virtio_features));
@@ -152,10 +166,6 @@ internal sealed unsafe partial class Host
     public int wasm_driver_usb_reap(KernelModule m, long p0, int p1) => Absent<int>(nameof(wasm_driver_usb_reap));
     public int wasm_driver_usb_changed(KernelModule m) => Absent<int>(nameof(wasm_driver_usb_changed));
     public int wasm_driver_usb_submit(KernelModule m, long p0) => Absent<int>(nameof(wasm_driver_usb_submit));
-
-    public long wasm_driver_input_init(KernelModule m) => Enodev;
-    public long wasm_driver_input_read(KernelModule m, long p0, long p1) => Absent<long>(nameof(wasm_driver_input_read));
-    public void wasm_driver_input_state(KernelModule m, int p0) => Absent<int>(nameof(wasm_driver_input_state));
 
     public long wasm_driver_camera_init(KernelModule m) => Enodev;
     public long wasm_driver_camera_frame(KernelModule m, long p0, long p1, long p2, long p3) => Absent<long>(nameof(wasm_driver_camera_frame));

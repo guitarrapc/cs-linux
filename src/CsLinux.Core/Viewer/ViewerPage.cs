@@ -1,0 +1,195 @@
+namespace CsLinux.Viewer;
+
+/// <summary>The page <see cref="DisplayViewer"/> serves: a canvas, the keyboard and the pointer over a WebSocket.</summary>
+internal static class ViewerPage
+{
+    public const string Html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cslinux display</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #bbb; font: 13px system-ui, sans-serif; overflow: hidden; }
+  #wrap { position: absolute; inset: 0 0 22px 0; display: flex; align-items: center; justify-content: center; }
+  canvas { background: #000; outline: none; image-rendering: auto; }
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; height: 22px; line-height: 22px; padding: 0 8px; background: #1b1b1b; white-space: nowrap; overflow: hidden; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="screen" width="640" height="480" tabindex="0"></canvas></div>
+<div id="bar">connecting…</div>
+<script>
+"use strict";
+const canvas = document.getElementById("screen");
+const ctx = canvas.getContext("2d", { alpha: false });
+const bar = document.getElementById("bar");
+let ws = null, mode = { w: 0, h: 0 }, open = 0, frames = 0, lastStat = performance.now(), fps = 0;
+const KEYBOARD = 1, MOUSE = 2, TABLET = 4;
+
+// Linux key codes by KeyboardEvent.code (a US-layout PC keyboard).
+const KEYS = (() => {
+  const m = {
+    Escape: 1, Minus: 12, Equal: 13, Backspace: 14, Tab: 15, BracketLeft: 26, BracketRight: 27, Enter: 28,
+    ControlLeft: 29, Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42, Backslash: 43, Comma: 51,
+    Period: 52, Slash: 53, ShiftRight: 54, NumpadMultiply: 55, AltLeft: 56, Space: 57, CapsLock: 58,
+    NumLock: 69, ScrollLock: 70, Numpad7: 71, Numpad8: 72, Numpad9: 73, NumpadSubtract: 74, Numpad4: 75,
+    Numpad5: 76, Numpad6: 77, NumpadAdd: 78, Numpad1: 79, Numpad2: 80, Numpad3: 81, Numpad0: 82,
+    NumpadDecimal: 83, IntlBackslash: 86, F11: 87, F12: 88, IntlRo: 89, NumpadEnter: 96, ControlRight: 97,
+    NumpadDivide: 98, PrintScreen: 99, AltRight: 100, Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105,
+    ArrowRight: 106, End: 107, ArrowDown: 108, PageDown: 109, Insert: 110, Delete: 111, AudioVolumeMute: 113,
+    AudioVolumeDown: 114, AudioVolumeUp: 115, NumpadEqual: 117, Pause: 119, NumpadComma: 121, IntlYen: 124,
+    MetaLeft: 125, MetaRight: 126, ContextMenu: 127,
+  };
+  "1234567890".split("").forEach((d, i) => (m["Digit" + d] = 2 + i));
+  [["QWERTYUIOP", 16], ["ASDFGHJKL", 30], ["ZXCVBNM", 44]].forEach(([keys, base]) =>
+    keys.split("").forEach((k, i) => (m["Key" + k] = base + i)));
+  for (let i = 1; i <= 10; i++) m["F" + i] = 58 + i;
+  for (let i = 13; i <= 24; i++) m["F" + i] = 170 + i;
+  return m;
+})();
+// What the console gets for a key while no program has the keyboard open.
+const CONSOLE_KEYS = {
+  Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b", ArrowUp: "\x1b[A", ArrowDown: "\x1b[B",
+  ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D", Home: "\x1b[H", End: "\x1b[F", Delete: "\x1b[3~",
+  PageUp: "\x1b[5~", PageDown: "\x1b[6~", Insert: "\x1b[2~",
+};
+
+function send(type, ...fields) {
+  if (!ws || ws.readyState !== 1) return;
+  const b = new ArrayBuffer(1 + fields.reduce((n, [size]) => n + size, 0));
+  const v = new DataView(b);
+  v.setUint8(0, type);
+  let o = 1;
+  for (const [size, value, signed] of fields) {
+    if (size === 1) v.setUint8(o, value);
+    else if (signed) v.setInt16(o, value, true);
+    else v.setUint16(o, value, true);
+    o += size;
+  }
+  ws.send(b);
+}
+const sendText = (s) => { if (ws && ws.readyState === 1) { const t = new TextEncoder().encode(s); const b = new Uint8Array(1 + t.length); b[0] = 6; b.set(t, 1); ws.send(b); } };
+
+function status() {
+  const parts = [];
+  parts.push(mode.w ? `${mode.w}x${mode.h} · ${fps} fps` : "no picture yet: waiting for a program to open /dev/fb0");
+  parts.push(open & KEYBOARD ? "keyboard: guest" : "keyboard: console");
+  if (open & TABLET) parts.push("pointer: tablet");
+  else if (open & MOUSE) parts.push(document.pointerLockElement === canvas ? "mouse: locked (Esc frees it)" : "mouse: click the picture to lock");
+  bar.textContent = parts.join("  ·  ");
+}
+
+function fit() {
+  const wrap = document.getElementById("wrap").getBoundingClientRect();
+  const w = mode.w || 640, h = mode.h || 480;
+  const scale = Math.min(wrap.width / w, wrap.height / h);
+  canvas.style.width = Math.floor(w * scale) + "px";
+  canvas.style.height = Math.floor(h * scale) + "px";
+}
+addEventListener("resize", fit);
+
+function onMessage(ev) {
+  const v = new DataView(ev.data);
+  switch (v.getUint8(0)) {
+    case 1:
+      mode = { w: v.getUint16(1, true), h: v.getUint16(3, true) };
+      if (mode.w) { canvas.width = mode.w; canvas.height = mode.h; }
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      fit(); status();
+      break;
+    case 2: {
+      const count = v.getUint16(1, true);
+      let o = 3;
+      for (let i = 0; i < count; i++) {
+        const x = v.getUint16(o, true), y = v.getUint16(o + 2, true), w = v.getUint16(o + 4, true), h = v.getUint16(o + 6, true);
+        o += 8;
+        const n = w * h;
+        const src = new Uint32Array(ev.data.slice(o, o + n * 4));
+        o += n * 4;
+        // B, G, R, X in memory (little-endian 0xXXRRGGBB) to R, G, B, A (0xAABBGGRR).
+        for (let j = 0; j < n; j++) {
+          const p = src[j];
+          src[j] = 0xff000000 | (p & 0x0000ff00) | ((p & 0xff) << 16) | ((p >>> 16) & 0xff);
+        }
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(src.buffer), w, h), x, y);
+      }
+      frames++;
+      const now = performance.now();
+      if (now - lastStat > 1000) { fps = Math.round(frames * 1000 / (now - lastStat)); frames = 0; lastStat = now; status(); }
+      break;
+    }
+    case 3:
+      open = v.getUint8(1);
+      if (!(open & MOUSE) && document.pointerLockElement === canvas) document.exitPointerLock();
+      status();
+      break;
+  }
+}
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { status(); canvas.focus(); };
+  ws.onmessage = onMessage;
+  ws.onclose = () => { bar.textContent = "disconnected: the machine stopped or the server went away (reload to retry)"; };
+}
+
+canvas.addEventListener("keydown", (e) => {
+  if (open & KEYBOARD) {
+    const code = KEYS[e.code];
+    if (code) { send(1, [2, code], [1, 1]); e.preventDefault(); }
+    return;
+  }
+  // The console: text and the usual control sequences.
+  if (e.ctrlKey && !e.altKey && e.key.length === 1) {
+    const c = e.key.toLowerCase().charCodeAt(0);
+    if (c >= 97 && c <= 122) { sendText(String.fromCharCode(c - 96)); e.preventDefault(); }
+    return;
+  }
+  if (CONSOLE_KEYS[e.key] !== undefined) { sendText(CONSOLE_KEYS[e.key]); e.preventDefault(); }
+  else if (e.key.length === 1 && !e.metaKey) { sendText(e.key); e.preventDefault(); }
+});
+canvas.addEventListener("keyup", (e) => {
+  const code = KEYS[e.code];
+  if (code) { send(1, [2, code], [1, 0]); e.preventDefault(); }
+});
+canvas.addEventListener("blur", () => send(7));
+
+const BUTTONS = [0x110, 0x112, 0x111];
+function position(e) {
+  const r = canvas.getBoundingClientRect();
+  const x = Math.min(65535, Math.max(0, Math.floor((e.clientX - r.left) / r.width * 65536)));
+  const y = Math.min(65535, Math.max(0, Math.floor((e.clientY - r.top) / r.height * 65536)));
+  send(2, [2, x], [2, y]);
+}
+canvas.addEventListener("mousemove", (e) => {
+  if (open & TABLET) position(e);
+  else if ((open & MOUSE) && document.pointerLockElement === canvas) send(5, [2, e.movementX, true], [2, e.movementY, true]);
+});
+canvas.addEventListener("mousedown", (e) => {
+  canvas.focus();
+  if (!(open & TABLET) && (open & MOUSE) && document.pointerLockElement !== canvas) { canvas.requestPointerLock(); return; }
+  if (open & TABLET) position(e);
+  if (BUTTONS[e.button]) send(3, [2, BUTTONS[e.button]], [1, 1]);
+  e.preventDefault();
+});
+addEventListener("mouseup", (e) => { if (BUTTONS[e.button]) send(3, [2, BUTTONS[e.button]], [1, 0]); });
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+let wheel = 0;
+canvas.addEventListener("wheel", (e) => {
+  wheel += e.deltaMode === 0 ? e.deltaY / 100 : e.deltaY;
+  const clicks = Math.trunc(wheel);
+  if (clicks) { send(4, [2, -clicks, true], [2, 0, true]); wheel -= clicks; }
+  e.preventDefault();
+}, { passive: false });
+document.addEventListener("pointerlockchange", status);
+
+fit();
+connect();
+</script>
+</body>
+</html>
+""";
+}
