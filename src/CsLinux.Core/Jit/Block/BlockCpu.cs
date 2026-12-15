@@ -1486,6 +1486,8 @@ internal sealed unsafe class BlockCpu
     private readonly object _nlock = new();
     private Thread? _nworker;
     private volatile bool _nstop;
+    /// <summary>The worker is about to wait or waits: only then does a new block signal it.</summary>
+    private int _nidle;
     private int _resetGen;
     /// <summary>Blocks the worker made code for, and how many of those this thread has synchronized with.</summary>
     private int _published, _synced;
@@ -1498,14 +1500,24 @@ internal sealed unsafe class BlockCpu
             _nworker = new Thread(NativeWork) { IsBackground = true, Name = "bbjit native" };
             _nworker.Start();
         }
-        _nsignal.Release();
+        // A release on every block contends with the worker for the semaphore's lock.
+        // The enqueue above is interlocked, so this read comes after it (the worker's side
+        // is the exchange below and its second look at the queue).
+        if (Volatile.Read(ref _nidle) != 0 && Interlocked.Exchange(ref _nidle, 0) != 0) _nsignal.Release();
     }
 
     private void NativeWork()
     {
         while (true)
         {
-            _nsignal.Wait();
+            if (_nqueue.IsEmpty)
+            {
+                Interlocked.Exchange(ref _nidle, 1);
+                // A block queued before the flag was seen set: look again before waiting. The
+                // timeout only bounds the cost of a missed signal, which the protocol rules out.
+                if (_nqueue.IsEmpty) _nsignal.Wait(100);
+                Interlocked.Exchange(ref _nidle, 0);
+            }
             if (_nstop) return;
             while (_nqueue.TryDequeue(out var b))
             {
