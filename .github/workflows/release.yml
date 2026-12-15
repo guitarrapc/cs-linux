@@ -43,11 +43,9 @@ jobs:
             ]
           ALL_TARGETS: ${{ github.ref_type == 'tag' || !github.event.repository.private }}
         run: |
-          if [ "$ALL_TARGETS" = true ]; then
-            echo "include=$ALL" >> "$GITHUB_OUTPUT"
-          else
-            echo "include=$(echo "$ALL" | jq -c 'map(select(.tagonly != true))')" >> "$GITHUB_OUTPUT"
-          fi
+          # One line for GITHUB_OUTPUT (jq -c): ALL spans several.
+          if [ "$ALL_TARGETS" = true ]; then filter='.'; else filter='map(select(.tagonly != true))'; fi
+          echo "include=$(echo "$ALL" | jq -c "$filter")" >> "$GITHUB_OUTPUT"
 
   build:
     needs: targets
