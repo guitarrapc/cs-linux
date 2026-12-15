@@ -193,7 +193,7 @@ tar xzf cslinux_v0.1.0_linux_amd64.tar.gz && cd cslinux_v0.1.0_linux_amd64 && ./
 ```
 
 ```sh
-cslinux                                               # interactive busybox shell; Ctrl-] stops the machine
+cslinux                                               # interactive busybox shell; exit or Ctrl-D powers off, Ctrl-] stops the machine
 cslinux -c 'uname -a'                                 # run a command, then power off
 cslinux -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
 cslinux -p 8080:80 -c 'printf "HTTP/1.0 200 OK\r\n\r\nhello\n" | nc -l -p 80'
