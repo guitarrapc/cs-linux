@@ -105,11 +105,15 @@ internal sealed class X64Verifier
     /// <summary>The runtime's stubs code may jump or call to.</summary>
     public readonly record struct Stubs(long Exit, long Stale, long Flags, long Helper, long MissRead, long MissWrite);
 
-    public X64Verifier(long slots, long slotsEnd)
+    public X64Verifier(long slots, long slotsEnd, long zeroCell = 0)
     {
         _slots = slots;
         _slotsEnd = slotsEnd;
+        _zeroCell = zeroCell;
     }
+
+    /// <summary>The zero word unlinked direct links read as their target's cell (<see cref="NativeCode.Link"/>).</summary>
+    private readonly long _zeroCell;
 
     /// <summary>
     /// Null if the code keeps the rules, else why not (with the byte offset). abs: the jumps and
@@ -275,7 +279,7 @@ internal sealed class X64Verifier
     private bool IsSecret(V v) => v.Kind switch
     {
         K.Public or K.Bits or K.Index or K.Budget => false,
-        K.Const => v.A >= _slots && v.A < _slotsEnd || InJump(v.A),
+        K.Const => v.A >= _slots && v.A < _slotsEnd || InJump(v.A) || v.A == _zeroCell && _zeroCell != 0,
         _ => true,
     };
 
@@ -608,6 +612,9 @@ internal sealed class X64Verifier
                 return off >= 0 && off + size <= 512 || Fail("V register file load out of range");
             case K.Cell:
                 return off == 0 && size == 8 || Fail("cell load");
+            case K.Const when b.A == _zeroCell && _zeroCell != 0:
+                // A direct link's cell (NativeCode.Link writes only cells there).
+                return off == 0 && size == 8 || Fail("cell load");
             case K.JumpEntry:
                 return JumpLoad(off, size, out v);
             case K.Const when InJump(b.A):
@@ -654,7 +661,8 @@ internal sealed class X64Verifier
                 }
                 if (IsSecret(value)) return Fail("secret into the state");
                 if (off + size <= 256 || off >= L.Entries && off + size <= L.Entries + 64) return true;
-                return off is L.Nzcv or L.Tpidr or L.Reason or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal || Fail("state store out of range");
+                return off is L.Nzcv or L.Tpidr or L.Reason or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal
+                    || off == L.LinkSite && size == 4 && value.Kind == K.Const || Fail("state store out of range");
             case K.Host:
                 if (b.A == 0) return Fail("store through a read entry");
                 if (IsSecret(value)) return Fail("secret into guest memory");

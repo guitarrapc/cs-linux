@@ -250,6 +250,62 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>A word that is always 0, which no flush generation is: the cell of links not made yet.</summary>
     private readonly ulong* _zeroCell = (ulong*)NativeMemory.AllocZeroed(64);
 
+    public long ZeroCell => (long)_zeroCell;
+
+    // ---- x64 direct links ---------------------------------------------------------------
+    //
+    // An x64 exit to a static pc outside its region is
+    //
+    //     mov rdx, cell        ; 10 bytes: the target page's cell (at first the zero word)
+    //     mov rdx, [rdx]
+    //     cmp rdx, [r15+Gen]
+    //     jne unlinked
+    //     jmp target           ; rel32: at first to unlinked
+    //   unlinked:
+    //     mov rax, pc ; mov dword [r15+LinkSite], number + 1 ; jmp exit
+    //
+    // and the dispatcher, once it has found the code for pc and is about to run it, points the
+    // site at it (Link). The check passes the code (and the verifier its form) with the zero word,
+    // and Link writes only the cell of a block the dispatcher has just found holding and that
+    // block's entry, so the link stands where a {code, cell} slot did: while the target's page
+    // holds, and up to the target's entry guard once it no longer does. Nothing else writes code.
+
+    private readonly List<(long Mov, long Jmp)> _sites = [];
+
+    /// <summary>The number the next region's first link site gets.</summary>
+    public int SiteCount => _sites.Count;
+
+    /// <summary>Records a region's link sites, at its code's address, in the order their numbers were given.</summary>
+    public void AddSites(nint at, List<(int Mov, int Jmp)> sites)
+    {
+        lock (_sites)
+            foreach (var (mov, jmp) in sites) _sites.Add(((long)at + mov, (long)at + jmp));
+    }
+
+    /// <summary>Link sites written (traces).</summary>
+    public long Links { get; private set; }
+
+    /// <summary>Points link site number n at code whose page's cell is cell (x64; the code not running).</summary>
+    public void Link(int n, ulong* cell, nint target)
+    {
+        long mov, jmp;
+        // The native worker adds sites meanwhile (only the guest's thread empties the arena).
+        lock (_sites)
+        {
+            if ((uint)n >= (uint)_sites.Count) return;
+            (mov, jmp) = _sites[n];
+        }
+        long rel = (long)target - (jmp + 5);
+        if (rel != (int)rel) return;
+        ulong* imm = (ulong*)(_write + ((byte*)mov - _arena) + 2);
+        int* disp = (int*)(_write + ((byte*)jmp - _arena) + 1);
+        // Linked again after its page's cell moved on (the same values): code left as it is.
+        if (*imm == (ulong)cell && *disp == (int)rel) return;
+        *imm = (ulong)cell;
+        *disp = (int)rel;
+        Links++;
+    }
+
     /// <summary>Points the cells of x64 link slots made by <see cref="NewSlot"/> (n words of 16 bytes, {code, cell} or {code, cell, pc, code, cell, pc}) at the zero word.</summary>
     public void ZeroCells(long slot, int n)
     {
@@ -267,7 +323,7 @@ internal sealed unsafe class NativeCode : IDisposable
     public Arm64Verifier? Verifier => CodeCheck.Enabled ? _verifier ??= new Arm64Verifier((long)_slots, (long)(_slots + 2 * SlotCount)) : null;
 
     /// <summary>The checker of x64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
-    public X64Verifier? X64Check => CodeCheck.Enabled ? _x64Check ??= new X64Verifier((long)_slots, (long)(_slots + 2 * SlotCount)) : null;
+    public X64Verifier? X64Check => CodeCheck.Enabled ? _x64Check ??= new X64Verifier((long)_slots, (long)(_slots + 2 * SlotCount), (long)_zeroCell) : null;
 
     private Arm64Verifier? _verifier;
     private X64Verifier? _x64Check;
@@ -477,6 +533,7 @@ internal sealed unsafe class NativeCode : IDisposable
 
     public void Clear()
     {
+        lock (_sites) _sites.Clear();
         (_used, _slotsUsed) = (_stubsEnd, 0);
         Generation++;
     }

@@ -7,7 +7,7 @@ namespace CsLinux.Tests;
 /// <summary>The x64 machine code checker: code shaped like the emitter's passes, code breaking a rule does not.</summary>
 public class X64VerifierTests
 {
-    private const long Slots = 0x10000000, SlotsEnd = 0x10100000, Jump = 0x30000000;
+    private const long Slots = 0x10000000, SlotsEnd = 0x10100000, Jump = 0x30000000, ZeroCell = 0x20000000;
     private static readonly X64Verifier.Stubs s_stubs = new(Exit: 0x7000_0000, Stale: 0x7000_0100, Flags: 0x7000_0200, Helper: 0x7000_0300, MissRead: 0x7000_0400, MissWrite: 0x7000_0500);
 
     private static string? Check(Action<X64> emit)
@@ -15,7 +15,7 @@ public class X64VerifierTests
         var a = new X64();
         emit(a);
         a.Resolve();
-        return new X64Verifier(Slots, SlotsEnd).Verify(a.Code, a.Absolutes, s_stubs, Jump);
+        return new X64Verifier(Slots, SlotsEnd, ZeroCell).Verify(a.Code, a.Absolutes, s_stubs, Jump);
     }
 
     /// <summary>rdx = the host address of the guest address in rax (the emitter's inline TLB lookup); to label miss on a miss.</summary>
@@ -102,6 +102,20 @@ public class X64VerifierTests
             a.Store(new Mem(R.Rcx, 8), R.Rdx);
             a.JmpMem(new Mem(R.Rcx));
         }));
+        // A direct link, not made yet (NativeCode.Link).
+        Assert.Null(Check(a =>
+        {
+            int unlinked = a.NewLabel();
+            a.MovAbs(R.Rdx, ZeroCell);
+            a.Load(R.Rdx, new Mem(R.Rdx));
+            a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Gen));
+            a.J(CC.NE, unlinked);
+            a.Jmp(unlinked);
+            a.Bind(unlinked);
+            a.MovImm(R.Rax, 0x400000);
+            a.StoreImm(new Mem(R.R15, L.LinkSite), 7, 4);
+            a.JmpTo(s_stubs.Exit);
+        }));
     }
 
     [Theory]
@@ -121,6 +135,8 @@ public class X64VerifierTests
     [InlineData("link slot code not a code pointer")]
     [InlineData("call to an address not a stub")]
     [InlineData("indexed access")]
+    [InlineData("load through a Const base")]
+    [InlineData("secret into the state")]
     public void BrokenCodeIsRefused(string rule)
     {
         R x0 = NativeCode.Map[0], x1 = NativeCode.Map[1];
@@ -163,6 +179,9 @@ public class X64VerifierTests
             "link slot code not a code pointer" => a => { a.MovImm(R.Rcx, Slots); a.Store(new Mem(R.Rcx), x0); },
             "call to an address not a stub" => a => a.CallTo(0x7000_0600),
             "indexed access" => a => a.Load(x0, new Mem(R.R15, L.Tlb, x1)),
+            // A link's cell other than the zero word, and a link site number not a constant.
+            "load through a Const base" => a => { a.MovAbs(R.Rdx, ZeroCell + 8); a.Load(R.Rdx, new Mem(R.Rdx)); },
+            "secret into the state" => a => { a.Load(R.Rcx, new Mem(R.R15, L.A64Exit)); a.Store(new Mem(R.R15, L.LinkSite), R.Rcx, 4); },
             _ => throw new ArgumentException(rule),
         };
         string? why = Check(a => Body(a, bad));
