@@ -25,6 +25,7 @@ public sealed partial class Machine
     public async Task<MachineSnapshot> SnapshotAsync(CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref _started) == 0) throw new InvalidOperationException("the machine is not running: call RunAsync first");
+        if (_smp != null) throw new NotSupportedException("a machine of several CPUs cannot be saved");
         var image = MachineSnapshot.ImageIdentity.Of(_config.Image);
         // The kernel takes a snapshot request only once it has booted: the session service answering says that it has.
         (await DialVsockAsync(GuestProcess.Port, cancellationToken).ConfigureAwait(false)).Reset();
@@ -65,7 +66,11 @@ public sealed partial class Machine
     internal unsafe int SnapshotPoint(int result, long blocker, long freeMap, long freeBits)
     {
         var request = Interlocked.Exchange(ref _snapshotRequest, null);
-        if (request is null) return Host.Ebusy;
+        if (request is null)
+        {
+            var trim = Interlocked.Exchange(ref _trimRequest, null);
+            return trim is null ? Host.Ebusy : TrimPoint(trim, result, freeMap, freeBits);
+        }
         ulong size = _memory.Size;
         if (result != 0)
         {
@@ -138,7 +143,7 @@ public sealed partial class Machine
         new Span<byte>(_memory.Base, checked((int)KernelImageBytes)).Clear();
         foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
         // Interrupts raised for the saved kernel are gone with their host.
-        *(int*)(_memory.Base + (uint)_kernel.wasm_host_irqs) = 0;
+        *(int*)(_memory.Base + _irqWord) = 0;
         if (s.Vsock.Ready) _vsock.GuestReady(s.Vsock.GuestCid, s.Vsock.MaxPacket);
         _clockOffsetNs = s.MonotonicNs;
     }

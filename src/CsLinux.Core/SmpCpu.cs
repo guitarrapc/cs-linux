@@ -1,0 +1,182 @@
+using System.Diagnostics;
+using Wasm2Cs.Runtime;
+using KernelSmp = LinuxWasm2Cs.KernelSmp;
+
+namespace CsLinux;
+
+/// <summary>
+/// The CPUs of the SMP kernel (unkernel's <c>CONFIG_SMP</c> build, <see cref="KernelSmp"/>): one
+/// instance of the kernel per CPU, each on threads of its own, all on the machine's one shared
+/// memory. CPU 0's instance is made with the machine and boots it; the kernel brings up the others
+/// itself (<c>wasm_cpu_start</c>), and each enters the kernel with its idle task in a new instance.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Each CPU has a word of pending interrupts in the kernel's memory; CPU 0's is wasm_host_irqs,
+/// where the host's device interrupts go, atomically. The kernel raises interrupts between CPUs
+/// (IPIs) by setting bits in the target's word and notifying it (memory.atomic.notify), and an idle
+/// secondary waits on its word in the kernel (memory.atomic.wait32): both are the kernel's own
+/// code. CPU 0 idles in the host (poll_oneoff), on the same word (<see cref="Idle"/>), so another
+/// CPU's interrupt ends its wait as a host event does.
+/// </para>
+/// <para>
+/// Every CPU switches its tasks on threads of its own (<see cref="Tasks"/>). A task the kernel moves
+/// to another CPU starts there on a fresh stack, and its old CPU is told to drop the stack it had
+/// (wasm_stack_drop). Device imports are called on CPU 0 only.
+/// </para>
+/// </remarks>
+internal sealed unsafe class SmpCpus(Machine machine, Host host, int count)
+{
+    private const int Enosys = -38;
+
+    private readonly SmpCpu[] _cpus = new SmpCpu[count];
+    private long _initFlag;
+    private uint _irqWord;
+    /// <summary>Host events for CPU 0's idle (console input, a stop): counted, so that one that comes before CPU 0 waits is seen.</summary>
+    private int _events;
+
+    public int Count => count;
+
+    /// <summary>Makes CPU 0's instance, which initialises the kernel's memory; returns the address of wasm_host_irqs.</summary>
+    public uint Start()
+    {
+        var cpu0 = _cpus[0] = new SmpCpu(machine, host, this, 0, machine.Tasks);
+        var k = cpu0.Instantiate(machine.Memory);
+        _initFlag = k.__wasm_init_memory_flag;
+        _irqWord = (uint)k.wasm_host_irqs;
+        return _irqWord;
+    }
+
+    /// <summary>CPU 0's first task: the kernel's boot.</summary>
+    public void Boot() => _cpus[0].Kernel!._start();
+
+    public long InitFlag => _initFlag;
+
+    /// <summary>wasm_cpu_start(cpu, idle): starts a secondary CPU, which enters the kernel with its idle task in a new instance.</summary>
+    public int StartCpu(int cpu, long idle)
+    {
+        if (cpu < 1 || cpu >= count || machine.Exited) return Enosys;
+        SmpCpu c;
+        lock (_cpus)
+        {
+            if (_cpus[cpu] != null) return Enosys;
+            c = _cpus[cpu] = new SmpCpu(machine, host, this, cpu, new Tasks(machine, cpu));
+        }
+        c.Tasks.Start(() =>
+        {
+            // The start function initialises the memory's data again unless the flag says it is done.
+            if (*(int*)(machine.Memory.Base + (ulong)_initFlag) != 2)
+                throw new InvalidOperationException($"CPU {cpu}: the kernel's data-segment flag is not 2: a new instance would initialise the memory again");
+            var k = c.Instantiate(machine.Memory);
+            if (machine.Exited) throw StackDropped.Instance;
+            k.kw_secondary_entry(idle);
+            throw new InvalidOperationException($"CPU {cpu}: kw_secondary_entry returned");
+        });
+        return 0;
+    }
+
+    /// <summary>A token for <see cref="Idle"/>: taken before CPU 0 looks for ready events, so that one that comes after is not missed.</summary>
+    public int IdleToken() => Volatile.Read(ref _events);
+
+    /// <summary>
+    /// CPU 0's idle: waits until its word of pending interrupts is set or notified (a device, another
+    /// CPU), a host event comes (<see cref="WakeCpu0"/>), or <paramref name="timeoutNs"/> (negative: none) passes.
+    /// </summary>
+    public void Idle(int token, long timeoutNs)
+    {
+        int* word = (int*)(machine.Memory.Base + _irqWord);
+        Atomics.WaitWhile(machine.Memory, (byte*)word,
+            () => Volatile.Read(ref *word) == 0 && Volatile.Read(ref _events) == token && !machine.Exited, timeoutNs);
+    }
+
+    /// <summary>Ends CPU 0's wait, wherever it waits: its idle, or a wait in the kernel on its word.</summary>
+    public void WakeCpu0()
+    {
+        Interlocked.Increment(ref _events);
+        if (_irqWord != 0) Atomics.Notify(machine.Memory, machine.Memory.Base + _irqWord, uint.MaxValue);
+    }
+
+    private IEnumerable<SmpCpu> Started()
+    {
+        lock (_cpus) return [.. _cpus.Where(c => c != null)];
+    }
+
+    /// <summary>Has every CPU's code trap within its next slice of steps, and ends every wait in the kernel.</summary>
+    public void Interrupt()
+    {
+        foreach (var c in Started()) c.Kernel?.Interrupt();
+        Atomics.NotifyAll(machine.Memory);
+    }
+
+    /// <summary>Unwinds every waiting stack of the secondary CPUs (CPU 0's are the machine's own <see cref="Tasks"/>).</summary>
+    public void DropAll()
+    {
+        foreach (var c in Started())
+        {
+            if (c.Number != 0) c.Tasks.DropAll();
+        }
+        Atomics.NotifyAll(machine.Memory);
+    }
+
+    /// <summary>Waits until every secondary CPU's threads have left kernel code.</summary>
+    public bool Join(TimeSpan timeout)
+    {
+        var watch = Stopwatch.StartNew();
+        foreach (var c in Started())
+        {
+            if (c.Number == 0) continue;
+            // A thread that entered a wait after the last notify is woken again.
+            while (!c.Tasks.Join(TimeSpan.FromMilliseconds(50)))
+            {
+                if (watch.Elapsed > timeout) return false;
+                Atomics.NotifyAll(machine.Memory);
+            }
+        }
+        return true;
+    }
+}
+
+/// <summary>One CPU of the SMP kernel: its instance, its tasks, and what it imports (<see cref="SmpCpus"/>).</summary>
+internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, int number, Tasks tasks)
+    : KernelSmp.IUnkernel, KernelSmp.IWasiSnapshotPreview1
+{
+    private Action<long, long>? _retFromFork;
+
+    public int Number => number;
+    public Tasks Tasks => tasks;
+    public KernelSmp? Kernel { get; private set; }
+
+    public KernelSmp Instantiate(LinearMemory memory)
+    {
+        var k = new KernelSmp(new KernelSmp.Imports
+        {
+            Unkernel = this,
+            WasiSnapshotPreview1 = this,
+            Env_Memory = memory,
+        });
+        _retFromFork = k.ret_from_fork;
+        if (machine.Exited) k.Interrupt();
+        Kernel = k;
+        return k;
+    }
+
+    public long wasm_switch_to(KernelSmp m, long prev, long next, int isNew, int prevDead) =>
+        tasks.SwitchTo(_retFromFork!, prev, next, isNew != 0, prevDead != 0);
+
+    public int wasm_cpu_start(KernelSmp m, int cpu, long idle) => cpus.StartCpu(cpu, idle);
+
+    public void wasm_stack_drop(KernelSmp m, long task) => tasks.DropStack(task);
+
+    public long wasm_init_flag(KernelSmp m) => cpus.InitFlag;
+
+    public int wasm_cpu_count(KernelSmp m) => cpus.Count;
+
+    // The guest JIT hooks the UP kernel only: kwemu interprets on every CPU here.
+    public int kw_host_jit_caps(KernelSmp m) => 0;
+
+    public void kw_host_jit_free(KernelSmp m, int slot)
+    {
+    }
+
+    public int kw_host_jit_compile(KernelSmp m, long ptr, long n, int slot, int flags) => -1;
+}
