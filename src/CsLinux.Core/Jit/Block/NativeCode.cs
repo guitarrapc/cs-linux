@@ -211,7 +211,17 @@ internal sealed unsafe class NativeCode : IDisposable
         }
         int helperAt = a.Length;
         EmitHelperStub(a, helper);
+        // SERIALIZE (CPUID.7.0:EDX[14]) where the CPU has it: unlike CPUID it does not leave a
+        // virtual machine for the hypervisor, which costs microseconds each time.
+        int serializeAt = -1;
+        if (X86Base.IsSupported && (X86Base.CpuId(7, 0).Edx & (1 << 14)) != 0)
+        {
+            serializeAt = a.Length;
+            a.Byte(0x0f); a.Byte(0x01); a.Byte(0xe8);
+            a.Ret();
+        }
         a.CopyTo(_write, _arena);
+        if (serializeAt >= 0) _serialize = (nint)(_arena + serializeAt);
         Entry = (nint)_arena;
         Exit = (long)_arena + exit;
         Flags = (long)_arena + flags;
@@ -263,7 +273,7 @@ internal sealed unsafe class NativeCode : IDisposable
     private X64Verifier? _x64Check;
 
     /// <summary>arm64: the stub that makes code written through the writable view visible to instruction fetch.</summary>
-    private nint _flush, _isb;
+    private nint _flush, _isb, _serialize;
 
     /// <summary>
     /// Makes this thread see the code another thread added since it last ran any (cross-modifying
@@ -272,7 +282,8 @@ internal sealed unsafe class NativeCode : IDisposable
     public void Synchronize()
     {
         if (IsArm64) ((delegate* unmanaged<void>)_isb)();
-        else if (System.Runtime.Intrinsics.X86.X86Base.IsSupported) System.Runtime.Intrinsics.X86.X86Base.CpuId(0, 0);
+        else if (_serialize != 0) ((delegate* unmanaged<void>)_serialize)();
+        else if (X86Base.IsSupported) X86Base.CpuId(0, 0);
     }
 
     private void FlushCache(byte* write, byte* exec, int length)
