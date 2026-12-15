@@ -60,10 +60,24 @@ internal sealed class X64
     public void Reset()
     {
         Length = 0;
+        Split = -1;
         _labels.Clear();
         _fixups.Clear();
         _abs.Clear();
+        _startLeas.Clear();
     }
+
+    /// <summary>
+    /// Where the code's cold part starts (-1: none), which <see cref="CopyTo(byte*, byte*, byte*, byte*)"/>
+    /// puts elsewhere, away from the hot parts of other code.
+    /// </summary>
+    public int Split { get; private set; } = -1;
+
+    /// <summary>What follows is cold.</summary>
+    public void MarkCold() => Split = Length;
+
+    /// <summary>The rel32 offsets of <see cref="LeaStart"/>s.</summary>
+    private readonly List<int> _startLeas = [];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void I32(int v)
@@ -100,6 +114,7 @@ internal sealed class X64
         Byte(0x48 | (r >= 8 ? 4 : 0));
         Byte(0x8d);
         Byte(0x05 | (r & 7) << 3);
+        _startLeas.Add(Length);
         I32(-(Length + 4));
     }
 
@@ -119,7 +134,6 @@ internal sealed class X64
             _buf[at + 2] = (byte)(rel >> 16);
             _buf[at + 3] = (byte)(rel >> 24);
         }
-        _fixups.Clear();
     }
 
     private void Rel(int label)
@@ -531,6 +545,33 @@ internal sealed class X64
             *(int*)(dst + at) = (int)rel;
         }
     }
+
+    /// <summary>
+    /// Copies the code before <see cref="Split"/> to hot and the rest to cold (each written at its
+    /// dst, run at its run), fixing the jumps between them and to absolute addresses and the
+    /// LEAs of the start: the same code, in two places.
+    /// </summary>
+    public unsafe void CopyTo(byte* hotDst, byte* hotRun, byte* coldDst, byte* coldRun)
+    {
+        Resolve();
+        int split = Split;
+        Code[..split].CopyTo(new Span<byte>(hotDst, split));
+        Code[split..].CopyTo(new Span<byte>(coldDst, Length - split));
+        long Run(int offset) => offset < split ? (long)hotRun + offset : (long)coldRun + (offset - split);
+        byte* Dst(int offset) => offset < split ? hotDst + offset : coldDst + (offset - split);
+        void Put(int at, long target)
+        {
+            long rel = target - (Run(at) + 4);
+            if (rel is < int.MinValue or > int.MaxValue) throw new InvalidOperationException("x64: jump out of reach");
+            *(int*)Dst(at) = (int)rel;
+        }
+        foreach (var (at, label) in _fixups) Put(at, Run(_labels[label]));
+        foreach (var (at, target) in _abs) Put(at, target);
+        foreach (int at in _startLeas) Put(at, (long)hotRun);
+    }
+
+    /// <summary>Where offset runs, after <see cref="CopyTo(byte*, byte*, byte*, byte*)"/> to hotRun and coldRun.</summary>
+    public long RunAt(int offset, long hotRun, long coldRun) => Split < 0 || offset < Split ? hotRun + offset : coldRun + (offset - Split);
 
     /// <summary>bt r, bit: CF = the bit.</summary>
     public void Bt(R r, int bit, bool w = true)

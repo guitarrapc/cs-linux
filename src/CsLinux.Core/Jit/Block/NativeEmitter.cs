@@ -252,9 +252,9 @@ internal sealed class NativeEmitter
             // Code that fails never runs: kwemu runs the region instead.
             if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump), "x64", blocks[0].Pc)) return 0;
         }
-        nint at = code.Add(e._a, blocks[0].Pc);
-        if (at != 0) code.AddSites(at, e._sites);
-        stale = at == 0 ? 0 : at + e._a.Offset(e._stale);
+        nint at = code.Add(e._a, blocks[0].Pc, out nint cold);
+        if (at != 0) code.AddSites(e._a, at, cold, e._sites);
+        stale = at == 0 ? 0 : (nint)e._a.RunAt(e._a.Offset(e._stale), at, cold);
         return at;
     }
 
@@ -347,7 +347,9 @@ internal sealed class NativeEmitter
             }
             if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
         }
-        // Cold paths may add others.
+        // Cold paths may add others. They go apart from the hot code (NativeCode.Add), so that the
+        // code that runs packs into fewer cache lines and pages.
+        if (s_split) a.MarkCold();
         for (int i = 0; i < _cold.Count; i++) _cold[i]();
         _stale = a.NewLabel();
         a.Bind(_stale);
@@ -574,6 +576,9 @@ internal sealed class NativeEmitter
 
     /// <summary>The link sites of the region's exits (offsets of their mov and jmp).</summary>
     private readonly List<(int Mov, int Jmp)> _sites = [];
+
+    /// <summary>CSLINUX_BBJIT_SPLIT=0: a region's cold paths follow its hot code, not apart from it.</summary>
+    private static readonly bool s_split = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SPLIT") != "0";
 
     /// <summary>CSLINUX_BBJIT_DIRECT=0: static exits link through {code, cell} slots, not directly.</summary>
     private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DIRECT") != "0";

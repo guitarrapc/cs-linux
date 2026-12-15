@@ -82,6 +82,14 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>The arena where code runs (read-execute) and where it is written (read-write).</summary>
     private readonly byte* _arena, _write;
     private int _used, _stubsEnd, _committed;
+
+    /// <summary>
+    /// x64: the cold parts of regions (<see cref="X64.Split"/>) fill the arena from here up, the hot
+    /// parts (and the stubs) from the start; about 3 bytes of 8 are hot.
+    /// </summary>
+    private static readonly int ColdStart = IsArm64 ? (int)ArenaSize : (int)(ArenaSize / 8 * 3);
+
+    private int _coldUsed = ColdStart, _coldCommitted = ColdStart;
     /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
     private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
     private int _slotsUsed;
@@ -119,14 +127,14 @@ internal sealed unsafe class NativeCode : IDisposable
             _arena = (byte*)MapViewOfFile(h, FileMapRead | FileMapExecute, 0, 0, ArenaSize);
             CloseHandle(h);
             if (_write == null || _arena == null) throw new InvalidOperationException($"bbjit: MapViewOfFile failed ({Marshal.GetLastPInvokeError()})");
-            Commit(CommitStep);
+            Commit(ref _committed, CommitStep);
         }
         else if (OperatingSystem.IsMacOS())
         {
             // One MAP_JIT mapping, writable or executable per thread (pthread_jit_write_protect_np).
             _arena = _write = (byte*)Mmap(0, ArenaSize, ProtRead | ProtWrite | ProtExec, MapPrivate | MacMapAnon | MacMapJit, -1, 0);
             if ((nint)_arena == -1) throw new InvalidOperationException($"bbjit: mmap of the code arena failed ({Marshal.GetLastPInvokeError()})");
-            _committed = (int)ArenaSize;
+            _committed = _coldCommitted = (int)ArenaSize;
         }
         else
         {
@@ -146,7 +154,7 @@ internal sealed unsafe class NativeCode : IDisposable
             {
                 Close(fd);
             }
-            _committed = (int)ArenaSize;
+            _committed = _coldCommitted = (int)ArenaSize;
         }
         Miss = miss;
         if (IsArm64)
@@ -276,10 +284,10 @@ internal sealed unsafe class NativeCode : IDisposable
     public int SiteCount => _sites.Count;
 
     /// <summary>Records a region's link sites, at its code's address, in the order their numbers were given.</summary>
-    public void AddSites(nint at, List<(int Mov, int Jmp)> sites)
+    public void AddSites(X64 code, nint at, nint cold, List<(int Mov, int Jmp)> sites)
     {
         lock (_sites)
-            foreach (var (mov, jmp) in sites) _sites.Add(((long)at + mov, (long)at + jmp));
+            foreach (var (mov, jmp) in sites) _sites.Add((code.RunAt(mov, at, cold), code.RunAt(jmp, at, cold)));
     }
 
     /// <summary>Link sites written (traces).</summary>
@@ -359,7 +367,7 @@ internal sealed unsafe class NativeCode : IDisposable
     public nint Add(Arm64 code, ulong pc = 0)
     {
         if (_used + code.Length > (int)ArenaSize) return 0;
-        if (_used + code.Length > _committed) Commit(_used + code.Length);
+        if (_used + code.Length > _committed) Commit(ref _committed, _used + code.Length);
         byte* at = _arena + _used;
         JitWritable(true);
         code.CopyTo(_write + _used);
@@ -506,22 +514,36 @@ internal sealed unsafe class NativeCode : IDisposable
     public nint Add(X64 code, ulong pc = 0)
     {
         if (_used + code.Length > (int)ArenaSize) return 0;
-        if (_used + code.Length > _committed) Commit(_used + code.Length);
+        if (_used + code.Length > _committed) Commit(ref _committed, _used + code.Length);
         byte* at = _arena + _used;
         code.CopyTo(_write + _used, at);
-        if (s_dump != null)
-        {
-            // Profiling: {address, length, guest pc, code} records.
-            using var f = new FileStream(s_dump, FileMode.Append);
-            Span<byte> head = stackalloc byte[20];
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head, (ulong)at);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(head[8..], code.Length);
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head[12..], pc);
-            f.Write(head);
-            f.Write(new ReadOnlySpan<byte>(_write + (at - _arena), code.Length));
-        }
+        Record(at, code.Length, pc);
         _used = (_used + code.Length + 15) & ~15;
         return (nint)at;
+    }
+
+    /// <summary>Copies x64 code in, its cold part (if any) apart: where it starts, 0 if the arena is full.</summary>
+    public nint Add(X64 code, ulong pc, out nint cold)
+    {
+        cold = 0;
+        if (code.Split < 0) return Add(code, pc);
+        int hot = code.Split, rest = code.Length - hot;
+        if (_used + hot > ColdStart || _coldUsed + rest > (int)ArenaSize) return 0;
+        if (_used + hot > _committed) Commit(ref _committed, _used + hot);
+        if (_coldUsed + rest > _coldCommitted) Commit(ref _coldCommitted, _coldUsed + rest);
+        byte* at = _arena + _used, c = _arena + _coldUsed;
+        code.CopyTo(_write + _used, at, _write + _coldUsed, c);
+        Record(at, hot, pc);
+        Record(c, rest, pc);
+        _used = (_used + hot + 15) & ~15;
+        _coldUsed = (_coldUsed + rest + 15) & ~15;
+        cold = (nint)c;
+        return (nint)at;
+    }
+
+    private void Record(byte* at, int length, ulong pc)
+    {
+        if (s_dump != null) Dump(at, length, pc);
     }
 
     /// <summary>Drops every translation's code (none may be running).</summary>
@@ -529,12 +551,12 @@ internal sealed unsafe class NativeCode : IDisposable
     public X64 Assembler { get; } = new();
 
     /// <summary>Bytes of the arena in use (the stubs and the code).</summary>
-    public int Used => _used;
+    public int Used => _used + (_coldUsed - ColdStart);
 
     public void Clear()
     {
         lock (_sites) _sites.Clear();
-        (_used, _slotsUsed) = (_stubsEnd, 0);
+        (_used, _slotsUsed, _coldUsed) = (_stubsEnd, 0, ColdStart);
         Generation++;
     }
 
@@ -552,7 +574,7 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Gives x64 code's entry its no-op back.</summary>
     public void Unguard(nint entry) => NativeEmitter.GuardNop.CopyTo(new Span<byte>(_write + ((byte*)entry - _arena), NativeEmitter.GuardSize));
 
-    public bool Full => _used > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
+    public bool Full => _used > ColdStart - (1 << 20) || _coldUsed > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
 
     /// <summary>A new link for an exit (unlinked), or 0 if there are none left (until <see cref="Clear"/>).</summary>
     public long NewSlot(int n = 1)
@@ -565,14 +587,14 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     /// <summary>Windows: commits the section up to at least <paramref name="end"/> bytes, in both views.</summary>
-    private void Commit(int end)
+    private void Commit(ref int committed, int end)
     {
         int to = (int)Math.Min((long)ArenaSize, ((long)end + CommitStep - 1) / CommitStep * CommitStep);
-        nuint n = (nuint)(to - _committed);
-        if (VirtualAlloc((nint)(_write + _committed), n, MemCommit, PageReadWrite) == 0
-            || VirtualAlloc((nint)(_arena + _committed), n, MemCommit, PageExecuteRead) == 0)
+        nuint n = (nuint)(to - committed);
+        if (VirtualAlloc((nint)(_write + committed), n, MemCommit, PageReadWrite) == 0
+            || VirtualAlloc((nint)(_arena + committed), n, MemCommit, PageExecuteRead) == 0)
             throw new InvalidOperationException($"bbjit: VirtualAlloc could not commit the code arena ({Marshal.GetLastPInvokeError()})");
-        _committed = to;
+        committed = to;
     }
 
     public void Dispose()
