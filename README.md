@@ -563,7 +563,7 @@ rounds: this host's slow memory phases, described below.)
   block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
   store-free region, with the blocks it takes in).
   `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the
-  guest CPU, by word and count, when the process exits. Arm64 machine
+  guest CPU, by word and count, when the process exits. Machine
   code is checked before it runs (below; `CSLINUX_BBJIT_CHECK=0`
   turns the check off), and `CSLINUX_BBJIT_A64DRY=1` on x64 also
   translates every region to arm64 code and checks it, without running
@@ -600,19 +600,20 @@ memfd on Linux, a section on Windows), so no page is both writable and
 executable. Every host address translated code forms is a guest page's
 host address plus the offset within the page, never the guest address
 plus something, so a mispredicted TLB look-up (Spectre variant 1) reaches
-no further than a page past guest memory. On arm64 hosts, every
-translation is also checked on its machine code before it is copied in,
-as go-linux's BasicBlockJIT does: a dataflow over the words gives each
-register a kind (guest data, the state, a TLB entry, a guest page's host
-address, the V register file, a link slot, a code pointer, or secret) and
-proves that only known instructions appear, that branches stay in the
-code or go through link slots, the jump cache and the runtime's stubs,
-that loads and stores reach only the state, the TLB, guest pages from
-the TLB (stores only through a write entry) and the V registers, that
-x18, x29, x30 and sp are never named, and that no host address or other
-secret reaches a guest register, the flags or guest memory. Code that
-fails is never run (kwemu runs the region; `CSLINUX_BBJIT_TRACE=1`
-prints why). The x64 back end does not have such a check yet. The guest test programs (atomics, SIMD) run under
+no further than a page past guest memory. Every translation is also
+checked on its machine code before it is copied in, as go-linux's
+BasicBlockJIT does (`Arm64Verifier`, `X64Verifier`): each decodes the
+words or bytes itself and runs a dataflow that gives each register a
+kind (guest data, the state, a TLB entry, a guest page's host address,
+the V register file, a link slot, a code pointer, or secret), and proves
+that only known instructions appear, that branches stay in the code or
+go through link slots, the jump cache and the runtime's stubs, that loads
+and stores reach only the state, the TLB, guest pages from the TLB
+(stores only through a write entry) and the V registers, that the
+platform, frame, link and stack registers (x18, x29, x30 and sp; rsp)
+are never named, and that no host address or other secret reaches a
+guest register, the flags or guest memory. Code that fails is never run
+(kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). The guest test programs (atomics, SIMD) run under
 both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
 translations against kwemu while a workload runs. Without a JIT, no
 code is made from what the guest runs.

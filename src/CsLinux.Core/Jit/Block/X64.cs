@@ -460,6 +460,9 @@ internal sealed class X64
 
     private readonly List<(int At, long Target)> _abs = [];
 
+    /// <summary>The jumps and calls to absolute addresses: {offset of their rel32, target}.</summary>
+    public ReadOnlySpan<(int At, long Target)> Absolutes => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_abs);
+
     /// <summary>A jump to an absolute address: rel32, fixed when the code is copied to where it runs.</summary>
     public void JmpTo(long target)
     {

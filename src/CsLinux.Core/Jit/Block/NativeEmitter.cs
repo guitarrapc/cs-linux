@@ -236,7 +236,7 @@ internal sealed class NativeEmitter
     }
 
     /// <summary>
-    /// The region's code in the arena; 0 if the arena is full. Its entry starts with a
+    /// The region's code in the arena; 0 if the arena is full or the check refuses it. Its entry starts with a
     /// <see cref="GuardSize"/>-byte no-op that <see cref="NativeCode.Guard"/> turns into a jump to
     /// stale, so that links to code that no longer holds stop at it.
     /// </summary>
@@ -244,6 +244,14 @@ internal sealed class NativeEmitter
     {
         var e = new NativeEmitter(code, jump, blocks);
         e.EmitAll();
+        stale = 0;
+        if (code.X64Check is { } v)
+        {
+            e._a.Resolve();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            // Code that fails never runs: kwemu runs the region instead.
+            if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump), "x64", blocks[0].Pc)) return 0;
+        }
         nint at = code.Add(e._a, blocks[0].Pc);
         stale = at == 0 ? 0 : at + e._a.Offset(e._stale);
         return at;

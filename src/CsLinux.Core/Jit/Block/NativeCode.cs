@@ -250,11 +250,13 @@ internal sealed unsafe class NativeCode : IDisposable
     public Arm64 Arm { get; } = new();
 
     /// <summary>The checker of arm64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
-    public Arm64Verifier? Verifier => _verifier ??= Environment.GetEnvironmentVariable("CSLINUX_BBJIT_CHECK") == "0"
-        ? null
-        : new Arm64Verifier((long)_slots, (long)(_slots + 2 * SlotCount));
+    public Arm64Verifier? Verifier => CodeCheck.Enabled ? _verifier ??= new Arm64Verifier((long)_slots, (long)(_slots + 2 * SlotCount)) : null;
+
+    /// <summary>The checker of x64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
+    public X64Verifier? X64Check => CodeCheck.Enabled ? _x64Check ??= new X64Verifier((long)_slots, (long)(_slots + 2 * SlotCount)) : null;
 
     private Arm64Verifier? _verifier;
+    private X64Verifier? _x64Check;
 
     /// <summary>arm64: the stub that makes code written through the writable view visible to instruction fetch.</summary>
     private nint _flush;
