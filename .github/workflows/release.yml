@@ -145,6 +145,9 @@ jobs:
         run: |
           dotnet pack src/CsLinux.Cli -c Release -p:Version=${{ steps.version.outputs.version }} -o nupkg
           dotnet pack src/CsLinux.Core -c Release -p:Version=${{ steps.version.outputs.version }} -o nupkg
+          # The tool's pack also makes this host's package (CsLinux.Cli.linux-x64); the build job's,
+          # smoke-tested and with the version in `cslinux version`, is the one released.
+          rm -f nupkg/CsLinux.Cli.*-*.nupkg
           ls -l nupkg
       - uses: actions/upload-artifact@v7.0.2
         with:
