@@ -1,3 +1,5 @@
+using Wasm2Cs.Runtime;
+
 namespace CsLinux;
 
 /// <summary>Unwinds a kernel stack that never runs again.</summary>
@@ -91,6 +93,10 @@ internal sealed class Tasks(Machine machine)
                 }
                 catch (StackDropped)
                 {
+                }
+                catch (WasmTrap e) when (e.Message == WasmTrap.Interrupted && machine.Exited)
+                {
+                    // Stopped by Shutdown's Interrupt.
                 }
                 catch (Exception e)
                 {
