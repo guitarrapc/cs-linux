@@ -70,4 +70,30 @@ public class Arm64Tests
             "d2824683 f2aacf03 92800004 92a24685 910043e1 d1401462 8b031441 8b29cdd1 ca0a0129 8a2a0131 9b097d6b d37fff69 d37ae631 d34c5e30 f9420a0a b9011b89 38f16a03 b8b16a03 3d808130 3dc08130 fc716a10 bc316a10 3cf16a10 a9bf7bfd a8c17bfd 6dbf27e8 6cc127e8 a9037e1f 885ffe09 c809fe0b 085ffe09 d53b4209 d51b4209 d53b0029 d50b7b2c d50b752c 35000009 b7f8001b 79401203 aa1103e0 2a0903e2",
             got);
     }
+
+    [Fact]
+    public void ColdPartResolvesApart()
+    {
+        // hot: cbnz x9, cold; b.eq cold; (back:) ret   cold: b back
+        var a = new Arm64();
+        int cold = a.NewLabel(), back = a.NewLabel();
+        a.Cbnz(9, cold);
+        a.BCond(0, cold);
+        a.Bind(back);
+        a.Ret();
+        a.MarkCold();
+        a.Bind(cold);
+        a.B(back);
+        Assert.True(a.Resolve());
+        Assert.Equal(0xb5000069u, a.Words[0]); // cbnz x9, +3 words in one piece
+        const long hot = 0x4000_0000, far = hot + 0x40000;
+        Assert.True(a.Resolve(hot, far));
+        static long Imm19(uint w) => (long)((int)(w << 8) >> 13);
+        Assert.Equal(0x40000 / 4, Imm19(a.Words[0]));
+        Assert.Equal(0x40000 / 4 - 1, Imm19(a.Words[1]));
+        long b = (int)(a.Words[3] << 6) >> 6;
+        Assert.Equal(-(0x40000 - 8) / 4, b);
+        // A conditional branch reaches 1 MiB, no further.
+        Assert.False(a.Resolve(hot, hot + (2 << 20)));
+    }
 }

@@ -107,6 +107,9 @@ internal sealed class Arm64Emitter
     private readonly int[] _starts;
     private readonly List<int> _returns = [];
     private readonly List<Action> _cold = [];
+
+    /// <summary>CSLINUX_BBJIT_SPLIT=0: a region's cold paths follow its hot code, not apart from it.</summary>
+    private static readonly bool s_split = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SPLIT") != "0";
     private readonly int _toExit;
     private int _bi, _k, _n, _kstub;
     private ulong _pc0;
@@ -192,6 +195,8 @@ internal sealed class Arm64Emitter
             for (_k = 0; _k < _n; _k++) ended = Insn(_insns[_k]);
             if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
         }
+        // Apart from the hot code where it reaches (NativeCode.Add): the code that runs packs into fewer lines and pages.
+        if (s_split) a.MarkCold();
         for (int i = 0; i < _cold.Count; i++) _cold[i]();
         a.Bind(_toExit);
         a.Ldr(T1, S, L.A64Exit);
