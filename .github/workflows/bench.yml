@@ -1,0 +1,68 @@
+name: bench
+
+# The same guest workloads on cs-linux, go-linux and Rulidot, side by side
+# (scripts/bench/compare.sh). Weekly and by hand only: a run takes minutes,
+# and with the .NET SDK rows close to an hour. The table goes to the job's
+# summary and an artifact; docs/comparison/speed.md keeps the history.
+
+on:
+  schedule:
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+    inputs:
+      dotnet:
+        description: "Also the .NET SDK rows (dotnet new, build, run; about an hour)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: cs-linux (NativeAOT)
+        run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out-aot
+      - name: go-linux
+        run: |
+          git clone --depth 1 https://github.com/goccy/go-linux "$RUNNER_TEMP/go-linux"
+          (cd "$RUNNER_TEMP/go-linux" && go build -o "$RUNNER_TEMP/golinux" ./cmd/golinux)
+          echo "go-linux $(git -C "$RUNNER_TEMP/go-linux" rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
+      - name: Rulidot
+        run: |
+          git clone --depth 1 https://github.com/mayuki/Rulidot "$RUNNER_TEMP/Rulidot"
+          dotnet build "$RUNNER_TEMP/Rulidot/src/Rulidot.Cli" -c Release -o "$RUNNER_TEMP/rulidot"
+          echo "Rulidot $(git -C "$RUNNER_TEMP/Rulidot" rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
+      - name: Compare
+        env:
+          DOTNET_ROWS: ${{ inputs.dotnet && '--dotnet' || '' }}
+        run: |
+          echo "cs-linux $(git rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
+          {
+            echo "## $(date -u +%Y-%m-%d), $(nproc) cores ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs))"
+            echo
+            sed 's/^/- /' "$RUNNER_TEMP/versions"
+            echo
+            CSLINUX=out-aot/cslinux GOLINUX="$RUNNER_TEMP/golinux" RULIDOT="$RUNNER_TEMP/rulidot/Rulidot.Cli" \
+              scripts/bench/compare.sh -n 3 $DOTNET_ROWS
+          } | tee speed.md
+          cat speed.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: speed
+          path: speed.md

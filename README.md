@@ -493,6 +493,24 @@ rounds: this host's slow memory phases, described below.)
   (it waits for 100 ms without a new method), so the CLI and the bench
   set `System.Runtime.TieredCompilation.CallCountingDelayMs` to 0.
 
+Both JITs are off by default because they bear on security: they run
+code that the guest chose, compiled by the host. What keeps a guest
+inside its machine is not the JITs' correctness alone: translated code
+reaches guest memory only through the software TLB, filled from the
+guest's page tables with kwemu's permission checks, and the guest's
+memory lies in a reservation with guard pages on both sides, so that an
+access a bug lets through faults there instead of reaching the host's
+memory. Two things go-linux's BasicBlockJIT has are still missing: the
+native code is written into a read-write-execute arena (not W^X), and a
+translation runs without being proved first on its machine code (that
+its memory accesses go through the checks and its branches stay in the
+block or go to the runtime's entry points). Both are planned, with
+Spectre variant 1 hardening (an address formed as a guest page's host
+address plus the offset within the page) and differential tests of the
+translator against the interpreter. `CSLINUX_BBJIT_VERIFY` checks
+translations against kwemu while a workload runs. Without a JIT, no
+code is made from what the guest runs.
+
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
 and over in one machine, as Go's `b.Loop()` does: each until its runs
 stop getting faster (.NET recompiles the kernel's hot methods for many
