@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -112,6 +113,24 @@ internal sealed unsafe class BlockCpu
         public readonly List<Block> Blocks = [];
         public readonly byte[] Copy = copy;
         public ulong Checked = flushes;
+        /// <summary>The 64-byte lines its translations were made from (bit i: bytes 64i to 64i+63): those it compares.</summary>
+        public ulong Lines;
+    }
+
+    /// <summary>
+    /// Adds the lines of n instructions at pc (and the 16 after, which an exclusive load's
+    /// translation looks at) to the lines page p compares, taking a new copy of those it did not.
+    /// </summary>
+    private void Mark(CodePage p, ulong lin, ulong pc, int n)
+    {
+        int first = (int)(pc & 0xfff) >> 6, last = (int)Math.Min((pc & 0xfff) + 4 * (ulong)(n + 16), PageSize) - 1 >> 6;
+        ulong lines = (ulong.MaxValue >> (63 - last + first)) << first, add = lines & ~p.Lines;
+        p.Lines |= lines;
+        for (; add != 0; add &= add - 1)
+        {
+            int i = BitOperations.TrailingZeroCount(add);
+            new ReadOnlySpan<byte>(_base + lin + 64 * (ulong)i, 64).CopyTo(p.Copy.AsSpan(64 * i, 64));
+        }
     }
 
     /// <summary>The translation of the code at a pc.</summary>
@@ -951,7 +970,11 @@ internal sealed unsafe class BlockCpu
                 Protect(lin);
             }
             p.Blocks.Add(nb);
+            Mark(p, lin, pc, code.Length);
             if (!s_verify) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
+            if (nb.More != null)
+                foreach (var (mpc, mcode) in nb.More)
+                    if (mpc >> 12 == pc >> 12) Mark(p, lin, mpc, mcode.Length);
             if (nb.Pages != null)
             {
                 foreach (var (vpn, plin) in nb.Pages)
@@ -963,6 +986,8 @@ internal sealed unsafe class BlockCpu
                         Protect(plin);
                     }
                     q.Blocks.Add(nb);
+                    foreach (var (mpc, mcode) in nb.More!)
+                        if (mpc >> 12 == vpn) Mark(q, plin, mpc, mcode.Length);
                     ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(_extra, vpn, out _);
                     (list ??= []).Add(nb);
                 }
@@ -1196,10 +1221,16 @@ internal sealed unsafe class BlockCpu
     {
         if (!_pages.TryGetValue(lin, out var p)) return false;
         if (p.Checked == _flushes) return true;
-        if (!new ReadOnlySpan<byte>(_base + lin, PageSize).SequenceEqual(p.Copy))
+        // Only the lines translations were made from: a page is compared again after each flush
+        // (each switch of address space too), most of it often not code that ran.
+        for (ulong lines = p.Lines; lines != 0; lines &= lines - 1)
         {
-            DropPage(lin);
-            return false;
+            int i = BitOperations.TrailingZeroCount(lines);
+            if (!new ReadOnlySpan<byte>(_base + lin + 64 * (ulong)i, 64).SequenceEqual(p.Copy.AsSpan(64 * i, 64)))
+            {
+                DropPage(lin);
+                return false;
+            }
         }
         p.Checked = _flushes;
         return true;
