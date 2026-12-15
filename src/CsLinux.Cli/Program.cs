@@ -217,6 +217,9 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     return 2;
 }
 
+// The console's shell on the base system: exit and Ctrl-D stop the machine instead of respawning it.
+if (program == null && config.Initrd == null && config.Image == null)
+    config.Initrd = ConsoleShell.EndOnExit(LinuxWasm2Cs.KernelBundle.Initrd);
 var sw = Stopwatch.StartNew();
 config.Console = program == null ? Console.OpenStandardOutput() : showConsole ? Console.OpenStandardError() : null;
 using var machine = new Machine(config);
@@ -260,6 +263,8 @@ try
             if (stop >= 0) { cts.Cancel(); return; }
             machine.Input(buf.AsSpan(0, n));
         }
+        // The end of piped input: Ctrl-D at the start of a line, the console's end of file.
+        machine.Input("\n\x04"u8);
     }) { IsBackground = true };
     input.Start();
     if (config.Mounts.Count > 0)
