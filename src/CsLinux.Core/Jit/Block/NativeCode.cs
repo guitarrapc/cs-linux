@@ -371,12 +371,12 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Starts the next window; false if the arena has none.</summary>
     private bool NextWindow()
     {
-        // The first starts at the stubs' end, the others at multiples of WindowSize.
-        int at = _window < 0 ? _stubsEnd : (_window / WindowSize + 1) * WindowSize;
+        // Windows start at multiples of WindowSize; the first one's hot code after the stubs.
+        int at = _window < 0 ? 0 : _window + WindowSize;
         if (at + WindowSize > (int)ArenaSize) return false;
         _window = at;
-        _used = at;
-        _windowCold = at + WindowHot;
+        _used = Math.Max(at, _stubsEnd);
+        _windowCold = Math.Max(at + WindowHot, _used);
         if (at + WindowSize > _committed) Commit(ref _committed, at + WindowSize);
         return true;
     }
