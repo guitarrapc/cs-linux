@@ -77,8 +77,10 @@ internal static class StateLayout
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
     /// by the virtual page number of an access's first byte and tagged with that of its last (an
-    /// access across two pages misses); page is the host address of the guest page less its
-    /// guest address, so that the host address of an access is the guest one plus it. A second way
+    /// access across two pages misses); page is the host address of the guest page, so that the
+    /// host address of an access is it plus the guest address's offset in the page. Never the guest
+    /// address plus something: a look-up mispredicted (Spectre variant 1) reaches no further than a
+    /// page past a guest page's host address. A second way
     /// follows, which the translated code looks at when the first misses.
     /// </summary>
     public const int Tlb = 1024;

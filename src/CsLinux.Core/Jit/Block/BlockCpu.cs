@@ -592,7 +592,7 @@ internal sealed unsafe class BlockCpu
         if (second[0] == vpn)
         {
             (first[0], first[1], second[0], second[1]) = (second[0], second[1], first[0], first[1]);
-            return (nint)(first[1] + va);
+            return (nint)(first[1] + (va & 0xfff));
         }
         _c.Misses++;
         if (!Walk(_cpu, va, write ? AccWrite : AccRead, out ulong lin)) return 0;
@@ -602,7 +602,7 @@ internal sealed unsafe class BlockCpu
             DropPage(lin);
             return 0;
         }
-        SetTlb(vpn, (ulong)_base + lin - (vpn << 12), write);
+        SetTlb(vpn, (ulong)_base + lin, write);
         return (nint)(_base + lin + (va & 0xfff));
     }
 
@@ -813,7 +813,7 @@ internal sealed unsafe class BlockCpu
             for (int i = 0; i < L.TlbSets; i++)
             {
                 ulong* e = (ulong*)(_s + way + i * L.TlbEntry);
-                if (e[2] != InvalidTag && e[3] + (e[2] << 12) == host) (e[2], e[3]) = (InvalidTag, 0);
+                if (e[2] != InvalidTag && e[3] == host) (e[2], e[3]) = (InvalidTag, 0);
             }
         }
     }

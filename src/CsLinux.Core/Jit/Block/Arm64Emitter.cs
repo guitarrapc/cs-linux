@@ -12,8 +12,8 @@ namespace CsLinux.Jit.Block;
 /// registers from the state before the instruction and stored after it. The guest's NZCV is the
 /// host's while translated code runs (the entry stub loads it, the exit stub stores it, the calls
 /// out keep it), so flag-setting instructions and conditions need nothing more. Loads and stores
-/// form the guest address in x17, look the TLB up inline (x16 the page's offset) and access
-/// [x16, x17]. SIMD and floating point run on the V registers loaded from struct kw_regs and stored
+/// form the guest address in x17, look the TLB up inline and access at x16, the guest page's
+/// host address plus the offset in the page. SIMD and floating point run on the V registers loaded from struct kw_regs and stored
 /// back, where the host has the features (<see cref="NativeSimd"/>), else through
 /// <see cref="SimdFp"/>. Branches out go through links and the jump cache as in the x64 code.
 /// Nothing here writes the host's flags: tests are CBZ/CBNZ on an exclusive or.
@@ -558,8 +558,7 @@ internal sealed class Arm64Emitter
                 a.Lsr(Ip1, t, 6);
                 a.Lsl(Ip1, Ip1, 6);
                 Access(64, true);
-                a.Add(Ip0, Ip0, Ip1);
-                for (int k = 0; k < 64; k += 16) a.Stp(Arm64.Zr, Arm64.Zr, Ip0, k);
+                                for (int k = 0; k < 64; k += 16) a.Stp(Arm64.Zr, Arm64.Zr, Ip0, k);
                 return false;
             }
             case Op.Simd:
@@ -651,8 +650,9 @@ internal sealed class Arm64Emitter
     // ---- memory --------------------------------------------------------------------
 
     /// <summary>
-    /// x16 = what to add to the guest address in x17 for the host address of an access of bytes,
-    /// through the TLB; or leaves the block for kwemu to run the instruction. Uses x9-x11.
+    /// x16 = the host address of the access of bytes at the guest address in x17, through the TLB
+    /// (the page's host address plus the offset in it); or leaves the block for kwemu to run the
+    /// instruction. Uses x9-x11.
     /// </summary>
     private void Access(int bytes, bool write)
     {
@@ -674,6 +674,8 @@ internal sealed class Arm64Emitter
         a.Eor(T1, T1, T2);
         a.Cbnz(T1, miss);
         a.Ldr(Ip0, Ip0, L.Tlb + h + 8);
+        a.Ubfx(T1, Ip1, 0, 12);
+        a.Add(Ip0, Ip0, T1);
         a.Bind(hit);
         int exit = ExitHere();
         int info = bytes | (write ? 1 << 16 : 0);
@@ -685,7 +687,6 @@ internal sealed class Arm64Emitter
             a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
             a.Blr(T1);
             a.Cbz(Ip0, exit);
-            a.Sub(Ip0, Ip0, Ip1);
             a.B(hit);
         });
     }
@@ -736,8 +737,7 @@ internal sealed class Arm64Emitter
             const int v = 16;
             if (i.Pair)
             {
-                a.Add(Ip0, Ip0, Ip1);
-                for (int k = 0; k < 2; k++)
+                                for (int k = 0; k < 2; k++)
                 {
                     int r = k == 0 ? i.Rt : i.Rt2;
                     if (i.Load)
@@ -754,13 +754,13 @@ internal sealed class Arm64Emitter
             }
             else if (i.Load)
             {
-                a.LdStReg(i.Size, 1, v, Ip0, Ip1, true);
+                a.LdSt(i.Size, 1, v, Ip0, 0, true);
                 a.StrQ(v, T0, 16 * i.Rt);
             }
             else
             {
                 a.LdrQ(v, T0, 16 * i.Rt);
-                a.LdStReg(i.Size, 0, v, Ip0, Ip1, true);
+                a.LdSt(i.Size, 0, v, Ip0, 0, true);
             }
             WriteBack(i);
             return;
@@ -768,8 +768,7 @@ internal sealed class Arm64Emitter
         int opc = !i.Load ? 0 : i.Sext == 0 ? 1 : i.Sext == 64 ? 2 : 3;
         if (i.Pair)
         {
-            a.Add(Ip0, Ip0, Ip1);
-            if (i.Load)
+                        if (i.Load)
             {
                 int d1 = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2), d2 = i.Rt2 == 31 ? Arm64.Zr : Dst(i.Rt2, T1);
                 a.LdSt(i.Size, opc, d1, Ip0, 0);
@@ -786,12 +785,12 @@ internal sealed class Arm64Emitter
         else if (i.Load)
         {
             int d = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2);
-            a.LdStReg(i.Size, opc, d, Ip0, Ip1);
+            a.LdSt(i.Size, opc, d, Ip0, 0);
             if (d == T2) Wr(i.Rt, T2);
         }
         else
         {
-            a.LdStReg(i.Size, 0, R(i.Rt, T2), Ip0, Ip1);
+            a.LdSt(i.Size, 0, R(i.Rt, T2), Ip0, 0);
         }
         WriteBack(i);
     }
@@ -831,8 +830,7 @@ internal sealed class Arm64Emitter
         if (i.Load)
         {
             Access(1 << size, false);
-            a.Add(Ip0, Ip0, Ip1);
-            a.LdSt(size, 1, T0, Ip0, 0);
+                        a.LdSt(size, 1, T0, Ip0, 0);
             a.Str(Ip1, S, L.ExAddr);
             a.Str(T0, S, L.ExVal);
             Wr(i.Rt, T0);
@@ -842,8 +840,7 @@ internal sealed class Arm64Emitter
         a.Eor(T0, T0, Ip1);
         a.Cbnz(T0, ExitHere());
         Access(1 << size, true);
-        a.Add(Ip0, Ip0, Ip1);
-        int src = R(i.Rt, T2);
+                int src = R(i.Rt, T2);
         a.Ldr(T1, S, L.ExVal);
         int again = a.NewLabel(), fail = a.NewLabel(), done = a.NewLabel();
         a.Bind(again);
@@ -871,8 +868,7 @@ internal sealed class Arm64Emitter
         int size = i.Size;
         Aligned(i.Rn, size);
         Access(1 << size, true);
-        a.Add(Ip0, Ip0, Ip1);
-        int again = a.NewLabel();
+                int again = a.NewLabel();
         if (i.Excl == 3)
         {
             int cmp = R(i.Rs, T1);
