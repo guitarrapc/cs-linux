@@ -263,8 +263,12 @@ try
             if (stop >= 0) { cts.Cancel(); return; }
             machine.Input(buf.AsSpan(0, n));
         }
-        // The end of piped input: Ctrl-D at the start of a line, the console's end of file.
-        machine.Input("\n\x04"u8);
+        // The end of piped input: Ctrl-D at the start of a line, the console's end of file. The
+        // shell's line editing asks for the cursor position (ESC [6n) at each prompt and takes
+        // what arrives next as the answer: a new line first, and the Ctrl-D once it has read it.
+        machine.Input("\n"u8);
+        Thread.Sleep(200);
+        machine.Input("\x04"u8);
     }) { IsBackground = true };
     input.Start();
     if (config.Mounts.Count > 0)
