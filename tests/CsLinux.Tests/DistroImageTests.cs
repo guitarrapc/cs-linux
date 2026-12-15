@@ -18,7 +18,7 @@ public sealed class DistroImageFixture : IDisposable
         {
             TestImages.Dir(w, "bin");
             TestImages.File(w, "bin/busybox", TestImages.BusyBox(), 0x1ED);
-            foreach (var applet in new[] { "sh", "echo", "cat", "id", "ls", "ps", "sleep", "true", "rm", "mkdir", "mount", "umount", "hostname", "chmod", "nc", "sed", "stat", "touch", "mv", "ln", "tar", "head", "uname", "mountpoint", "chown", "cp", "dd", "find", "grep", "kill", "printf", "readlink", "test", "[", "env", "wc", "xargs", "basename", "dirname" })
+            foreach (var applet in new[] { "sh", "echo", "cat", "id", "ls", "ps", "sleep", "true", "rm", "mkdir", "mount", "umount", "hostname", "chmod", "nc", "sed", "stat", "touch", "mv", "ln", "tar", "head", "uname", "mountpoint", "chown", "cp", "dd", "find", "grep", "kill", "printf", "readlink", "test", "[", "env", "wc", "xargs", "basename", "dirname", "sync" })
                 TestImages.Link(w, "bin/" + applet, "busybox");
             TestImages.Dir(w, "sbin");
             TestImages.Link(w, "sbin/init", "../bin/busybox");
@@ -97,6 +97,39 @@ public sealed class DistroImageTests(DistroImageFixture fixture) : IClassFixture
         _ = r.RunAsync();
         Assert.Equal("saved\nID=testdistro\n", await ShAsync(r, "cat /root/note /etc/os-release"));
         Assert.Throws<ArgumentException>(() => Machine.Restore(snapshot));
+    }
+
+    [Fact]
+    public async Task ADataDiskKeepsTheDistributionsChanges()
+    {
+        using var image = DistroImage.Open(fixture.Path);
+        string data = System.IO.Path.Combine(fixture.Temp, "data-" + Guid.NewGuid() + ".img");
+        for (int boot = 0; boot < 2; boot++)
+        {
+            var disk = Disk.Data(data);
+            try
+            {
+                var config = new MachineConfig { Image = image, ExecTimeout = Timeout };
+                config.Disks.Add(disk);
+                using var m = new Machine(config);
+                _ = m.RunAsync();
+                if (boot == 0)
+                {
+                    // Made from the kernel's template: an ext4 file system labelled kwdata.
+                    Assert.Contains("/data/distros/testdistro/upper", await ShAsync(m, "cat /proc/mounts"));
+                    await ShAsync(m, "echo kept > /root/note; sync");
+                }
+                else
+                {
+                    Assert.Equal("kept\n", await ShAsync(m, "cat /root/note"));
+                }
+            }
+            finally
+            {
+                disk.Stream.Dispose();
+            }
+        }
+        Assert.Equal(4L << 30, new FileInfo(data).Length);
     }
 
     [Fact]
