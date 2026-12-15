@@ -85,6 +85,12 @@ internal sealed unsafe class NativeCode : IDisposable
     public long Flags { get; }
     /// <summary>The TLB miss call: nint (nint state, ulong va, int info).</summary>
     public long Miss { get; }
+    /// <summary>
+    /// The TLB miss stubs, for reads ([0]) and writes ([1]): called with rax the guest address, rcx
+    /// and rdx as the inline look-up left them (the set's offset, the page's tag) and r11d the
+    /// access's info; return rdx the host address, or 0 for an exit. Use rcx and r11.
+    /// </summary>
+    public long[] MissStub { get; } = new long[2];
 
     public NativeCode(long miss)
     {
@@ -110,10 +116,17 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Ret();
         int flags = a.Length;
         EmitFlagsStub(a);
+        Span<int> missAt = stackalloc int[2];
+        for (int w = 0; w < 2; w++)
+        {
+            missAt[w] = a.Length;
+            EmitMissStub(a, w == 1, miss);
+        }
         a.CopyTo(_arena);
         Entry = (nint)_arena;
         Exit = (long)_arena + exit;
         Flags = (long)_arena + flags;
+        for (int w = 0; w < 2; w++) MissStub[w] = (long)_arena + missAt[w];
         _used = _stubsEnd = (a.Length + 63) & ~63;
     }
 
@@ -141,6 +154,12 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     /// <summary>Drops every translation's code (none may be running).</summary>
+    /// <summary>The assembler the emitter writes each translation with, reused (one thread translates).</summary>
+    public X64 Assembler { get; } = new();
+
+    /// <summary>Bytes of the arena in use (the stubs and the code).</summary>
+    public int Used => _used;
+
     public void Clear() => (_used, _slotsUsed) = (_stubsEnd, 0);
 
     public bool Full => _used > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
@@ -159,6 +178,35 @@ internal sealed unsafe class NativeCode : IDisposable
     {
         if (_arena != null) Munmap((nint)_arena, ArenaSize);
         NativeMemory.Free(_slots);
+    }
+
+    /// <summary>
+    /// A TLB miss: the second way, else the managed fill (the caller-saved host registers that hold
+    /// guest ones saved around it). Shared by every access, so that translated code keeps only a call.
+    /// </summary>
+    private static void EmitMissStub(X64 a, bool write, long miss)
+    {
+        int h = write ? 16 : 0;
+        var slow = a.NewLabel();
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb2 + h, R.Rcx));
+        a.J(CC.NE, slow);
+        a.Load(R.Rdx, new Mem(R.R15, L.Tlb2 + h + 8, R.Rcx));
+        a.Alu(X64.Add, R.Rdx, R.Rax);
+        a.Ret();
+        a.Bind(slow);
+        // Translated code runs with rsp 16-byte aligned: with the return address, six registers
+        // and 8 bytes leave it aligned again at the call.
+        foreach (var r in (ReadOnlySpan<R>)[R.Rax, R.Rsi, R.Rdi, R.R8, R.R9, R.R10]) a.Push(r);
+        a.AluImm(X64.Sub, R.Rsp, 8);
+        a.Mov(R.Rdi, R.R15);
+        a.Mov(R.Rsi, R.Rax);
+        a.Mov(R.Rdx, R.R11, false);
+        a.MovImm(R.R11, (ulong)miss);
+        a.CallReg(R.R11);
+        a.Mov(R.Rdx, R.Rax);
+        a.AluImm(X64.Add, R.Rsp, 8);
+        foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
+        a.Ret();
     }
 
     /// <summary>The flags stub: by FlagKind (1 + 2 * op + 32-bit), op 0 sub, 1 add, 2 logic.</summary>
