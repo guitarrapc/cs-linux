@@ -4,6 +4,8 @@
 set -euo pipefail
 bin="${1:?usage: smoke-test.sh <cslinux>}"
 fail() { echo "smoke-test: $*" >&2; exit 1; }
+# timeout(1) is GNU coreutils': macOS has none, so perl's alarm (kept across exec) stands in.
+with_timeout() { if command -v timeout >/dev/null; then timeout "$@"; else perl -e 'alarm shift; exec @ARGV or die' "$@"; fi; }
 
 out=$("$bin" --timeout 120 -c 'uname -m')
 [ "$out" = aarch64 ] || fail "uname -m: got '$out'"
@@ -82,7 +84,7 @@ out=
 for _ in $(seq 1 100); do
   if { exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null; then
     echo hello >&3
-    out=$(timeout 30 cat <&3 || true)
+    out=$(with_timeout 30 cat <&3 || true)
     exec 3>&-
     case "$out" in *got:hello*) break ;; esac
   fi
@@ -93,7 +95,10 @@ wait "$pub" || fail "publish: guest exited with $?: $(cat "$tmp/publish.txt")"
 
 # Network (--allow): DHCP, a TCP download from a host server, UDP, DNS and the rules. The guest
 # reaches the host on its own non-loopback address, a private one: --allow-private-ip.
-hostip=$(hostname -I 2>/dev/null | awk '{print $1}')
+# hostname -I is Linux's; macOS has none (and under pipefail its failure would end the script
+# here without a word), so ipconfig names the address of the default route's interface there.
+hostip=$({ hostname -I 2>/dev/null ||
+  ipconfig getifaddr "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null || true; } | awk '{print $1}')
 if [ -n "$hostip" ] && command -v python3 >/dev/null; then
   mkdir -p "$tmp/www"
   head -c 2000000 /dev/urandom > "$tmp/www/blob"
