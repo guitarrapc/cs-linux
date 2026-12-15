@@ -190,6 +190,13 @@ public sealed class MachineConfig
     /// </summary>
     public GuestJit Jit { get; set; }
 
+    /// <summary>
+    /// Gives the guest a display (<c>/dev/fb0</c>) of this size and evdev input devices (a
+    /// keyboard, a mouse and a tablet), as unkernel's <c>--display</c> does; the host shows and
+    /// drives them through <see cref="Machine.Display"/>. Null (the default): no display.
+    /// </summary>
+    public DisplaySize? Display { get; set; }
+
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
 

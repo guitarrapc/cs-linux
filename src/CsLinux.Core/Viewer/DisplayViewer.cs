@@ -1,0 +1,345 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace CsLinux.Viewer;
+
+/// <summary>
+/// Shows a machine's display in a web browser: a small HTTP server whose page draws the guest's
+/// framebuffer on a canvas and sends the keyboard and the pointer back, over a WebSocket. It needs
+/// nothing on the host but a browser, on any OS.
+/// </summary>
+/// <remarks>
+/// <para>The page gets the picture as tiles of 64x64 pixels that changed since its last frame, at
+/// most about 30 frames a second, each frame only once the previous one is sent (a slow page
+/// skips frames rather than queue them). While no guest program has the keyboard open, keys go to
+/// the guest's console instead.</para>
+/// <para>Anyone who can open the page controls the guest's keyboard. The server takes only
+/// requests whose Host header names the address it listens on and, for the WebSocket, whose
+/// Origin is the page's own, so other web sites in the user's browser cannot reach it; listen
+/// on a loopback address unless the network is trusted.</para>
+/// </remarks>
+public sealed class DisplayViewer : IDisposable
+{
+    private const int Tile = 64;
+    private static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(33);
+    private const string WebSocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+    private readonly Machine _machine;
+    private readonly GuestDisplay _display;
+    private readonly TcpListener _listener;
+    private readonly CancellationTokenSource _stop = new();
+
+    private DisplayViewer(Machine machine, GuestDisplay display, TcpListener listener)
+    {
+        _machine = machine;
+        _display = display;
+        _listener = listener;
+    }
+
+    /// <summary>The page's address, such as http://127.0.0.1:6080/.</summary>
+    public Uri Address
+    {
+        get
+        {
+            var ep = (IPEndPoint)_listener.LocalEndpoint;
+            string host = ep.Address.Equals(IPAddress.Any) ? "127.0.0.1" : ep.Address.Equals(IPAddress.IPv6Any) ? "[::1]" : ep.Address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{ep.Address}]" : ep.Address.ToString();
+            return new Uri($"http://{host}:{ep.Port}/");
+        }
+    }
+
+    /// <summary>Starts serving the display of <paramref name="machine"/> on <paramref name="endpoint"/> (port 0: any free port).</summary>
+    public static DisplayViewer Start(Machine machine, IPEndPoint endpoint)
+    {
+        var display = machine.Display ?? throw new InvalidOperationException("the machine has no display (MachineConfig.Display)");
+        var listener = new TcpListener(endpoint);
+        listener.Start();
+        var viewer = new DisplayViewer(machine, display, listener);
+        _ = viewer.AcceptLoop();
+        return viewer;
+    }
+
+    public void Dispose()
+    {
+        _stop.Cancel();
+        _listener.Stop();
+    }
+
+    private async Task AcceptLoop()
+    {
+        while (!_stop.IsCancellationRequested)
+        {
+            TcpClient client;
+            try
+            {
+                client = await _listener.AcceptTcpClientAsync(_stop.Token);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            client.NoDelay = true;
+            _ = Task.Run(() => Serve(client));
+        }
+    }
+
+    private async Task Serve(TcpClient client)
+    {
+        using var _ = client;
+        try
+        {
+            var stream = client.GetStream();
+            var (path, headers) = await ReadRequest(stream);
+            if (!HostAllowed(headers.GetValueOrDefault("host")))
+            {
+                await Respond(stream, "403 Forbidden", "text/plain", "forbidden host\n"u8.ToArray());
+                return;
+            }
+            if (path == "/ws" && headers.TryGetValue("sec-websocket-key", out var key))
+            {
+                if (headers.GetValueOrDefault("origin") is { } origin && !OriginAllowed(origin, headers["host"]))
+                {
+                    await Respond(stream, "403 Forbidden", "text/plain", "forbidden origin\n"u8.ToArray());
+                    return;
+                }
+                string accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(key.Trim() + WebSocketGuid)));
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                    $"Sec-WebSocket-Accept: {accept}\r\n\r\n"));
+                using var ws = WebSocket.CreateFromStream(stream, new WebSocketCreationOptions { IsServer = true, KeepAliveInterval = TimeSpan.FromSeconds(30) });
+                await RunSession(ws);
+                return;
+            }
+            if (path is "/" or "/index.html")
+            {
+                await Respond(stream, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(ViewerPage.Html));
+                return;
+            }
+            await Respond(stream, "404 Not Found", "text/plain", "not found\n"u8.ToArray());
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>The Host header names this server: a loopback name or the address it listens on, with its port.</summary>
+    private bool HostAllowed(string? host)
+    {
+        if (host is null) return false;
+        int port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        int colon = host.LastIndexOf(':');
+        if (colon < 0 || host.EndsWith(']') || !int.TryParse(host.AsSpan(colon + 1), out int p) || p != port) return false;
+        string name = host[..colon].Trim('[', ']');
+        if (name.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!IPAddress.TryParse(name, out var addr)) return false;
+        var bound = ((IPEndPoint)_listener.LocalEndpoint).Address;
+        return IPAddress.IsLoopback(addr) || addr.Equals(bound) || bound.Equals(IPAddress.Any) || bound.Equals(IPAddress.IPv6Any);
+    }
+
+    private static bool OriginAllowed(string origin, string host) =>
+        string.Equals(origin, "http://" + host, StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<(string Path, Dictionary<string, string> Headers)> ReadRequest(NetworkStream stream)
+    {
+        var buf = new byte[8192];
+        int n = 0;
+        while (true)
+        {
+            if (n == buf.Length) throw new InvalidDataException("request too large");
+            int r = await stream.ReadAsync(buf.AsMemory(n));
+            if (r == 0) throw new EndOfStreamException();
+            n += r;
+            int end = buf.AsSpan(0, n).IndexOf("\r\n\r\n"u8);
+            if (end >= 0)
+            {
+                var lines = Encoding.ASCII.GetString(buf, 0, end).Split("\r\n");
+                var parts = lines[0].Split(' ');
+                if (parts.Length < 3 || parts[0] != "GET") throw new InvalidDataException("not a GET request");
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var line in lines.AsSpan(1))
+                {
+                    int c = line.IndexOf(':');
+                    if (c > 0) headers[line[..c].Trim()] = line[(c + 1)..].Trim();
+                }
+                string path = parts[1];
+                int q = path.IndexOf('?');
+                return (q >= 0 ? path[..q] : path, headers);
+            }
+        }
+    }
+
+    private static async Task Respond(NetworkStream stream, string status, string type, byte[] body)
+    {
+        var head = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\n" +
+            "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(head);
+        await stream.WriteAsync(body);
+    }
+
+    // ------------------------------------------------------------------ one page
+
+    // Messages to the page: 1 mode (u16 width, u16 height; 0x0 when nothing is shown),
+    // 2 tiles (u16 count, then per tile u16 x, y, w, h and w*h*4 bytes of B, G, R, X),
+    // 3 input (u8 open devices: 1 keyboard, 2 mouse, 4 tablet).
+    // Messages from the page: 1 key (u16 code, u8 down), 2 pointer at (u16 x, u16 y: 0..65535
+    // across the picture), 3 button (u16 code, u8 down), 4 wheel (i16 dy, i16 dx), 5 relative
+    // move (i16 dx, i16 dy), 6 console input (bytes), 7 release every key and button.
+
+    private async Task RunSession(WebSocket ws)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, _machine.Done);
+        var receive = Task.Run(() => ReceiveLoop(ws, cts.Token));
+        try
+        {
+            await SendLoop(ws, cts.Token);
+        }
+        catch (Exception)
+        {
+        }
+        finally
+        {
+            cts.Cancel();
+            _display.ReleaseAll();
+        }
+        try
+        {
+            await receive;
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task SendLoop(WebSocket ws, CancellationToken ct)
+    {
+        byte[] frame = [], last = [];
+        DisplayMode? shown = null;
+        int generation = -1;
+        int inputs = -1;
+        var message = new MemoryStream();
+        using var timer = new PeriodicTimer(FrameInterval);
+        while (ws.State == WebSocketState.Open && await timer.WaitForNextTickAsync(ct))
+        {
+            int open = (int)_display.OpenDevices;
+            if (open != inputs)
+            {
+                inputs = open;
+                await ws.SendAsync(new byte[] { 3, (byte)open }, WebSocketMessageType.Binary, true, ct);
+            }
+            var mode = _display.Mode;
+            bool full = false;
+            if (mode != shown || _display.Generation != generation)
+            {
+                generation = _display.Generation;
+                shown = mode;
+                full = true;
+                var m = new byte[5];
+                m[0] = 1;
+                BinaryPrimitives.WriteUInt16LittleEndian(m.AsSpan(1), (ushort)(mode?.Width ?? 0));
+                BinaryPrimitives.WriteUInt16LittleEndian(m.AsSpan(3), (ushort)(mode?.Height ?? 0));
+                await ws.SendAsync(m, WebSocketMessageType.Binary, true, ct);
+                if (mode is { } nm)
+                {
+                    frame = new byte[nm.Width * nm.Height * 4];
+                    last = new byte[frame.Length];
+                }
+            }
+            if (shown is not { } sm || _display.ReadFrame(frame) is not { } read || read != sm) continue;
+            message.SetLength(0);
+            message.WriteByte(2);
+            message.WriteByte(0);
+            message.WriteByte(0);
+            int count = Tiles(frame, last, sm.Width, sm.Height, full, message);
+            if (count == 0) continue;
+            var body = message.GetBuffer();
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(1), (ushort)count);
+            await ws.SendAsync(body.AsMemory(0, (int)message.Length), WebSocketMessageType.Binary, true, ct);
+            (frame, last) = (last, frame);
+        }
+    }
+
+    /// <summary>Writes the tiles of <paramref name="frame"/> that differ from <paramref name="last"/> (all with <paramref name="full"/>); returns how many.</summary>
+    private static int Tiles(byte[] frame, byte[] last, int width, int height, bool full, MemoryStream message)
+    {
+        int count = 0;
+        int row = width * 4;
+        Span<byte> head = stackalloc byte[8];
+        for (int ty = 0; ty < height; ty += Tile)
+        {
+            int th = Math.Min(Tile, height - ty);
+            for (int tx = 0; tx < width; tx += Tile)
+            {
+                int tw = Math.Min(Tile, width - tx);
+                bool changed = full;
+                for (int y = ty; !changed && y < ty + th; y++)
+                {
+                    int o = y * row + tx * 4;
+                    changed = !frame.AsSpan(o, tw * 4).SequenceEqual(last.AsSpan(o, tw * 4));
+                }
+                if (!changed) continue;
+                BinaryPrimitives.WriteUInt16LittleEndian(head, (ushort)tx);
+                BinaryPrimitives.WriteUInt16LittleEndian(head[2..], (ushort)ty);
+                BinaryPrimitives.WriteUInt16LittleEndian(head[4..], (ushort)tw);
+                BinaryPrimitives.WriteUInt16LittleEndian(head[6..], (ushort)th);
+                message.Write(head);
+                for (int y = ty; y < ty + th; y++) message.Write(frame, y * row + tx * 4, tw * 4);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private async Task ReceiveLoop(WebSocket ws, CancellationToken ct)
+    {
+        var buf = new byte[4096];
+        while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+        {
+            int n = 0;
+            ValueWebSocketReceiveResult r;
+            do
+            {
+                if (n == buf.Length) Array.Resize(ref buf, buf.Length * 2);
+                r = await ws.ReceiveAsync(buf.AsMemory(n), ct);
+                n += r.Count;
+            } while (!r.EndOfMessage);
+            if (r.MessageType == WebSocketMessageType.Close) return;
+            if (n > 0) Handle(buf.AsSpan(0, n));
+        }
+    }
+
+    private void Handle(ReadOnlySpan<byte> m)
+    {
+        bool tablet = (_display.OpenDevices & InputDevices.Tablet) != 0;
+        switch (m[0])
+        {
+            case 1 when m.Length >= 4:
+                _display.Key(BinaryPrimitives.ReadUInt16LittleEndian(m[1..]), m[3] != 0);
+                break;
+            case 2 when m.Length >= 5:
+                _display.MoveTo(BinaryPrimitives.ReadUInt16LittleEndian(m[1..]) / 65536.0, BinaryPrimitives.ReadUInt16LittleEndian(m[3..]) / 65536.0);
+                break;
+            case 3 when m.Length >= 4:
+                {
+                    int code = BinaryPrimitives.ReadUInt16LittleEndian(m[1..]);
+                    if (tablet) _display.TabletButton(code, m[3] != 0);
+                    else _display.Button(code, m[3] != 0);
+                    break;
+                }
+            case 4 when m.Length >= 5:
+                _display.Wheel(BinaryPrimitives.ReadInt16LittleEndian(m[1..]), BinaryPrimitives.ReadInt16LittleEndian(m[3..]));
+                break;
+            case 5 when m.Length >= 5:
+                _display.Move(BinaryPrimitives.ReadInt16LittleEndian(m[1..]), BinaryPrimitives.ReadInt16LittleEndian(m[3..]));
+                break;
+            case 6:
+                _machine.Input(m[1..]);
+                break;
+            case 7:
+                _display.ReleaseAll();
+                break;
+        }
+    }
+}

@@ -1,0 +1,94 @@
+using System.Net;
+using System.Net.WebSockets;
+using Xunit;
+
+namespace CsLinux.Tests;
+
+/// <summary>The display (kwfb), its input devices (kwinput) and the web viewer.</summary>
+public sealed class DisplayTests
+{
+    private static async Task<(Machine Machine, Task<MachineExit> Run)> Boot(DisplaySize? size)
+    {
+        var m = new Machine(new MachineConfig { Display = size, ExecTimeout = TimeSpan.FromSeconds(60) });
+        var run = m.RunAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        await m.ExecAsync(new GuestCommand("true"), cts.Token);
+        return (m, run);
+    }
+
+    private static async Task Until(Func<bool> condition, string what)
+    {
+        for (int i = 0; i < 300 && !condition(); i++) await Task.Delay(100);
+        Assert.True(condition(), what);
+    }
+
+    [Fact]
+    public async Task NoDisplayWithoutTheOption()
+    {
+        var (m, _) = await Boot(null);
+        using var _m = m;
+        Assert.Null(m.Display);
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c", "test -e /dev/fb0 || echo none"));
+        Assert.Equal("none\n", r.Stdout);
+    }
+
+    [Fact]
+    public async Task FramebufferAndInput()
+    {
+        var (m, _) = await Boot(new DisplaySize(320, 200));
+        using var _m = m;
+        var display = m.Display!;
+        Assert.Null(display.Mode);
+        Assert.Equal(InputDevices.None, display.OpenDevices);
+
+        // A program holds /dev/fb0 and the keyboard open, writes a pixel, and prints the first
+        // key event it reads (type, code, value from struct input_event, after the 16-byte time).
+        var script = "exec 3<>/dev/fb0; printf '\\001\\002\\003\\004' >&3; " +
+            "head -c 24 /dev/input/event0 | od -An -tu2 -j16 -N6; sleep 1";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var exec = m.ExecAsync(new GuestCommand("sh", "-c", script), cts.Token);
+
+        await Until(() => display.Mode is not null, "the framebuffer is attached");
+        var mode = display.Mode!.Value;
+        Assert.Equal((320, 200), (mode.Width, mode.Height));
+        var frame = new byte[mode.Width * mode.Height * 4];
+        await Until(() => display.ReadFrame(frame) is not null && frame[0] == 1, "the pixel shows");
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, frame[..4]);
+
+        await Until(() => display.OpenDevices.HasFlag(InputDevices.Keyboard), "the keyboard is open");
+        Assert.True(display.Key(30, true));
+        display.Key(30, false);
+        var r = await exec;
+        Assert.Equal(0, r.ExitCode);
+        Assert.Equal(new[] { "1", "30", "1" }, r.Stdout.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        await Until(() => display.Mode is null, "the framebuffer is detached at the last close");
+        Assert.False(display.Key(30, true), "no press while the keyboard is closed");
+    }
+
+    [Fact]
+    public async Task ViewerServesThePageAndRefusesOtherOrigins()
+    {
+        var (m, _) = await Boot(new DisplaySize(320, 200));
+        using var _m = m;
+        using var viewer = CsLinux.Viewer.DisplayViewer.Start(m, new IPEndPoint(IPAddress.Loopback, 0));
+        using var http = new HttpClient();
+        var page = await http.GetStringAsync(viewer.Address);
+        Assert.Contains("<canvas", page);
+
+        var ws = new Uri($"ws://{viewer.Address.Authority}/ws");
+        using (var other = new ClientWebSocket())
+        {
+            other.Options.SetRequestHeader("Origin", "http://evil.example");
+            await Assert.ThrowsAnyAsync<WebSocketException>(() => other.ConnectAsync(ws, CancellationToken.None));
+        }
+        using var own = new ClientWebSocket();
+        own.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
+        await own.ConnectAsync(ws, CancellationToken.None);
+        // The first messages say which input devices are open (none) and that nothing is shown.
+        var buf = new byte[16];
+        var first = await own.ReceiveAsync(buf, CancellationToken.None);
+        Assert.Equal(new byte[] { 3, 0 }, buf[..first.Count]);
+        var second = await own.ReceiveAsync(buf, CancellationToken.None);
+        Assert.Equal(new byte[] { 1, 0, 0, 0, 0 }, buf[..second.Count]);
+    }
+}

@@ -35,6 +35,10 @@ const string Usage = """
                               compile the guest's code to .NET code: region (the default) compiles
                               hot regions through the guest CPU's JIT, block translates each basic
                               block; without it the guest CPU interprets
+          --display[=<w>x<h>] give the guest a display (/dev/fb0, default 1024x768) with an evdev
+                              keyboard, mouse and tablet, shown by a web page that cslinux serves
+          --display-listen [<ip>:]<port>
+                              where that page is served (default 127.0.0.1:6080; port 0: any)
       -v, --volume <host>:<guest>[:ro]
                               mount a host directory at a guest path (repeatable; :ro for read-only)
       -c, --command <text>    run <text> with sh -c in the guest
@@ -145,6 +149,7 @@ var allow = new List<string>();
 var deny = new List<string>();
 bool allowPrivate = false;
 double? timeout = null;
+var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 try
 {
     if (runMode) config.MemoryBytes = 512UL << 20;
@@ -172,6 +177,9 @@ try
             case "--deny": deny.Add(Next()); break;
             case "--allow-private-ip": allowPrivate = true; break;
             case "--console": showConsole = true; break;
+            case "--display": config.Display = DisplaySize.Default; break;
+            case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
+            case "--display-listen": displayListen = ParseListen(Next()); break;
             case "-t" or "--tty": tty = true; break;
             case "--put": { var (a, b) = SplitPair(Next(), hostFirst: true); puts.Add((a, b)); break; }
             case "--get": { var (a, b) = SplitPair(Next(), hostFirst: false); gets.Add((a, b)); break; }
@@ -207,6 +215,8 @@ try
     foreach (var spec in allow) config.Network.Allow.Add(ParseRule("--allow", spec, allowPrivate));
     foreach (var spec in deny) config.Network.Deny.Add(ParseRule("--deny", spec, false));
     if (allowPrivate && allow.Count == 0) throw new ArgumentException("--allow-private-ip needs --allow");
+    if (displayListen.Port != 6080 || !displayListen.Address.Equals(System.Net.IPAddress.Loopback))
+        if (config.Display is null) throw new ArgumentException("--display-listen needs --display");
     if (program == null && (tty || puts.Count > 0 || gets.Count > 0)) throw new ArgumentException("-t, --put and --get need a command (-c or --)");
 }
 catch (Exception e) when (e is ArgumentException or FormatException or IOException or InvalidDataException)
@@ -223,6 +233,8 @@ if (program == null && config.Initrd == null && config.Image == null)
 var sw = Stopwatch.StartNew();
 config.Console = program == null ? Console.OpenStandardOutput() : showConsole ? Console.OpenStandardError() : null;
 using var machine = new Machine(config);
+using var viewer = config.Display is null ? null : StartViewer(machine, displayListen);
+if (config.Display is not null && viewer is null) return 1;
 using var cts = new CancellationTokenSource();
 if (timeout is double t) cts.CancelAfter(TimeSpan.FromSeconds(t));
 // With a program, the first Ctrl-C stops it as docker stop does; the next stops the machine.
@@ -509,6 +521,33 @@ static CsLinux.NetworkRule ParseRule(string option, string spec, bool allowPriva
 }
 
 /// <summary>Parses <c>[ip:]hostport:guestport[/udp]</c>.</summary>
+/// <summary>Serves the machine's display; null (with the reason on stderr) when the address is taken.</summary>
+static CsLinux.Viewer.DisplayViewer? StartViewer(Machine machine, System.Net.IPEndPoint endpoint)
+{
+    try
+    {
+        var viewer = CsLinux.Viewer.DisplayViewer.Start(machine, endpoint);
+        Console.Error.WriteLine($"cslinux: display at {viewer.Address}");
+        return viewer;
+    }
+    catch (System.Net.Sockets.SocketException e)
+    {
+        Console.Error.WriteLine($"cslinux: --display-listen {endpoint}: {e.Message}");
+        return null;
+    }
+}
+
+/// <summary>[ip:]port, the address a server listens on (127.0.0.1 without an ip).</summary>
+static System.Net.IPEndPoint ParseListen(string spec)
+{
+    int colon = spec.LastIndexOf(':');
+    var ip = System.Net.IPAddress.Loopback;
+    if (colon >= 0 && !System.Net.IPAddress.TryParse(spec[..colon].Trim('[', ']'), out ip!))
+        throw new FormatException($"--display-listen {spec}: not an address");
+    if (!ushort.TryParse(spec.AsSpan(colon + 1), out ushort port)) throw new FormatException($"--display-listen {spec}: not a port");
+    return new System.Net.IPEndPoint(ip, port);
+}
+
 static (string, System.Net.IPEndPoint, string) ParsePublish(string spec)
 {
     string v = spec, network = "tcp";

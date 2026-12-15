@@ -32,6 +32,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly Jit.JitHost _jit;
     private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
     private int _pendingIrqs;
+    private readonly GuestDisplay? _display;
     private Exception? _fault;
 
     public Machine(MachineConfig? config = null) : this(config ?? new MachineConfig(), null)
@@ -57,6 +58,7 @@ public sealed unsafe partial class Machine : IDisposable
         _memory = new LinearMemory(KernelImagePages, 65536, reservePages: pages, guarded: true);
         _vsock = new VsockHost(DeliverVsock);
         StartNetwork();
+        _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
         _host = new Host(this, _config);
         _jit = new Jit.JitHost(this, _config.Jit == GuestJit.Region);
         _tasks = new Tasks(this);
@@ -76,6 +78,9 @@ public sealed unsafe partial class Machine : IDisposable
     private const int IrqVsock = 6;
 
     internal LinearMemory Memory => _memory;
+
+    /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
+    public GuestDisplay? Display => _display;
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>
