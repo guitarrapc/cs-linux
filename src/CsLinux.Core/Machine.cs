@@ -193,6 +193,11 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        // A kernel task leaves at its next entry into the host (CheckExited), or, in a loop that
+        // never enters it (as a kernel whose memory a guest program corrupted might run), where
+        // its code next takes a slice of steps: within 65536 (the kernel is translated with a step
+        // budget). go-linux's Kernel.Close does the same.
+        _kernel.Interrupt();
         _p9Listener?.Dispose();
         _programListener?.Dispose();
         _vsock.Close();
@@ -205,8 +210,9 @@ public sealed unsafe partial class Machine : IDisposable
     public void Dispose()
     {
         Exit(new MachineExit(ExitKind.Stopped));
-        // Every kernel thread leaves kernel code at its next entry into the host. Only then can
-        // the memory go: a thread still in kernel code would fault.
+        // Every kernel thread leaves kernel code at its next entry into the host, or within 65536
+        // steps of its code (Shutdown). Only then can the memory go: a thread still in kernel code
+        // would fault.
         if (_tasks.Join(TimeSpan.FromSeconds(5)))
         {
             _blocks?.Free();
