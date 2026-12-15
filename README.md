@@ -52,7 +52,7 @@ command is `cslinux`, after go-linux's `golinux`.
 | --- | --- | --- | --- | --- |
 | What runs it | a library, in your .NET process | a daemon (dockerd, containerd) | an OCI runtime (`runsc`) under Docker or containerd | a virtual machine monitor, one process per microVM |
 | What the host needs | the .NET runtime (none with NativeAOT): no root, daemon or KVM | the daemon, root or a rootless setup | Linux; ptrace, seccomp or KVM | Linux with KVM |
-| Host systems | Linux and Windows x64 tested; macOS and arm64 untested (see Requirements) | Linux (macOS and Windows through a Linux VM) | Linux | Linux |
+| Host systems | Linux, macOS and Windows on x64 and arm64 (see Requirements) | Linux (macOS and Windows through a Linux VM) | Linux | Linux |
 | Kernel of the workload | its own Linux, in the process | the host's | gVisor's own, a reimplementation of Linux's system calls in user space | its own Linux, in a VM |
 | Isolation | a machine of its own; nothing of the host but what the `MachineConfig` grants | namespaces, cgroups, seccomp | system calls answered by a user-space kernel | hardware virtualization |
 | Workload's processor | emulated arm64, on any host's processor (JIT opt-in, x64 and arm64 hosts) | native | native | native |
@@ -528,10 +528,12 @@ out/cslinux
 
 ### Host systems
 
-Linux x64 is tested in CI. Windows x64 is tested by hand: the NativeAOT
-binary (`-r win-x64`, which needs the Visual Studio C++ build tools) and
-`dotnet test`. The guest's memory is reserved with mmap or VirtualAlloc,
-so macOS and arm64 hosts are expected to work, but have not been tested.
+Linux x64 is tested in CI (`dotnet test` and the smoke test). Each
+release builds the NativeAOT binary for linux-x64, linux-arm64,
+osx-arm64, osx-x64, win-x64 and win-arm64 and runs the smoke test
+(`scripts/smoke-test.sh`) on each, on its own runner. Windows x64 is also
+tested by hand: the NativeAOT binary (`-r win-x64`, which needs the
+Visual Studio C++ build tools) and `dotnet test`.
 
 On Windows, as with go-linux:
 
