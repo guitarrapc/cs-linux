@@ -20,6 +20,11 @@
     <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The release's version (the tag's, without its v), which the release workflow passes as
+         -p:CslinuxVersion=...; `cslinux version` prints it, or "(devel)" without one. -->
+    <AssemblyMetadata Include="CslinuxVersion" Value="$(CslinuxVersion)" Condition="'$(CslinuxVersion)' != ''" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../CsLinux.Core/CsLinux.Core.csproj" />
   </ItemGroup>
 </Project>
