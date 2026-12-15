@@ -1,0 +1,999 @@
+using L = CsLinux.Jit.Block.StateLayout;
+
+namespace CsLinux.Jit.Block;
+
+/// <summary>
+/// Translates a region of guest blocks (as <see cref="NativeEmitter"/> takes them) to AArch64
+/// machine code that runs in <see cref="NativeCode"/> on an arm64 host.
+/// </summary>
+/// <remarks>
+/// The guest is arm64 too, so most of its instructions run as they are, with their registers
+/// renamed: those of <see cref="Map"/> live in host registers, the others are loaded into scratch
+/// registers from the state before the instruction and stored after it. The guest's NZCV is the
+/// host's while translated code runs (the entry stub loads it, the exit stub stores it, the calls
+/// out keep it), so flag-setting instructions and conditions need nothing more. Loads and stores
+/// form the guest address in x17, look the TLB up inline (x16 the page's offset) and access
+/// [x16, x17]. SIMD and floating point run on the V registers loaded from struct kw_regs and stored
+/// back, where the host has the features (<see cref="NativeSimd"/>), else through
+/// <see cref="SimdFp"/>. Branches out go through links and the jump cache as in the x64 code.
+/// Nothing here writes the host's flags: tests are CBZ/CBNZ on an exclusive or.
+/// </remarks>
+internal sealed class Arm64Emitter
+{
+    /// <summary>The state.</summary>
+    public const int S = 28;
+    /// <summary>The instruction budget.</summary>
+    public const int Budget = 27;
+    // Scratch: x9, x10, x11, x16 and x17 (x17 the guest address of an access and the next pc at exits).
+    private const int T0 = 9, T1 = 10, T2 = 11, Ip0 = 16, Ip1 = 17;
+
+    /// <summary>The host register of each guest register (31: sp), -1 for those kept in the state.</summary>
+    public static readonly int[] Map = MakeMap();
+
+    private static int[] MakeMap()
+    {
+        var map = new int[32];
+        Array.Fill(map, -1);
+        for (int g = 0; g <= 8; g++) map[g] = g;
+        for (int g = 19; g <= 26; g++) map[g] = g;
+        map[28] = 15;
+        map[29] = 12;
+        map[30] = 13;
+        map[31] = 14;
+        return map;
+    }
+
+    /// <summary>The host registers that hold guest ones (saved around the calls out).</summary>
+    public static readonly int[] Held = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15];
+
+    /// <summary>
+    /// The host runs the guest's SIMD and floating point instructions itself: it has every
+    /// feature <see cref="SimdFp"/> implements (AES, PMULL, SHA1, SHA2, CRC32, dot product).
+    /// </summary>
+    public static readonly bool NativeSimd = HostHasSimd();
+
+    private static bool HostHasSimd()
+    {
+        if (Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SIMD") == "helper") return false;
+        if (!OperatingSystem.IsLinux()) return false;
+        try
+        {
+            // AT_HWCAP: FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, ASIMDDP.
+            const ulong need = 1UL << 0 | 1UL << 1 | 1UL << 3 | 1UL << 4 | 1UL << 5 | 1UL << 6 | 1UL << 7 | 1UL << 20;
+            return (GetAuxval(16) & need) == need;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "getauxval")]
+    private static extern ulong GetAuxval(ulong type);
+
+    private readonly Arm64 _a;
+    private readonly NativeCode _code;
+    private readonly long _jump;
+    private readonly (ulong Pc, Insn[] Code)[] _blocks;
+    private readonly int[] _starts;
+    private readonly List<int> _returns = [];
+    private readonly List<Action> _cold = [];
+    private readonly int _toExit;
+    private int _bi, _k, _n, _kstub;
+    private ulong _pc0;
+    private Insn[] _insns = [];
+    private int _exK = -1, _exitK = -1;
+
+    private Arm64Emitter(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    {
+        _code = code;
+        _jump = jump;
+        _blocks = blocks;
+        _a = code.Arm;
+        _a.Reset();
+        _toExit = _a.NewLabel();
+        _starts = new int[blocks.Length];
+        for (int i = 0; i < blocks.Length; i++) _starts[i] = _a.NewLabel();
+        for (int j = 0; j < blocks.Length; j++)
+            foreach (var (bpc, bcode) in blocks)
+                if (bcode[^1] is { Op: Op.B } bl && A64.Bits(bl.W, 31, 31) == 1 && bpc + 4 * (ulong)bcode.Length == blocks[j].Pc)
+                {
+                    _returns.Add(j);
+                    break;
+                }
+    }
+
+    /// <summary>Whether the emitter translates every instruction of the blocks.</summary>
+    public static bool Handles((ulong Pc, Insn[] Code)[] blocks, out uint refused)
+    {
+        foreach (var (_, code) in blocks)
+            foreach (var i in code)
+                if (i.Op == Op.Simd && i.Sop == SimdOp.None || i.Op == Op.Fallback)
+                {
+                    refused = i.W;
+                    return false;
+                }
+        refused = 0;
+        return true;
+    }
+
+    /// <summary>The region's code in the arena; 0 if the arena is full (or a branch is out of reach).</summary>
+    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    {
+        var e = new Arm64Emitter(code, jump, blocks);
+        e.EmitAll();
+        if (!e._a.Resolve()) return 0;
+        return code.Add(e._a, blocks[0].Pc);
+    }
+
+    private void EmitAll()
+    {
+        var a = _a;
+        for (_bi = 0; _bi < _blocks.Length; _bi++)
+        {
+            (_pc0, _insns) = _blocks[_bi];
+            _n = _insns.Length;
+            _exitK = _exK = -1;
+            _kstub = -1;
+            a.Bind(_starts[_bi]);
+            int nob = a.NewLabel();
+            ulong pc0 = _pc0;
+            int n = _n;
+            // The budget, without the flags (the guest's): negative is out.
+            a.SubImm(Budget, Budget, n);
+            a.Lsr(T0, Budget, 63);
+            a.Cbnz(T0, nob);
+            _cold.Add(() =>
+            {
+                a.Bind(nob);
+                a.AddImm(Budget, Budget, n);
+                a.MovImm(T0, Exit.Budget);
+                a.StrW(T0, S, L.Reason);
+                a.MovImm(Ip1, pc0);
+                a.B(_toExit);
+            });
+            bool ended = false;
+            for (_k = 0; _k < _n; _k++) ended = Insn(_insns[_k]);
+            if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
+        }
+        for (int i = 0; i < _cold.Count; i++) _cold[i]();
+        a.Bind(_toExit);
+        a.Ldr(T1, S, L.A64Exit);
+        a.Br(T1);
+    }
+
+    private ulong Pc => _pc0 + 4 * (ulong)_k;
+
+    private static uint Bits(uint w, int hi, int lo) => A64.Bits(w, hi, lo);
+
+    // ---- registers -----------------------------------------------------------------
+
+    private static bool Mapped(int g) => Map[g] >= 0;
+
+    /// <summary>The host register with guest register g to read (31: the zero register, or sp if sp), else scratch loaded.</summary>
+    private int R(int g, int scratch, bool sp = false)
+    {
+        if (g == 31 && !sp) return Arm64.Zr;
+        if (Mapped(g)) return Map[g];
+        _a.Ldr(scratch, S, 8 * g);
+        return scratch;
+    }
+
+    /// <summary>Guest register g = host register src (31: discarded, or sp if sp).</summary>
+    private void Wr(int g, int src, bool sp = false)
+    {
+        if (g == 31 && !sp) return;
+        if (Mapped(g)) _a.Mov(Map[g], src);
+        else _a.Str(src, S, 8 * g);
+    }
+
+    /// <summary>Where to compute a result for guest register g: its host register, else scratch.</summary>
+    private static int Dst(int g, int scratch, bool sp = false) => (g != 31 || sp) && Mapped(g) ? Map[g] : scratch;
+
+    private readonly struct Field(int pos, bool sp, bool read, bool write)
+    {
+        public readonly int Pos = pos;
+        public readonly bool Sp = sp, Read = read, Write = write;
+    }
+
+    private static readonly int[] s_scratch = [T0, T1, T2, Ip0];
+
+    /// <summary>Emits w with the registers of its fields renamed (the ones in the state through scratch registers).</summary>
+    private void ReEncode(uint w, params ReadOnlySpan<Field> fields)
+    {
+        var a = _a;
+        Span<int> host = stackalloc int[32];
+        host.Fill(-1);
+        uint reads = 0, writes = 0;
+        foreach (var f in fields)
+        {
+            int g = (int)(w >> f.Pos & 31);
+            if (g == 31 && !f.Sp) continue;
+            if (f.Read) reads |= 1u << g;
+            if (f.Write) writes |= 1u << g;
+        }
+        int next = 0;
+        uint o = w;
+        foreach (var f in fields)
+        {
+            int g = (int)(w >> f.Pos & 31);
+            int h;
+            if (g == 31 && !f.Sp) h = Arm64.Zr;
+            else if (Mapped(g)) h = Map[g];
+            else
+            {
+                if (host[g] < 0)
+                {
+                    host[g] = s_scratch[next++];
+                    if ((reads >> g & 1) != 0) a.Ldr(host[g], S, 8 * g);
+                }
+                h = host[g];
+            }
+            o = o & ~(31u << f.Pos) | (uint)h << f.Pos;
+        }
+        a.Emit(o);
+        for (int g = 0; g < 31; g++)
+            if (host[g] >= 0 && (writes >> g & 1) != 0) a.Str(host[g], S, 8 * g);
+    }
+
+    private static Field Rd(bool sp = false, bool read = false) => new(0, sp, read, true);
+
+    private static Field Rn(bool sp = false) => new(5, sp, true, false);
+
+    private static readonly Field RmF = new(16, false, true, false);
+
+    private static readonly Field RaF = new(10, false, true, false);
+
+    // ---- exits ---------------------------------------------------------------------
+
+    /// <summary>The label of an exit to kwemu at the current instruction, with nothing of it done.</summary>
+    private int ExitHere()
+    {
+        var a = _a;
+        int label = a.NewLabel();
+        int k = _exitK >= 0 ? _exitK : _k;
+        if (_kstub < 0)
+        {
+            int stub = _kstub = a.NewLabel();
+            int n = _n;
+            ulong pc0 = _pc0;
+            _cold.Add(() =>
+            {
+                // x9 the index of the instruction: its budget back, pc0 + 4 * x9 next.
+                a.Bind(stub);
+                a.AddImm(Budget, Budget, n);
+                a.Sub(Budget, Budget, T0);
+                a.MovImm(T1, Exit.Kwemu);
+                a.StrW(T1, S, L.Reason);
+                a.MovImm(Ip1, pc0);
+                a.Add(Ip1, Ip1, T0, 2);
+                a.B(_toExit);
+            });
+        }
+        int to = _kstub;
+        _cold.Add(() =>
+        {
+            a.Bind(label);
+            a.MovImm(T0, (ulong)k);
+            a.B(to);
+        });
+        return label;
+    }
+
+    /// <summary>Continues at a static pc: a block of the region, or through a link or the jump cache.</summary>
+    private void ExitNext(ulong pc, bool end = false)
+    {
+        var a = _a;
+        int j = Array.FindIndex(_blocks, b => b.Pc == pc);
+        if (j >= 0)
+        {
+            if (!end || j != _bi + 1) a.B(_starts[j]);
+            return;
+        }
+        int i = L.JumpIndex(pc);
+        long slot = _code.NewSlot();
+        if (slot == 0)
+        {
+            a.MovImm(Ip1, pc);
+            a.MovImm(T2, (ulong)(_jump + 32L * i));
+            Chain(T2);
+            return;
+        }
+        int unlinked = a.NewLabel();
+        a.MovImm(Ip0, (ulong)slot);
+        a.Ldr(T0, S, L.LinkGen);
+        a.Ldr(T1, Ip0, 8);
+        a.Eor(T0, T0, T1);
+        a.Cbnz(T0, unlinked);
+        a.Ldr(T0, Ip0, 0);
+        a.Br(T0);
+        _cold.Add(() =>
+        {
+            a.Bind(unlinked);
+            a.MovImm(Ip1, pc);
+            a.MovImm(T2, (ulong)(_jump + 32L * i));
+            Link(T2, Ip0, dynamic: false);
+        });
+    }
+
+    /// <summary>Goes to the code of the jump cache entry at e for the pc in x17, if it holds it; else out.</summary>
+    private void Chain(int e)
+    {
+        Check(e);
+        _a.Ldr(T0, e, 8);
+        _a.Br(T0);
+    }
+
+    /// <summary>To the exit unless jump cache entry e holds the pc in x17 and its block is valid.</summary>
+    private void Check(int e)
+    {
+        var a = _a;
+        a.Ldr(T0, S, L.Epoch);
+        a.Eor(T0, T0, Ip1);
+        a.Ldr(T1, e, 0);
+        a.Eor(T0, T0, T1);
+        a.Cbnz(T0, _toExit);
+        a.Ldr(T0, e, 16);
+        a.Ldr(T0, T0, 0);
+        a.Ldr(T1, S, L.Gen);
+        a.Eor(T0, T0, T1);
+        a.Cbnz(T0, _toExit);
+    }
+
+    /// <summary>Links the slot to the code of jump cache entry e for the pc in x17 and goes there, if it holds it; else out.</summary>
+    private void Link(int e, int slot, bool dynamic)
+    {
+        var a = _a;
+        Check(e);
+        if (dynamic)
+            for (int d = 0; d < 24; d += 8)
+            {
+                a.Ldr(T0, slot, d);
+                a.Str(T0, slot, 24 + d);
+            }
+        a.Ldr(T0, e, 8);
+        a.Str(T0, slot, 0);
+        a.Ldr(T1, S, L.LinkGen);
+        a.Str(T1, slot, 8);
+        if (dynamic) a.Str(Ip1, slot, 16);
+        a.Br(T0);
+    }
+
+    /// <summary>Continues at the pc in x17: a return into the region, else through the links or the jump cache (or out).</summary>
+    private void ExitDynamic(bool chain = true)
+    {
+        var a = _a;
+        if (!chain)
+        {
+            a.B(_toExit);
+            return;
+        }
+        foreach (int j in _returns)
+        {
+            a.MovImm(T0, _blocks[j].Pc);
+            a.Eor(T0, T0, Ip1);
+            a.Cbz(T0, _starts[j]);
+        }
+        long slot = _code.NewSlot(3);
+        if (slot == 0)
+        {
+            JumpEntry(T2);
+            Chain(T2);
+            return;
+        }
+        // Two targets remembered, {code, link generation, pc} each; a third one replaces the older.
+        int second = a.NewLabel(), other = a.NewLabel();
+        a.MovImm(Ip0, (ulong)slot);
+        a.Ldr(T0, Ip0, 16);
+        a.Eor(T0, T0, Ip1);
+        a.Cbnz(T0, second);
+        a.Ldr(T0, S, L.LinkGen);
+        a.Ldr(T1, Ip0, 8);
+        a.Eor(T0, T0, T1);
+        a.Cbnz(T0, other);
+        a.Ldr(T0, Ip0, 0);
+        a.Br(T0);
+        _cold.Add(() =>
+        {
+            a.Bind(second);
+            a.Ldr(T0, Ip0, 40);
+            a.Eor(T0, T0, Ip1);
+            a.Cbnz(T0, other);
+            a.Ldr(T0, S, L.LinkGen);
+            a.Ldr(T1, Ip0, 32);
+            a.Eor(T0, T0, T1);
+            a.Cbnz(T0, other);
+            a.Ldr(T0, Ip0, 24);
+            a.Br(T0);
+            a.Bind(other);
+            JumpEntry(T2);
+            Link(T2, Ip0, dynamic: true);
+        });
+    }
+
+    /// <summary>r = the jump cache entry of the pc in x17 (uses x9).</summary>
+    private void JumpEntry(int r)
+    {
+        var a = _a;
+        a.Lsr(r, Ip1, 2);
+        a.MovImm(T0, L.JumpHash);
+        a.Mul(r, r, T0);
+        a.Lsr(r, r, 64 - L.JumpBits);
+        a.MovImm(T0, (ulong)_jump);
+        a.Add(r, T0, r, 5);
+    }
+
+    // ---- instructions --------------------------------------------------------------
+
+    /// <summary>Emits one instruction; true if it ended the block.</summary>
+    private bool Insn(Insn i)
+    {
+        var a = _a;
+        uint w = i.W;
+        bool sf = Bits(w, 31, 31) == 1;
+        int rd = (int)Bits(w, 4, 0);
+        switch (i.Op)
+        {
+            case Op.Nop:
+                return false;
+            case Op.AddSubImm:
+            {
+                bool s = Bits(w, 29, 29) == 1;
+                ReEncode(w, Rd(sp: !s), Rn(sp: true));
+                return false;
+            }
+            case Op.LogicImm:
+                ReEncode(w, Rd(sp: Bits(w, 30, 29) != 3), Rn());
+                return false;
+            case Op.MovWide:
+                ReEncode(w, Rd(read: Bits(w, 30, 29) == 3));
+                return false;
+            case Op.Bitfield:
+                ReEncode(w, Rd(read: Bits(w, 30, 29) == 1), Rn());
+                return false;
+            case Op.Extract:
+            case Op.LogicReg:
+            case Op.AddSubReg:
+            case Op.AddSubCarry:
+            case Op.CondSelect:
+            case Op.DataProc2:
+                ReEncode(w, Rd(), Rn(), RmF);
+                return false;
+            case Op.AddSubExt:
+            {
+                bool s = Bits(w, 29, 29) == 1;
+                ReEncode(w, Rd(sp: !s), Rn(sp: true), RmF);
+                return false;
+            }
+            case Op.CondCompare:
+                if (Bits(w, 11, 11) == 0) ReEncode(w, Rn(), RmF);
+                else ReEncode(w, Rn());
+                return false;
+            case Op.DataProc1:
+                ReEncode(w, Rd(), Rn());
+                return false;
+            case Op.DataProc3:
+                ReEncode(w, Rd(), Rn(), RmF, RaF);
+                return false;
+            case Op.Adr:
+            {
+                int d = Dst(rd, T0);
+                a.MovImm(d, Bits(w, 31, 31) == 1 ? (Pc & ~0xfffUL) + (ulong)i.Off : Pc + (ulong)i.Off);
+                if (d == T0) Wr(rd, T0);
+                return false;
+            }
+            case Op.B:
+                if (Bits(w, 31, 31) == 1) a.MovImm(Map[30], Pc + 4);
+                ExitNext(Pc + (ulong)i.Off, end: true);
+                return true;
+            case Op.BCond:
+            case Op.CB:
+            case Op.TB:
+                return CondBranch(i);
+            case Op.BR:
+            {
+                int t = R(i.Rn, Ip1);
+                a.Mov(Ip1, t);
+                if (Bits(w, 24, 21) == 1) a.MovImm(Map[30], Pc + 4);
+                ExitDynamic();
+                return true;
+            }
+            case Op.Svc:
+                a.MovImm(T0, Exit.Syscall);
+                a.StrW(T0, S, L.Reason);
+                a.MovImm(Ip1, Pc + 4);
+                ExitDynamic(chain: false);
+                return true;
+            case Op.Mrs:
+            {
+                int d = Dst(i.Rt, T0);
+                switch (i.Sys)
+                {
+                    case 1: a.Ldr(d, S, L.Tpidr); break;
+                    case 2: a.MrsNzcv(d); break;
+                    default: a.MovImm(d, i.Const); break;
+                }
+                if (d == T0) Wr(i.Rt, T0);
+                return false;
+            }
+            case Op.Msr:
+            {
+                int t = R(i.Rt, T0);
+                if (i.Sys == 1) a.Str(t, S, L.Tpidr);
+                else a.MsrNzcv(t);
+                return false;
+            }
+            case Op.DcZva:
+            {
+                int t = R(i.Rt, T0);
+                a.Lsr(Ip1, t, 6);
+                a.Lsl(Ip1, Ip1, 6);
+                Access(64, true);
+                a.Add(Ip0, Ip0, Ip1);
+                for (int k = 0; k < 64; k += 16) a.Stp(Arm64.Zr, Arm64.Zr, Ip0, k);
+                return false;
+            }
+            case Op.Simd:
+                Simd(i);
+                return false;
+            case Op.LoadStore:
+                if (i.Excl == 1) Exclusive(i);
+                else if (i.Excl >= 3) Atomic(i);
+                else LoadStore(i);
+                return false;
+            default:
+                throw new InvalidOperationException("arm64: instruction kwemu runs: " + w.ToString("x8"));
+        }
+    }
+
+    /// <summary>B.cond, CBZ, CBNZ, TBZ and TBNZ.</summary>
+    private bool CondBranch(Insn i)
+    {
+        var a = _a;
+        uint w = i.W;
+        ulong target = Pc + (ulong)i.Off;
+        if (i.Op == Op.BCond && Bits(w, 3, 1) == 7)
+        {
+            // AL and NV: always.
+            if (_k < _n - 1)
+            {
+                a.AddImm(Budget, Budget, _n - _k - 1);
+                ExitNext(target);
+                return false;
+            }
+            ExitNext(target, end: true);
+            return true;
+        }
+        int r = i.Op == Op.BCond ? -1 : R(i.Rt, T2);
+        bool x = Bits(w, 31, 31) == 1;
+        int bit = (int)(Bits(w, 31, 31) << 5 | Bits(w, 23, 19));
+        // Branches to label when the condition is (taken) or is not.
+        void Branch(bool taken, int label)
+        {
+            bool one = Bits(w, 24, 24) == 1; // CBNZ, TBNZ
+            switch (i.Op)
+            {
+                case Op.BCond:
+                    a.BCond((int)Bits(w, 3, 0) ^ (taken ? 0 : 1), label);
+                    break;
+                case Op.CB:
+                    if (one == taken) a.Cbnz(r, label, x);
+                    else a.Cbz(r, label, x);
+                    break;
+                default:
+                    if (one == taken) a.Tbnz(r, bit, label);
+                    else a.Tbz(r, bit, label);
+                    break;
+            }
+        }
+        int inRegion = Array.FindIndex(_blocks, b => b.Pc == target);
+        int notTaken = a.NewLabel();
+        if (_k == _n - 1 && inRegion >= 0)
+        {
+            if (i.Op == Op.TB)
+            {
+                // TBZ reaches 32 KiB: over an unconditional branch.
+                Branch(false, notTaken);
+                a.B(_starts[inRegion]);
+            }
+            else
+            {
+                Branch(true, _starts[inRegion]);
+            }
+            a.Bind(notTaken);
+            ExitNext(Pc + 4, end: true);
+            return true;
+        }
+        Branch(false, notTaken);
+        if (_k < _n - 1)
+        {
+            // In an exclusive sequence (Translate): taken, it leaves the block here.
+            a.AddImm(Budget, Budget, _n - _k - 1);
+            ExitNext(target);
+            a.Bind(notTaken);
+            return false;
+        }
+        ExitNext(target);
+        a.Bind(notTaken);
+        ExitNext(Pc + 4, end: true);
+        return true;
+    }
+
+    // ---- memory --------------------------------------------------------------------
+
+    /// <summary>
+    /// x16 = what to add to the guest address in x17 for the host address of an access of bytes,
+    /// through the TLB; or leaves the block for kwemu to run the instruction. Uses x9-x11.
+    /// </summary>
+    private void Access(int bytes, bool write)
+    {
+        var a = _a;
+        int h = write ? 16 : 0;
+        int miss = a.NewLabel(), hit = a.NewLabel();
+        a.Ubfx(Ip0, Ip1, 12, L.TlbBits);
+        a.Add(Ip0, S, Ip0, 5);
+        a.Ldr(T1, Ip0, L.Tlb + h);
+        if (bytes > 1)
+        {
+            a.AddImm(T2, Ip1, bytes - 1);
+            a.Lsr(T2, T2, 12);
+        }
+        else
+        {
+            a.Lsr(T2, Ip1, 12);
+        }
+        a.Eor(T1, T1, T2);
+        a.Cbnz(T1, miss);
+        a.Ldr(Ip0, Ip0, L.Tlb + h + 8);
+        a.Bind(hit);
+        int exit = ExitHere();
+        int info = bytes | (write ? 1 << 16 : 0);
+        _cold.Add(() =>
+        {
+            // The second way and the fill: a shared stub, x16 the host address or 0.
+            a.Bind(miss);
+            a.MovImm(T0, (ulong)info);
+            a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
+            a.Blr(T1);
+            a.Cbz(Ip0, exit);
+            a.Sub(Ip0, Ip0, Ip1);
+            a.B(hit);
+        });
+    }
+
+    /// <summary>x17 = the base register (sp at 31).</summary>
+    private void Base(int rn) => _a.Mov(Ip1, R(rn, Ip1, sp: true));
+
+    /// <summary>x17 += a constant.</summary>
+    private void AddConst(long imm)
+    {
+        if (imm == 0) return;
+        if (imm is > -4096 and < 4096) _a.AddImm(Ip1, Ip1, (int)imm);
+        else
+        {
+            _a.MovImm(T0, (ulong)imm);
+            _a.Add(Ip1, Ip1, T0);
+        }
+    }
+
+    private void LoadStore(Insn i)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        switch (i.Mode)
+        {
+            case Mode.Literal:
+                a.MovImm(Ip1, Pc + (ulong)i.Off);
+                break;
+            case Mode.Post:
+                Base(i.Rn);
+                break;
+            case Mode.Reg:
+            {
+                int m = R(i.Rm, T0);
+                int b = R(i.Rn, Ip1, sp: true);
+                a.AddExt(Ip1, b, m, i.Option, i.Amount);
+                break;
+            }
+            default:
+                Base(i.Rn);
+                AddConst(i.Imm);
+                break;
+        }
+        Access(i.Pair ? 2 * bytes : bytes, !i.Load);
+        if (i.Simd)
+        {
+            a.Ldr(T0, S, L.VRegs);
+            const int v = 16;
+            if (i.Pair)
+            {
+                a.Add(Ip0, Ip0, Ip1);
+                for (int k = 0; k < 2; k++)
+                {
+                    int r = k == 0 ? i.Rt : i.Rt2;
+                    if (i.Load)
+                    {
+                        a.LdSt(i.Size, 1, v, Ip0, k * bytes, true);
+                        a.StrQ(v, T0, 16 * r);
+                    }
+                    else
+                    {
+                        a.LdrQ(v, T0, 16 * r);
+                        a.LdSt(i.Size, 0, v, Ip0, k * bytes, true);
+                    }
+                }
+            }
+            else if (i.Load)
+            {
+                a.LdStReg(i.Size, 1, v, Ip0, Ip1, true);
+                a.StrQ(v, T0, 16 * i.Rt);
+            }
+            else
+            {
+                a.LdrQ(v, T0, 16 * i.Rt);
+                a.LdStReg(i.Size, 0, v, Ip0, Ip1, true);
+            }
+            WriteBack(i);
+            return;
+        }
+        int opc = !i.Load ? 0 : i.Sext == 0 ? 1 : i.Sext == 64 ? 2 : 3;
+        if (i.Pair)
+        {
+            a.Add(Ip0, Ip0, Ip1);
+            if (i.Load)
+            {
+                int d1 = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2), d2 = i.Rt2 == 31 ? Arm64.Zr : Dst(i.Rt2, T1);
+                a.LdSt(i.Size, opc, d1, Ip0, 0);
+                a.LdSt(i.Size, opc, d2, Ip0, bytes);
+                if (d1 == T2) Wr(i.Rt, T2);
+                if (d2 == T1) Wr(i.Rt2, T1);
+            }
+            else
+            {
+                a.LdSt(i.Size, 0, R(i.Rt, T2), Ip0, 0);
+                a.LdSt(i.Size, 0, R(i.Rt2, T1), Ip0, bytes);
+            }
+        }
+        else if (i.Load)
+        {
+            int d = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2);
+            a.LdStReg(i.Size, opc, d, Ip0, Ip1);
+            if (d == T2) Wr(i.Rt, T2);
+        }
+        else
+        {
+            a.LdStReg(i.Size, 0, R(i.Rt, T2), Ip0, Ip1);
+        }
+        WriteBack(i);
+    }
+
+    private void WriteBack(Insn i)
+    {
+        if (i.Mode == Mode.Pre)
+        {
+            Wr(i.Rn, Ip1, true);
+        }
+        else if (i.Mode == Mode.Post)
+        {
+            AddConst(i.Imm);
+            Wr(i.Rn, Ip1, true);
+        }
+    }
+
+    /// <summary>x17 = the base; to kwemu if it is not aligned to bytes.</summary>
+    private void Aligned(int rn, int size)
+    {
+        Base(rn);
+        if (size > 0)
+        {
+            _a.Ubfx(T0, Ip1, 0, size);
+            _a.Cbnz(T0, ExitHere());
+        }
+    }
+
+    /// <summary>LDXR and STXR with the translated code's own monitor (as the x64 code's): the store a compare and swap.</summary>
+    private void Exclusive(Insn i)
+    {
+        var a = _a;
+        int size = i.Size;
+        if (i.Load) _exK = _k;
+        else _exitK = _exK;
+        Aligned(i.Rn, size);
+        if (i.Load)
+        {
+            Access(1 << size, false);
+            a.Add(Ip0, Ip0, Ip1);
+            a.LdSt(size, 1, T0, Ip0, 0);
+            a.Str(Ip1, S, L.ExAddr);
+            a.Str(T0, S, L.ExVal);
+            Wr(i.Rt, T0);
+            return;
+        }
+        a.Ldr(T0, S, L.ExAddr);
+        a.Eor(T0, T0, Ip1);
+        a.Cbnz(T0, ExitHere());
+        Access(1 << size, true);
+        a.Add(Ip0, Ip0, Ip1);
+        int src = R(i.Rt, T2);
+        a.Ldr(T1, S, L.ExVal);
+        int again = a.NewLabel(), fail = a.NewLabel(), done = a.NewLabel();
+        a.Bind(again);
+        a.Ldaxr(size, T0, Ip0);
+        a.Eor(T0, T0, T1);
+        a.Cbnz(T0, fail);
+        a.Stlxr(size, T0, src, Ip0);
+        a.Cbnz(T0, again, false);
+        Wr(i.Rs, Arm64.Zr);
+        a.B(done);
+        a.Bind(fail);
+        a.Clrex();
+        a.MovImm(T0, 1);
+        Wr(i.Rs, T0);
+        a.Bind(done);
+        a.MovImm(T0, ulong.MaxValue);
+        a.Str(T0, S, L.ExAddr);
+        _exitK = _exK = -1;
+    }
+
+    /// <summary>CAS and the LSE atomics, as exclusive loops (any host): a misaligned address goes to kwemu.</summary>
+    private void Atomic(Insn i)
+    {
+        var a = _a;
+        int size = i.Size;
+        Aligned(i.Rn, size);
+        Access(1 << size, true);
+        a.Add(Ip0, Ip0, Ip1);
+        int again = a.NewLabel();
+        if (i.Excl == 3)
+        {
+            int cmp = R(i.Rs, T1);
+            if (size < 3)
+            {
+                a.Ubfx(T1, cmp, 0, 8 << size);
+                cmp = T1;
+            }
+            int nv = R(i.Rt, T2);
+            int miss = a.NewLabel(), done = a.NewLabel();
+            a.Bind(again);
+            a.Ldaxr(size, T0, Ip0);
+            a.Eor(Ip1, T0, cmp);
+            a.Cbnz(Ip1, miss);
+            a.Stlxr(size, Ip1, nv, Ip0);
+            a.Cbnz(Ip1, again, false);
+            a.B(done);
+            a.Bind(miss);
+            a.Clrex();
+            a.Bind(done);
+            Wr(i.Rs, T0);
+            return;
+        }
+        int s = R(i.Rs, T1);
+        a.Bind(again);
+        a.Ldaxr(size, T0, Ip0);
+        int val = Ip1;
+        switch (i.Mode2)
+        {
+            case 0: a.Add(Ip1, T0, s); break;
+            case 1: a.Bic(Ip1, T0, s); break;
+            case 2: a.Eor(Ip1, T0, s); break;
+            case 3: a.Orr(Ip1, T0, s); break;
+            default: val = s; break;
+        }
+        a.Stlxr(size, T2, val, Ip0);
+        a.Cbnz(T2, again, false);
+        Wr(i.Rt, T0);
+    }
+
+    // ---- SIMD and floating point --------------------------------------------------
+
+    private void Simd(Insn i)
+    {
+        var a = _a;
+        uint w = i.W;
+        if (i.Sop == SimdOp.Helper)
+        {
+            if (i.Hop == Hop.Crc && NativeSimd)
+            {
+                ReEncode(w, Rd(), Rn(), RmF);
+                return;
+            }
+            if (!NativeSimd)
+            {
+                Helper(i);
+                return;
+            }
+        }
+        int rd = (int)(w & 31), rn = (int)Bits(w, 9, 5), rm = (int)Bits(w, 20, 16);
+        bool rdX = false, rnX = false, flagsOnly = false;
+        switch (i.Sop)
+        {
+            case SimdOp.DupGen or SimdOp.InsGen or SimdOp.FmovTo:
+                rnX = true;
+                break;
+            case SimdOp.Umov or SimdOp.FmovFrom:
+                rdX = true;
+                break;
+            case SimdOp.Helper:
+                switch (i.Hop)
+                {
+                    case Hop.Copy when Bits(w, 29, 29) == 0:
+                    {
+                        uint imm4 = Bits(w, 14, 11);
+                        rnX = imm4 is 1 or 3;
+                        rdX = imm4 is 5 or 7;
+                        break;
+                    }
+                    case Hop.FpInt:
+                        rnX = Bits(w, 18, 16) is 2 or 3 or 7;
+                        rdX = !rnX;
+                        break;
+                    case Hop.FpFixed:
+                        rnX = Bits(w, 18, 16) is 2 or 3;
+                        rdX = !rnX;
+                        break;
+                    case Hop.FpCompare or Hop.FpCondCompare:
+                        flagsOnly = true;
+                        break;
+                }
+                if (i.Hop is not (Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table or Hop.Aes or Hop.Sha3 or Hop.Sha2))
+                {
+                    // Floating point other than round to nearest, no flush to zero, no default NaN: kwemu.
+                    a.Ldr(T0, S, L.VRegs);
+                    a.SubImm(T1, T0, 20);
+                    a.LdrW(T1, T1, 0);
+                    a.Ubfx(T1, T1, 22, 5);
+                    a.Cbnz(T1, ExitHere(), false);
+                }
+                break;
+        }
+        a.Ldr(T0, S, L.VRegs);
+        // The V registers it may read (more than it does is harmless): host Vn is guest Vn.
+        uint load = 0;
+        if (!rdX && !flagsOnly) load |= 1u << rd;
+        if (!rnX)
+        {
+            load |= 1u << rn;
+            if (i.Sop == SimdOp.Helper && i.Hop == Hop.Table)
+                for (int k = 1; k < 4; k++) load |= 1u << ((rn + k) & 31);
+        }
+        if (!rdX && !rnX || i.Sop == SimdOp.Helper)
+        {
+            load |= 1u << rm | 1u << (rm & 15);
+            if (i.Sop == SimdOp.Helper && i.Hop == Hop.FpDp3) load |= 1u << (int)Bits(w, 14, 10);
+        }
+        if (flagsOnly) load |= 1u << rd;
+        for (int v = 0; v < 32; v++)
+            if ((load >> v & 1) != 0) a.LdrQ(v, T0, 16 * v);
+        uint o = w;
+        int xd = -1;
+        if (rnX) o = o & ~(31u << 5) | (uint)R(rn, T1) << 5;
+        if (rdX)
+        {
+            xd = rd == 31 ? Arm64.Zr : Dst(rd, T2);
+            o = o & ~31u | (uint)xd;
+        }
+        a.Emit(o);
+        if (rdX)
+        {
+            if (xd == T2) Wr(rd, T2);
+        }
+        else if (!flagsOnly)
+        {
+            a.StrQ(rd, T0, 16 * rd);
+        }
+    }
+
+    /// <summary>An instruction <see cref="SimdFp"/> runs, through the helper stub (as the x64 code's).</summary>
+    private void Helper(Insn i)
+    {
+        var a = _a;
+        for (int r = 0; r < 31; r++)
+            if ((i.XRead >> r & 1) != 0 && Mapped(r)) a.Str(Map[r], S, 8 * r);
+        int exit = ExitHere();
+        a.MovImm(T0, (ulong)i.Hop << 32 | i.W);
+        a.Ldr(T1, S, L.A64Helper);
+        a.Blr(T1);
+        a.Cbnz(Ip0, exit, false);
+        if (i.XWrite >= 0 && Mapped(i.XWrite)) a.Ldr(Map[i.XWrite], S, 8 * i.XWrite);
+    }
+}

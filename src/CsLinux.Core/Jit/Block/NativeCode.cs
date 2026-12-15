@@ -49,10 +49,13 @@ internal sealed unsafe class NativeCode : IDisposable
         return map;
     }
 
-    /// <summary>Whether this host runs the code: Linux or Windows on x64 with LZCNT.</summary>
-    public static bool Supported => (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
-        && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt
+    /// <summary>Whether this host runs the code: Linux or Windows on x64 with LZCNT, or Linux on arm64 (<see cref="Arm64Emitter"/>).</summary>
+    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux()
+            : (OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt)
         && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
+
+    /// <summary>The host is arm64: the code is <see cref="Arm64Emitter"/>'s.</summary>
+    public static bool IsArm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
 
     /// <summary>
     /// The CPU has LZCNT, which the emitted code uses. Asked of CPUID rather than
@@ -139,6 +142,31 @@ internal sealed unsafe class NativeCode : IDisposable
             _committed = (int)ArenaSize;
         }
         Miss = miss;
+        if (IsArm64)
+        {
+            var arm = Arm;
+            arm.Reset();
+            int exitA = EmitArm64Entry(arm);
+            int missR = arm.Count;
+            EmitArm64Call(arm, miss, false, true);
+            int missW = arm.Count;
+            EmitArm64Call(arm, miss, true, true);
+            int help = arm.Count;
+            EmitArm64Call(arm, helper, false, false);
+            int flush = arm.Count;
+            EmitArm64Flush(arm);
+            arm.Resolve();
+            arm.CopyTo(_write);
+            _flush = (nint)(_arena + 4 * flush);
+            FlushCache(_write, _arena, arm.Length);
+            Entry = (nint)_arena;
+            Exit = (long)_arena + 4 * exitA;
+            MissStub[0] = (long)_arena + 4 * missR;
+            MissStub[1] = (long)_arena + 4 * missW;
+            HelperStub = (long)_arena + 4 * help;
+            _used = _stubsEnd = (arm.Length + 63) & ~63;
+            return;
+        }
         // The stubs, at the arena's start. Win64 keeps rsi and rdi too (which hold guest registers here):
         // eight registers and 8 bytes leave rsp aligned as six and 8 do on System V.
         var saved = s_win64
@@ -180,6 +208,158 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     private static readonly string? s_dump = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DUMP");
+
+    /// <summary>The assembler <see cref="Arm64Emitter"/> writes each translation with, reused.</summary>
+    public Arm64 Arm { get; } = new();
+
+    /// <summary>arm64: the stub that makes code written through the writable view visible to instruction fetch.</summary>
+    private nint _flush;
+
+    private void FlushCache(byte* write, byte* exec, int length) =>
+        ((delegate* unmanaged<byte*, byte*, nint, void>)_flush)(write, exec, length);
+
+    /// <summary>Copies arm64 code in; 0 if the arena is full.</summary>
+    public nint Add(Arm64 code, ulong pc = 0)
+    {
+        if (_used + code.Length > (int)ArenaSize) return 0;
+        byte* at = _arena + _used;
+        code.CopyTo(_write + _used);
+        FlushCache(_write + _used, at, code.Length);
+        if (s_dump != null) Dump(at, code.Length, pc);
+        _used = (_used + code.Length + 15) & ~15;
+        return (nint)at;
+    }
+
+    private void Dump(byte* at, int length, ulong pc)
+    {
+        // Profiling: {address, length, guest pc, code} records.
+        using var f = new FileStream(s_dump!, FileMode.Append);
+        Span<byte> head = stackalloc byte[20];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head, (ulong)at);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(head[8..], length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head[12..], pc);
+        f.Write(head);
+        f.Write(new ReadOnlySpan<byte>(_write + (at - _arena), length));
+    }
+
+    // ---- arm64 stubs ----------------------------------------------------------------
+
+    /// <summary>
+    /// The entry, ulong (nint state, nint code), at the start; returns the exit's index. The entry
+    /// saves the callee-saved registers (with d8-d15: the code uses every V register), loads the
+    /// guest's from the state, the budget and NZCV, and branches to the code; the exit (x17 the
+    /// next pc) stores them and returns x17.
+    /// </summary>
+    private static int EmitArm64Entry(Arm64 a)
+    {
+        const int S = Arm64Emitter.S, B = Arm64Emitter.Budget;
+        a.StpPre(29, 30, 31, -16);
+        a.AddImm(29, 31, 0);
+        for (int r = 19; r < 29; r += 2) a.StpPre(r, r + 1, 31, -16);
+        for (int r = 8; r < 16; r += 2) a.StpPre(r, r + 1, 31, -16, true);
+        a.Mov(S, 0);
+        a.Mov(16, 1);
+        for (int g = 0; g < 32; g++)
+            if (Arm64Emitter.Map[g] >= 0) a.Ldr(Arm64Emitter.Map[g], S, L.X + 8 * g);
+        a.Ldr(B, S, L.Budget);
+        a.LdrW(9, S, L.Nzcv);
+        a.MsrNzcv(9);
+        a.Br(16);
+        int exit = a.Count;
+        a.Str(B, S, L.Budget);
+        a.MrsNzcv(9);
+        a.StrW(9, S, L.Nzcv);
+        a.StrW(Arm64.Zr, S, L.FlagKind);
+        for (int g = 0; g < 32; g++)
+            if (Arm64Emitter.Map[g] >= 0) a.Str(Arm64Emitter.Map[g], S, L.X + 8 * g);
+        a.Mov(0, 17);
+        for (int r = 14; r >= 8; r -= 2) a.LdpPost(r, r + 1, 31, 16, true);
+        for (int r = 27; r >= 19; r -= 2) a.LdpPost(r, r + 1, 31, 16);
+        a.LdpPost(29, 30, 31, 16);
+        a.Ret();
+        return exit;
+    }
+
+    /// <summary>
+    /// A call out of translated code (by BLR through the state): the TLB miss (x17 the guest
+    /// address, x11 the page of its last byte, x9 the access's info; x16 the host address, or 0)
+    /// or the <see cref="SimdFp"/> helper (x9 group &lt;&lt; 32 | word; x16 0, or 1 for kwemu).
+    /// The guest's registers and NZCV are kept (NZCV through the state, where the helper reads and
+    /// writes it); x9-x11, x16 and x30 are not.
+    /// </summary>
+    private static void EmitArm64Call(Arm64 a, long fn, bool write, bool miss)
+    {
+        const int S = Arm64Emitter.S;
+        int slow = a.NewLabel();
+        if (miss)
+        {
+            // The second way first.
+            int h = write ? 16 : 0;
+            a.Ubfx(16, 17, 12, L.TlbBits);
+            a.Add(16, S, 16, 5);
+            a.AddImm(16, 16, L.Tlb2 - L.Tlb);
+            a.Ldr(10, 16, L.Tlb + h);
+            a.Eor(10, 10, 11);
+            a.Cbnz(10, slow);
+            a.Ldr(16, 16, L.Tlb + h + 8);
+            a.Add(16, 16, 17);
+            a.Ret();
+        }
+        a.Bind(slow);
+        ReadOnlySpan<(int, int)> pairs = [(0, 1), (2, 3), (4, 5), (6, 7), (8, 12), (13, 14), (15, 17), (30, 9)];
+        foreach (var (r, r2) in pairs) a.StpPre(r, r2, 31, -16);
+        a.MrsNzcv(10);
+        a.StrW(10, S, L.Nzcv);
+        a.StrW(Arm64.Zr, S, L.FlagKind);
+        a.Mov(0, S);
+        if (miss)
+        {
+            a.Mov(1, 17);
+            a.Mov(2, 9, false);
+        }
+        else
+        {
+            a.Mov(1, 9, false);
+            a.Lsr(2, 9, 32);
+        }
+        a.MovImm(10, (ulong)fn);
+        a.Blr(10);
+        a.Mov(16, 0);
+        a.LdrW(10, S, L.Nzcv);
+        a.MsrNzcv(10);
+        for (int k = pairs.Length - 1; k >= 0; k--) a.LdpPost(pairs[k].Item1, pairs[k].Item2, 31, 16);
+        a.Ret();
+    }
+
+    /// <summary>
+    /// void (byte* write, byte* exec, nint length): cleans the data cache lines written through
+    /// the writable view to the point of unification and invalidates the instruction cache lines
+    /// of the executable one (line sizes from CTR_EL0).
+    /// </summary>
+    private static void EmitArm64Flush(Arm64 a)
+    {
+        a.MrsCtr(9);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            int start = pass == 0 ? 0 : 1, loop = a.NewLabel();
+            // x10 = the line size in bytes: 4 << log2 of words.
+            a.Ubfx(10, 9, pass == 0 ? 16 : 0, 4);
+            a.MovImm(11, 4);
+            a.Emit(0x9ac02000 | 10u << 16 | 11u << 5 | 10); // lslv x10, x11, x10
+            a.SubImm(13, 10, 1);
+            a.Bic(12, start, 13);
+            a.Add(14, start, 2);
+            a.Bind(loop);
+            if (pass == 0) a.DcCvau(12);
+            else a.IcIvau(12);
+            a.Add(12, 12, 10);
+            a.Emit(0xeb0e019f); // cmp x12, x14
+            a.BCond(3, loop); // b.lo
+            a.DsbIsh();
+        }
+        a.Isb();
+        a.Ret();
+    }
 
     /// <summary>Copies code in; 0 if the arena is full (empty it with <see cref="Clear"/>).</summary>
     public nint Add(X64 code, ulong pc = 0)
