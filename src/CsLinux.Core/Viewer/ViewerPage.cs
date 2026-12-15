@@ -168,7 +168,7 @@ function gpuRenderer() {
       if (canvas.width !== s.width || canvas.height !== s.height) { canvas.width = s.width; canvas.height = s.height; fit(); }
       if (r.drawFrame(ctx, true)) frames++;
     };
-    gpuR = r;
+    gpuR = cslinux.gpu = r;
     return r;
   });
 }
@@ -230,9 +230,10 @@ function gpuReady(init) {
 }
 
 // Guest video decoding (--va): the guest's VA-API driver connects over vsock; each connection
-// is opened here and served by unkernel's VaHost (js/core/va.ts, bundled as /va.js), which
+// is opened here and served by unkernel's VaHost (js/core/va.ts, bundled in /unkernel.js), which
 // decodes the pictures with WebCodecs and answers on the same connection.
 const vaConns = new Map();
+const cslinux = globalThis.cslinux = {};
 let vaHost = null, vaListen = null;
 function vaOpen(id) {
   let ctl;
@@ -262,7 +263,8 @@ function vaOpen(id) {
     if (typeof VideoDecoder !== "function") throw new Error("no WebCodecs VideoDecoder in this browser");
     const vsock = { listen(port, accept) { vaListen = accept; return { close() { vaListen = null; } }; } };
     // With virtio-gpu 3D the pictures go straight into the guest's GL resources (zero copy).
-    new m.VaHost(vsock, {}, (s) => console.log(s), gpuR ?? undefined);
+    // Exposed for checking from DevTools: cslinux.va.stats, cslinux.gpu.stats.
+    cslinux.va = new m.VaHost(vsock, {}, (s) => console.log(s), gpuR ?? undefined);
   }).catch((e) => { console.error("va:", e); });
   vaHost.then(serve);
 }
