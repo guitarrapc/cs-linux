@@ -41,6 +41,9 @@ const string Usage = """
                               display's page (needs --display)
           --gpu               give the guest a virtio-gpu (/dev/dri/card0, KMS) on the display, so
                               KMS clients (Wayland compositors, X's modesetting) show there (needs --display)
+          --gl                offload the guest's GL (Mesa's virpipe driver) to the display page's
+                              WebGL2 through unkernel's virglrenderer, downloaded on first use
+                              (needs --display and a distro with kwbox, such as unkernel's Debian)
           --display-listen [<ip>:]<port>
                               where that page is served (default 127.0.0.1:6080; port 0: any)
       -v, --volume <host>:<guest>[:ro]
@@ -189,6 +192,7 @@ try
             case "--display-listen": displayListen = ParseListen(Next()); break;
             case "--sound": config.Sound = true; break;
             case "--gpu": config.Gpu = true; break;
+            case "--gl": config.Gl = true; break;
             case "-t" or "--tty": tty = true; break;
             case "--put": { var (a, b) = SplitPair(Next(), hostFirst: true); puts.Add((a, b)); break; }
             case "--get": { var (a, b) = SplitPair(Next(), hostFirst: false); gets.Add((a, b)); break; }
@@ -228,6 +232,7 @@ try
     if (displayListen.Port != 6080 || !displayListen.Address.Equals(System.Net.IPAddress.Loopback))
         if (config.Display is null) throw new ArgumentException("--display-listen needs --display");
     if (config.Gpu && config.Display is null) throw new ArgumentException("--gpu needs --display");
+    if (config.Gl && config.Display is null) throw new ArgumentException("--gl needs --display (its page renders the GL)");
     if (config.Sound && config.Display is null) throw new ArgumentException("--sound needs --display (its page plays the sound)");
     if (program == null && (tty || puts.Count > 0 || gets.Count > 0)) throw new ArgumentException("-t, --put and --get need a command (-c or --)");
 }

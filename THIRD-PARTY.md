@@ -28,6 +28,16 @@ Its complete source, at the revisions built:
 - The translation: [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs),
   which translates the asset with wasm2cs and publishes the package.
 
+## The GL renderer of the display page
+
+With `--gl` (`MachineConfig.Gl`), the display page loads unkernel's GL
+renderer, `virgl.mjs` and `virgl.wasm` of the same unkernel release:
+[virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer)
+(MIT) compiled to WebAssembly with unkernel's glue (MIT). cs-linux does
+not carry them: it downloads them from the release on first use, checks
+their SHA-256 digests, and caches them. The page's stream handling
+follows unkernel's `js/core/gl-stream.ts` (MIT).
+
 ## go-linux
 
 Parts of cs-linux are ports of [go-linux](https://github.com/goccy/go-linux):

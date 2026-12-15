@@ -235,6 +235,7 @@ address.
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
 | `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
 | `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0`, KMS; 2D) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
+| `--gl` | offload the guest's GL to the display page's WebGL2 (unkernel's vtest path): programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`) render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
 | `-- <program> [args...]` | run a program in the guest the same way |
@@ -263,6 +264,20 @@ with the fbdev and evdev drivers uses it as it is
 
 ```sh
 cslinux --distro debian.erofs -m 1024 --display --sound -c glimmer
+```
+
+With `--gl`, the page runs the guest's GL commands on the browser's
+WebGL2 (virglrenderer compiled to wasm, `virgl.mjs` and `virgl.wasm`
+from unkernel's release, downloaded once and checked against pinned
+digests) and sends the results back, so a GL program under X draws with
+the host's GPU while the guest CPU only issues commands. The program
+asks for it with `GALLIUM_DRIVER=virpipe`; only one page renders at a
+time, and GL programs wait while no page is open (`glxgears` is in Debian's
+`mesa-utils`):
+
+```sh
+cslinux --distro debian.erofs -m 2048 --display --gl --jit \
+  -c 'sudo X :0 & sleep 5; DISPLAY=:0 GALLIUM_DRIVER=virpipe glxgears'
 ```
 
 `cslinux run [options] IMAGE [ARG...]` takes the options above plus
@@ -318,6 +333,7 @@ itself. Each property gives it one thing:
 | `Jit` | how the guest's code runs: `GuestJit.None` (the default, interpreted), `GuestJit.Region` or `GuestJit.BasicBlock` |
 | `Display` | a display (`/dev/fb0`) of that size and evdev input devices; `Machine.Display` reads its frames and sends keys and pointer events, and `Viewer.DisplayViewer` shows it in a web browser |
 | `Gpu` | a virtio-gpu (KMS, 2D) on the display: a KMS client's scanout is shown instead of the framebuffer while it has one |
+| `Gl` | the guest's GL rendered by the viewer page's WebGL2: the base's vtest forwarder (`kwbox vtest bridge`) is started at boot and its stream goes to one viewer page at a time |
 | `Sound` | a sound card (playback); `Machine.Sound` hands over what the guest plays, and the viewer page plays it |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 
