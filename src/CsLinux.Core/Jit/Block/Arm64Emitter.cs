@@ -55,21 +55,50 @@ internal sealed class Arm64Emitter
     private static bool HostHasSimd()
     {
         if (Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SIMD") == "helper") return false;
-        if (!OperatingSystem.IsLinux()) return false;
         try
         {
-            // AT_HWCAP: FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, ASIMDDP.
-            const ulong need = 1UL << 0 | 1UL << 1 | 1UL << 3 | 1UL << 4 | 1UL << 5 | 1UL << 6 | 1UL << 7 | 1UL << 20;
-            return (GetAuxval(16) & need) == need;
+            if (OperatingSystem.IsLinux())
+            {
+                // AT_HWCAP: FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, ASIMDDP.
+                const ulong need = 1UL << 0 | 1UL << 1 | 1UL << 3 | 1UL << 4 | 1UL << 5 | 1UL << 6 | 1UL << 7 | 1UL << 20;
+                return (GetAuxval(16) & need) == need;
+            }
+            if (OperatingSystem.IsWindows())
+            {
+                // PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE (AES, PMULL, SHA1, SHA2), PF_ARM_V8_CRC32_..., PF_ARM_V82_DP_...
+                return IsProcessorFeaturePresent(30) && IsProcessorFeaturePresent(31) && IsProcessorFeaturePresent(43);
+            }
+            if (OperatingSystem.IsMacOS())
+            {
+                foreach (string name in (ReadOnlySpan<string>)["hw.optional.arm.FEAT_AES", "hw.optional.arm.FEAT_PMULL", "hw.optional.arm.FEAT_SHA1",
+                    "hw.optional.arm.FEAT_SHA256", "hw.optional.armv8_crc32", "hw.optional.arm.FEAT_DotProd"])
+                {
+                    if (!Sysctl(name)) return false;
+                }
+                return true;
+            }
         }
         catch (Exception)
         {
-            return false;
         }
+        return false;
+    }
+
+    private static unsafe bool Sysctl(string name)
+    {
+        int value = 0;
+        nuint size = sizeof(int);
+        return SysctlByName(name, &value, &size, 0, 0) == 0 && value != 0;
     }
 
     [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "getauxval")]
     private static extern ulong GetAuxval(ulong type);
+
+    [System.Runtime.InteropServices.DllImport("kernel32", EntryPoint = "IsProcessorFeaturePresent")]
+    private static extern bool IsProcessorFeaturePresent(int feature);
+
+    [System.Runtime.InteropServices.DllImport("libSystem.dylib", EntryPoint = "sysctlbyname")]
+    private static extern unsafe int SysctlByName([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string name, int* value, nuint* size, nint newValue, nuint newSize);
 
     private readonly Arm64 _a;
     private readonly NativeCode _code;

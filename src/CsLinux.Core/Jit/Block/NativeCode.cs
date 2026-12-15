@@ -49,8 +49,8 @@ internal sealed unsafe class NativeCode : IDisposable
         return map;
     }
 
-    /// <summary>Whether this host runs the code: Linux or Windows on x64 with LZCNT, or Linux on arm64 (<see cref="Arm64Emitter"/>).</summary>
-    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux()
+    /// <summary>Whether this host runs the code: Linux or Windows on x64 with LZCNT, or Linux, Windows or macOS on arm64 (<see cref="Arm64Emitter"/>).</summary>
+    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             : (OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt)
         && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
 
@@ -121,6 +121,13 @@ internal sealed unsafe class NativeCode : IDisposable
             if (_write == null || _arena == null) throw new InvalidOperationException($"bbjit: MapViewOfFile failed ({Marshal.GetLastPInvokeError()})");
             Commit(CommitStep);
         }
+        else if (OperatingSystem.IsMacOS())
+        {
+            // One MAP_JIT mapping, writable or executable per thread (pthread_jit_write_protect_np).
+            _arena = _write = (byte*)Mmap(0, ArenaSize, ProtRead | ProtWrite | ProtExec, MapPrivate | MacMapAnon | MacMapJit, -1, 0);
+            if ((nint)_arena == -1) throw new InvalidOperationException($"bbjit: mmap of the code arena failed ({Marshal.GetLastPInvokeError()})");
+            _committed = (int)ArenaSize;
+        }
         else
         {
             // MFD_EXEC where the kernel knows it (vm.memfd_noexec may make memfds non-executable by default).
@@ -156,7 +163,9 @@ internal sealed unsafe class NativeCode : IDisposable
             int flush = arm.Count;
             EmitArm64Flush(arm);
             arm.Resolve();
+            JitWritable(true);
             arm.CopyTo(_write);
+            JitWritable(false);
             _flush = (nint)(_arena + 4 * flush);
             FlushCache(_write, _arena, arm.Length);
             Entry = (nint)_arena;
@@ -215,15 +224,28 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>arm64: the stub that makes code written through the writable view visible to instruction fetch.</summary>
     private nint _flush;
 
-    private void FlushCache(byte* write, byte* exec, int length) =>
-        ((delegate* unmanaged<byte*, byte*, nint, void>)_flush)(write, exec, length);
+    private void FlushCache(byte* write, byte* exec, int length)
+    {
+        if (OperatingSystem.IsWindows()) FlushInstructionCache(GetCurrentProcess(), (nint)exec, (nuint)length);
+        else if (OperatingSystem.IsMacOS()) SysIcacheInvalidate((nint)exec, (nuint)length);
+        else ((delegate* unmanaged<byte*, byte*, nint, void>)_flush)(write, exec, length);
+    }
+
+    /// <summary>macOS: makes the MAP_JIT arena writable (and not executable) for this thread, or back.</summary>
+    private static void JitWritable(bool writable)
+    {
+        if (OperatingSystem.IsMacOS()) PthreadJitWriteProtect(writable ? 0 : 1);
+    }
 
     /// <summary>Copies arm64 code in; 0 if the arena is full.</summary>
     public nint Add(Arm64 code, ulong pc = 0)
     {
         if (_used + code.Length > (int)ArenaSize) return 0;
+        if (_used + code.Length > _committed) Commit(_used + code.Length);
         byte* at = _arena + _used;
+        JitWritable(true);
         code.CopyTo(_write + _used);
+        JitWritable(false);
         FlushCache(_write + _used, at, code.Length);
         if (s_dump != null) Dump(at, code.Length, pc);
         _used = (_used + code.Length + 15) & ~15;
@@ -424,6 +446,10 @@ internal sealed unsafe class NativeCode : IDisposable
                 UnmapViewOfFile((nint)_arena);
                 UnmapViewOfFile((nint)_write);
             }
+            else if (_write == _arena)
+            {
+                Munmap((nint)_arena, ArenaSize);
+            }
             else
             {
                 Munmap((nint)_arena, ArenaSize);
@@ -566,7 +592,19 @@ internal sealed unsafe class NativeCode : IDisposable
     [DllImport("libc", EntryPoint = "munmap")]
     private static extern int Munmap(nint addr, nuint length);
 
-    private const int ProtRead = 1, ProtWrite = 2, ProtExec = 4, MapShared = 1;
+    private const int ProtRead = 1, ProtWrite = 2, ProtExec = 4, MapShared = 1, MapPrivate = 2, MacMapAnon = 0x1000, MacMapJit = 0x800;
+
+    [DllImport("libSystem.dylib", EntryPoint = "pthread_jit_write_protect_np")]
+    private static extern void PthreadJitWriteProtect(int enabled);
+
+    [DllImport("libSystem.dylib", EntryPoint = "sys_icache_invalidate")]
+    private static extern void SysIcacheInvalidate(nint start, nuint length);
+
+    [DllImport("kernel32", EntryPoint = "FlushInstructionCache")]
+    private static extern int FlushInstructionCache(nint process, nint address, nuint size);
+
+    [DllImport("kernel32", EntryPoint = "GetCurrentProcess")]
+    private static extern nint GetCurrentProcess();
     private const uint MfdCloexec = 1, MfdExec = 0x10;
 
     [DllImport("libc", EntryPoint = "memfd_create", SetLastError = true)]
