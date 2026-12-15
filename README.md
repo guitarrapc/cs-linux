@@ -558,7 +558,10 @@ rounds: this host's slow memory phases, described below.)
   for to a C# implementation on the same registers (FPCR other than the default
   goes to the guest CPU, and FPSR's exception flags are not kept). What
   it does not translate (SIMD loads and stores of structures, system
-  instructions, faults and system calls) runs on the guest CPU. Blocks are compiled on the thread pool,
+  instructions, faults and system calls) runs on the guest CPU. Native
+  code is made and checked on a thread of its own while the guest CPU
+  runs the block (`CSLINUX_BBJIT_ASYNC=0`: on the guest's thread); IL
+  blocks are compiled on the thread pool,
   the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
   block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
   store-free region, with the blocks it takes in).

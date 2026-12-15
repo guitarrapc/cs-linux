@@ -18,10 +18,10 @@ internal static class CodeCheck
     /// <summary>Counts a check that took from start (a timestamp) on; false (with a trace line) if why is not null.</summary>
     public static bool Done(long start, string? why, string arch, ulong pc)
     {
-        Ticks += System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks;
-        Checked++;
+        Interlocked.Add(ref Ticks, System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks);
+        Interlocked.Increment(ref Checked);
         if (why == null) return true;
-        Refused++;
+        Interlocked.Increment(ref Refused);
         if (s_trace) Console.Error.WriteLine($"bbjit: {arch} code refused at {pc:x}: {why}");
         return false;
     }
