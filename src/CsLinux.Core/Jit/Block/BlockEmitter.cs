@@ -1193,6 +1193,7 @@ internal sealed class BlockEmitter
                 return false;
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
+                else if (i.Excl >= 3) Atomic(i);
                 else LoadStore(i);
                 return false;
             case Op.Simd:
@@ -1342,6 +1343,30 @@ internal sealed class BlockEmitter
         il.Emit(OpCodes.Ldc_I8, -1L);
         il.Emit(OpCodes.Stind_I8);
         _exitK = _exK = -1;
+    }
+
+    /// <summary>CAS and the LSE atomics (<see cref="BlockOps.Atomic"/>); a misaligned address goes to kwemu.</summary>
+    private void Atomic(Insn i)
+    {
+        var il = _il;
+        int bytes = 1 << i.Size;
+        LdX(i.Rn, true);
+        il.Emit(OpCodes.Stloc, _va);
+        if (bytes > 1)
+        {
+            il.Emit(OpCodes.Ldloc, _va);
+            il.Emit(OpCodes.Ldc_I8, (long)(bytes - 1));
+            il.Emit(OpCodes.And);
+            il.Emit(OpCodes.Brtrue, ExitHere());
+        }
+        Access(bytes, true);
+        At(0);
+        LdX(i.Rs);
+        LdX(i.Rt);
+        I4(i.Size);
+        I4(i.Excl == 3 ? 9 : i.Mode2);
+        Call(nameof(BlockOps.Atomic));
+        StX(i.Excl == 3 ? i.Rs : i.Rt, false, true);
     }
 
     private static readonly MethodInfo s_ror64 = typeof(System.Numerics.BitOperations).GetMethod(nameof(System.Numerics.BitOperations.RotateRight), [typeof(ulong), typeof(int)])!;

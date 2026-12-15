@@ -154,7 +154,8 @@ internal sealed class NativeEmitter
         if (i.Op == Op.LoadStore)
         {
             if (i.Load && !i.Simd) m |= 1u << i.Rt | (i.Pair ? 1u << i.Rt2 : 0);
-            if (i.Excl != 0) m |= 1u << i.Rs;
+            if (i.Excl is 1 or 3) m |= 1u << i.Rs;
+            if (i.Excl == 4) m |= 1u << i.Rt;
         }
         else if (!(i.Op is Op.AddSubImm or Op.AddSubReg or Op.AddSubExt && (w & 31) == (w >> 5 & 31))) m |= 1u << (int)(w & 31);
         if (i.Op is Op.B or Op.BR) m |= 1u << 30;
@@ -1237,6 +1238,7 @@ internal sealed class NativeEmitter
                 break;
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
+                else if (i.Excl >= 3) Atomic(i);
                 else LoadStore(i);
                 break;
             default:
@@ -1715,5 +1717,71 @@ internal sealed class NativeEmitter
         St(i.Rs, R.Rcx);
         a.StoreImm(S(L.ExAddr), -1);
         _exitK = _exK = -1;
+    }
+
+    /// <summary>
+    /// CAS and the LSE atomics: a lock cmpxchg (a loop for the read-modify-write ones), so they stay
+    /// atomic against other host threads that share the memory. A misaligned address goes to kwemu.
+    /// </summary>
+    private void Atomic(Insn i)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        Ld(R.Rax, i.Rn, true);
+        if (bytes > 1)
+        {
+            a.TestImm(R.Rax, bytes - 1, false);
+            a.J(CC.NE, ExitHere());
+        }
+        Access(bytes, true);
+        var m = new Mem(R.Rdx);
+        if (i.Excl == 3)
+        {
+            // rax = the compare value (Rs's low bytes, zero-extended); it ends up the old value.
+            Ld(R.Rax, i.Rs, false, bytes == 8);
+            ZeroExtend(R.Rax, bytes);
+            a.LockCmpxchg(m, In(R.R11, i.Rt), bytes);
+            ZeroExtend(R.Rax, bytes);
+            St(i.Rs, R.Rax);
+            return;
+        }
+        // rax = the old value, rcx = the new one; again until no other thread changed it between.
+        a.Load(R.Rax, m, bytes);
+        var src = In(R.R11, i.Rs);
+        int again = a.NewLabel();
+        a.Bind(again);
+        switch (i.Mode2)
+        {
+            case 0:
+                a.Mov(R.Rcx, src);
+                a.Alu(X64.Add, R.Rcx, R.Rax);
+                break;
+            case 1:
+                a.Mov(R.Rcx, src);
+                a.Not(R.Rcx);
+                a.Alu(X64.And, R.Rcx, R.Rax);
+                break;
+            case 2:
+                a.Mov(R.Rcx, src);
+                a.Alu(X64.Xor, R.Rcx, R.Rax);
+                break;
+            case 3:
+                a.Mov(R.Rcx, src);
+                a.Alu(X64.Or, R.Rcx, R.Rax);
+                break;
+            default:
+                a.Mov(R.Rcx, src);
+                break;
+        }
+        a.LockCmpxchg(m, R.Rcx, bytes);
+        a.J(CC.NE, again);
+        ZeroExtend(R.Rax, bytes);
+        St(i.Rt, R.Rax);
+    }
+
+    private void ZeroExtend(R r, int bytes)
+    {
+        if (bytes == 1) _a.Movzx8(r, r);
+        else if (bytes == 2) _a.Movzx16(r, r);
     }
 }

@@ -69,13 +69,13 @@ internal sealed unsafe class NativeCode : IDisposable
         }
     }
 
-    private const nuint ArenaSize = 256 << 20;
+    private const nuint ArenaSize = 512 << 20;
     private readonly byte* _arena;
     private int _used, _stubsEnd;
     /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
     private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
     private int _slotsUsed;
-    private const int SlotCount = 1 << 20;
+    private const int SlotCount = 1 << 22;
 
     /// <summary>Entry: ulong (nint state, nint code).</summary>
     public nint Entry { get; }

@@ -103,6 +103,69 @@ internal static class Exit
 /// <summary>Operations translated blocks call, where IL has no instruction for them.</summary>
 internal static unsafe class BlockOps
 {
+    /// <summary>
+    /// CAS (kind 9: compare s, new t) and the LSE atomics (kind 0 add, 1 clear, 2 eor, 3 set, 8 swap:
+    /// operand s) on size bytes at p, atomically: the old value, zero-extended.
+    /// </summary>
+    public static ulong Atomic(nint p, ulong s, ulong t, int size, int kind)
+    {
+        static ulong New(ulong old, ulong s, int kind) => kind switch
+        {
+            0 => old + s,
+            1 => old & ~s,
+            2 => old ^ s,
+            3 => old | s,
+            _ => s,
+        };
+        switch (size)
+        {
+            case 0:
+            {
+                ref byte r = ref *(byte*)p;
+                if (kind == 9) return Interlocked.CompareExchange(ref r, (byte)t, (byte)s);
+                for (byte old = r; ;)
+                {
+                    byte seen = Interlocked.CompareExchange(ref r, (byte)New(old, s, kind), old);
+                    if (seen == old) return old;
+                    old = seen;
+                }
+            }
+            case 1:
+            {
+                ref ushort r = ref *(ushort*)p;
+                if (kind == 9) return Interlocked.CompareExchange(ref r, (ushort)t, (ushort)s);
+                for (ushort old = r; ;)
+                {
+                    ushort seen = Interlocked.CompareExchange(ref r, (ushort)New(old, s, kind), old);
+                    if (seen == old) return old;
+                    old = seen;
+                }
+            }
+            case 2:
+            {
+                ref uint r = ref *(uint*)p;
+                if (kind == 9) return Interlocked.CompareExchange(ref r, (uint)t, (uint)s);
+                for (uint old = r; ;)
+                {
+                    uint seen = Interlocked.CompareExchange(ref r, (uint)New(old, s, kind), old);
+                    if (seen == old) return old;
+                    old = seen;
+                }
+            }
+            default:
+            {
+                ref ulong r = ref *(ulong*)p;
+                if (kind == 9) return Interlocked.CompareExchange(ref r, t, s);
+                for (ulong old = r; ;)
+                {
+                    ulong seen = Interlocked.CompareExchange(ref r, New(old, s, kind), old);
+                    if (seen == old) return old;
+                    old = seen;
+                }
+            }
+        }
+    }
+
     /// <summary>The code of what set the flags: sub, add or logic (0, 1, 2), 64 or 32 bits.</summary>
     public static int FlagKind(int op, bool is64) => 1 + 2 * op + (is64 ? 0 : 1);
 

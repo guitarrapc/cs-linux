@@ -90,6 +90,27 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task BasicBlocksRunAtomicsAsTheInterpreterDoes()
+    {
+        // Guest/atomics (from atomics.c): each run's loop is hot enough to be translated.
+        string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
+        var outputs = new List<string>();
+        foreach (var jit in new[] { GuestJit.None, GuestJit.BasicBlock })
+        {
+            var config = new MachineConfig { Jit = jit };
+            config.Mounts.Add(new Mount(dir, "/g", readOnly: true));
+            using var m = new Machine(config);
+            _ = m.RunAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            var r = await m.ExecAsync(new GuestCommand("sh", "-c", "for i in 1 2 3 4 5 6 7 8; do /g/atomics; done | sort -u"), cts.Token);
+            Assert.Equal(0, r.ExitCode);
+            outputs.Add(r.Stdout);
+        }
+        Assert.Equal("d8b5607f129ce689\n", outputs[0]);
+        Assert.Equal(outputs[0], outputs[1]);
+    }
+
+    [Fact]
     public async Task ARestoredMachineCompilesAgain()
     {
         const string script = "awk 'BEGIN { s = 0; for (i = 0; i < 100000; i++) s = (s + i * i) % 2147483647; print s }'";
