@@ -1,0 +1,23 @@
+name: tmp-lock
+on:
+  push:
+    branches: ["claude/**"]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/NuGet/login/releases/latest --jq .tag_name)
+          echo "LOGIN_TAG=$tag"
+          sed -i "s|NuGet/login@LOGIN_VERSION|NuGet/login@$tag|" .github/workflows/*.yml
+          gh extension install github/gh-actions-lock
+          rm .github/workflows/tmp-lock.yml
+          gh actions-lock .github/workflows/*.yml
+          echo "LOCK_B64=$(base64 -w0 .github/workflows/actions.lock)"
