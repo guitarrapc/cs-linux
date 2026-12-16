@@ -73,7 +73,8 @@ jobs:
           time (out=$(head -c 1000000 /dev/zero | CSLINUX_BBJIT_TRACE=1 $bin --jit=block --timeout 300 -- sha256sum 2>trace.txt); echo "jit: $out"; grep " code " trace.txt
             [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ] || { echo "::error::--jit=block under NativeAOT: $out"; exit 1; }
             grep -q "^bbjit: [a-z0-9]* code [1-9]" trace.txt || { echo "::error::no native code"; cat trace.txt; exit 1; }
-            grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused" trace.txt; exit 1; })
+            grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused" trace.txt; exit 1; }
+            grep -q " resets 0 " trace.txt || { echo "::error::the code arena was emptied in a small run"; grep -o "resets [0-9]*" trace.txt; exit 1; })
           time $bin --jit=block --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
           time $bin --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
 
@@ -99,6 +100,13 @@ jobs:
           [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ] || { echo "::error::--jit=block under NativeAOT: $out"; cat trace.txt; exit 1; }
           grep -q "^bbjit: [a-z0-9]* code [1-9]" trace.txt || { echo "::error::no native code"; cat trace.txt; exit 1; }
           grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused" trace.txt; exit 1; }
+          # A small run never fills the arena: a reset means it thinks it is full (#86 on arm64).
+          grep -q " resets 0 " trace.txt || { echo "::error::the code arena was emptied in a small run"; grep -o "resets [0-9]*" trace.txt; exit 1; }
+          # Crashes at start up came one run in two or three: twenty runs, each must print the count.
+          for k in $(seq 20); do
+            out=$(timeout 60 $bin --jit=block --timeout 50 -c 'i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $i' 2>&1) || true
+            [ "$out" = 20000 ] || { echo "::error::--jit=block run $k: $out"; exit 1; }
+          done
           time $bin --jit=block --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
           time $bin --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
           scripts/smoke-test.sh $bin
