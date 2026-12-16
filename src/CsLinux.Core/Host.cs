@@ -105,6 +105,14 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     public int fd_write(KernelModule m, int fd, int iovs, int n, int nwritten)
     {
         if (fd != FdStdout && fd != FdStderr) return ErrnoBadf;
+        // Every CPU of the SMP kernel writes its console output here.
+        lock (_writeLock) return Write(fd, iovs, n, nwritten);
+    }
+
+    private readonly object _writeLock = new();
+
+    private int Write(int fd, int iovs, int n, int nwritten)
+    {
         int total = 0;
         for (int i = 0; i < n; i++)
         {
@@ -221,6 +229,7 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     {
         CheckExited();
         if (nsubs == 0) return ErrnoInval;
+        int token = machine.IdleToken();
         var subs = new Subscription[nsubs];
         for (int i = 0; i < nsubs; i++)
         {
@@ -252,8 +261,7 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
         }
         try
         {
-            if (waitNs < 0) machine.Wake.Wait(machine.Done);
-            else if (waitNs > 0) machine.Wake.Wait(TimeSpan.FromTicks(Math.Max(1, waitNs / 100)), machine.Done);
+            machine.IdleWait(token, waitNs);
         }
         catch (OperationCanceledException)
         {
@@ -331,7 +339,7 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     // ------------------------------------------------------------------ unkernel: CPU and tasks
 
     public long wasm_switch_to(KernelModule m, long prev, long next, int isNew, int prevDead) =>
-        machine.Tasks.SwitchTo(m, prev, next, isNew != 0, prevDead != 0);
+        machine.Tasks.SwitchTo(machine.RetFromFork, prev, next, isNew != 0, prevDead != 0);
 
     /// <summary>No snapshot is ever requested.</summary>
     public int wasm_snapshot_point(KernelModule m, int result, long blocker, long freeMap, long freeBits) => machine.SnapshotPoint(result, blocker, freeMap, freeBits);

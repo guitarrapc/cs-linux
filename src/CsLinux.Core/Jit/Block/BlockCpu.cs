@@ -29,6 +29,14 @@ namespace CsLinux.Jit.Block;
 /// have changed without a store the CPU saw (written by the kernel, or mapped again after a flush)
 /// is compared with what its translations were made from before they run again.
 /// </para>
+/// <para>
+/// On the SMP kernel each CPU (an instance of its own) has a BlockCpu of its own, with its own
+/// translations, arena and TLB; each runs on its CPU's threads only. The kernel runs the TLB hooks
+/// on every CPU that uses the mm, as on hardware. Code another CPU changes reaches this one through
+/// IC IVAU, which goes to kwemu and is passed on (<see cref="SharedCode"/>). Exclusives and atomics
+/// are host atomics already; the code also orders memory accesses for the other CPUs
+/// (<see cref="NativeCode.Smp"/>).
+/// </para>
 /// </remarks>
 internal sealed unsafe class BlockCpu
 {
@@ -87,6 +95,17 @@ internal sealed unsafe class BlockCpu
     private readonly Dictionary<ulong, VPage> _vpages = [];
     private readonly JumpEntry[] _jump = new JumpEntry[1 << JumpBits];
     private ulong _epoch = 1UL << 48;
+
+    /// <summary>The other CPUs' code changes on an SMP machine (null: one CPU), how many of them this one has applied, and a list for them.</summary>
+    private readonly SharedCode? _shared;
+    private long _sharedSeen;
+
+    /// <summary>
+    /// Blocks the native back end refuses (or that wait long for it) go to IL, which .NET compiles:
+    /// only with one CPU, since its exclusive store is a plain compare and store, not a host atomic.
+    /// </summary>
+    private bool IlBackEnd => RuntimeFeature.IsDynamicCodeSupported && _shared == null;
+    private readonly List<ulong> _sharedPages = [];
     private readonly FetchWalk[] _fetch = new FetchWalk[FetchEntries];
     private readonly byte[] _counts = new byte[1 << CountBits];
     private readonly List<ushort> _filled = [];
@@ -238,9 +257,10 @@ internal sealed unsafe class BlockCpu
 
     private const ulong Dead = ulong.MaxValue;
 
-    private BlockCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange)
+    private BlockCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange, SharedCode? shared)
     {
         _machine = machine;
+        _shared = shared;
         _base = machine.Memory.Base;
         _size = machine.Memory.Size;
         _run = run;
@@ -253,7 +273,10 @@ internal sealed unsafe class BlockCpu
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
         if (NativeCode.Supported)
         {
-            _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative);
+            _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
+            {
+                Smp = shared != null,
+            };
             _xjump = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
             *(long*)(_s + L.A64Exit) = _nc.Exit;
             *(long*)(_s + L.A64Miss) = _nc.MissStub[0];
@@ -277,19 +300,30 @@ internal sealed unsafe class BlockCpu
     /// Puts the CPU in the kernel's table, in place of kwemu's functions; null where the kernel has
     /// no such slots or this runtime cannot generate code.
     /// </summary>
-    public static BlockCpu? Install(Machine machine)
+    public static BlockCpu? Install(Machine machine) =>
+        Install(machine, machine.Kernel.__indirect_function_table, KwRunSlot, null);
+
+    /// <summary>
+    /// As <see cref="Install(Machine)"/>, for the kernel instance whose table is given, with kw_run at
+    /// <paramref name="runSlot"/> and the other three after it. shared: the machine's other CPUs'
+    /// code changes (an SMP machine has one CPU per instance, each with its own translations); also
+    /// makes the code order its memory accesses for other CPUs (barriers, LDAR/STLR).
+    /// </summary>
+    public static BlockCpu? Install(Machine machine, Table table, int runSlot, SharedCode? shared)
     {
-        // Under NativeAOT only the x64 machine-code path runs: blocks it refuses stay with the guest CPU.
+        // Under NativeAOT only the native code path runs: blocks it refuses stay with the guest CPU.
         if (!RuntimeFeature.IsDynamicCodeSupported && !NativeCode.Supported) return null;
-        var table = machine.Kernel.__indirect_function_table;
+        // The IL back end has no barriers: other CPUs need native code.
+        if (shared != null && !NativeCode.Supported) return null;
+        uint KwRunSlot = (uint)runSlot, KwSetPgdSlot = KwRunSlot + 1, KwFlushTlbAllSlot = KwRunSlot + 2, KwFlushTlbRangeSlot = KwRunSlot + 3;
         if (table.Size <= KwFlushTlbRangeSlot) return null;
-        FuncRef? Slot(int slot, string name) => table.Get((uint)slot) is FuncRef f && f.Name == name ? f : null;
+        FuncRef? Slot(uint slot, string name) => table.Get(slot) is FuncRef f && f.Name == name ? f : null;
         var run = Slot(KwRunSlot, "kw_run");
         var setPgd = Slot(KwSetPgdSlot, "kw_set_pgd");
         var flushAll = Slot(KwFlushTlbAllSlot, "kw_flush_tlb_all");
         var flushRange = Slot(KwFlushTlbRangeSlot, "kw_flush_tlb_range");
         if (run == null || setPgd == null || flushAll == null || flushRange == null) return null;
-        var cpu = new BlockCpu(machine, run, setPgd, flushAll, flushRange);
+        var cpu = new BlockCpu(machine, run, setPgd, flushAll, flushRange, shared);
         table.Set(KwRunSlot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "bbjit.kw_run"));
         table.Set(KwSetPgdSlot, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "bbjit.kw_set_pgd"));
         table.Set(KwFlushTlbAllSlot, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "bbjit.kw_flush_tlb_all"));
@@ -381,6 +415,7 @@ internal sealed unsafe class BlockCpu
         if (cpu > _size - 64 || regs > _size - (RegsV + 512) || (regs & 15) != 0)
             throw new InvalidOperationException($"bbjit: struct kw_cpu at {cpu:x} or kw_regs at {regs:x} is outside the memory");
         _cpu = cpu;
+        if (_shared != null && _shared.Seq != _sharedSeen) CatchUp();
         ulong left = Le64(cpu + CpuBudget);
         if (left == 0) return Event(cpu, EvBudget, 0);
         int* irq = IrqWord(cpu);
@@ -398,6 +433,9 @@ internal sealed unsafe class BlockCpu
                 return Event(cpu, EvBudget, 0);
             }
             if ((++turns & 255) == 0 && _machine.Exited) throw StackDropped.Instance;
+            // Code another CPU changed (IC IVAU) is taken here: at every return to the dispatcher,
+            // which an ISB is (Translate), as a context synchronization event takes it on hardware.
+            if (_shared != null && _shared.Seq != _sharedSeen) CatchUp();
             if (s_trace && (++_watch & ((1 << 22) - 1)) == 0) Console.Error.WriteLine($"bbjit: watch pc {_pc:x} cold {_c.ColdCalls} kwemu {_c.KwemuCalls} calls {_c.Calls} exits {_c.ExitKwemu} native {_c.Native}");
             var b = Lookup(cpu, _pc);
             // The exit that came here asked to be linked to the code for _pc.
@@ -405,7 +443,7 @@ internal sealed unsafe class BlockCpu
             _linkSite = 0;
             if (b == null || !b.Ready)
             {
-                if (b != null && b.N > 0 && ++b.Waits == Impatient && RuntimeFeature.IsDynamicCodeSupported) Enqueue(b, hot: true);
+                if (b != null && b.N > 0 && ++b.Waits == Impatient && IlBackEnd) Enqueue(b, hot: true);
                 if (!Cold(cpu, regs, ref left, out uint ev)) return ev;
                 continue;
             }
@@ -1126,7 +1164,7 @@ internal sealed unsafe class BlockCpu
                 nb.ResetGen = _resetGen;
                 NativeEnqueue(nb);
             }
-            else if (!TryNative(nb) && RuntimeFeature.IsDynamicCodeSupported)
+            else if (!TryNative(nb) && IlBackEnd)
             {
                 Enqueue(nb);
             }
@@ -1185,6 +1223,8 @@ internal sealed unsafe class BlockCpu
             var i = A64.Decode(words[k]);
             if (i.Op == Op.LoadStore && i.Excl == 1 && (!i.Load || !Rerunnable(words + k, n - k)))
                 i.Op = Op.Fallback; // kwemu runs it, with its own monitor
+            else if (_shared != null && A64.IsIsb(words[k]))
+                i.Op = Op.Fallback; // back to the dispatcher, which takes the other CPUs' code changes
             if (i.Op == Op.Fallback)
             {
                 if (s_trace2) Console.Error.WriteLine($"bbjit: fallback {words[k]:x8} at {pc + 4 * (ulong)k:x} k {k}");
@@ -1376,6 +1416,18 @@ internal sealed unsafe class BlockCpu
         return true;
     }
 
+    /// <summary>Drops the code pages other CPUs said changed since this one last looked (<see cref="SharedCode"/>).</summary>
+    private void CatchUp()
+    {
+        _sharedPages.Clear();
+        if (!_shared!.Since(ref _sharedSeen, this, _sharedPages))
+        {
+            Reset();
+            return;
+        }
+        foreach (ulong lin in _sharedPages) DropPage(lin);
+    }
+
     /// <summary>Forgets the translations of the code in page lin.</summary>
     private void DropPage(ulong lin)
     {
@@ -1559,7 +1611,7 @@ internal sealed unsafe class BlockCpu
                     live = b.ResetGen == _resetGen && b.Gen != Dead;
                     made = live && TryNative(b);
                 }
-                if (!made && live && RuntimeFeature.IsDynamicCodeSupported)
+                if (!made && live && IlBackEnd)
                 {
                     Volatile.Write(ref b.Claimed, 0);
                     Enqueue(b);
@@ -1643,7 +1695,7 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     private bool Verify(Block b, ulong cpu, ulong regs, ref ulong left)
     {
-        var x0 = new ReadOnlySpan<byte>(_s, 256).ToArray();
+        var x0 = new ReadOnlySpan<byte>(_s + L.X, 256).ToArray();
         BlockOps.LoadFlags((nint)_s);
         uint nzcv0 = *(uint*)(_s + L.Nzcv);
         ulong tpidr0 = *(ulong*)(_s + L.Tpidr), pc0 = _pc;
@@ -1655,13 +1707,13 @@ internal sealed unsafe class BlockCpu
         int reason = Reason;
         Reason = 0;
         ulong ran = (ulong)(lim - Budget);
-        var xt = new ReadOnlySpan<byte>(_s, 256).ToArray();
+        var xt = new ReadOnlySpan<byte>(_s + L.X, 256).ToArray();
         BlockOps.LoadFlags((nint)_s);
         uint nzcvt = *(uint*)(_s + L.Nzcv) & 0xf0000000;
         ulong tpidrt = *(ulong*)(_s + L.Tpidr);
         var vt = new ReadOnlySpan<byte>(_base + regs + RegsV, 512).ToArray();
         // Back to where the block started, and kwemu runs as many instructions.
-        x0.CopyTo(new Span<byte>(_s, 256));
+        x0.CopyTo(new Span<byte>(_s + L.X, 256));
         *(uint*)(_s + L.Nzcv) = nzcv0;
         *(int*)(_s + L.FlagKind) = 0;
         *(ulong*)(_s + L.Tpidr) = tpidr0;
@@ -1769,13 +1821,17 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     private void InvalidateStoreTarget(ulong cpu)
     {
-        if (_pages.Count == 0 || !FetchPage(cpu, _pc, out ulong lin) || (_pc & 3) != 0) return;
+        if (_pages.Count == 0 && _shared == null || !FetchPage(cpu, _pc, out ulong lin) || (_pc & 3) != 0) return;
         uint w = Le32(lin + (_pc & 0xfff));
         if (A64.IsIcIvau(w))
         {
             int g = (int)(w & 31);
             if (g == 31) return;
-            if ((Walk(cpu, X[g], AccRead, out ulong page) || Walk(cpu, X[g], AccExec, out page)) && _pages.ContainsKey(page)) DropPage(page);
+            if (Walk(cpu, X[g], AccRead, out ulong page) || Walk(cpu, X[g], AccExec, out page))
+            {
+                _shared?.Publish(page, this);
+                if (_pages.ContainsKey(page)) DropPage(page);
+            }
             return;
         }
         if (!StoreRange(w, out ulong lo, out ulong hi)) return;

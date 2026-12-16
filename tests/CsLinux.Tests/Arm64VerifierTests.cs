@@ -63,6 +63,21 @@ public class Arm64VerifierTests
     }
 
     [Fact]
+    public void BarriersForOtherCpusPass()
+    {
+        // NativeCode.Smp: DMB and DSB, and LDAR and STLR between barriers, are DMB ISH, ISHLD, ISHST.
+        Assert.Null(Check(a => Body(a, b =>
+        {
+            b.Dmb(3);
+            b.Dmb(1);
+            b.Dmb(2);
+        })));
+        // Not the full system (DMB SY) or an ISB.
+        Assert.NotNull(Check(a => Body(a, b => b.Emit(0xd5033fbf))));
+        Assert.NotNull(Check(a => Body(a, b => b.Isb())));
+    }
+
+    [Fact]
     public void EmitterShapedCodePasses()
     {
         Assert.Null(Check(a => Body(a)));

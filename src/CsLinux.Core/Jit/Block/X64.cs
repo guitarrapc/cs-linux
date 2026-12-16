@@ -454,6 +454,14 @@ internal sealed class X64
 
     public void Cmc() => Byte(0xf5);
 
+    /// <summary>mfence.</summary>
+    public void Mfence()
+    {
+        Byte(0x0f);
+        Byte(0xae);
+        Byte(0xf0);
+    }
+
     public void Cmov(CC cc, R dst, R src, bool w = true) => RR(w, 0x40 + (int)cc, dst, src, twoByte: true);
 
     /// <summary>setcc on the low byte of r (the rest of r is kept).</summary>

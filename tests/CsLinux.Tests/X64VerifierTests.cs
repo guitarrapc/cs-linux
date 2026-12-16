@@ -118,6 +118,13 @@ public class X64VerifierTests
         }));
     }
 
+    [Fact]
+    public void BarriersForOtherCpusPass()
+    {
+        // NativeCode.Smp: DMB ISH and STLR (after the store) are an mfence.
+        Assert.Null(Check(a => Body(a, b => b.Mfence())));
+    }
+
     [Theory]
     [InlineData("writes the state register")]
     [InlineData("writes the budget register")]
@@ -187,5 +194,90 @@ public class X64VerifierTests
         string? why = Check(a => Body(a, bad));
         Assert.NotNull(why);
         Assert.Contains(rule, why);
+    }
+
+    /// <summary>A guest call as NativeEmitter.CallOut writes it: returning to ret, out to the exit.</summary>
+    private static void CallForm(X64 a, ulong ret = 0x400004, Action<X64>? setRet = null, int? cont = null)
+    {
+        int deep = a.NewLabel(), call = a.NewLabel();
+        a.Alu(X64.Cmp, R.Rsp, new Mem(R.R15, L.HostLimit));
+        a.J(CC.BE, deep);
+        if (setRet != null) setRet(a);
+        else a.MovImm(R.Rcx, ret);
+        a.Push(R.Rcx);
+        a.Call(call);
+        if (cont is int c) a.Bind(c);
+        a.Lea(R.Rsp, new Mem(R.Rsp, 8));
+        a.MovImm(R.Rax, ret);
+        a.JmpTo(s_stubs.Exit);
+        a.Bind(call);
+        a.Bind(deep);
+        a.MovImm(R.Rax, 0x500000);
+        a.JmpTo(s_stubs.Exit);
+    }
+
+    /// <summary>A guest return to the pc in rax as the emitter writes it: the host's if the top frame is for it, else out.</summary>
+    private static void RetForm(X64 a)
+    {
+        int other = a.NewLabel();
+        a.Alu(X64.Cmp, R.Rax, new Mem(R.Rsp, 8));
+        a.J(CC.NE, other);
+        a.Ret();
+        a.Bind(other);
+        a.JmpTo(s_stubs.Exit);
+    }
+
+    [Fact]
+    public void HostStackFormsPass()
+    {
+        Assert.Null(Check(a => CallForm(a)));
+        Assert.Null(Check(a => CallForm(a, 0xffff_8000_1234_5678)));
+        Assert.Null(Check(a => CallForm(a, 0xffff_ffff_8000_0000)));
+        Assert.Null(Check(a => { a.Mov(R.Rax, NativeCode.Map[1]); RetForm(a); }));
+    }
+
+    [Theory]
+    [InlineData("push")]
+    [InlineData("ret")]
+    [InlineData("call")]
+    [InlineData("pop")]
+    [InlineData("no limit")]
+    [InlineData("into the call")]
+    [InlineData("into the return")]
+    [InlineData("not a return address set")]
+    [InlineData("secret return pc")]
+    [InlineData("16-bit push")]
+    public void HostStackOutsideItsFormsFails(string rule)
+    {
+        R x1 = NativeCode.Map[1];
+        Action<X64> bad = rule switch
+        {
+            "push" => a => { a.MovImm(R.Rcx, 1); a.Push(R.Rcx); },
+            "ret" => a => { a.Mov(R.Rax, x1); a.Ret(); },
+            "call" => a => { int l = a.NewLabel(); a.Call(l); a.Bind(l); a.MovImm(R.Rax, 1); a.JmpTo(s_stubs.Exit); },
+            "pop" => a => a.Lea(R.Rsp, new Mem(R.Rsp, 8)),
+            "no limit" => a => { int l = a.NewLabel(); a.MovImm(R.Rcx, 0x400004); a.Push(R.Rcx); a.Call(l); a.Lea(R.Rsp, new Mem(R.Rsp, 8)); a.Bind(l); a.MovImm(R.Rax, 1); a.JmpTo(s_stubs.Exit); },
+            // A jump past the limit's check, and one to the code after the call (no frame for it).
+            "into the call" => a => { int l = a.NewLabel(); a.J(CC.E, l); CallForm(a, setRet: x => { x.MovImm(R.Rcx, 0x400004); x.Bind(l); }); },
+            "into the return" => a => { int l = a.NewLabel(); a.Mov(R.Rax, x1); a.J(CC.E, l); int other = a.NewLabel(); a.Alu(X64.Cmp, R.Rax, new Mem(R.Rsp, 8)); a.J(CC.NE, other); a.Bind(l); a.Ret(); a.Bind(other); a.JmpTo(s_stubs.Exit); },
+            "not a return address set" => a => CallForm(a, setRet: x => x.Load(R.Rcx, new Mem(R.R15, L.A64Exit))),
+            "secret return pc" => a => { a.Load(R.Rax, new Mem(R.R15, L.A64Exit)); RetForm(a); },
+            "16-bit push" => a => CallForm(a, setRet: x => { x.MovImm(R.Rcx, 0x400004); x.Byte(0x66); }),
+            _ => throw new ArgumentException(rule),
+        };
+        string? why = Check(bad);
+        Assert.NotNull(why);
+        Assert.Contains(rule switch
+        {
+            "not a return address set" or "secret return pc" => rule,
+            "pop" => "rsp",
+            _ => "host stack outside a call or return",
+        }, why);
+        // And into code after a call, with no frame for it.
+        if (rule == "into the call")
+        {
+            int cont = 0;
+            Assert.Contains("host stack outside a call or return", Check(a => { cont = a.NewLabel(); a.J(CC.E, cont); CallForm(a, cont: cont); }));
+        }
     }
 }

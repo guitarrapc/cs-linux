@@ -395,6 +395,18 @@ internal sealed class NativeEmitter
         else _a.Store(XMem(r), src);
     }
 
+    /// <summary>Guest register r = a constant: straight into its host register, else through scratch.</summary>
+    private void StConst(int r, ulong v, R scratch)
+    {
+        if (Mapped(r) && r != 31)
+        {
+            _a.MovImm(_map[r], v);
+            return;
+        }
+        _a.MovImm(scratch, v);
+        St(r, scratch);
+    }
+
     /// <summary>The host register guest register r lives in (31: sp if sp); Rsp if none (memory, or zero).</summary>
     private R HostOf(int r, bool sp = false) => (r == 31 && !sp) || !Mapped(r) ? R.Rsp : _map[r];
 
@@ -679,7 +691,7 @@ internal sealed class NativeEmitter
     }
 
     /// <summary>Continues at the pc in rax: a return into the region, else through the jump cache (or out, for an SVC).</summary>
-    private void ExitDynamic(bool chain = true)
+    private void ExitDynamic(bool chain = true, bool ret = false)
     {
         var a = _a;
         Spill(_fl, _fl64);
@@ -693,6 +705,16 @@ internal sealed class NativeEmitter
             a.MovImm(R.Rcx, _blocks[j].Pc);
             a.Alu(X64.Cmp, R.Rax, R.Rcx);
             a.J(CC.E, _starts[j]);
+        }
+        if (ret && s_hostRet && _pooled.Count == 0 && _lent.Count == 0)
+        {
+            // The return the innermost call kept (CallOut) if it is to it: the host's ret, which
+            // its return stack predicts. (Not where a pool is: storing it is not repeatable.)
+            int other = a.NewLabel();
+            a.Alu(X64.Cmp, R.Rax, new Mem(R.Rsp, 8));
+            a.J(CC.NE, other);
+            a.Ret();
+            a.Bind(other);
         }
         long slot = _code.NewSlot(3);
         if (slot != 0)
@@ -729,6 +751,52 @@ internal sealed class NativeEmitter
         }
         JumpEntry(R.Rcx);
         Chain();
+    }
+
+    /// <summary>
+    /// CSLINUX_BBJIT_HOSTCALL=0: guest calls and returns are jumps only, not also host calls and
+    /// returns (<see cref="CallOut"/>).
+    /// </summary>
+    private static readonly bool s_hostRet = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_HOSTCALL") != "0";
+
+    /// <summary>
+    /// A guest call returning to ret, as a host one: pushes ret and calls out (the code there), so
+    /// that a guest return to ret (ExitDynamic) is the host's ret, to just after the call, which
+    /// goes on at ret. The host's return stack predicts it, where a jump through the exit's slot
+    /// to one of the many places a function returns to would mostly not be. Not in a region that
+    /// keeps guest registers apart (pooled, lent): the code after the call starts with them as on
+    /// entry. Not deeper than the host stack keeps (<see cref="NativeCode.CallDepth"/>): there, a
+    /// plain jump.
+    /// </summary>
+    /// <remarks>
+    /// Frames are {ret, the host return}; the entry pushes a bottom one that returns to the exit,
+    /// and the exit drops them all (a return that does not match the top frame, as after a
+    /// longjmp, a context switch or a call deeper than kept, goes the usual way and leaves them).
+    /// A return goes to the top frame's code only if the guest's return pc is its ret, so the
+    /// code after a call goes on at the right pc whatever called it. X64Verifier keeps the forms.
+    /// </remarks>
+    private bool CallOut(ulong ret, Action @out)
+    {
+        if (!s_hostRet || _pooled.Count != 0 || _lent.Count != 0) return false;
+        var a = _a;
+        Spill(_fl, _fl64);
+        _fl = Flags.Incoming;
+        int deep = a.NewLabel(), call = a.NewLabel();
+        a.Alu(X64.Cmp, R.Rsp, S(L.HostLimit));
+        a.J(CC.BE, deep);
+        a.MovImm(R.Rcx, ret);
+        a.Push(R.Rcx);
+        a.Call(call);
+        a.Lea(R.Rsp, new Mem(R.Rsp, 8));
+        ExitNext(ret, end: true);
+        _cold.Add(() =>
+        {
+            a.Bind(call);
+            a.Bind(deep);
+            _fl = Flags.Incoming;
+            @out();
+        });
+        return true;
     }
 
     /// <summary>Counts in the state's trace counters (CSLINUX_BBJIT_TRACE=1): {static exits, relinked; dynamic exits, missed}.</summary>
@@ -946,6 +1014,10 @@ internal sealed class NativeEmitter
         switch (i.Op)
         {
             case Op.Nop:
+                // Stores stay in order and loads are not moved before loads or stores on x64: only a
+                // barrier that orders stores before later loads needs an instruction, and only when
+                // other CPUs share the memory.
+                if (_code.Smp && A64.Barrier(w) == 3) a.Mfence();
                 return false;
             case Op.AddSubImm:
             {
@@ -1264,8 +1336,9 @@ internal sealed class NativeEmitter
             case Op.B:
                 if (Bits(w, 31, 31) == 1)
                 {
-                    a.MovImm(R.Rax, Pc + 4);
-                    St(30, R.Rax);
+                    StConst(30, Pc + 4, R.Rax);
+                    ulong target = Pc + (ulong)i.Off;
+                    if (CallOut(Pc + 4, () => ExitNext(target))) return true;
                 }
                 ExitNext(Pc + (ulong)i.Off, end: true);
                 return true;
@@ -1309,6 +1382,13 @@ internal sealed class NativeEmitter
                     ExitNext(Pc + 4, end: true);
                     return true;
                 }
+                if (_k == _n - 1)
+                {
+                    // Both ways leave the flags in the state: stored once, before the jump (a store
+                    // leaves the host's).
+                    Spill(_fl, _fl64);
+                    _fl = Flags.Incoming;
+                }
                 a.J(X64.Not(taken), notTaken);
                 if (_k < _n - 1)
                 {
@@ -1329,10 +1409,10 @@ internal sealed class NativeEmitter
                 Ld(R.Rax, i.Rn);
                 if (Bits(w, 24, 21) == 1)
                 {
-                    a.MovImm(R.Rcx, Pc + 4);
-                    St(30, R.Rcx);
+                    StConst(30, Pc + 4, R.Rcx);
+                    if (CallOut(Pc + 4, () => ExitDynamic())) return true;
                 }
-                ExitDynamic();
+                ExitDynamic(ret: Bits(w, 24, 21) == 2);
                 return true;
             case Op.Svc:
                 a.StoreImm(S(L.Reason), Exit.Syscall, 4);
@@ -1385,7 +1465,12 @@ internal sealed class NativeEmitter
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
                 else if (i.Excl >= 3) Atomic(i);
-                else LoadStore(i);
+                else
+                {
+                    LoadStore(i);
+                    // STLR then LDAR must not pass each other (x64 lets a load pass an earlier store).
+                    if (i.Excl == 2 && !i.Load && _code.Smp) a.Mfence();
+                }
                 break;
             default:
                 throw new InvalidOperationException("native: instruction kwemu runs: " + w.ToString("x8"));
@@ -1625,9 +1710,9 @@ internal sealed class NativeEmitter
             a.Alu(X64.Xor, R.Rcx, S(va));
             a.AluImm(X64.Cmp, R.Rcx, 4096 - bytes);
             a.J(CC.A, other);
-            // rcx's low 12 bits are the address's (the page's are 0): masked, the offset in the
-            // page even where the branch above was mispredicted.
             a.Load(R.Rdx, S(va + 8));
+            // rcx is the offset in the page by now; masked all the same, for a mispredicted
+            // compare (Spectre variant 1).
             a.AluImm(X64.And, R.Rcx, 0xfff, false);
             a.Alu(X64.Add, R.Rdx, R.Rcx);
             a.Bind(done);

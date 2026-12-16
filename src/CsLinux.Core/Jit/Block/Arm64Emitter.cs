@@ -252,7 +252,7 @@ internal sealed class Arm64Emitter
     {
         if (g == 31 && !sp) return Arm64.Zr;
         if (Mapped(g)) return Map[g];
-        _a.Ldr(scratch, S, 8 * g);
+        _a.Ldr(scratch, S, L.X + 8 * g);
         return scratch;
     }
 
@@ -261,7 +261,7 @@ internal sealed class Arm64Emitter
     {
         if (g == 31 && !sp) return;
         if (Mapped(g)) _a.Mov(Map[g], src);
-        else _a.Str(src, S, 8 * g);
+        else _a.Str(src, S, L.X + 8 * g);
     }
 
     /// <summary>Where to compute a result for guest register g: its host register, else scratch.</summary>
@@ -302,7 +302,7 @@ internal sealed class Arm64Emitter
                 if (host[g] < 0)
                 {
                     host[g] = s_scratch[next++];
-                    if ((reads >> g & 1) != 0) a.Ldr(host[g], S, 8 * g);
+                    if ((reads >> g & 1) != 0) a.Ldr(host[g], S, L.X + 8 * g);
                 }
                 h = host[g];
             }
@@ -310,7 +310,7 @@ internal sealed class Arm64Emitter
         }
         a.Emit(o);
         for (int g = 0; g < 31; g++)
-            if (host[g] >= 0 && (writes >> g & 1) != 0) a.Str(host[g], S, 8 * g);
+            if (host[g] >= 0 && (writes >> g & 1) != 0) a.Str(host[g], S, L.X + 8 * g);
     }
 
     private static Field Rd(bool sp = false, bool read = false) => new(0, sp, read, true);
@@ -572,6 +572,8 @@ internal sealed class Arm64Emitter
         switch (i.Op)
         {
             case Op.Nop:
+                // With other CPUs on the memory, DMB and DSB order the host's accesses as the guest's.
+                if (_code.Smp && A64.Barrier(w) is int kind and > 0) a.Dmb(kind);
                 return false;
             case Op.AddSubImm:
             {
@@ -675,6 +677,15 @@ internal sealed class Arm64Emitter
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
                 else if (i.Excl >= 3) Atomic(i);
+                else if (i.Excl == 2 && _code.Smp)
+                {
+                    // LDAR and STLR as plain accesses between barriers: acquire (no later access
+                    // before the load), release (no earlier access after the store), and a store
+                    // release not passed by a later load acquire.
+                    if (!i.Load) a.Dmb(3);
+                    LoadStore(i);
+                    a.Dmb(i.Load ? 1 : 3);
+                }
                 else LoadStore(i);
                 return false;
             default:
@@ -1135,12 +1146,12 @@ internal sealed class Arm64Emitter
     {
         var a = _a;
         for (int r = 0; r < 31; r++)
-            if ((i.XRead >> r & 1) != 0 && Mapped(r)) a.Str(Map[r], S, 8 * r);
+            if ((i.XRead >> r & 1) != 0 && Mapped(r)) a.Str(Map[r], S, L.X + 8 * r);
         int exit = ExitHere();
         a.MovImm(T0, (ulong)i.Hop << 32 | i.W);
         a.Ldr(T1, S, L.A64Helper);
         a.Blr(T1);
         a.Cbnz(Ip0, exit, false);
-        if (i.XWrite >= 0 && Mapped(i.XWrite)) a.Ldr(Map[i.XWrite], S, 8 * i.XWrite);
+        if (i.XWrite >= 0 && Mapped(i.XWrite)) a.Ldr(Map[i.XWrite], S, L.X + 8 * i.XWrite);
     }
 }

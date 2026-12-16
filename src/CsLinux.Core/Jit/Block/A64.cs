@@ -690,6 +690,15 @@ internal static class A64
     /// <summary>IC IVAU, Xt: a program has changed code at Xt.</summary>
     public static bool IsIcIvau(uint w) => (w & 0xffffffe0) == 0xd50b7520;
 
+    /// <summary>ISB (any option).</summary>
+    public static bool IsIsb(uint w) => (w & 0xfffff0ff) == 0xd50330df;
+
+    /// <summary>
+    /// For DMB and DSB, the accesses they order (their CRm's low bits: 1 loads, 2 stores, 3 all);
+    /// 0 for any other instruction (and the CRm forms with no access type).
+    /// </summary>
+    public static int Barrier(uint w) => (w & 0xfffff0df) == 0xd503309f ? (int)(w >> 8 & 3) : 0;
+
     public static ulong ExtendReg(ulong v, int option, int shift)
     {
         v = option switch

@@ -9,6 +9,8 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 | Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | the same unkernel v0.3.0-261207-8a09fc1 |
 | Default system | BusyBox initramfs | BusyBox initramfs | |
 | Memory size | ✅ `Limits.MemoryBytes` (256 MiB by default) | ✅ `MachineConfig.MemoryBytes` (256 MiB by default) | |
+| Several guest CPUs | ― one CPU | ✅ `MachineConfig.Cpus` / `--cpus` (up to 16): unkernel's SMP kernel, an instance per CPU; `--jit=block` translates on every CPU | |
+| Giving freed guest memory back | ― | ✅ `TrimMemoryAsync`, `MachineConfig.TrimInterval` / `--trim` (the pages free at a park point are discarded) | |
 | Kernel command line | ✅ (CLI `console -append`) | ✅ `Cmdline` / `--cmdline` | |
 | Replacing the initramfs | ― | ✅ `Initrd` / `--initrd` | |
 | Interactive console | ✅ `golinux console` | ✅ `cslinux` (raw terminal; Ctrl-] stops it) | |

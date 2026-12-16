@@ -20,6 +20,10 @@ const string Usage = """
 
     options:
       -m, --memory <MiB>      guest memory (default: 256)
+          --cpus <n>          guest CPUs (default 1, at most 16); more than one runs the SMP kernel,
+                              one instance per CPU on threads of its own (--jit=block on each)
+          --trim <seconds>    every <seconds>, give the host memory behind the guest's free pages
+                              back to the operating system (pauses the guest a few milliseconds)
           --cmdline <text>    kernel command line (default: the kernel's own)
           --initrd <file>     initramfs (cpio) in place of the kernel's base one
           --disk <file>       attach a disk image (repeatable; /dev/wda, /dev/wdb, ...)
@@ -172,6 +176,8 @@ try
         switch (args[i])
         {
             case "-m" or "--memory": config.MemoryBytes = ulong.Parse(Next()) << 20; break;
+            case "--trim": config.TrimInterval = TimeSpan.FromSeconds(double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture)); break;
+            case "--cpus": config.Cpus = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--cmdline": config.Cmdline = Next(); break;
             case "--initrd": config.Initrd = File.ReadAllBytes(Next()); break;
             case "--disk": config.Disks.Add(new Disk(File.Open(Next(), FileMode.Open, FileAccess.ReadWrite))); break;

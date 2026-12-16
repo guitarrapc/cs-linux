@@ -185,6 +185,22 @@ public sealed class MachineConfig
     public NetworkConfig Network { get; set; } = new();
 
     /// <summary>
+    /// The guest's CPUs, 1 to <see cref="Machine.MaxCpus"/>. More than one runs unkernel's SMP
+    /// kernel, one instance of it per CPU on threads of its own, so the guest's programs run at the
+    /// same time. With <see cref="GuestJit.BasicBlock"/> each CPU translates the guest's code itself
+    /// (<see cref="GuestJit.Region"/> applies to one CPU only), and such a machine cannot be saved or
+    /// restored (<see cref="Machine.SnapshotAsync"/>).
+    /// </summary>
+    public int Cpus { get; set; } = 1;
+
+    /// <summary>
+    /// How often the machine gives the host memory behind the guest's free pages back to the
+    /// operating system (<see cref="Machine.TrimMemoryAsync"/>); null (the default): only when asked.
+    /// Each trim pauses the guest for a few milliseconds.
+    /// </summary>
+    public TimeSpan? TrimInterval { get; set; }
+
+    /// <summary>
     /// How the guest's code is compiled to code of the host while it runs, if at all (go-linux's
     /// CPUConfig.JIT). The default interprets it.
     /// </summary>

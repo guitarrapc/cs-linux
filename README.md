@@ -233,6 +233,8 @@ or apt, would find no package manager or no network.
 | option | meaning |
 | --- | --- |
 | `-m <MiB>` | guest memory (default 256) |
+| `--cpus <n>` | guest CPUs (default 1, at most 16). More than one runs unkernel's SMP kernel, one instance per CPU on threads of its own; `--jit=block` translates on every CPU (see [Several CPUs](#several-cpus)) |
+| `--trim <seconds>` | every `<seconds>`, give the host memory behind the guest's free pages back to the operating system (see [Giving memory back](#giving-memory-back)) |
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
@@ -497,6 +499,57 @@ taken with; the memory size and whether the machine has a network
 device are the snapshot's. The config's mounts and host programs replace
 the snapshot's.
 
+## Several CPUs
+
+`MachineConfig.Cpus` (CLI `--cpus`) above 1 runs the SMP kernel of the
+same unkernel release (`LinuxWasm2Cs.KernelSmp`): one instance of the
+kernel per CPU, on threads of its own, all on one shared memory. The
+kernel's CPUs signal each other through that memory (wait and notify),
+and the guest's programs run at the same time. The other CPUs come up
+once boot first goes idle, so `nproc` may show 1 for a moment.
+
+```csharp
+using var vm = new Machine(new MachineConfig { Cpus = 4, Jit = GuestJit.BasicBlock });
+```
+
+| NativeAOT, linux-x64 (4-core VM), four busy shell loops of 300,000 | 1 CPU | 2 CPUs | 4 CPUs |
+| --- | ---: | ---: | ---: |
+| interpreter | 129 s | 64 s | 32-38 s |
+| `--jit=block` | 11.1-12.0 s | 6.1-8.7 s | 3.6-3.9 s |
+
+With `GuestJit.BasicBlock` every CPU translates the guest's code itself:
+its instance's kw_run and TLB hooks go to a block JIT of its own, with
+its own translations and code arena (the SMP kernel's build inlines
+kw_run; LinuxWasm2Cs moves it back out into a table slot). Exclusives
+and LSE atomics are host atomics, as on one CPU. On several CPUs the
+translated code also orders its memory accesses for the others: DMB and
+DSB (and STLR after its store) are an `mfence` on x64 where they order
+stores before loads, and DMB ISH, ISHLD or ISHST around them and LDAR
+and STLR on arm64. Code another CPU changed reaches a CPU at its next
+return to the dispatcher (an ISB is one, as is every interrupt): IC IVAU
+goes to kwemu, which drops the page's translations there, and the other
+CPUs drop theirs from a shared log. Blocks the native code generator
+refuses stay with kwemu there, not with the IL back end, whose exclusive
+store is not a host atomic. `GuestJit.Region` applies to one CPU only. A
+machine of several CPUs cannot be saved or restored yet.
+
+## Giving memory back
+
+The host process takes a page of the guest's memory when the guest first
+touches it, and keeps it after the guest frees it (a deleted file of a
+tmpfs, a program that ended). `vm.TrimMemoryAsync()` gives the memory
+behind the guest's free pages back to the operating system: the kernel
+brings its tasks to rest as for a snapshot, lists the pages its
+allocator holds free, and the host discards them (`madvise` on Linux);
+they read as zeros and take memory again when the guest next uses them.
+The guest is paused for a few milliseconds, and its file cache stays.
+`MachineConfig.TrimInterval` (CLI `--trim <seconds>`) trims
+periodically, and `vm.TrimStatistics` counts what was given back.
+
+```csharp
+var trim = await vm.TrimMemoryAsync(); // trim.FreeBytes, trim.DiscardedBytes
+```
+
 ## Speed
 
 Measured on x64 (4 cores):
@@ -614,13 +667,24 @@ go through link slots, the jump cache and the runtime's stubs, that loads
 and stores reach only the state, the TLB, guest pages from the TLB
 (stores only through a write entry) and the V registers, that the
 platform, frame, link and stack registers (x18, x29, x30 and sp; rsp)
-are never named, and that no host address or other secret reaches a
+are never named (rsp but in the two forms below), and that no host address or other secret reaches a
 guest register, the flags or guest memory. Code that fails is never run
 (kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). An exit to
 another region is a direct jump that starts out pointing at its own
 unlinked path (on arm64, at its chain through the jump cache); the
 dispatcher points it, and the cell its check reads, at a region it has
-just found holding, and writes nothing else into code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead). The guest test programs (atomics, SIMD) run under
+just found holding, and writes nothing else into code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead).
+On x64 a guest call (BL, BLR) is also a host call, and a guest return
+(RET) to where the innermost one returns is the host's `ret`, which the
+CPU's return stack predicts (`CSLINUX_BBJIT_HOSTCALL=0`: jumps only): a
+call checks rsp against a limit the entry sets (64 calls deep), pushes the
+return pc (a constant) and calls out; a return compares its pc with the
+top frame's and returns only if they match, to the code after the call,
+which drops the pc and goes on at it. `X64Verifier` allows push, call to
+a label, ret and naming rsp only in exactly these forms, with no jump
+into them, and checks the code after a call as an entry: the host stack
+then only ever holds checked returns, above the entry's bottom frame,
+which returns to the exit; the exit drops them all. The guest test programs (atomics, SIMD) run under
 both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
 translations against kwemu while a workload runs. Without a JIT, no
 code is made from what the guest runs.

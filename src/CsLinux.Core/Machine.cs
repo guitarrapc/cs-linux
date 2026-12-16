@@ -11,12 +11,15 @@ namespace CsLinux;
 public sealed unsafe partial class Machine : IDisposable
 {
     private const ulong PageSize = 65536;
-    /// <summary>Pages of memory the kernel image declares.</summary>
+    /// <summary>Pages of memory the kernel image declares (the UP kernel's; the SMP kernel's is <see cref="SmpKernelImagePages"/>).</summary>
     private const ulong KernelImagePages = 174;
 
     private readonly MachineConfig _config;
     private readonly LinearMemory _memory;
-    private readonly KernelModule _kernel;
+    /// <summary>The UP kernel; null when the machine runs the SMP kernel (<see cref="MachineConfig.Cpus"/> above 1).</summary>
+    private readonly KernelModule? _kernel;
+    /// <summary>The address of the kernel's wasm_host_irqs word (CPU 0's word of pending interrupts).</summary>
+    private readonly uint _irqWord;
     private readonly Host _host;
     private readonly Tasks _tasks;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -49,7 +52,11 @@ public sealed unsafe partial class Machine : IDisposable
         _config = config;
         _restoredFrom = snapshot;
         ulong pages = ((snapshot?.MemoryBytes ?? _config.MemoryBytes) + PageSize - 1) / PageSize;
-        if (pages < KernelImagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({KernelImagePages * PageSize} bytes)");
+        if (_config.Cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
+        bool smp = _config.Cpus > 1;
+        if (smp && snapshot != null) throw new NotSupportedException("a machine of several CPUs cannot be restored from a snapshot");
+        ulong imagePages = smp ? SmpKernelImagePages : KernelImagePages;
+        if (pages < imagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({imagePages * PageSize} bytes)");
         if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
         // An image is the first disk (/dev/wda), before the configured ones.
         _disks = _config.Image is { } image ? [new Disk(image.OpenFileSystem(), readOnly: true), .. _config.Disks] : [.. _config.Disks];
@@ -60,7 +67,8 @@ public sealed unsafe partial class Machine : IDisposable
         // The kernel imports its memory: the host decides its size, and the kernel sizes its RAM
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
         // grow it further, followed by the guard region the unchecked translation relies on.
-        _memory = new LinearMemory(KernelImagePages, 65536, reservePages: pages, guarded: true);
+        // The SMP kernel's memory is shared: one instance of the kernel per CPU runs on it.
+        _memory = new LinearMemory(imagePages, 65536, reservePages: pages, guarded: true, shared: smp);
         _vsock = new VsockHost(DeliverVsock);
         StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
@@ -86,18 +94,61 @@ public sealed unsafe partial class Machine : IDisposable
             _va = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.VaPort);
         }
         _host = new Host(this, _config);
-        _jit = new Jit.JitHost(this, _config.Jit == GuestJit.Region);
+        // The region JIT hooks the UP kernel's CPU only; the block JIT hooks every CPU's instance
+        // (its kw_run and TLB hooks in the instance's function table).
+        _jit = new Jit.JitHost(this, !smp && _config.Jit == GuestJit.Region);
         _tasks = new Tasks(this);
-        _kernel = new KernelModule(new KernelModule.Imports
+        if (smp)
         {
-            Unkernel = _host,
-            WasiSnapshotPreview1 = _host,
-            Env_Memory = _memory,
-        });
-        if (_memory.Grow(pages - KernelImagePages) < 0)
+            _smp = new SmpCpus(this, _host, _config.Cpus);
+            _irqWord = _smp.Start();
+        }
+        else
+        {
+            _kernel = new KernelModule(new KernelModule.Imports
+            {
+                Unkernel = _host,
+                WasiSnapshotPreview1 = _host,
+                Env_Memory = _memory,
+            });
+            _irqWord = (uint)_kernel.wasm_host_irqs;
+            _retFromFork = _kernel.ret_from_fork;
+        }
+        if (_memory.Grow(pages - imagePages) < 0)
             throw new OutOfMemoryException($"cannot give the guest {pages * PageSize} bytes of memory");
-        if (_config.Jit == GuestJit.BasicBlock) _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
+        if (_config.Jit == GuestJit.BasicBlock)
+        {
+            if (smp) _smp!.InstallBlocks(0);
+            else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
+        }
         if (snapshot != null) ApplySnapshot(snapshot);
+    }
+
+    /// <summary>The most CPUs a machine has (the SMP kernel's NR_CPUS).</summary>
+    public const int MaxCpus = 16;
+
+    /// <summary>Pages of memory the SMP kernel image declares.</summary>
+    private const ulong SmpKernelImagePages = 184;
+
+    /// <summary>The CPUs of the SMP kernel; null for the UP kernel.</summary>
+    private readonly SmpCpus? _smp;
+
+    /// <summary>A token for <see cref="IdleWait"/>, taken before the idle looks for ready events.</summary>
+    internal int IdleToken() => _smp?.IdleToken() ?? 0;
+
+    /// <summary>
+    /// The kernel's idle in the host (CPU 0's poll_oneoff): until a host event, an interrupt, a stop,
+    /// or <paramref name="waitNs"/> (negative: none) passes.
+    /// </summary>
+    internal void IdleWait(int token, long waitNs)
+    {
+        if (_smp != null)
+        {
+            _smp.Idle(token, waitNs);
+            return;
+        }
+        if (waitNs < 0) _wake.Wait(_done.Token);
+        else if (waitNs > 0) _wake.Wait(TimeSpan.FromTicks(Math.Max(1, waitNs / 100)), _done.Token);
     }
 
     /// <summary>Host interrupt lines: bits of the kernel's wasm_host_irqs word.</summary>
@@ -118,13 +169,19 @@ public sealed unsafe partial class Machine : IDisposable
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>
-    public GuestJitStats JitStats => _config.Jit == GuestJit.BasicBlock
-        ? _blocks?.Stats(true) ?? new GuestJitStats(false, 0, 0, 0, 0, 0, TimeSpan.Zero)
-        : _jit.Stats;
+    public GuestJitStats JitStats => _config.Jit != GuestJit.BasicBlock ? _jit.Stats
+        : _smp != null ? _smp.BlockStats()
+        : _blocks?.Stats(true) ?? new GuestJitStats(false, 0, 0, 0, 0, 0, TimeSpan.Zero);
     internal IReadOnlyList<Disk> Disks => _disks;
     internal VsockHost Vsock => _vsock;
     internal Tasks Tasks => _tasks;
-    internal KernelModule Kernel => _kernel;
+    /// <summary>The UP kernel; the guest JIT's hooks use it, and it is never asked for on an SMP machine.</summary>
+    internal KernelModule Kernel => _kernel ?? throw new InvalidOperationException("the machine runs the SMP kernel");
+    internal Action<long, long> RetFromFork => _retFromFork!;
+    private readonly Action<long, long>? _retFromFork;
+
+    /// <summary>The guest's CPUs (<see cref="MachineConfig.Cpus"/>).</summary>
+    public int Cpus => _config.Cpus;
     internal SemaphoreSlim Wake => _wake;
     internal CancellationToken Done => _done.Token;
     public bool Exited => _done.IsCancellationRequested;
@@ -138,10 +195,12 @@ public sealed unsafe partial class Machine : IDisposable
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("a machine runs once");
         cancellationToken.Register(() => Exit(new MachineExit(ExitKind.Stopped)));
         bool resume = _restoredFrom != null;
-        _tasks.Start(() => Entry(_kernel, resume));
+        if (_smp != null) _tasks.Start(_smp.Boot);
+        else _tasks.Start(() => Entry(_kernel!, resume));
         // Mounts and host programs are put in place as soon as the guest is up.
         if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || _config.Network.Name is not null || resume) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
         _gl?.StartForwarder();
+        StartTrimTimer();
         return _exit.Task;
     }
 
@@ -189,6 +248,11 @@ public sealed unsafe partial class Machine : IDisposable
 
     internal void WakeIdle()
     {
+        if (_smp != null)
+        {
+            _smp.WakeCpu0();
+            return;
+        }
         try
         {
             if (_wake.CurrentCount == 0) _wake.Release();
@@ -201,6 +265,14 @@ public sealed unsafe partial class Machine : IDisposable
     /// <summary>Raises interrupt lines; the kernel sees them at its next entry into the host.</summary>
     internal void RaiseIrqs(int bits)
     {
+        if (_smp != null)
+        {
+            // The SMP kernel takes its word atomically: the bits go there at once (as other CPUs'
+            // interrupts for CPU 0 do), and CPU 0 is woken wherever it waits on it.
+            Interlocked.Or(ref *(int*)(_memory.Base + _irqWord), bits);
+            _smp.WakeCpu0();
+            return;
+        }
         Interlocked.Or(ref _pendingIrqs, bits);
         WakeIdle();
     }
@@ -210,7 +282,7 @@ public sealed unsafe partial class Machine : IDisposable
     {
         int bits = Interlocked.Exchange(ref _pendingIrqs, 0);
         if (bits == 0) return;
-        int* word = (int*)(_memory.Base + (uint)_kernel.wasm_host_irqs);
+        int* word = (int*)(_memory.Base + _irqWord);
         *word |= bits;
     }
 
@@ -228,11 +300,13 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        _trimTimer?.Dispose();
         // A kernel task leaves at its next entry into the host (CheckExited), or, in a loop that
         // never enters it (as a kernel whose memory a guest program corrupted might run), where
         // its code next takes a slice of steps: within 65536 (the kernel is translated with a step
         // budget). go-linux's Kernel.Close does the same.
-        _kernel.Interrupt();
+        _kernel?.Interrupt();
+        _smp?.Interrupt();
         _p9Listener?.Dispose();
         _programListener?.Dispose();
         _gl?.Dispose();
@@ -242,6 +316,7 @@ public sealed unsafe partial class Machine : IDisposable
         _config.Network.Join?.Leave(this);
         WakeIdle();
         _tasks.DropAll();
+        _smp?.DropAll();
     }
 
     public void Dispose()
@@ -250,9 +325,10 @@ public sealed unsafe partial class Machine : IDisposable
         // Every kernel thread leaves kernel code at its next entry into the host, or within 65536
         // steps of its code (Shutdown). Only then can the memory go: a thread still in kernel code
         // would fault.
-        if (_tasks.Join(TimeSpan.FromSeconds(5)))
+        if (_tasks.Join(TimeSpan.FromSeconds(5)) && (_smp?.Join(TimeSpan.FromSeconds(5)) ?? true))
         {
             _blocks?.Free();
+            _smp?.FreeBlocks();
             _memory.Dispose();
         }
     }

@@ -116,6 +116,9 @@ internal sealed unsafe class NativeCode : IDisposable
     /// </summary>
     public long HelperStub { get; }
 
+    /// <summary>The code orders its memory accesses for other CPUs on the same memory (an SMP machine's): DMB, DSB, LDAR and STLR.</summary>
+    public bool Smp { get; init; }
+
     public NativeCode(long miss, long helper)
     {
         if (s_win64)
@@ -198,11 +201,25 @@ internal sealed unsafe class NativeCode : IDisposable
         a.AluImm(X64.Sub, R.Rsp, 8);
         a.Mov(R.R15, s_win64 ? R.Rcx : R.Rdi);
         a.Mov(R.R11, s_win64 ? R.Rdx : R.Rsi);
+        // The bottom frame of guest calls (NativeEmitter.CallOut): a return address no guest
+        // return matches, and a host one that leaves.
+        int body = a.NewLabel(), bottom = a.NewLabel();
+        a.MovImm(R.Rax, ulong.MaxValue);
+        a.Push(R.Rax);
+        a.Call(body);
+        a.Jmp(bottom);
+        a.Bind(body);
+        a.Store(new Mem(R.R15, L.HostSp), R.Rsp);
+        a.Lea(R.Rax, new Mem(R.Rsp, -16 * CallDepth));
+        a.Store(new Mem(R.R15, L.HostLimit), R.Rax);
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Load(Map[g], new Mem(R.R15, L.X + 8 * g));
         a.Load(Budget, new Mem(R.R15, L.Budget));
         a.JmpReg(R.R11);
         int exit = a.Length;
+        a.Bind(bottom);
+        a.Load(R.Rsp, new Mem(R.R15, L.HostSp));
+        a.AluImm(X64.Add, R.Rsp, 16);
         a.Store(new Mem(R.R15, L.Budget), Budget);
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Store(new Mem(R.R15, L.X + 8 * g), Map[g]);
@@ -729,6 +746,9 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     /// <summary>Drops every translation's code (none may be running).</summary>
+    /// <summary>Guest calls deep the host stack keeps (NativeEmitter.CallOut).</summary>
+    public const int CallDepth = 64;
+
     /// <summary>The assembler the emitter writes each translation with, reused (one thread translates).</summary>
     public X64 Assembler { get; } = new();
 
