@@ -42,18 +42,19 @@ browser ──HTTP──▶ ASP.NET Core (this sample)
 1. `OciImage.PullAsync` pulls the image (once; later starts find it in the
    cache) and `new Machine(new MachineConfig { Image = image, ... })` boots
    a machine on it.
-2. `Disk.Data` gives the machine a data disk, `.data/<name>.img`: an ext4
-   file system, 4 GiB but sparse, made on first use. The image's program is
-   started through a shell that mounts it at the image's volume (`/data`
-   for Redis, `/var/lib/postgresql/data` for PostgreSQL) and then `exec`s
-   the image's entrypoint (`Machine.EntrypointCommand`), with the
-   environment the image needs (`POSTGRES_PASSWORD`, `PGDATA`).
+2. A `Volume` (`MachineConfig.Volumes`), as `docker run -v`, gives the
+   machine a disk of its own, `.data/<name>.img`: an ext4 file system,
+   4 GiB but sparse, made empty on first use and mounted at the image's
+   volume (`/data` for Redis, `/var/lib/postgresql/data` for PostgreSQL)
+   before the image's entrypoint (`Machine.EntrypointCommand`) starts,
+   with the environment the image needs (`POSTGRES_PASSWORD`).
 3. `Machine.WaitForAsync("tcp", "127.0.0.1:6379")` waits until the server
    listens in the guest, and `Machine.Publish` takes connections on a free
    port of the host's loopback and carries each to the guest's port.
-4. When the app stops, the server gets SIGTERM, as `docker stop` sends:
-   Redis saves its dataset and PostgreSQL shuts down cleanly. Then `sync`
-   flushes the disk and the machine stops.
+4. When the app stops, the server gets the image's stop signal, as
+   `docker stop` sends it (SIGTERM, and SIGINT for PostgreSQL): Redis saves
+   its dataset and PostgreSQL shuts down cleanly. Then `Machine.SyncAsync`
+   flushes the volume and the machine stops.
 
 So the notes and the visit count are there again at the next start. Delete
 `.data` to start over.
@@ -62,11 +63,12 @@ So the notes and the visit count are there again at the next start. Delete
 
 The app uses a server of its connection string instead of starting one,
 so the same servers can come from the `cslinux` command, as from
-`docker run`:
+`docker run`, with named volumes (`-v NAME:PATH`) for their data:
 
 ```sh
-cslinux --image redis:7-alpine -p 6379:6379 &
-cslinux --image postgres:17-alpine -m 512 -e POSTGRES_PASSWORD=pw -p 5432:5432 &
+cslinux --image redis:7-alpine -v redis-data:/data -p 6379:6379 &
+cslinux --image postgres:17-alpine -m 512 -e POSTGRES_PASSWORD=pw \
+  -v pgdata:/var/lib/postgresql/data -p 5432:5432 &
 dotnet run -c Release -- \
   --ConnectionStrings:Redis=127.0.0.1:6379 \
   "--ConnectionStrings:Postgres=Host=127.0.0.1;Username=postgres;Password=pw"

@@ -141,6 +141,7 @@ in the assembly the way go-linux embeds it with `//go:embed`.
 | `-e`, `-w`, `-u` | `GuestCommand`'s `Env`, `Dir`, `User` |
 | `-p HOST:PORT` | `vm.Publish("tcp", host, guest)` (`"udp"` too) |
 | `-v HOST:PATH` | `MachineConfig.Mounts` (`new Mount(hostPath, guestPath, readOnly)`) |
+| `-v NAME:PATH` | `MachineConfig.Volumes` (`Volume.Named(name, guestPath)`, or `new Volume(file, guestPath)`) |
 | `--network`, `--name`, `--network-alias` | `MachineNetwork`, `NetworkConfig.Name`, `NetworkConfig.Aliases` |
 | `--memory` | `MachineConfig.MemoryBytes` |
 | `--init` | always: a small init is the first process |
@@ -228,6 +229,7 @@ cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
 cslinux --image alpine -c 'cat /etc/os-release'      # pulled from Docker Hub once, then cached
 cslinux --distro debian --allow '*'                   # Debian with apt (Alpine: --distro alpine, apk), downloaded once
 cslinux --distro debian --data debian.img --allow '*' # the same, with what you install kept in debian.img
+cslinux --image postgres:17-alpine -m 512 -e POSTGRES_PASSWORD=pw -v pgdata:/var/lib/postgresql/data -p 5432:5432
 cslinux run -p 8080:80 nginx                          # docker-like: run, pull, save -o, images, rmi
 ```
 
@@ -264,7 +266,7 @@ or apt, would find no package manager or no network.
 | `-- <program> [args...]` | run a program in the guest the same way |
 | `-e KEY=VALUE` / `-w <dir>` / `-u <user>` | environment, working directory and user of the command |
 | `-t, --tty` | run the command on a terminal (pty) of the guest |
-| `-v, --volume <host>:<guest>[:ro]` | mount a host directory at a guest path, read-only with `:ro` (repeatable) |
+| `-v, --volume <host>:<guest>[:ro]` | mount a host directory at a guest path, read-only with `:ro` (repeatable); a name that is no directory (`pgdata:/var/lib/postgresql/data`), or a file (`<file>.img:<guest>`), is a volume (see [Volumes](#volumes)) |
 | `--put <host>:<dir>` / `--get <path>:<host>` | copy a host file or directory into the guest before the command, or out of it afterwards |
 | `-p, --publish [<ip>:]<host port>:<guest port>[/udp]` | carry TCP connections, or with `/udp` datagrams, to a host port (127.0.0.1 unless `<ip>` is given) to a guest port (repeatable) |
 | `--allow <host>[:<port>]` | let the guest reach a host: a name, `*.suffix`, an address, a prefix or `*` (repeatable; default: no network) |
@@ -420,6 +422,7 @@ itself. Each property gives it one thing:
 | `Image` | its root file system: a distribution image (`DistroImage.Open`, an erofs or ext4 file system labelled `kwroot`) or an OCI image (`OciImage`) |
 | `Mounts` | directories of the host at guest paths; read-only if asked |
 | `Disks` | block devices, read-write or read-only |
+| `Volumes` | persistent disks of their own, mounted at paths of its root, as docker's volumes (see [Volumes](#volumes)) |
 | `Network` | what it may reach: `Allow` and `Deny` rules (`new NetworkRule("*.nuget.org", 443)`), and `Permit`, a delegate for what no rule decides; nothing by default. `Connect` carries an allowed connection, to the host's network or to a server in the process. `Join`, `Name` and `Aliases` put it on a `MachineNetwork`. `Proxy` sends the connections through an HTTP proxy, which resolves the names |
 | `Programs` | .NET delegates of the host that run as processes of the guest; `MaxHostPrograms` bounds how many run at once |
 | `MemoryBytes` | the guest's memory (256 MiB by default) |
@@ -460,6 +463,37 @@ config.Network.Deny.Add(new NetworkRule("10.0.0.0/8"));
 Of the other properties, `MemoryBytes` and `Jit` bear on security too:
 what the machine may use, and whether the host compiles code the guest
 chooses.
+
+## Volumes
+
+A `Volume` is what `docker run -v NAME:PATH` gives: a disk of the
+machine's own, kept in a file of the host, whose ext4 file system the
+machine has mounted at the path of its root (of the image's root, with an
+image) before any of its programs start. A new volume is empty. Unlike a
+host directory, its owners and modes are the guest's, so a server that
+must own its data directory, as PostgreSQL must, can keep it there.
+
+```csharp
+var config = new MachineConfig { Image = postgres, MemoryBytes = 512UL << 20 };
+config.Volumes.Add(Volume.Named("pgdata", "/var/lib/postgresql/data"));
+using var db = new Machine(config);
+_ = db.RunAsync();
+var entrypoint = db.EntrypointCommand();
+await using var server = await db.StartProcessAsync(
+    new GuestCommand(entrypoint.Args[0], entrypoint.Args.Skip(1)) { Env = ["POSTGRES_PASSWORD=pw"] });
+// ...
+server.Signal(postgres.Config.StopSignalName);   // as docker stop: PostgreSQL's is SIGINT
+await server.Exited;
+await db.SyncAsync();                            // what the guest wrote is in the file
+```
+
+`Volume.Named` keeps the file in `Volume.Directory` (`volumes` in
+CSLINUX_CACHE, or in the user's cache directory); `new Volume(path,
+guestPath)` keeps it where it says. The file is made on first use from
+the kernel's data disk template: 4 GiB, sparse, so it takes only what the
+guest writes. One machine at a time uses a volume. `cslinux` stops its
+command with the image's stop signal on Ctrl-C or SIGTERM and syncs
+before the machine stops.
 
 ## Programs of the host as processes of the guest
 

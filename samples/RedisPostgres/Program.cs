@@ -37,8 +37,7 @@ Task<GuestServer>? postgresGuest = builder.Configuration.GetConnectionString("Po
         MemoryMiB = guests.GetValue("Postgres:MemoryMiB", 512),
         DataDirectory = dataDirectory,
         DataPath = "/var/lib/postgresql/data",
-        // The disk's root has lost+found, and initdb wants an empty directory.
-        Env = [$"POSTGRES_PASSWORD={postgresPassword}", "PGDATA=/var/lib/postgresql/data/pgdata"],
+        Env = [$"POSTGRES_PASSWORD={postgresPassword}"],
     }, log);
 
 GuestServer? redis = redisGuest is null ? null : await redisGuest;
@@ -54,7 +53,7 @@ builder.Services.AddSingleton(NpgsqlDataSource.Create(postgresConnection));
 
 var app = builder.Build();
 
-// Stop the guests' servers (SIGTERM, as docker stop) when the app stops.
+// Stop the guests' servers (with the images' stop signals, as docker stop) when the app stops.
 app.Lifetime.ApplicationStopped.Register(() =>
 {
     if (redis is not null) redis.DisposeAsync().AsTask().GetAwaiter().GetResult();

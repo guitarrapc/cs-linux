@@ -8,7 +8,7 @@ namespace RedisPostgres;
 /// <summary>What one guest server runs: an OCI image, its port, and where its data lives.</summary>
 public sealed record GuestServerOptions
 {
-    /// <summary>A name for logs and for the data disk's file (&lt;name&gt;.img).</summary>
+    /// <summary>A name for logs and for the volume's file (&lt;name&gt;.img).</summary>
     public required string Name { get; init; }
 
     /// <summary>The image, as <c>docker pull</c> takes it.</summary>
@@ -24,12 +24,12 @@ public sealed record GuestServerOptions
     public IReadOnlyList<string> Env { get; init; } = [];
 
     /// <summary>
-    /// The directory the data disk is kept in; null keeps everything in the guest's memory, gone
+    /// The directory the volume's file is kept in; null keeps everything in the guest's memory, gone
     /// when the machine stops.
     /// </summary>
     public string? DataDirectory { get; init; }
 
-    /// <summary>Where the data disk is mounted in the image's root (the image's VOLUME).</summary>
+    /// <summary>Where the volume is mounted in the image's root (the image's VOLUME).</summary>
     public string? DataPath { get; init; }
 }
 
@@ -80,13 +80,12 @@ public sealed class GuestServer : IAsyncDisposable
             MemoryBytes = (ulong)options.MemoryMiB << 20,
             Jit = GuestJit.BasicBlock,
         };
-        bool persistent = options.DataDirectory is not null && options.DataPath is not null;
-        if (persistent)
+        if (options.DataDirectory is not null && options.DataPath is not null)
         {
-            // An ext4 disk (labelled kwdata), made from the kernel's template on first use: 4 GiB,
-            // sparse, so it takes only what the guest writes.
-            Directory.CreateDirectory(options.DataDirectory!);
-            config.Disks.Add(Disk.Data(Path.Combine(options.DataDirectory!, options.Name + ".img")));
+            // A volume, as docker run -v: an ext4 disk of its own, made empty on first use (4 GiB,
+            // sparse, so it takes only what the guest writes), mounted at the image's volume
+            // before the image's program starts.
+            config.Volumes.Add(new Volume(Path.Combine(options.DataDirectory, options.Name + ".img"), options.DataPath));
         }
 
         var machine = new Machine(config);
@@ -96,16 +95,7 @@ public sealed class GuestServer : IAsyncDisposable
             log.LogInformation("{Name}: booted {Image} in {Elapsed} ms", options.Name, options.Image, clock.ElapsedMilliseconds);
 
             var entrypoint = machine.EntrypointCommand();
-            var command = persistent
-                // Mount the data disk at the image's volume, enter the working directory again (it
-                // may be the volume), then run the entrypoint in place of this shell, so that it is
-                // the process the host signals.
-                ? new GuestCommand("/bin/sh", ["-c", "mkdir -p \"$1\" && mount \"$(findfs LABEL=kwdata)\" \"$1\" && cd \"$PWD\" && shift && exec \"$@\"", "sh", options.DataPath!, .. entrypoint.Args])
-                {
-                    User = "root",
-                    Env = options.Env,
-                }
-                : new GuestCommand(entrypoint.Args[0], entrypoint.Args.Skip(1)) { Env = options.Env };
+            var command = new GuestCommand(entrypoint.Args[0], entrypoint.Args.Skip(1)) { Env = options.Env };
             var server = await machine.StartProcessAsync(command, cancellationToken);
             var logs = Task.WhenAll(PumpAsync(server.Stdout, options.Name, log), PumpAsync(server.Stderr, options.Name, log));
 
@@ -133,18 +123,19 @@ public sealed class GuestServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Stops the server as <c>docker stop</c> does (SIGTERM, then the machine goes after 10 s),
-    /// flushes the data disk, and stops the machine.
+    /// Stops the server as <c>docker stop</c> does (the image's stop signal, SIGTERM unless it
+    /// names another: PostgreSQL's is SIGINT, its fast shutdown; the machine goes after 10 s),
+    /// flushes the volume, and stops the machine.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
         await _port.DisposeAsync();
         try
         {
-            _server.Signal("TERM");
+            _server.Signal(_image.Config.StopSignalName);
             await _server.Exited.WaitAsync(TimeSpan.FromSeconds(10));
             using var sync = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await _machine.ExecAsync(new GuestCommand("sync") { User = "root" }, sync.Token);
+            await _machine.SyncAsync(sync.Token);
             _log.LogInformation("{Name}: stopped", Options.Name);
         }
         catch (Exception e) when (e is TimeoutException or OperationCanceledException or InvalidOperationException)

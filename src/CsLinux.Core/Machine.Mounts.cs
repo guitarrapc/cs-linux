@@ -38,7 +38,7 @@ public sealed partial class Machine
         Task prepare;
         lock (_prepareLock)
         {
-            prepare = _prepare ??= _mounts.Length == 0 && _programs.Count == 0 && OciRoot is null && _config.Network.Name is null && _restoredFrom is null ? Task.CompletedTask : Task.Run(PrepareAllAsync, CancellationToken.None);
+            prepare = _prepare ??= _mounts.Length == 0 && _volumes.Length == 0 && _programs.Count == 0 && OciRoot is null && _config.Network.Name is null && _restoredFrom is null ? Task.CompletedTask : Task.Run(PrepareAllAsync, CancellationToken.None);
         }
         return prepare.IsCompleted ? prepare : prepare.WaitAsync(ct);
     }
@@ -46,7 +46,7 @@ public sealed partial class Machine
     private async Task PrepareAllAsync()
     {
         _preparing.Value = true;
-        // The order: the guest's end, which an image's root needs; the root; and in it the mounts
+        // The order: the guest's end, which an image's root needs; the root; and in it the volumes, the mounts
         // and the programs' files.
         if (_restoredFrom is { } saved)
         {
@@ -62,6 +62,8 @@ public sealed partial class Machine
                 await RunFileCommandAsync("the machine's name", new GuestCommand("hostname", name) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
             if (OciRoot is not null || _programs.Count > 0) await InstallGuestEndAsync().ConfigureAwait(false);
             if (OciRoot is not null) await EnterImageAsync().ConfigureAwait(false);
+            // A restored guest has its volumes mounted as they were saved.
+            if (_volumes.Length > 0) await MountVolumesAsync().ConfigureAwait(false);
         }
         if (_mounts.Length > 0) await MountAllAsync().ConfigureAwait(false);
         await InstallProgramsAsync().ConfigureAwait(false);
