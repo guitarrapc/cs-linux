@@ -78,6 +78,8 @@ internal static class StateLayout
     /// for the dispatcher to link it to the code it runs next (<see cref="NativeCode.Link"/>).
     /// </summary>
     public const int LinkSite = 504;
+    /// <summary>arm64: the stub a guarded region's entry leads to (<see cref="NativeCode.StaleStub"/>).</summary>
+    public const int A64Stale = 512;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed

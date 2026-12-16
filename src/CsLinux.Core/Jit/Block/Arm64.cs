@@ -29,6 +29,8 @@ internal sealed class Arm64
     {
         Count = 0;
         Split = -1;
+        EntryImm = -1;
+        (HotRun, ColdRun) = (0, 0);
         _labels.Clear();
         _fixes.Clear();
     }
@@ -38,6 +40,37 @@ internal sealed class Arm64
 
     /// <summary>What follows is cold.</summary>
     public void MarkCold() => Split = Count;
+
+    /// <summary>The word of the <see cref="MovEntry"/> (-1: none).</summary>
+    public int EntryImm { get; private set; } = -1;
+
+    /// <summary>rd = the address the code starts at: four words NativeCode.Add fills in (0 until then).</summary>
+    public void MovEntry(int rd)
+    {
+        EntryImm = Count;
+        Emit(0xd2800000 | (uint)rd); // movz rd, #0
+        for (int hw = 1; hw < 4; hw++) Emit(0xf2800000 | (uint)hw << 21 | (uint)rd); // movk rd, #0, lsl 16 * hw
+    }
+
+    /// <summary>Puts v in the <see cref="MovEntry"/>.</summary>
+    public void SetEntry(ulong v)
+    {
+        if (EntryImm < 0) return;
+        for (int hw = 0; hw < 4; hw++)
+            _code[EntryImm + hw] = _code[EntryImm + hw] & ~(0xffffu << 5) | ((uint)(v >> (16 * hw)) & 0xffff) << 5;
+    }
+
+    /// <summary>Where the code's two parts went (NativeCode.Add): cold 0 if in one piece.</summary>
+    public long HotRun { get; private set; }
+
+    public long ColdRun { get; private set; }
+
+    public void Placed(long hot, long cold) => (HotRun, ColdRun) = (hot, cold);
+
+    /// <summary>Where word runs, once <see cref="Placed"/>.</summary>
+    public long RunAt(int word) => ColdRun == 0 || Split < 0 || word < Split ? HotRun + 4L * word : ColdRun + 4L * (word - Split);
+
+    public void Nop() => Emit(0xd503201f);
 
     public void Emit(uint w)
     {
@@ -52,6 +85,9 @@ internal sealed class Arm64
     }
 
     public void Bind(int label) => _labels[label] = Count;
+
+    /// <summary>The word a bound label is at.</summary>
+    public int Offset(int label) => _labels[label];
 
     /// <summary>Fixes the branches to labels; false if one is out of its reach (TBZ: 32 KiB).</summary>
     /// <summary>Fills in the branches for the code in one piece; false if one is out of reach.</summary>

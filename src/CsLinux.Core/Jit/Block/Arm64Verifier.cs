@@ -364,13 +364,13 @@ internal sealed class Arm64Verifier
         {
             if (!Read((int)(w >> 5 & 31), false, out var t)) return false;
             if (t.Kind == K.CodePtr) return true;
-            if (t.Kind == K.Stub && t.A == L.A64Exit) return !IsSecret(_r[17]) || Fail("exit with a secret pc");
+            if (t.Kind == K.Stub && t.A is L.A64Exit or L.A64Stale) return !IsSecret(_r[17]) || Fail("exit with a secret pc");
             return Fail("br to something not code");
         }
         if ((w & 0xfffffc1f) == 0xd63f0000)
         {
             if (!Read((int)(w >> 5 & 31), false, out var t)) return false;
-            if (t.Kind != K.Stub || t.A == L.A64Exit) return Fail("blr to something not a stub");
+            if (t.Kind != K.Stub || t.A is L.A64Exit or L.A64Stale) return Fail("blr to something not a stub");
             // The stubs keep the guest's registers (and x17, NZCV); they may leave anything in x9-x11
             // and the V registers; x16 is the result.
             _r[9] = _r[10] = _r[11] = Secret;
@@ -381,6 +381,7 @@ internal sealed class Arm64Verifier
         if ((w & 0xffffffe0) == 0xd53b4200) return Write(rt, false, Public); // MRS NZCV
         if ((w & 0xffffffe0) == 0xd51b4200) return Read(rt, false, out var f) && Flags(f, Public); // MSR NZCV
         if ((w & 0xfffff0ff) == 0xd503305f) return true; // CLREX
+        if (w == Arm64Emitter.GuardNop) return true; // NOP: the entry a guard turns into a b
         return Fail("branch or system instruction not allowed");
     }
 
@@ -680,7 +681,7 @@ internal sealed class Arm64Verifier
                 {
                     L.Nzcv or L.Tpidr or L.Budget or L.Reason or L.Epoch or L.ExAddr or L.ExVal or L.Gen or L.LinkGen => Public,
                     L.VRegs => new V(K.VRegs, 0),
-                    L.A64Exit or L.A64Miss or L.A64MissW or L.A64Helper => new V(K.Stub, off),
+                    L.A64Exit or L.A64Miss or L.A64MissW or L.A64Helper or L.A64Stale => new V(K.Stub, off),
                     _ => Secret,
                 };
                 return true;
@@ -710,6 +711,7 @@ internal sealed class Arm64Verifier
             case K.Const when InSlots(b.A):
                 if ((b.A & 15) != 0 || off < 0 || off + bytes > 48 || b.A + off + bytes > _slotsEnd || bytes != 8) return Fail("link slot load");
                 if (off is 0 or 24) v = new V(K.CodePtr);
+                else if (off is 8 or 32) v = new V(K.Cell);
                 return true;
             default:
                 return Fail($"load through a {b.Kind} base");
@@ -751,6 +753,7 @@ internal sealed class Arm64Verifier
             case K.Const when InSlots(b.A):
                 if ((b.A & 15) != 0 || off < 0 || off + bytes > 48 || b.A + off + bytes > _slotsEnd || bytes != 8) return Fail("link slot store");
                 if (off is 0 or 24) return value.Kind == K.CodePtr || Fail("link slot code not a code pointer");
+                if (off is 8 or 32) return value.Kind == K.Cell || Fail("link slot cell not a cell");
                 return !IsSecret(value) || Fail("secret into a link slot");
             default:
                 return Fail($"store through a {b.Kind} base");

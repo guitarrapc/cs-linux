@@ -260,11 +260,9 @@ internal sealed unsafe class BlockCpu
             *(long*)(_s + L.A64MissW) = _nc.MissStub[1];
             *(long*)(_s + L.A64Helper) = _nc.HelperStub;
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
-            if (!NativeCode.IsArm64)
-            {
-                _nc.AddStaleStub((long)_xjump);
-                _threshold = X64Threshold;
-            }
+            _nc.AddStaleStub((long)_xjump);
+            *(long*)(_s + L.A64Stale) = _nc.StaleStub;
+            if (!NativeCode.IsArm64) _threshold = X64Threshold;
         }
         *(ulong*)(_s + L.Gen) = _gen;
         *(ulong*)(_s + L.LinkGen) = 1;
@@ -1157,7 +1155,7 @@ internal sealed unsafe class BlockCpu
         long start = Stopwatch.GetTimestamp();
         if (s_a64Dry && !NativeCode.IsArm64 && Arm64Emitter.Handles(blocks, out _)) Arm64Emitter.Emit(_nc, (long)_xjump, blocks, dry: true);
         nint stale = 0;
-        nint code = NativeCode.IsArm64 ? Arm64Emitter.Emit(_nc, (long)_xjump, blocks) : NativeEmitter.Emit(_nc, (long)_xjump, blocks, out stale);
+        nint code = NativeCode.IsArm64 ? Arm64Emitter.Emit(_nc, (long)_xjump, blocks, out stale) : NativeEmitter.Emit(_nc, (long)_xjump, blocks, out stale);
         b.Stale = stale;
         b.ArenaGen = _nc.Generation;
         Interlocked.Add(ref _compileTicks, Stopwatch.GetElapsedTime(start).Ticks);
@@ -1413,7 +1411,7 @@ internal sealed unsafe class BlockCpu
                     _native[4 * i] = InvalidTag;
                     if (_nc != null) _xjump[4 * i] = InvalidTag;
                 }
-                // Only native code links to native code; x64 code stops links at its entry.
+                // Only native code links to native code; its entry guard stops links there.
                 if (b.Native != 0 && !Guard(b)) dropped = true;
             }
             if (dropped) Unlink("vpage");
