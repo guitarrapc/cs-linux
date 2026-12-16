@@ -161,8 +161,10 @@ internal sealed unsafe class NativeCode : IDisposable
             try
             {
                 if (Ftruncate(fd, (long)ArenaSize) != 0) throw new InvalidOperationException($"bbjit: ftruncate failed ({Marshal.GetLastPInvokeError()})");
-                _write = (byte*)Mmap(0, ArenaSize, ProtRead | ProtWrite, MapShared, fd, 0);
-                _arena = (byte*)Mmap(0, ArenaSize, ProtRead | ProtExec, MapShared, fd, 0);
+                // Each view between guard pages (no access): code that runs off either end of the
+                // arena, or a write that does, faults instead of reaching what lies next to it.
+                _write = (byte*)MapGuarded(ProtRead | ProtWrite, fd);
+                _arena = (byte*)MapGuarded(ProtRead | ProtExec, fd);
                 if ((nint)_write == -1 || (nint)_arena == -1)
                     throw new InvalidOperationException($"bbjit: mmap of the code arena failed ({Marshal.GetLastPInvokeError()})");
             }
@@ -542,6 +544,28 @@ internal sealed unsafe class NativeCode : IDisposable
         else ((delegate* unmanaged<byte*, byte*, nint, void>)_flush)(write, exec, length);
     }
 
+    /// <summary>
+    /// Testing the crash handler only (CSLINUX_BBJIT_INJECT=crash): an undefined instruction at the
+    /// arena's end, which no translation reaches, for the CPU to call.
+    /// </summary>
+    public nint FaultForTest()
+    {
+        int at = (int)ArenaSize - 64;
+        JitWritable(true);
+        if (IsArm64) *(uint*)(_write + at) = 0; // udf #0
+        else { _write[at] = 0x0f; _write[at + 1] = 0x0b; } // ud2
+        JitWritable(false);
+        if (IsArm64) FlushCache(_write + at, _arena + at, 4);
+        return (nint)(_arena + at);
+    }
+
+    /// <summary>Makes code written at p (outside the arena, mapped once) visible to instruction fetch.</summary>
+    public void FlushForeign(byte* p, int length)
+    {
+        // x64 keeps instruction fetch coherent with stores.
+        if (IsArm64) FlushCache(p, p, length);
+    }
+
     /// <summary>macOS: makes the MAP_JIT arena writable (and not executable) for this thread, or back.</summary>
     private static void JitWritable(bool writable)
     {
@@ -648,6 +672,9 @@ internal sealed unsafe class NativeCode : IDisposable
     /// guest's from the state, the budget and NZCV, and branches to the code; the exit (x17 the
     /// next pc) stores them and returns x17.
     /// </summary>
+    /// <summary>FPSR's cumulative bits: QC (27), IDC (7), IXC, UFC, OFC, DZC and IOC (4-0).</summary>
+    private const uint FpsrSticky = 1u << 27 | 0x9f;
+
     private static int EmitArm64Entry(Arm64 a)
     {
         const int S = Arm64Emitter.S, B = Arm64Emitter.Budget;
@@ -674,6 +701,9 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Ldr(B, S, L.Budget);
         a.LdrW(9, S, L.Nzcv);
         a.MsrNzcv(9);
+        // The host's FPSR from zero: what the guest's instructions run on the host set in it (QC
+        // of a saturating one, the cumulative exception flags) the exit adds to the guest's FPSR.
+        a.Emit(0xd51b443f); // msr fpsr, xzr
         a.Br(16);
         int exit = a.Count;
         a.Bind(bottom);
@@ -686,6 +716,20 @@ internal sealed unsafe class NativeCode : IDisposable
         a.StrW(Arm64.Zr, S, L.FlagKind);
         for (int g = 0; g < 32; g++)
             if (Arm64Emitter.Map[g] >= 0) a.Str(Arm64Emitter.Map[g], S, L.X + 8 * g);
+        // The host FPSR's sticky bits into the guest's FPSR (the word 16 bytes before the V
+        // registers), which kwemu and the helper read and write: QC and IDC, IXC, UFC, OFC, DZC, IOC.
+        int clean = a.NewLabel();
+        a.Emit(0xd53b4429); // mrs x9, fpsr
+        a.MovImm(10, FpsrSticky);
+        a.And(9, 9, 10);
+        a.Cbz(9, clean);
+        a.Ldr(10, S, L.VRegs);
+        a.SubImm(10, 10, 16);
+        a.LdrW(11, 10, 0);
+        a.Orr(11, 11, 9);
+        a.StrW(11, 10, 0);
+        a.Emit(0xd51b443f); // msr fpsr, xzr
+        a.Bind(clean);
         a.Mov(0, 17);
         for (int r = 14; r >= 8; r -= 2) a.LdpPost(r, r + 1, 31, 16, true);
         for (int r = 27; r >= 19; r -= 2) a.LdpPost(r, r + 1, 31, 16);
@@ -927,8 +971,8 @@ internal sealed unsafe class NativeCode : IDisposable
             }
             else
             {
-                Munmap((nint)_arena, ArenaSize);
-                Munmap((nint)_write, ArenaSize);
+                Munmap((nint)_arena - (nint)GuardSize, ArenaSize + 2 * GuardSize);
+                Munmap((nint)_write - (nint)GuardSize, ArenaSize + 2 * GuardSize);
             }
         }
         NativeMemory.Free(_slots);
@@ -1087,6 +1131,30 @@ internal sealed unsafe class NativeCode : IDisposable
     [DllImport("libc", EntryPoint = "munmap")]
     private static extern int Munmap(nint addr, nuint length);
 
+    /// <summary>Linux: the guard pages (no access) on each side of each view of the arena.</summary>
+    private const nuint GuardSize = 64 << 10;
+
+    /// <summary>Linux: a view of the memfd's ArenaSize bytes, with <see cref="GuardSize"/> bytes of no access on each side; -1 if refused.</summary>
+    private static nint MapGuarded(int prot, int fd)
+    {
+        nint r = Mmap(0, ArenaSize + 2 * GuardSize, 0, MapPrivate | LinuxMapAnon | LinuxMapNoReserve, -1, 0);
+        if (r == -1) return -1;
+        nint v = Mmap(r + (nint)GuardSize, ArenaSize, prot, MapShared | LinuxMapFixed, fd, 0);
+        if (v == -1) Munmap(r, ArenaSize + 2 * GuardSize);
+        return v;
+    }
+
+    /// <summary>Where the arena (the view code runs from) starts, and its size.</summary>
+    public nint ArenaStart => (nint)_arena;
+    public static nuint ArenaBytes => ArenaSize;
+
+    /// <summary>The arena where code runs: whether a host address is in it (a fault's, say).</summary>
+    public bool InArena(nint pc) => (nuint)(pc - (nint)_arena) < ArenaSize;
+
+    /// <summary>The offset in the arena of a host address in it.</summary>
+    public long ArenaOffset(nint pc) => pc - (nint)_arena;
+
+    private const int LinuxMapFixed = 0x10, LinuxMapAnon = 0x20, LinuxMapNoReserve = 0x4000;
     private const int ProtRead = 1, ProtWrite = 2, ProtExec = 4, MapShared = 1, MapPrivate = 2, MacMapAnon = 0x1000, MacMapJit = 0x800;
 
     [DllImport("libSystem.dylib", EntryPoint = "pthread_jit_write_protect_np")]

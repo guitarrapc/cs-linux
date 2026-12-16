@@ -830,6 +830,18 @@ it keeps a record that reproduces the disagreement without the workload:
   threads, no IL on the thread pool), so that a run translates at the
   same instruction every time and a sampled check picks the same runs.
   The guest's clock and interrupts still follow the host's time.
+- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
+  A guest program writes 1-12 random instructions (integer data
+  processing and flags, AdvSIMD and FP of any encoding, loads, stores and
+  LSE atomics on a buffer) and a RET into an executable page, and runs
+  them 12 times from the same random registers, V registers, NZCV, FPCR
+  and buffer: the first runs on kwemu, the later ones translated, and
+  every run must match the first. A seed reproduces a failure exactly
+  (`/g/fuzz <seed> <cases>`), and a failing case prints its words and
+  inputs. CI runs four seeds on every change and the compat workflow 40
+  new seeds a day on x64 and arm64. Its first run found that on x64 a
+  condition that always holds (CSEL ..., NV) clobbered lazy flags kept in
+  the host's, which a later FCCMP read.
 - `scripts/jit-safety-test.sh` (CI, x64 and arm64) tests all of this
   end to end: `CSLINUX_BBJIT_INJECT=movz-dead` makes the translator get
   one instruction wrong (`tests/CsLinux.Tests/Guest/inject.c` runs it);
@@ -842,6 +854,54 @@ it keeps a record that reproduces the disagreement without the workload:
 If something goes wrong with `--jit=block`, run it again with
 `CSLINUX_BBJIT_VERIFY=sample` (or `regions` if it is small) and attach
 the bundle; `--jit=none` runs everything on kwemu.
+
+When translated code itself faults (Linux x64 and arm64), a signal handler
+in front of the runtime's own one reports it and stops the process. A few
+instructions of machine code in a page of their own send a fault whose pc
+is outside every arena on to the runtime's handler (a
+NullReferenceException still works). A fault in an arena is a bug in the
+block JIT, never the guest's doing. It prints the arena offset, the last
+16 regions the dispatcher entered, the guest registers and the host's,
+writes the same to `crash-<pid>.txt` in the bundle directory, and lets the
+signal end the process: a hard stop rather than a guess at a state to go
+on from (`CSLINUX_BBJIT_CRASH=0`: no handler). Both views of the arena
+lie between 64 KiB of no-access guard pages on Linux, so code that runs
+off either end, or a write past it, faults there.
+`CSLINUX_BBJIT_ON_DIVERGENCE=disable` turns translation off for the rest
+of a run after one divergence.
+
+#### Threat model of the block JIT
+
+- **What the guest controls**: all of its own code and data, including
+  code written to defeat the translator (self-modifying code, code that
+  races the translator, every encoding of every instruction).
+- **What must hold**: the guest reaches nothing of the host process but
+  its own memory and the devices cslinux gives it. Other machines in the
+  same process (the Docker API, the library) stay apart. A wrong
+  translation must at worst give the guest a wrong result, never host
+  access.
+- **What enforces it**, in order: guest memory is reached only through
+  the software TLB, which is filled from the guest's page tables with
+  kwemu's permission checks. Guest memory is a reservation with guard
+  pages. Host addresses are page plus offset (Spectre v1). The arena is
+  W^X, with two views (memfd on Linux, a section on Windows, MAP_JIT per
+  thread on macOS) and guard pages on Linux. The verifier proves, on the
+  machine code itself, which instructions, memory accesses and branch
+  targets occur and that no secret flows to the guest; code it refuses
+  never runs. Faults in the arena stop the process.
+- **What is checked rather than proven**: that translations compute what
+  kwemu computes. Shadow runs, the fuzzer, the guest test programs and the
+  compat suites check this, and bundles and the repro make any
+  disagreement reproducible.
+- **What is left**: a bug in the verifier itself could let host-reaching
+  code run. There is no second wall inside the process (no separate JIT
+  process, no seccomp filter). For guests you do not trust, run cslinux
+  under the operating system's own sandbox (a container, seccomp,
+  AppArmor), or use `--jit=none`, which makes no code from what the guest
+  runs. Windows and macOS have no crash handler and no arena guard pages
+  yet. Where the host forbids executable memory (SELinux `execmem`,
+  `vm.memfd_noexec`, Windows ACG, a hardened-runtime macOS app without
+  the allow-jit entitlement), cslinux falls back to the interpreter.
 
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
 and over in one machine, as Go's `b.Loop()` does: each until its runs

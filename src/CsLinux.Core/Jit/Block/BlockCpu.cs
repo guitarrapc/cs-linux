@@ -102,6 +102,10 @@ internal sealed unsafe partial class BlockCpu
 
     private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
 
+    /// <summary>The last regions the dispatcher entered and this CPU's slot in the crash handler's table (<see cref="JitCrash"/>).</summary>
+    private readonly ulong* _ring;
+    private readonly int _crashSlot = -1;
+
     private readonly Dictionary<ulong, Block> _byPc = [];
     private readonly Dictionary<ulong, CodePage> _pages = [];
     private readonly Dictionary<ulong, VPage> _vpages = [];
@@ -305,6 +309,9 @@ internal sealed unsafe partial class BlockCpu
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
             _nc.AddStaleStub((long)_xjump);
             *(long*)(_s + L.A64Stale) = _nc.StaleStub;
+            _ring = JitCrash.NewRing();
+            _crashSlot = JitCrash.Register(_nc.ArenaStart, NativeCode.ArenaBytes, _s, _ring, _nc);
+            if (Environment.GetEnvironmentVariable("CSLINUX_BBJIT_INJECT") == "nre") JitCrash.TestRuntimeFault();
             _threshold = s_nativeThreshold;
         }
         *(ulong*)(_s + L.Gen) = _gen;
@@ -378,6 +385,8 @@ internal sealed unsafe partial class BlockCpu
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
+        JitCrash.Unregister(_crashSlot);
+        if (_ring != null) NativeMemory.Free(_ring);
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
         NativeMemory.AlignedFree(_native);
@@ -527,6 +536,9 @@ internal sealed unsafe partial class BlockCpu
             }
             long lim = (long)Math.Min(left, (ulong)MaxRun);
             Budget = lim;
+            if (_ring != null) JitCrash.Record(_ring, _pc, b.Native);
+            if (s_injectCrash && b.Native != 0 && b.Words != null && Array.Exists(b.Words, w => (w & ~31u) == InjectWord))
+                ((delegate* unmanaged<void>)_nc!.FaultForTest())();
             ulong next = Invoke(b);
             _linesDirty = true;
             int reason = Reason;
@@ -1168,7 +1180,7 @@ internal sealed unsafe partial class BlockCpu
     /// </summary>
     private Block? Lookup(ulong cpu, ulong pc)
     {
-        if (_quarantine != null && _quarantine.Contains(pc)) return null;
+        if (_disabled || _quarantine != null && _quarantine.Contains(pc)) return null;
         ref var e = ref _jump[JumpIndex(pc)];
         if (e.Tag == (pc ^ _epoch) && *e.Block!.Cell == _gen) return e.Block;
         bool known = _byPc.TryGetValue(pc, out var b);
@@ -1216,7 +1228,7 @@ internal sealed unsafe partial class BlockCpu
         var code = Translate(pc, lin);
         if (s_trace2) Console.Error.WriteLine($"bbjit: translate {pc:x} lin {lin:x} n {code?.Length ?? 0}");
         var nb = new Block(pc, lin, code);
-        if (s_shadow && code != null) nb.Words = new ReadOnlySpan<uint>(_base + lin + (pc & 0xfff), code.Length).ToArray();
+        if ((s_shadow || s_injectCrash) && code != null) nb.Words = new ReadOnlySpan<uint>(_base + lin + (pc & 0xfff), code.Length).ToArray();
         if (code != null)
         {
             if (_pages.TryGetValue(lin, out var p) && !Unchanged(lin))
@@ -1589,6 +1601,22 @@ internal sealed unsafe partial class BlockCpu
         (vp.Gen, vp.Lin) = (_gen, lin);
     }
 
+    /// <summary>
+    /// Forgets the blocks of virtual page vpn (mapping lin) whose first instruction kwemu runs: they
+    /// hold no code, so no page of translations drops them, and the jump cache would keep sending
+    /// that pc to kwemu after the guest wrote new code there (a JIT reusing its code memory).
+    /// </summary>
+    private void ForgetUntranslated(ulong vpn, ulong lin)
+    {
+        if (!_vpages.TryGetValue(vpn, out var vp)) return;
+        foreach (var b in vp.Blocks.ToArray())
+        {
+            if (b.N != 0 || b.Lin != lin) continue;
+            if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b) _byPc.Remove(b.Pc);
+            Forget(b);
+        }
+    }
+
     private void DropVPage(ulong vpn, ulong lin)
     {
         if (!_vpages.TryGetValue(vpn, out var vp)) return;
@@ -1905,6 +1933,7 @@ internal sealed unsafe partial class BlockCpu
             {
                 _shared?.Publish(page, this);
                 if (_pages.ContainsKey(page)) DropPage(page);
+                ForgetUntranslated(X[g] >> 12, page);
             }
             return;
         }
