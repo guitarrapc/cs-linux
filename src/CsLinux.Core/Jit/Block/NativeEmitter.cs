@@ -1455,6 +1455,11 @@ internal sealed class NativeEmitter
                         Materialize();
                         a.Load(R.Rax, S(L.Nzcv), 4);
                         break;
+                    case 4:
+                        // FPCR: the word before the V registers' file's FPSR (SimdFp).
+                        a.Load(R.Rax, S(L.VRegs));
+                        a.Load(R.Rax, new Mem(R.Rax, -20), 4);
+                        break;
                     default:
                         a.MovImm(R.Rax, i.Const);
                         break;

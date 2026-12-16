@@ -350,6 +350,7 @@ internal static class A64
             case 3:
                 if (op1 == 3 && crn == 13 && crm == 0 && op2 == 2) i.Sys = 1;
                 else if (op1 == 3 && crn == 4 && crm == 2 && op2 == 0) i.Sys = 2;
+                else if (l == 1 && op1 == 3 && crn == 4 && crm == 4 && op2 == 0) i.Sys = 4; // MRS FPCR (MSR stays with kwemu)
                 else if (l == 1 && op1 == 3 && crn == 0 && crm == 0 && op2 == 1) (i.Sys, i.Const) = (3, KwemuCtr);
                 else if (l == 1 && op1 == 3 && crn == 0 && crm == 0 && op2 == 7) (i.Sys, i.Const) = (3, KwemuDczid);
                 else return;

@@ -126,7 +126,7 @@ internal sealed unsafe class BlockCpu
     {
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
-        public long ColdWaiting, Native2, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+        public long ColdWaiting, PgdReturns, Native2, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
     private struct JumpEntry
@@ -341,7 +341,7 @@ internal sealed unsafe class BlockCpu
         else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         StopNative();
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
@@ -377,7 +377,7 @@ internal sealed unsafe class BlockCpu
     {
         var c = Unsafe.As<BlockCpu>(self);
         ((delegate*<object, long, void>)c._setPgd.Fn)(c._setPgd.Instance, pgd);
-        c.FlushAll();
+        c.FlushAll(pgd);
     }
 
     private static void FlushAllEntry(object self)
@@ -744,8 +744,36 @@ internal sealed unsafe class BlockCpu
         for (int i = 0; i < L.PageLines; i++) *(ulong*)(_s + L.Pages + 16 * i) = InvalidTag;
     }
 
+    /// <summary>CSLINUX_BBJIT_PGDGEN=0: every switch of address space starts a new generation.</summary>
+    private static readonly bool s_pgdGens = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_PGDGEN") != "0";
+
+    /// <summary>
+    /// The generation each address space (page table) was left in, while no flush came since: back
+    /// in it, its pages' translations run again without being checked (their mappings are as they
+    /// were). Any flush clears these (a range flush may be another address space's). One CPU only.
+    /// </summary>
+    private readonly Dictionary<long, ulong> _pgdGens = [];
+    private long _pgd = -1;
+    private ulong _genNext = 1;
+
+    private static readonly bool s_pgdCheck = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_PGDCHECK") == "1";
+
+    /// <summary>CSLINUX_BBJIT_PGDCHECK=1: the pages of the generation returned to map what they did.</summary>
+    private void CheckPgdReturn()
+    {
+        foreach (var (vpn, vp) in _vpages)
+            if (vp.Gen == _gen && (!Walk(_cpu, vpn << 12, AccExec, out ulong lin) || lin != vp.Lin))
+                Console.Error.WriteLine($"bbjit: pgd return: page {vpn << 12:x} no longer maps {vp.Lin:x}");
+    }
+
+    private void NewGen()
+    {
+        _gen = ++_genNext;
+        *(ulong*)(_s + L.Gen) = _gen;
+    }
+
     /// <summary>Follows kw_set_pgd and kw_flush_tlb_all.</summary>
-    private void FlushAll()
+    private void FlushAll(long pgd = -1)
     {
         if (_filled.Count > L.TlbSets / 8)
         {
@@ -758,9 +786,27 @@ internal sealed unsafe class BlockCpu
         }
         DropStack();
         Unlink("all");
-        // A new generation: the blocks of each page are checked again before they run (Lookup).
-        *(ulong*)(_s + L.Gen) = ++_gen;
         _flushes++;
+        // A new generation: the blocks of each page are checked again before they run (Lookup);
+        // or, back in an address space, the one it was left in.
+        if (pgd >= 0 && s_pgdGens && _shared == null)
+        {
+            if (_pgd >= 0) _pgdGens[_pgd] = _gen;
+            _pgd = pgd;
+            if (_pgdGens.Remove(pgd, out ulong g))
+            {
+                _gen = g;
+                *(ulong*)(_s + L.Gen) = _gen;
+                _c.PgdReturns++;
+                if (s_pgdCheck) CheckPgdReturn();
+                return;
+            }
+        }
+        else
+        {
+            _pgdGens.Clear();
+        }
+        NewGen();
     }
 
     /// <summary>Drops the stack page and the base registers' pages of the guest pages first to last.</summary>
@@ -811,6 +857,7 @@ internal sealed unsafe class BlockCpu
     private void FlushRange(ulong start, ulong end)
     {
         if (end <= start) return;
+        _pgdGens.Clear();
         ulong first = start >> 12, last = (end - 1) >> 12;
         if (last - first >= L.TlbSets)
         {
@@ -1545,6 +1592,7 @@ internal sealed unsafe class BlockCpu
     private void ResetLocked()
     {
         _c.Resets++;
+        _pgdGens.Clear();
         _byPc.Clear();
         _pages.Clear();
         foreach (var vp in _vpages.Values) RetireCell(vp.Cell);

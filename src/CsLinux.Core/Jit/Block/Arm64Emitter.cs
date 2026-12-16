@@ -715,6 +715,12 @@ internal sealed class Arm64Emitter
                 {
                     case 1: a.Ldr(d, S, L.Tpidr); break;
                     case 2: a.MrsNzcv(d); break;
+                    case 4:
+                        // FPCR: the word 20 bytes before the V registers (SimdFp).
+                        a.Ldr(T1, S, L.VRegs);
+                        a.SubImm(T1, T1, 20);
+                        a.LdrW(d, T1, 0);
+                        break;
                     default: a.MovImm(d, i.Const); break;
                 }
                 if (d == T0) Wr(i.Rt, T0);
