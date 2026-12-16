@@ -1731,10 +1731,13 @@ internal sealed unsafe partial class BlockCpu
     /// more and the guest one (the guest's thread runs kwemu while blocks wait in the queue: in an
     /// SDK build two thirds of the blocks kwemu ran had been queued; 100 runs of ls -l in Debian
     /// took 1.50 s with two, 1.40 s with three and 1.45 s with four on four x64 CPUs; arm64 keeps
-    /// two until it is measured there), else one.
+    /// two until it is measured there), else one. Each CPU of an SMP guest has its own on x64 too
+    /// (each translates the code it runs itself, so a process that moves to a CPU that has not
+    /// run its code waits for all of it again: five node runs under --cpus 4 took 11% less time
+    /// with three than with one, and four parallel jobs no longer); arm64 keeps one there.
     /// </summary>
     private int NativeWorkers => int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_WORKERS"), out int n) && n > 0
-        ? Math.Min(n, 8) : _shared == null && Environment.ProcessorCount >= 4 ? (NativeCode.IsArm64 ? 2 : 3) : 1;
+        ? Math.Min(n, 8) : Environment.ProcessorCount < 4 ? 1 : _shared == null ? (NativeCode.IsArm64 ? 2 : 3) : NativeCode.IsArm64 ? 1 : 3;
 
     private void NativeEnqueue(Block b, bool hot = false)
     {
@@ -1756,13 +1759,14 @@ internal sealed unsafe partial class BlockCpu
 
     /// <summary>
     /// How long a worker with nothing to do looks at the queues before it sleeps
-    /// (CSLINUX_BBJIT_POLL, microseconds; 0 sleeps at once): 500 µs with more than one worker,
-    /// else none. Blocks come in bursts; waking a sleeping worker is a futex call on the guest's
+    /// (CSLINUX_BBJIT_POLL, microseconds; 0 sleeps at once): 500 µs with more than one worker and
+    /// one guest CPU, else none (the workers of an SMP guest's CPUs polling took the host CPUs from
+    /// the guest's: four parallel jobs under --cpus 4 ran twice as long). Blocks come in bursts; waking a sleeping worker is a futex call on the guest's
     /// thread (about 6% of its time in an SDK `dotnet new`, which polling made 11% faster), and
     /// with a spare host CPU a polling one takes the block without it.
     /// </summary>
     private long PollTicks => (int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_POLL"), out int us) && us >= 0
-        ? us : _nworkers!.Length > 1 ? 500 : 0) * Stopwatch.Frequency / 1_000_000;
+        ? us : _nworkers!.Length > 1 && _shared == null ? 500 : 0) * Stopwatch.Frequency / 1_000_000;
 
     /// <summary>Workers polling the queues: while one is, a new block needs no signal (it looks again after it stops).</summary>
     private int _npolling;
