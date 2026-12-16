@@ -34,9 +34,9 @@ public class X64VerifierTests
         a.AluImm(X64.And, R.Rcx, (L.TlbSets - 1) << 5, false);
         a.Lea(R.Rdx, new Mem(R.Rax, bytes - 1));
         a.Shift(X64.Shr, R.Rdx, 12);
-        a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb + h, R.Rcx));
+        a.Alu(X64.Cmp, R.Rdx, new Mem(NativeCode.TlbBase, h, R.Rcx));
         a.J(CC.NE, miss);
-        a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
+        a.Load(R.Rdx, new Mem(NativeCode.TlbBase, h + 8, R.Rcx));
         a.Mov(R.Rcx, R.Rax, false);
         a.AluImm(X64.And, R.Rcx, 0xfff, false);
     }
@@ -143,6 +143,8 @@ public class X64VerifierTests
 
     [Theory]
     [InlineData("writes the state register")]
+    [InlineData("writes the TLB register")]
+    [InlineData("load through a TlbBase base")]
     [InlineData("writes the budget register")]
     [InlineData("load through a Public base")]
     [InlineData("jump through a register")]
@@ -168,6 +170,9 @@ public class X64VerifierTests
         Action<X64> bad = rule switch
         {
             "writes the state register" => a => a.AluImm(X64.Add, R.R15, 8),
+            // The TLB register is the TLB's address at every access; a set is reached only by an index.
+            "writes the TLB register" => a => a.AluImm(X64.Add, NativeCode.TlbBase, 32),
+            "load through a TlbBase base" => a => a.Load(R.Rdx, new Mem(NativeCode.TlbBase, 8)),
             "writes the budget register" => a => a.Mov(R.R14, x0),
             "load through a Public base" => a => a.Load(R.Rax, new Mem(x0)),
             "jump through a register" => a => a.JmpReg(x0),
@@ -205,7 +210,7 @@ public class X64VerifierTests
             "call to an address not a stub" => a => a.CallTo(0x7000_0600),
             // The miss stub finds its set from rax: a host address there would index the TLB.
             "miss stub with a secret address" => a => { a.Mov(R.Rax, R.R15); a.Mov(R.Rdx, x1); a.MovImm(R.R11, 8); a.CallTo(s_stubs.MissRead); },
-            "indexed access" => a => a.Load(x0, new Mem(R.R15, L.Tlb, x1)),
+            "indexed access" => a => a.Load(x0, new Mem(NativeCode.TlbBase, 0, x1)),
             // A page plus more than its offset: the guest address, not the offset in the page.
             "page plus more than an offset" => a =>
             {

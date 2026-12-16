@@ -691,8 +691,8 @@ rounds: this host's slow memory phases, described below.)
   times, with the hot blocks on its page that it branches or returns to
   (up to 32 blocks, 512 instructions). On Linux and Windows x64 it emits x64
   machine code straight into an executable arena, with sp, x30, x0-x3,
-  x19, x20 and x29 kept in host registers and flags taken from the
-  host's. On arm64 hosts it emits arm64 machine code: the guest's own
+  x19 and x29 kept in host registers, the TLB's address in another (so
+  each inline lookup encodes shorter) and flags taken from the host's. On arm64 hosts it emits arm64 machine code: the guest's own
   instructions with their registers renamed (x0-x8, x19-x26, x28-x30 and
   sp kept in host registers, NZCV in the host's), SIMD and floating point
   run on the host's V registers where it has the features. With

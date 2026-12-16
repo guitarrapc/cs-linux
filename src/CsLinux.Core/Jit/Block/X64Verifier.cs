@@ -21,11 +21,11 @@ namespace CsLinux.Jit.Block;
 /// next pc in rax not a secret, the miss stub with the address in rax and the tag in rdx not
 /// secrets (it finds the TLB set from rax itself); an indirect jump only through a link slot's or
 /// a jump cache entry's code field.</item>
-/// <item>rsp is never named outside those forms; r15 (the state) is never written, r14 (the budget) only by adding to or
+/// <item>rsp is never named outside those forms; r15 (the state) and r8 (the TLB's address) are never written, r14 (the budget) only by adding to or
 /// subtracting from itself.</item>
 /// <item>Memory is reached only through the state (stores to the guest registers, the flags'
 /// operands, TPIDR, NZCV, the exit reason, the exclusive monitor, the trace counters and the
-/// base registers' page lines), a TLB entry (r15 plus a TLB set index), a guest page's host
+/// base registers' page lines), a TLB entry (r8 plus a TLB set index), a guest page's host
 /// address from the TLB, a page line or the miss stub plus an offset of at most 12 bits (added, or
 /// as the index of the access) plus a
 /// displacement under 64 bytes (stores only through a write entry), the V register file, and link
@@ -50,6 +50,8 @@ internal sealed class X64Verifier
         Index,
         Budget,
         State,
+        /// <summary>The data TLB's host address (<see cref="NativeCode.TlbBase"/>).</summary>
+        TlbBase,
         /// <summary>A guest page's host address (or one at most a page from it); A 1 if writable.</summary>
         Page,
         /// <summary>A host address in a guest page; A 1 if writable.</summary>
@@ -72,7 +74,7 @@ internal sealed class X64Verifier
 
     private static readonly V Secret = new(K.Secret), Public = new(K.Public);
 
-    private const int Rax = 0, Rcx = 1, Rdx = 2, Rsp = 4, R11 = 11, R14 = 14, R15 = 15;
+    private const int Rax = 0, Rcx = 1, Rdx = 2, Rsp = 4, R11 = 11, R14 = 14, R15 = 15, Tlb = (int)NativeCode.TlbBase;
 
     /// <summary>The registers whose kinds change (the scratch ones); the guest's are always guest data.</summary>
     private static readonly int[] Tracked = [Rax, Rcx, Rdx, R11];
@@ -249,12 +251,13 @@ internal sealed class X64Verifier
         return null;
     }
 
-    /// <summary>The state at an entry: guest registers hold guest data, r14 the budget, r15 the state; the rest anything.</summary>
+    /// <summary>The state at an entry: guest registers hold guest data, r14 the budget, r15 the state, r8 the TLB; the rest anything.</summary>
     private void EntryState()
     {
         for (int r = 0; r < 16; r++) _r[r] = s_guest[r] ? Public : Secret;
         _r[R14] = new V(K.Budget);
         _r[R15] = new V(K.State);
+        _r[Tlb] = new V(K.TlbBase);
         _xpub = 0;
         _fpub = false;
     }
@@ -680,6 +683,7 @@ internal sealed class X64Verifier
     {
         if (r == Rsp) return Fail("writes rsp");
         if (r == R15) return Fail("writes the state register");
+        if (r == Tlb) return Fail("writes the TLB register");
         if (size == 4)
         {
             v = v.Kind switch
@@ -723,7 +727,7 @@ internal sealed class X64Verifier
         if (tlb)
         {
             if (size != 8) return Fail("TLB load size");
-            switch (off - L.Tlb)
+            switch (off)
             {
                 case 0 or 16: return true;
                 case 8: v = new V(K.Page, 0); return true;
@@ -848,7 +852,7 @@ internal sealed class X64Verifier
         }
     }
 
-    /// <summary>The operand's base and displacement; tlb: r15 plus a TLB set index.</summary>
+    /// <summary>The operand's base and displacement; tlb: r8 plus a TLB set index.</summary>
     private bool Address(in D d, out V b, out long off, out bool tlb)
     {
         b = default;
@@ -867,7 +871,7 @@ internal sealed class X64Verifier
                 return true;
             }
             if (b.Kind == K.Page) return Fail("page plus more than an offset");
-            if (b.Kind != K.State || x.Kind != K.Index || x.A > L.TlbBits || d.Scale != 1) return Fail("indexed access");
+            if (b.Kind != K.TlbBase || x.Kind != K.Index || x.A > L.TlbBits || d.Scale != 1) return Fail("indexed access");
             tlb = true;
         }
         return true;
