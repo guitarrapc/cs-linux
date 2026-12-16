@@ -331,7 +331,18 @@ internal sealed unsafe class BlockCpu
         // not there was built differently from the package, and running it interpreted would hide that.
         if (run == null || setPgd == null || flushAll == null || flushRange == null)
             throw new InvalidOperationException($"the kernel's table has no kw_run, kw_set_pgd, kw_flush_tlb_all and kw_flush_tlb_range at slots {KwRunSlot}..{KwFlushTlbRangeSlot}");
-        var cpu = new BlockCpu(machine, run, setPgd, flushAll, flushRange, shared);
+        BlockCpu cpu;
+        try
+        {
+            cpu = new BlockCpu(machine, run, setPgd, flushAll, flushRange, shared);
+        }
+        catch (InvalidOperationException e) when (e.Message.StartsWith("bbjit:", StringComparison.Ordinal))
+        {
+            // The host refuses executable memory (SELinux execmem, vm.memfd_noexec, Windows ACG, a
+            // macOS app without the allow-jit entitlement): the guest CPU interprets instead.
+            Console.Error.WriteLine($"cslinux: no block JIT, the guest CPU interprets ({e.Message})");
+            return null;
+        }
         table.Set(KwRunSlot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "bbjit.kw_run"));
         table.Set(KwSetPgdSlot, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "bbjit.kw_set_pgd"));
         table.Set(KwFlushTlbAllSlot, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "bbjit.kw_flush_tlb_all"));
