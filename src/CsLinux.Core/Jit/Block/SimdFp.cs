@@ -43,6 +43,8 @@ internal enum Hop : byte
     Crc,
     /// <summary>SHA512H, SHA512H2, SHA512SU0, SHA512SU1 and RAX1 (FEAT_SHA512, FEAT_SHA3).</summary>
     Sha512,
+    /// <summary>SDOT and UDOT (vector; FEAT_DotProd).</summary>
+    Dot,
 }
 
 /// <summary>
@@ -87,6 +89,7 @@ internal static unsafe class SimdFp
                 // SCVTF and UCVTF read a general register, the rest write one.
                 if (Bits(w, 18, 17) == 1) i.XRead = 1u << rn;
                 else i.XWrite = (sbyte)rd;
+                if (IsFjcvtzs(w)) i.HFlags = WritesFlags;
                 break;
             case Hop.Crc:
                 i.XRead = 1u << rn | 1u << rm;
@@ -111,6 +114,7 @@ internal static unsafe class SimdFp
     {
         if ((w & 0x7fe0e000) == 0x1ac04000) return Hop.Crc;
         if ((w & 0xffe0f000) == 0xce608000 || (w & 0xfffffc00) == 0xcec08000) return Hop.Sha512;
+        if ((w & 0x9fe0fc00) == 0x0e809400) return Hop.Dot;
         if ((w & 0x0e000000) != 0x0e000000) return Hop.None;
         if ((w & 0x9f200400) == 0x0e200400 || (w & 0xdf200400) == 0x5e200400) return Hop.ThreeSame;
         if ((w & 0x9f3e0c00) == 0x0e200800 || (w & 0xdf3e0c00) == 0x5e200800) return Hop.TwoMisc;
@@ -148,7 +152,7 @@ internal static unsafe class SimdFp
     /// <summary>With c null, only whether it runs w (0) or not; else runs it.</summary>
     private static int Run(Hop g, uint w, Ctx* c)
     {
-        if (c != null && g is not (Hop.Crc or Hop.Sha512 or Hop.Aes or Hop.Sha3 or Hop.Sha2 or Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table))
+        if (c != null && g is not (Hop.Crc or Hop.Sha512 or Hop.Dot or Hop.Aes or Hop.Sha3 or Hop.Sha2 or Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table))
         {
             // Floating point other than round to nearest, no flush to zero, no default NaN: kwemu.
             if ((*(uint*)(c->V - 20) & 0x07c00000) != 0) return 1;
@@ -178,6 +182,7 @@ internal static unsafe class SimdFp
             Hop.Aes => Aes(w, c),
             Hop.Sha3 => Sha3(w, c),
             Hop.Sha512 => Sha512(w, c),
+            Hop.Dot => Dot(w, c),
             Hop.Sha2 => Sha2(w, c),
             Hop.Crc => Crc(w, c),
             _ => 1,
@@ -1571,8 +1576,30 @@ internal static unsafe class SimdFp
         return sign << 31 | (b6 ^ 1) << 30 | (b6 != 0 ? 0x1fUL << 25 : 0) | mid << 23 | frac << 19;
     }
 
+    /// <summary>FJCVTZS Wd, Dn (FEAT_JSCVT).</summary>
+    public static bool IsFjcvtzs(uint w) => (w & 0xfffffc00) == 0x1e7e0000;
+
     private static int FpInt(uint w, Ctx* c)
     {
+        if (IsFjcvtzs(w))
+        {
+            if (c == null) return 0;
+            // JavaScript's ToInt32: toward zero, modulo 2^32; Z when that was exact and in range (not -0).
+            double v = BitConverter.UInt64BitsToDouble(Get(Reg(c, (int)Bits(w, 9, 5)), 0, 8));
+            uint js = 0;
+            bool z = false;
+            if (double.IsFinite(v))
+            {
+                double t = Math.Truncate(v), m = t % 4294967296.0;
+                if (m < 0) m += 4294967296.0;
+                js = (uint)m;
+                z = t == v && t >= int.MinValue && t <= int.MaxValue && !(v == 0 && double.IsNegative(v));
+            }
+            int rd = (int)(w & 31);
+            if (rd != 31) c->X[rd] = js;
+            SetNzcv(c, z ? 1u << 30 : 0);
+            return 0;
+        }
         int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5);
         bool sf = Bits(w, 31, 31) == 1;
         uint rmode = Bits(w, 20, 19), opc = Bits(w, 18, 16);
@@ -1715,6 +1742,26 @@ internal static unsafe class SimdFp
             }
         }
         Buffer.MemoryCopy(r, Reg(c, d), 16, 16);
+        return 0;
+    }
+
+    /// <summary>SDOT, UDOT (vector): each 32-bit lane of Vd adds the four products of its bytes in Vn and Vm.</summary>
+    private static int Dot(uint w, Ctx* c)
+    {
+        if (c == null) return 0;
+        bool q = Bits(w, 30, 30) == 1, u = Bits(w, 29, 29) == 1;
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        byte* vn = Reg(c, n), vm = Reg(c, m);
+        uint* vd = (uint*)Reg(c, d);
+        uint* r = stackalloc uint[4];
+        for (int k = 0; k < 4; k++)
+        {
+            int sum = 0;
+            for (int b = 0; b < 4; b++)
+                sum += u ? vn[4 * k + b] * vm[4 * k + b] : (sbyte)vn[4 * k + b] * (sbyte)vm[4 * k + b];
+            r[k] = q || k < 2 ? vd[k] + (uint)sum : 0;
+        }
+        for (int k = 0; k < 4; k++) vd[k] = r[k];
         return 0;
     }
 

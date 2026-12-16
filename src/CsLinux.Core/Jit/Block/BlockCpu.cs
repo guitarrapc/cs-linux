@@ -16,7 +16,7 @@ namespace CsLinux.Jit.Block;
 /// BasicBlockJIT): <see cref="Run"/> takes kwemu's kw_run in the kernel's function table, and
 /// the TLB hooks follow kw_set_pgd, kw_flush_tlb_all and kw_flush_tlb_range. A block (straight-line
 /// code up to a branch) that has started <see cref="Threshold"/> times is translated to IL, which
-/// .NET compiles on a thread of the pool (to x64 after <see cref="X64Threshold"/>); until then,
+/// .NET compiles on a thread of the pool (to native code after <see cref="NativeThreshold"/>); until then,
 /// and for what the translator does not take, kwemu runs the guest's code.
 /// </summary>
 /// <remarks>
@@ -60,15 +60,18 @@ internal sealed unsafe class BlockCpu
     public const int Threshold = 16;
 
     /// <summary>
-    /// How many times before it is translated to x64: each start of a cold block on kwemu costs a call
-    /// into kw_run, and x64 links do not end when code is dropped (it is guarded), so more code costs
-    /// less than it did. The SDK's new and build took 10-15% less than with <see cref="Threshold"/>; 2
-    /// was no better.
-    /// arm64's links still end on every drop (<see cref="L.LinkGen"/>): it keeps <see cref="Threshold"/>.
+    /// How many times before it is translated to native code (x64 or arm64): each start of a cold
+    /// block on kwemu costs a call into kw_run (about 2 us the first time, 1 us after, mostly cache
+    /// misses), and native links do not end when code is dropped (entries are guarded), so more
+    /// code costs less than it did. The SDK's new and build took 10-15% less on x64 than with
+    /// <see cref="Threshold"/>; 2 was no better. CSLINUX_BBJIT_THRESHOLD sets another.
     /// </summary>
-    public const int X64Threshold = 4;
+    public const int NativeThreshold = 4;
 
-    /// <summary>This CPU's threshold: <see cref="X64Threshold"/> with x64 code, else <see cref="Threshold"/>.</summary>
+    private static readonly int s_nativeThreshold =
+        int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_THRESHOLD"), out int t) && t is >= 1 and <= 255 ? t : NativeThreshold;
+
+    /// <summary>This CPU's threshold: <see cref="NativeThreshold"/> with native code, else <see cref="Threshold"/>.</summary>
     private readonly int _threshold = Threshold;
 
     /// <summary>Blocks before every translation is dropped (their methods are collected).</summary>
@@ -287,7 +290,7 @@ internal sealed unsafe class BlockCpu
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
             _nc.AddStaleStub((long)_xjump);
             *(long*)(_s + L.A64Stale) = _nc.StaleStub;
-            if (!NativeCode.IsArm64) _threshold = X64Threshold;
+            _threshold = s_nativeThreshold;
         }
         *(ulong*)(_s + L.Gen) = _gen;
         *(ulong*)(_s + L.LinkGen) = 1;

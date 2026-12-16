@@ -1155,8 +1155,8 @@ internal sealed class Arm64Emitter
                 ReEncode(w, Rd(), Rn(), RmF);
                 return;
             }
-            // SHA-512 through the helper always: the host need not have FEAT_SHA512.
-            if (!NativeSimd || i.Hop == Hop.Sha512)
+            // SHA-512 and FJCVTZS through the helper always: the host need not have FEAT_SHA512 or FEAT_JSCVT.
+            if (!NativeSimd || i.Hop == Hop.Sha512 || SimdFp.IsFjcvtzs(w))
             {
                 Helper(i);
                 return;

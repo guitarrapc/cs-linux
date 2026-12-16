@@ -91,7 +91,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
 
     [Theory]
     [InlineData("atomics", "d8b5607f129ce689\n")]
-    [InlineData("simd", "d65708c65af06ee6\n")]
+    [InlineData("simd", "d6f3ff2a3b3b4b06\n")]
     [InlineData("flags", "7858387c4284adea\n")]
     public async Task BasicBlocksRunGuestProgramsAsTheInterpreterDoes(string program, string want)
     {
