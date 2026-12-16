@@ -1205,16 +1205,13 @@ internal sealed class NativeEmitter
             {
                 uint op = Bits(w, 30, 30), o2 = Bits(w, 10, 10);
                 Prepare();
-                Ld(R.Rdx, rm, false, sf);
-                if (op == 0 && o2 == 1) a.Lea(R.Rdx, new Mem(R.Rdx, 1), sf);
-                else if (op == 1 && o2 == 0) a.Not(R.Rdx, sf);
-                else if (op == 1)
-                {
-                    a.Neg(R.Rdx, sf);
-                    _host = false;
-                }
-                Ld(R.R11, rn, false, sf);
+                // The condition first: making NZCV for it (HI/LS of an addition, ...) uses rcx and rdx.
+                // Nothing after it touches the host flags (loads keep them; -x is ~x + 1 through lea).
                 var cc = Cond(Bits(w, 15, 12));
+                Ld(R.Rdx, rm, false, sf);
+                if (op == 1) a.Not(R.Rdx, sf);
+                if (o2 == 1) a.Lea(R.Rdx, new Mem(R.Rdx, 1), sf);
+                Ld(R.R11, rn, false, sf);
                 a.Cmov(cc, R.Rdx, R.R11, sf);
                 St(rd, R.Rdx);
                 return false;
