@@ -28,9 +28,16 @@ internal sealed class Arm64
     public void Reset()
     {
         Count = 0;
+        Split = -1;
         _labels.Clear();
         _fixes.Clear();
     }
+
+    /// <summary>The word the code's cold part starts at (-1: none), which <see cref="NativeCode.Add(Arm64, ulong)"/> may put apart.</summary>
+    public int Split { get; private set; } = -1;
+
+    /// <summary>What follows is cold.</summary>
+    public void MarkCold() => Split = Count;
 
     public void Emit(uint w)
     {
@@ -47,33 +54,44 @@ internal sealed class Arm64
     public void Bind(int label) => _labels[label] = Count;
 
     /// <summary>Fixes the branches to labels; false if one is out of its reach (TBZ: 32 KiB).</summary>
-    public bool Resolve()
+    /// <summary>Fills in the branches for the code in one piece; false if one is out of reach.</summary>
+    public bool Resolve() => Resolve(0, 0);
+
+    /// <summary>
+    /// Fills in the branches for the code before <see cref="Split"/> at hot and the rest at cold
+    /// (byte addresses, or both 0 for one piece); false if one is out of reach.
+    /// </summary>
+    public bool Resolve(long hot, long cold)
     {
+        int split = Split < 0 || hot == 0 && cold == 0 ? int.MaxValue : Split;
+        long Run(int word) => word < split ? hot + 4L * word : cold + 4L * (word - split);
         foreach (var (at, label, kind) in _fixes)
         {
             int to = _labels[label];
             if (to < 0) throw new InvalidOperationException("arm64: unbound label");
-            int d = to - at;
+            long d = (Run(to) - Run(at)) / 4;
             switch (kind)
             {
                 case Fix.Imm26:
-                    _code[at] |= (uint)d & 0x3ffffff;
+                    if (d is < -(1 << 25) or >= 1 << 25) return false;
+                    _code[at] = _code[at] & ~0x3ffffffu | (uint)d & 0x3ffffff;
                     break;
                 case Fix.Imm19:
                     if (d is < -(1 << 18) or >= 1 << 18) return false;
-                    _code[at] |= ((uint)d & 0x7ffff) << 5;
+                    _code[at] = _code[at] & ~(0x7ffffu << 5) | ((uint)d & 0x7ffff) << 5;
                     break;
                 default:
                     if (d is < -(1 << 13) or >= 1 << 13) return false;
-                    _code[at] |= ((uint)d & 0x3fff) << 5;
+                    _code[at] = _code[at] & ~(0x3fffu << 5) | ((uint)d & 0x3fff) << 5;
                     break;
             }
         }
-        _fixes.Clear();
         return true;
     }
 
-    /// <summary>Copies the code (resolved) to dst.</summary>
+    /// <summary>Copies the words from first (to the end, or count of them) to dst.</summary>
+    public unsafe void CopyTo(byte* dst, int first, int count) => new ReadOnlySpan<uint>(_code, first, count).CopyTo(new Span<uint>(dst, count));
+
     public unsafe void CopyTo(byte* dst) => new ReadOnlySpan<uint>(_code, 0, Count).CopyTo(new Span<uint>(dst, Count));
 
     // ---- branches ------------------------------------------------------------------

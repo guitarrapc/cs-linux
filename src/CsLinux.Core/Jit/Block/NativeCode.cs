@@ -363,19 +363,72 @@ internal sealed unsafe class NativeCode : IDisposable
         if (OperatingSystem.IsMacOS()) PthreadJitWriteProtect(writable ? 0 : 1);
     }
 
-    /// <summary>Copies arm64 code in; 0 if the arena is full.</summary>
+    // arm64: windows of WindowSize bytes from the stubs' end, hot code from a window's start, cold
+    // code from WindowHot into it: a conditional branch (1 MiB) reaches across one.
+    private const int WindowSize = 512 << 10, WindowHot = 192 << 10;
+    private int _window = -1, _windowCold, _a64Bytes;
+
+    /// <summary>Starts the next window; false if the arena has none.</summary>
+    private bool NextWindow()
+    {
+        // Windows start at multiples of WindowSize; the first one's hot code after the stubs.
+        int at = _window < 0 ? 0 : _window + WindowSize;
+        if (at + WindowSize > (int)ArenaSize) return false;
+        _window = at;
+        _used = Math.Max(at, _stubsEnd);
+        _windowCold = Math.Max(at + WindowHot, _used);
+        if (at + WindowSize > _committed) Commit(ref _committed, at + WindowSize);
+        return true;
+    }
+
+    /// <summary>
+    /// Copies arm64 code in, its cold part (<see cref="Arm64.Split"/>) apart where its branches
+    /// reach (else in one piece); 0 if the arena is full. The code's branches are resolved for
+    /// where it goes.
+    /// </summary>
     public nint Add(Arm64 code, ulong pc = 0)
     {
-        if (_used + code.Length > (int)ArenaSize) return 0;
-        if (_used + code.Length > _committed) Commit(ref _committed, _used + code.Length);
-        byte* at = _arena + _used;
-        JitWritable(true);
-        code.CopyTo(_write + _used);
-        JitWritable(false);
-        FlushCache(_write + _used, at, code.Length);
-        if (s_dump != null) Dump(at, code.Length, pc);
-        _used = (_used + code.Length + 15) & ~15;
-        return (nint)at;
+        if (_window < 0 && !NextWindow()) return 0;
+        int len = code.Length, split = code.Split;
+        int hot = split < 0 ? len : 4 * split, rest = len - hot;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            int windowEnd = _window + WindowSize;
+            if (rest > 0 && _used + hot <= _window + WindowHot && _windowCold + rest <= windowEnd
+                && code.Resolve((long)(_arena + _used), (long)(_arena + _windowCold)))
+            {
+                byte* at = _arena + _used, c = _arena + _windowCold;
+                JitWritable(true);
+                code.CopyTo(_write + _used, 0, split);
+                code.CopyTo(_write + _windowCold, split, len / 4 - split);
+                JitWritable(false);
+                FlushCache(_write + _used, at, hot);
+                FlushCache(_write + _windowCold, c, rest);
+                if (s_dump != null) { Dump(at, hot, pc); Dump(c, rest, pc); }
+                _used = (_used + hot + 15) & ~15;
+                _windowCold = (_windowCold + rest + 15) & ~15;
+                _a64Bytes += len;
+                return (nint)at;
+            }
+            // In one piece: in the hot part's room, else from the cold part's on.
+            bool inHot = _used + len <= _window + WindowHot;
+            int place = inHot ? _used : _windowCold + len <= windowEnd ? _windowCold : -1;
+            if (place >= 0 && code.Resolve(0, 0))
+            {
+                byte* at = _arena + place;
+                JitWritable(true);
+                code.CopyTo(_write + place, 0, len / 4);
+                JitWritable(false);
+                FlushCache(_write + place, at, len);
+                if (s_dump != null) Dump(at, len, pc);
+                if (inHot) _used = (_used + len + 15) & ~15;
+                else _windowCold = (_windowCold + len + 15) & ~15;
+                _a64Bytes += len;
+                return (nint)at;
+            }
+            if (len > WindowSize - WindowHot || !NextWindow()) return 0;
+        }
+        return 0;
     }
 
     private void Dump(byte* at, int length, ulong pc)
@@ -551,12 +604,12 @@ internal sealed unsafe class NativeCode : IDisposable
     public X64 Assembler { get; } = new();
 
     /// <summary>Bytes of the arena in use (the stubs and the code).</summary>
-    public int Used => _used + (_coldUsed - ColdStart);
+    public int Used => IsArm64 ? _stubsEnd + _a64Bytes : _used + (_coldUsed - ColdStart);
 
     public void Clear()
     {
         lock (_sites) _sites.Clear();
-        (_used, _slotsUsed, _coldUsed) = (_stubsEnd, 0, ColdStart);
+        (_used, _slotsUsed, _coldUsed, _window, _a64Bytes) = (_stubsEnd, 0, ColdStart, -1, 0);
         Generation++;
     }
 
@@ -574,7 +627,9 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Gives x64 code's entry its no-op back.</summary>
     public void Unguard(nint entry) => NativeEmitter.GuardNop.CopyTo(new Span<byte>(_write + ((byte*)entry - _arena), NativeEmitter.GuardSize));
 
-    public bool Full => _used > ColdStart - (1 << 20) || _coldUsed > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
+    public bool Full => IsArm64
+        ? _window + 2 * WindowSize > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096
+        : _used > ColdStart - (1 << 20) || _coldUsed > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
 
     /// <summary>A new link for an exit (unlinked), or 0 if there are none left (until <see cref="Clear"/>).</summary>
     public long NewSlot(int n = 1)

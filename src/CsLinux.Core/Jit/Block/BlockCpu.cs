@@ -1165,6 +1165,9 @@ internal sealed unsafe class BlockCpu
         b.Native = code;
         b.Code = null;
         b.More = null;
+        // Counted before it is ready: a dispatcher that sees it ready sees the count too, and so
+        // synchronizes (ISB) before it runs code it may have fetched before it was written.
+        Interlocked.Increment(ref _published);
         // Last: the dispatcher runs the code once it sees it ready (volatile: the rest before).
         b.Ready = true;
         Interlocked.Increment(ref _c.Native2);
@@ -1557,11 +1560,7 @@ internal sealed unsafe class BlockCpu
                     live = b.ResetGen == _resetGen && b.Gen != Dead;
                     made = live && TryNative(b);
                 }
-                if (made)
-                {
-                    Interlocked.Increment(ref _published);
-                }
-                else if (live && RuntimeFeature.IsDynamicCodeSupported)
+                if (!made && live && RuntimeFeature.IsDynamicCodeSupported)
                 {
                     Volatile.Write(ref b.Claimed, 0);
                     Enqueue(b);
