@@ -1886,6 +1886,26 @@ internal sealed partial class NativeEmitter
             // Write-back first: the data moves touch only V registers.
             WriteBack(i);
             a.Load(R.Rcx, S(L.VRegs));
+            if (i.Selem != 0)
+            {
+                // Interleaved or single-lane: element by element.
+                foreach (var (_, voff, moff) in A64.StructMoves(i))
+                {
+                    if (i.Load)
+                    {
+                        a.Load(R.R11, new Mem(R.Rdx, moff), i.Esize);
+                        a.Store(new Mem(R.Rcx, voff), R.R11, i.Esize);
+                    }
+                    else
+                    {
+                        a.Load(R.R11, new Mem(R.Rcx, voff), i.Esize);
+                        a.Store(new Mem(R.Rdx, moff), R.R11, i.Esize);
+                    }
+                }
+                if (A64.ZeroUpper(i))
+                    for (int k = 0; k < i.Regs; k++) a.StoreImm(new Mem(R.Rcx, 16 * i.Reg(k) + 8), 0);
+                return;
+            }
             for (int k = 0; k < i.Regs; k++) VAccess(i.Reg(k), k * bytes, i);
             return;
         }
