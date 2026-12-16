@@ -44,6 +44,8 @@ jobs:
             CSLINUX_BBJIT_TRACE=1 CSLINUX_BBJIT_A64DRY=$dry alone/cslinux --jit=block --timeout 120 -v "$PWD/tests/CsLinux.Tests/Guest:/g:ro" -c '/g/flags; /g/flags' 2>trace.txt
             grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code (A64DRY=$dry)"; grep -E "refused" trace.txt | head; exit 1; }
           done
+      - name: Block JIT checks (shadow runs, divergence bundles, repro, deterministic mode)
+        run: scripts/jit-safety-test.sh alone/cslinux
       - name: Publish (ReadyToRun)
         run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out
       - name: Smoke test
@@ -130,5 +132,7 @@ jobs:
           time CSLINUX_BBJIT_HOSTCALL=0 $bin --jit=block --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
           time $bin --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
           scripts/smoke-test.sh $bin
+      - name: Block JIT checks (shadow runs, divergence bundles, repro, deterministic mode)
+        run: scripts/jit-safety-test.sh out-aot/cslinux
       - name: Test (JIT)
         run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64"

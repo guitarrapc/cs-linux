@@ -2,13 +2,13 @@
 # The guest side of scripts/compat-test.sh (Debian, as root). Prints "compat: all passed" at the end.
 set -eu
 dir=$(dirname "$0")
-[ -f "$dir/ca.crt" ] && export GIT_SSL_CAINFO="$dir/ca.crt"
+[ -f "$dir/ca.crt" ] && export GIT_SSL_CAINFO="$dir/ca.crt" CARGO_HTTP_CAINFO="$dir/ca.crt"
 step() { echo "compat: $*"; }
 fail() { echo "compat: FAILED: $*"; exit 1; }
 
 step "apt-get install"
 apt-get update >/dev/null 2>&1 || fail "apt-get update"
-apt-get install -y --no-install-recommends python3 libpython3.13-testsuite gcc libc6-dev make git nodejs >/dev/null 2>&1 \
+apt-get install -y --no-install-recommends python3 libpython3.13-testsuite gcc libc6-dev make git nodejs rustc cargo >/dev/null 2>&1 \
   || fail "apt-get install"
 
 # CPython: modules whose tests pass on Linux and in the guest (test_socket's UDPLITE tests don't:
@@ -43,6 +43,22 @@ for i in 1 2; do
   got=$(node "$dir/v8.js") || fail "node exited with $?"
   [ "$got" = "$want" ] || fail "node printed: $got"
 done
+echo "$got"
+
+# Rust: a new cargo project with dependencies from crates.io, built and run (each step timed).
+step "rust: cargo new, build, run"
+now() { date +%s.%N; }
+since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }'; }
+export CARGO_TERM_COLOR=never
+cd /tmp && t=$(now) && cargo new -q app || fail "cargo new"
+echo "cargo new: $(since "$t") s"
+cd app && cp "$dir/rust-app/main.rs" src/ && cargo add -q regex@1 serde_json@1 sha2@0.10 || fail "cargo add"
+t=$(now); cargo build --release -q || fail "cargo build"
+echo "cargo build --release: $(since "$t") s"
+want="193015 1000 b7113da4d5a35d961863ea4bd3ed3a6dfc8b53f52d4ffdbeb315e0a26189b618 863731"
+t=$(now); got=$(cargo run --release -q) || fail "cargo run"
+echo "cargo run --release: $(since "$t") s"
+[ "$got" = "$want" ] || fail "the program printed: $got"
 echo "$got"
 
 echo "compat: all passed"
