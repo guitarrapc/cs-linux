@@ -722,7 +722,9 @@ rounds: this host's slow memory phases, described below.)
   code is made and checked on threads of their own while the guest CPU
   runs the block (two with four or more host CPUs and one guest CPU, else
   one; `CSLINUX_BBJIT_WORKERS=<n>` sets the count, `CSLINUX_BBJIT_ASYNC=0`
-  makes it on the guest's thread), a block the CPU keeps coming back to
+  makes it on the guest's thread; with more than one, an idle worker
+  polls the queue for 500 µs before it sleeps, so the guest's thread
+  rarely has to wake one, `CSLINUX_BBJIT_POLL=<µs>` sets it), a block the CPU keeps coming back to
   before it is made going to the front of their queue; IL blocks (those it refuses) are compiled on the
   thread pool, the busiest first. `CSLINUX_BBJIT_VERIFY` checks
   translations against the guest CPU while a workload runs (shadow runs,
