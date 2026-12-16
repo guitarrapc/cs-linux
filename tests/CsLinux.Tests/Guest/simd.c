@@ -91,8 +91,65 @@ __attribute__((noinline)) static void crypto(void){
   MV(p128(vmull_p64(rnd(), rnd()))); 
   u64 v = rnd(); u32 c = (u32)rnd(); mix(__crc32b(c,(unsigned char)v)); mix(__crc32h(c,(unsigned short)v)); mix(__crc32w(c,(u32)v)); mix(__crc32d(c,v)); mix(__crc32cb(c,(unsigned char)v)); mix(__crc32cd(c,v));
 }
+__attribute__((noinline)) static void vec2(void){
+  // The integer forms the x64 code runs as SSE (NativeEmitter.Simd), in each size and both widths.
+  uint8x16_t a = rv(), b = rv(), c = rv(); uint8x8_t a8 = vget_low_u8(a), b8 = vget_low_u8(b), c8 = vget_high_u8(c);
+  uint8x16_t ix = vandq_u8(b, vdupq_n_u8(0x3f)); uint8x8_t ix8 = vget_low_u8(vandq_u8(c, vdupq_n_u8(0x1f)));
+  uint8x16x3_t t3 = { { a, b, c } }; uint8x8x4_t t4 = { { a8, b8, c8, a8 } }; uint8x16x2_t t2 = { { c, a } };
+  mixv(vqtbl3q_u8(t3, ix)); mixv(vcombine_u8(vtbl4_u8(t4, ix8), vqtbx1_u8(b8, a, ix8))); mixv(vqtbx2q_u8(a, t2, ix)); mixv(vqtbl1q_u8(a, ix));
+  mixv(vcombine_u8(vext_u8(a8, b8, 7), vext_u8(b8, a8, 1))); mixv(vextq_u8(b, c, 4)); mixv(vextq_u8(c, a, 15));
+  MV(u16(vcombine_u16(vzip1_u16(vreinterpret_u16_u8(a8), vreinterpret_u16_u8(b8)), vzip2_u16(vreinterpret_u16_u8(a8), vreinterpret_u16_u8(b8)))));
+  MV(u32(vcombine_u32(vzip2_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(c8)), vuzp1_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(c8)))));
+  mixv(vcombine_u8(vzip2_u8(a8, b8), vuzp1_u8(a8, b8))); MV(u64(vzip1q_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(b)))); MV(u64(vzip2q_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(c))));
+  MV(u16(vuzp2q_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b)))); MV(u32(vuzp2q_u32(vreinterpretq_u32_u8(c), vreinterpretq_u32_u8(b)))); MV(u64(vuzp1q_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(c)))); MV(u16(vzip1q_u16(vreinterpretq_u16_u8(c), vreinterpretq_u16_u8(a)))); MV(u32(vzip2q_u32(vreinterpretq_u32_u8(b), vreinterpretq_u32_u8(a))));
+  mix(vaddvq_u8(a)); mix(vaddv_u16(vreinterpret_u16_u8(b8))); mix(vaddvq_u16(vreinterpretq_u16_u8(c))); mix(vaddvq_u32(vreinterpretq_u32_u8(b))); mix(vaddv_u8(c8));
+  mixv(vcombine_u8(vpmax_u8(a8, b8), vpmin_u8(b8, c8))); MV(s16(vcombine_s16(vpmin_s16(vreinterpret_s16_u8(a8), vreinterpret_s16_u8(b8)), vpmax_s16(vreinterpret_s16_u8(c8), vreinterpret_s16_u8(a8)))));
+  MV(u32(vcombine_u32(vpadd_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(b8)), vpmax_u32(vreinterpret_u32_u8(c8), vreinterpret_u32_u8(a8))))); mixv(vpaddq_u8(a, b)); MV(s8(vpmaxq_s8(vreinterpretq_s8_u8(a), vreinterpretq_s8_u8(c)))); MV(u16(vpaddq_u16(vreinterpretq_u16_u8(c), vreinterpretq_u16_u8(b)))); MV(s32(vpminq_s32(vreinterpretq_s32_u8(a), vreinterpretq_s32_u8(b)))); mixv(vpminq_u8(c, a));
+  mixv(vcgeq_u8(a, b)); MV(u16(vcgtq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(c)))); MV(u16(vcgeq_s16(vreinterpretq_s16_u8(a), vreinterpretq_s16_u8(b)))); MV(u32(vcombine_u32(vcge_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(b8)), vclt_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(c8)))));
+  mixv(vtstq_u8(a, b)); MV(u32(vcombine_u32(vtst_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(b8)), vcgt_s32(vreinterpret_s32_u8(a8), vreinterpret_s32_u8(b8))))); MV(u64(vtstq_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(c)))); MV(u64(vcgeq_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(b))));
+  MV(s8(vmaxq_s8(vreinterpretq_s8_u8(a), vreinterpretq_s8_u8(b)))); MV(u16(vminq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(c)))); MV(u32(vcombine_u32(vmax_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(b8)), vmin_u32(vreinterpret_u32_u8(c8), vreinterpret_u32_u8(b8))))); MV(s16(vminq_s16(vreinterpretq_s16_u8(c), vreinterpretq_s16_u8(b)))); mixv(vminq_u8(a, c)); MV(s8(vminq_s8(vreinterpretq_s8_u8(c), vreinterpretq_s8_u8(b))));
+  MV(u16(vdupq_laneq_u16(vreinterpretq_u16_u8(a), 5))); mixv(vcombine_u8(vdup_laneq_u8(b, 13), vdup_laneq_u8(c, 2))); MV(s32(vdupq_laneq_s32(vreinterpretq_s32_u8(c), 3)));
+  mixv(vcopyq_laneq_u8(a, 3, b, 9)); MV(u16(vcopyq_laneq_u16(vreinterpretq_u16_u8(a), 7, vreinterpretq_u16_u8(c), 2))); MV(u64(vcopyq_laneq_u64(vreinterpretq_u64_u8(b), 1, vreinterpretq_u64_u8(a), 0)));
+  MV(u16(vcombine_u16(vmovn_u32(vreinterpretq_u32_u8(a)), vreinterpret_u16_u32(vmovn_u64(vreinterpretq_u64_u8(b)))))); MV(u16(vmovn_high_u32(vreinterpret_u16_u8(c8), vreinterpretq_u32_u8(a))));
+  MV(u32(vshll_n_u16(vreinterpret_u16_u8(a8), 3))); mixv(vreinterpretq_u8_u16(vshll_high_n_u8(b, 7))); MV(s32(vmovl_s16(vreinterpret_s16_u8(c8)))); MV(s64(vmovl_high_s32(vreinterpretq_s32_u8(a)))); MV(u64(vmovl_u32(vreinterpret_u32_u8(b8))));
+  MV(s16(vshrq_n_s16(vreinterpretq_s16_u8(a), 15))); MV(u32(vshrq_n_u32(vreinterpretq_u32_u8(b), 32))); MV(s32(vshrq_n_s32(vreinterpretq_s32_u8(c), 32))); MV(u16(vcombine_u16(vshr_n_u16(vreinterpret_u16_u8(a8), 9), vshr_n_u16(vreinterpret_u16_u8(b8), 1)))); MV(s32(vshrq_n_s32(vreinterpretq_s32_u8(a), 3)));
+  MV(u32(vcombine_u32(vshl_n_u32(vreinterpret_u32_u8(a8), 31), vshl_n_u32(vreinterpret_u32_u8(c8), 5)))); MV(s64(vshlq_n_s64(vreinterpretq_s64_u8(b), 17))); MV(u16(vshlq_n_u16(vreinterpretq_u16_u8(c), 1)));
+  MV(s8(vnegq_s8(vreinterpretq_s8_u8(a)))); MV(s32(vcombine_s32(vneg_s32(vreinterpret_s32_u8(b8)), vneg_s32(vreinterpret_s32_u8(c8))))); MV(s64(vnegq_s64(vreinterpretq_s64_u8(c))));
+  MV(u16(vcombine_u16(vrev64_u16(vreinterpret_u16_u8(a8)), vrev64_u16(vreinterpret_u16_u8(c8))))); MV(u16(vrev64q_u16(vreinterpretq_u16_u8(b))));
+  MV(u64(vaddq_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(b)))); mixv(vcombine_u8(vsub_u8(a8, c8), vadd_u8(b8, c8))); MV(u32(vsubq_u32(vreinterpretq_u32_u8(c), vreinterpretq_u32_u8(a))));
+  MV(s8(vqaddq_s8(vreinterpretq_s8_u8(a), vreinterpretq_s8_u8(b)))); MV(u16(vcombine_u16(vqsub_u16(vreinterpret_u16_u8(a8), vreinterpret_u16_u8(b8)), vqadd_u16(vreinterpret_u16_u8(c8), vreinterpret_u16_u8(a8))))); MV(s16(vqsubq_s16(vreinterpretq_s16_u8(c), vreinterpretq_s16_u8(a))));
+}
+// FPSR.QC after one saturating instruction, read right after it (the guest kernel need not keep FPSR across a task switch).
+#define QC(ins, ...) do { uint8x16_t r_; u64 f_; asm volatile("msr fpsr, xzr\n " ins "\n mrs %1, fpsr" : "=&w"(r_), "=r"(f_) : __VA_ARGS__); mixv(r_); mixl(f_ >> 27 & 1, __COUNTER__); } while (0)
+__attribute__((noinline)) static void vec3(void){
+  // More SSE forms: byte shifts, accumulate, narrowing (saturating: FPSR.QC), widening, TRN, max/min across, MUL/MLA, NOT.
+  uint8x16_t a = rv(), b = rv(), c = rv(); uint8x8_t a8 = vget_low_u8(a), b8 = vget_low_u8(b), c8 = vget_high_u8(c);
+  int8x16_t sa = vreinterpretq_s8_u8(a);
+  MV(s8(vshrq_n_s8(sa, 4))); MV(s8(vshrq_n_s8(sa, 7))); MV(s8(vshrq_n_s8(sa, 8))); mixv(vshrq_n_u8(a, 2)); mixv(vshrq_n_u8(b, 8)); mixv(vshlq_n_u8(c, 6)); mixv(vcombine_u8(vshl_n_u8(a8, 1), vshr_n_u8(b8, 5)));
+  mixv(vsraq_n_u8(a, b, 3)); MV(s8(vsraq_n_s8(sa, vreinterpretq_s8_u8(c), 8))); MV(u32(vsraq_n_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b), 19))); MV(s16(vsraq_n_s16(vreinterpretq_s16_u8(c), vreinterpretq_s16_u8(a), 16))); MV(u64(vsraq_n_u64(vreinterpretq_u64_u8(b), vreinterpretq_u64_u8(c), 64)));
+  mixv(vcombine_u8(vshrn_n_u16(vreinterpretq_u16_u8(a), 4), vshrn_n_u16(vreinterpretq_u16_u8(b), 8))); MV(u16(vshrn_high_n_u32(vreinterpret_u16_u8(c8), vreinterpretq_u32_u8(a), 13))); MV(u32(vcombine_u32(vshrn_n_u64(vreinterpretq_u64_u8(b), 32), vshrn_n_u64(vreinterpretq_u64_u8(c), 1))));
+  mixv(vcombine_u8(vqmovun_s16(vreinterpretq_s16_u8(a)), vqmovn_u16(vreinterpretq_u16_u8(b))));
+  mixv(vqmovun_high_s16(c8, vshrq_n_s16(vreinterpretq_s16_u8(b), 7)));
+  MV(s8(vcombine_s8(vqmovn_s16(vreinterpretq_s16_u8(c)), vqmovn_s16(vshrq_n_s16(vreinterpretq_s16_u8(a), 8)))));
+  MV(u16(vcombine_u16(vqmovun_s32(vreinterpretq_s32_u8(a)), vqmovn_s32(vreinterpretq_s32_u8(b))))); MV(u16(vqmovn_high_u32(vreinterpret_u16_u8(a8), vreinterpretq_u32_u8(c))));
+  uint16x4_t n5 = vqmovn_u32(vshrq_n_u32(vreinterpretq_u32_u8(c), 15)); MV(u16(vcombine_u16(n5, n5)));
+  MV(s8(vqaddq_s8(sa, vreinterpretq_s8_u8(b)))); MV(u16(vqsubq_u16(vreinterpretq_u16_u8(a), vshrq_n_u16(vreinterpretq_u16_u8(a), 1))));
+  MV(u16(vaddl_u8(a8, b8))); MV(s16(vaddl_high_s8(sa, vreinterpretq_s8_u8(c)))); MV(u32(vaddw_u16(vreinterpretq_u32_u8(a), vreinterpret_u16_u8(c8)))); MV(s64(vaddw_high_s32(vreinterpretq_s64_u8(b), vreinterpretq_s32_u8(a))));
+  MV(s32(vsubl_s16(vreinterpret_s16_u8(a8), vreinterpret_s16_u8(b8)))); MV(u16(vsubw_high_u8(vreinterpretq_u16_u8(c), a))); MV(u64(vsubl_high_u32(vreinterpretq_u32_u8(b), vreinterpretq_u32_u8(c))));
+  mixv(vtrn1q_u8(a, b)); mixv(vtrn2q_u8(b, c)); MV(u16(vtrn1q_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(c)))); MV(u32(vtrn2q_u32(vreinterpretq_u32_u8(c), vreinterpretq_u32_u8(a)))); MV(u64(vtrn1q_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(b))));
+  mixv(vcombine_u8(vtrn2_u8(a8, b8), vtrn1_u8(c8, a8))); MV(u16(vcombine_u16(vtrn2_u16(vreinterpret_u16_u8(a8), vreinterpret_u16_u8(c8)), vtrn1_u16(vreinterpret_u16_u8(b8), vreinterpret_u16_u8(a8))))); MV(u32(vcombine_u32(vtrn2_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(b8)), vtrn1_u32(vreinterpret_u32_u8(c8), vreinterpret_u32_u8(b8)))));
+  mix(vmaxvq_u8(a)); mix(vminv_u8(b8)); mix(vmaxvq_s16(vreinterpretq_s16_u8(c))); mix(vminv_u16(vreinterpret_u16_u8(a8))); mix(vmaxvq_u32(vreinterpretq_u32_u8(b))); mix(vminvq_s32(vreinterpretq_s32_u8(a))); mix(vmaxv_s8(vreinterpret_s8_u8(c8))); mix(vminvq_s8(sa));
+  MV(u16(vmulq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b)))); MV(u32(vcombine_u32(vmul_u32(vreinterpret_u32_u8(a8), vreinterpret_u32_u8(c8)), vmls_u32(vreinterpret_u32_u8(b8), vreinterpret_u32_u8(a8), vreinterpret_u32_u8(c8)))));
+  MV(u32(vmlaq_u32(vreinterpretq_u32_u8(c), vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b)))); MV(s16(vmlsq_s16(vreinterpretq_s16_u8(a), vreinterpretq_s16_u8(b), vreinterpretq_s16_u8(c))));
+  mixv(vmvnq_u8(a)); mixv(vcombine_u8(vmvn_u8(b8), c8));
+  uint8x16_t h = vshrq_n_u8(a, 1);
+  QC("sqadd %0.16b, %2.16b, %3.16b", "w"(a), "w"(b)); QC("sqadd %0.16b, %2.16b, %3.16b", "w"(h), "w"(h)); QC("uqadd %0.8b, %2.8b, %3.8b", "w"(a), "w"(c));
+  QC("sqsub %0.8h, %2.8h, %3.8h", "w"(c), "w"(a)); QC("uqsub %0.4h, %2.4h, %3.4h", "w"(b), "w"(a)); QC("uqsub %0.16b, %2.16b, %3.16b", "w"(a), "w"(h));
+  QC("sqxtun %0.8b, %2.8h", "w"(a)); QC("sqxtun %0.8b, %2.8h", "w"(vshrq_n_u16(vreinterpretq_u16_u8(a), 9))); QC("uqxtn %0.4h, %2.4s", "w"(b)); QC("sqxtn %0.8b, %2.8h", "w"(vreinterpretq_u8_s16(vshrq_n_s16(vreinterpretq_s16_u8(c), 8))));
+  QC("mov %0.16b, %2.16b\n sqxtn2 %0.16b, %3.8h", "w"(a), "w"(c)); QC("mov %0.16b, %2.16b\n uqxtn2 %0.8h, %3.4s", "w"(b), "w"(vshrq_n_u32(vreinterpretq_u32_u8(a), 17)));
+}
 void _start(void){
-  for (int i = 0; i < 400; i++) { fp(); vec(); crypto(); }
+  for (int i = 0; i < 400; i++) { fp(); vec(); vec2(); vec3(); crypto(); }
 #ifdef TRACE
   flush();
 #endif

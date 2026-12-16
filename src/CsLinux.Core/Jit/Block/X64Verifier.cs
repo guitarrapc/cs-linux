@@ -486,6 +486,11 @@ internal sealed class X64Verifier
                 if (p >= n) return false;
                 op = 0x200 | c[p++];
             }
+            else if (op == 0x13a)
+            {
+                if (p >= n) return false;
+                op = 0x300 | c[p++];
+            }
         }
         d.Op = op;
         bool modrm;
@@ -542,6 +547,10 @@ internal sealed class X64Verifier
             case 0x1ac or 0x1ba:
                 modrm = true;
                 imm = 1;
+                break;
+            case var o when IsSseOp(o):
+                modrm = true;
+                imm = o is 0x170 or 0x171 or 0x172 or 0x173 or 0x30f ? 1 : 0;
                 break;
             case 0x1ae:
                 modrm = true;
@@ -744,8 +753,8 @@ internal sealed class X64Verifier
             case K.Host:
                 return off >= 0 && off + size <= 64 || Fail("guest memory displacement");
             case K.VRegs:
-                // FPCR is the word 20 bytes before (SimdFp).
-                return off >= 0 && off + size <= 512 || off == -20 && size == 4 || Fail("V register file load out of range");
+                // FPCR and FPSR are the words 20 and 16 bytes before (SimdFp).
+                return off >= 0 && off + size <= 512 || off is -20 or -16 && size == 4 || Fail("V register file load out of range");
             case K.Cell:
                 return off == 0 && size == 8 || Fail("cell load");
             case K.Const when b.A == _zeroCell && _zeroCell != 0:
@@ -805,7 +814,8 @@ internal sealed class X64Verifier
                 return off >= 0 && off + size <= 64 || Fail("guest memory displacement");
             case K.VRegs:
                 if (IsSecret(value)) return Fail("secret into a V register");
-                return off >= 0 && off + size <= 512 || Fail("V register file store out of range");
+                // FPSR (QC) too.
+                return off >= 0 && off + size <= 512 || off == -16 && size == 4 || Fail("V register file store out of range");
             case K.Const when b.A >= _slots && b.A < _slotsEnd:
                 if ((b.A & 15) != 0 || off < 0 || off + size > 48 || b.A + off + size > _slotsEnd || size != 8) return Fail("link slot store");
                 return (off % 24) switch
@@ -1048,6 +1058,7 @@ internal sealed class X64Verifier
             case >= 0x1c8 and <= 0x1cf:
                 return Write(d.Reg, Generic(_r[d.Reg], Public), size);
             case 0x16f or 0x17f or 0x1ef or 0x174 or 0x175 or 0x176 or 0x229:
+            case var o when IsSseOp(o):
                 return Sse(d);
             default:
                 return Fail("instruction not allowed");
@@ -1144,10 +1155,60 @@ internal sealed class X64Verifier
         }
     }
 
+    /// <summary>
+    /// The SSE integer operations between XMM registers NativeEmitter's AdvSIMD code uses (66
+    /// prefix): unpacks, shuffles, shifts by an immediate, compares, min/max, adds and subtracts,
+    /// logic, psadbw, pshufb, pmovzx/sx, palignr; and movq between XMM and general registers.
+    /// </summary>
+    private static bool IsSseOp(int op) => op is (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
+        or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or (>= 0x1e8 and <= 0x1ee) or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
+        or 0x200 or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240) or 0x30f;
+
+    private void SetXpub(int x, bool pub) => _xpub = (_xpub & ~(1u << x)) | (pub ? 1u << x : 0);
+
+    private bool XPub(int x) => (_xpub >> x & 1) != 0;
+
     /// <summary>The SSE2 moves and compares: XMM registers only from and to the V register file.</summary>
     private bool Sse(in D d)
     {
         int x = d.Reg;
+        if (d.Op != 0x16f && d.Op != 0x17f && IsSseOp(d.Op) || d.Op == 0x16f && d.P66)
+        {
+            if (d.IsMem) return Fail("SSE operand in memory");
+            if (d.Lock || d.F3 && d.Op != 0x17e || !d.P66 && !(d.F3 && d.Op == 0x17e)) return Fail("SSE prefix");
+            switch (d.Op)
+            {
+                case 0x16e:
+                    // movd/movq xmm, r: guest data in, as the general register's.
+                    if (!Read(d.Rm, out var g)) return false;
+                    SetXpub(x, !IsSecret(g));
+                    return true;
+                case 0x1d7:
+                    // pmovmskb r32, xmm: the byte signs, to a general register.
+                    return Write(d.Reg, XPub(d.Rm) ? Public : Secret, 4);
+                case 0x17e when d.P66:
+                    // movd/movq r, xmm.
+                    return Write(d.Rm, XPub(x) ? Public : Secret, d.W ? 8 : 4);
+                case 0x17e:
+                    // movq xmm, xmm (F3): the low half.
+                    SetXpub(x, XPub(d.Rm));
+                    return true;
+                case 0x171 or 0x172 or 0x173:
+                    // Shifts by an immediate: of the register in r/m.
+                    return true;
+                case 0x170 or 0x16f or (>= 0x220 and <= 0x235):
+                    // pshufd, movdqa, pmovzx/sx: from r/m alone.
+                    SetXpub(x, XPub(d.Rm));
+                    return true;
+                case 0x1ef or 0x1f8 or 0x1f9 or 0x1fa or 0x1fb or 0x1df or 0x1d8 or 0x1d9 or 0x1e8 or 0x1e9 or 0x174 or 0x175 or 0x176 or 0x229 when d.Rm == x:
+                    // A register with itself: a constant (zero or all ones).
+                    SetXpub(x, true);
+                    return true;
+                default:
+                    SetXpub(x, XPub(x) && XPub(d.Rm));
+                    return true;
+            }
+        }
         switch (d.Op)
         {
             case 0x16f when d.F3:
@@ -1168,7 +1229,8 @@ internal sealed class X64Verifier
             case 0x1ef or 0x174 or 0x175 or 0x176 or 0x229 when d.P66:
             {
                 if (d.IsMem) return Fail("SSE operand in memory");
-                bool pub = d.Op == 0x1ef && d.Rm == x || ((_xpub >> x) & (_xpub >> d.Rm) & 1) != 0;
+                // With itself: pxor gives zero, pcmpeq all ones (constants).
+                bool pub = d.Rm == x && d.Op is 0x1ef or 0x174 or 0x175 or 0x176 or 0x229 || ((_xpub >> x) & (_xpub >> d.Rm) & 1) != 0;
                 _xpub = (_xpub & ~(1u << x)) | (pub ? 1u << x : 0);
                 return true;
             }

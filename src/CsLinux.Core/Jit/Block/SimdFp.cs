@@ -493,6 +493,10 @@ internal static unsafe class SimdFp
         return Arith(MathF.FusedMultiplyAdd((float)Dbl(n, 4), (float)Dbl(m, 4), (float)Dbl(add, 4)), 4);
     }
 
+    /// <summary>The least magnitudes that halve exactly (2^-1021, 2^-125).</summary>
+    private static readonly double s_halvable = Math.ScaleB(1.0, -1021);
+    private static readonly float s_halvableF = MathF.ScaleB(1f, -125);
+
     /// <summary>FRECPS (3 - 1 = 2) and FRSQRTS: (k - n * m) (halved for FRSQRTS), fused.</summary>
     private static ulong Step(ulong n, ulong m, int es, bool rsqrt)
     {
@@ -501,11 +505,19 @@ internal static unsafe class SimdFp
         if (IsInf(n, es) && IsZero(m, es) || IsZero(n, es) && IsInf(m, es)) return Raw(rsqrt ? 1.5 : 2.0, es);
         if (es == 8)
         {
-            double r = Math.FusedMultiplyAdd(Dbl(n, 8), Dbl(m, 8), rsqrt ? 3.0 : 2.0);
-            return Arith(rsqrt ? r / 2 : r, 8);
+            double a = Dbl(n, 8), b = Dbl(m, 8);
+            if (!rsqrt) return Arith(Math.FusedMultiplyAdd(a, b, 2.0), 8);
+            // (3 + a b) / 2 rounded once: halve an operand that halves exactly (a normal one), so
+            // that neither a second rounding nor an overflow before the halving changes the result.
+            if (Math.Abs(a) >= s_halvable) return Arith(Math.FusedMultiplyAdd(a * 0.5, b, 1.5), 8);
+            if (Math.Abs(b) >= s_halvable) return Arith(Math.FusedMultiplyAdd(a, b * 0.5, 1.5), 8);
+            return Arith(Math.FusedMultiplyAdd(a, b, 3.0) / 2, 8);
         }
-        float f = MathF.FusedMultiplyAdd((float)Dbl(n, 4), (float)Dbl(m, 4), rsqrt ? 3f : 2f);
-        return Arith(rsqrt ? f / 2 : f, 4);
+        float x = (float)Dbl(n, 4), y = (float)Dbl(m, 4);
+        if (!rsqrt) return Arith(MathF.FusedMultiplyAdd(x, y, 2f), 4);
+        if (MathF.Abs(x) >= s_halvableF) return Arith(MathF.FusedMultiplyAdd(x * 0.5f, y, 1.5f), 4);
+        if (MathF.Abs(y) >= s_halvableF) return Arith(MathF.FusedMultiplyAdd(x, y * 0.5f, 1.5f), 4);
+        return Arith(MathF.FusedMultiplyAdd(x, y, 3f) / 2, 4);
     }
 
     /// <summary>FCMEQ/FCMGE/FCMGT (0, 1, 2) and FACGE/FACGT (3, 4): all ones or zero.</summary>

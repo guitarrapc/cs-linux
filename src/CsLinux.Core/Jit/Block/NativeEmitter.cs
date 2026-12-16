@@ -16,7 +16,7 @@ namespace CsLinux.Jit.Block;
 /// miss. A branch out goes through the native jump cache to the next region's code, or back to
 /// the dispatcher.
 /// </remarks>
-internal sealed class NativeEmitter
+internal sealed partial class NativeEmitter
 {
     private enum Flags : byte { Incoming, Mat, Sub, Add, Logic }
 
@@ -1486,7 +1486,7 @@ internal sealed class NativeEmitter
                 for (int k = 0; k < 64; k += 8) a.StoreImm(new Mem(R.Rdx, k), 0);
                 break;
             case Op.Simd when i.Sop == SimdOp.Helper:
-                Helper(i);
+                if (!SimdNative(i)) Helper(i);
                 break;
             case Op.Simd:
                 Simd(i, rd, rn, rm);
