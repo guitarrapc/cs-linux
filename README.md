@@ -407,10 +407,26 @@ Environment.SetEnvironmentVariable("DOCKER_HOST", daemon.Host);
 
 Served are images (pull, list, inspect, remove), containers (create,
 start, attach, wait, logs, inspect, list, stop, restart, kill, remove,
-resize), exec, `docker cp`, and networks whose containers find each
-other by name and by their aliases (docker compose's service names).
-Containers reach every public host by default (`EngineOptions.Network`).
-Building images, volumes and events are not served.
+resize), exec, `docker cp`, networks whose containers find each
+other by name and by their aliases (docker compose's service names), and
+volumes (`docker volume`, `-v NAME:PATH`, `--mount type=volume`, and
+compose's `volumes:`), which are cs-linux's [volumes](#volumes), kept
+where `cslinux -v NAME:PATH` keeps them (`EngineOptions.VolumeDirectory`).
+A volume is the disk of one machine at a time: two running containers
+cannot share one. Containers reach every public host by default
+(`EngineOptions.Network`). Building images and events are not served.
+
+```yaml
+# docker compose up -d, down, and up again: the data is still there; down -v removes it.
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_PASSWORD: pw }
+    volumes: [ "pgdata:/var/lib/postgresql/data" ]
+    ports: [ "5432:5432" ]
+volumes:
+  pgdata:
+```
 
 ## The MachineConfig
 
@@ -469,7 +485,9 @@ chooses.
 A `Volume` is what `docker run -v NAME:PATH` gives: a disk of the
 machine's own, kept in a file of the host, whose ext4 file system the
 machine has mounted at the path of its root (of the image's root, with an
-image) before any of its programs start. A new volume is empty. Unlike a
+image) before any of its programs start. As docker's, a volume that is
+empty when it is mounted takes what the image has at that path (its
+files, owner and mode; not with `NoCopy`). Unlike a
 host directory, its owners and modes are the guest's, so a server that
 must own its data directory, as PostgreSQL must, can keep it there.
 

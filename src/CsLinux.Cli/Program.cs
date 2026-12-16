@@ -64,7 +64,7 @@ const string Usage = """
       -v, --volume <host>:<guest>[:ro]
                               mount a host directory at a guest path (repeatable; :ro for read-only).
                               A name that is no directory (pgdata:/var/lib/postgresql/data) is a
-                              volume, as docker's: a disk of its own, ext4, made empty on first use
+                              volume, as docker's: a disk of its own, ext4, made on first use
                               and kept in the cache directory (a file: <file>.img:<guest>)
       -c, --command <text>    run <text> with sh -c in the guest
       -e, --env KEY=VALUE     environment of the command (repeatable)

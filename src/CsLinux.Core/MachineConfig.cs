@@ -95,7 +95,8 @@ public sealed class Disk
 /// A volume, as <c>docker run -v NAME:PATH</c> gives one: a persistent disk of its own, kept in a
 /// file of the host, with an ext4 file system that the machine has mounted at
 /// <see cref="GuestPath"/> of its root (in an OCI image's root when it has one) before its
-/// programs start. A new volume is empty. The file is made on first use from the kernel's data
+/// programs start. An empty volume takes what the image has at that path, as docker's (unless
+/// <see cref="NoCopy"/>). The file is made on first use from the kernel's data
 /// disk template (4 GiB, sparse), labelled <c>kwvolume</c> so that the base system does not take
 /// it for its data disk (<see cref="Disk.Data"/>).
 /// </summary>
@@ -151,16 +152,42 @@ public sealed class Volume
     public string GuestPath { get; }
     public bool ReadOnly { get; }
 
-    /// <summary>Opens the file, made first if it is not there; <paramref name="created"/> says whether it was.</summary>
-    internal Disk Open(out bool created)
+    /// <summary>
+    /// Whether an empty volume stays empty: by default, as docker's, a volume that is empty when
+    /// it is mounted takes what the image has at <see cref="GuestPath"/> (its files, owner and mode).
+    /// </summary>
+    public bool NoCopy { get; init; }
+
+    /// <summary>Makes the file if it is not there.</summary>
+    internal void EnsureFile() => EnsureFile(Path);
+
+    /// <summary>Makes a volume's file at <paramref name="path"/> if it is not there.</summary>
+    internal static void EnsureFile(string path)
     {
-        created = !File.Exists(Path);
-        if (created)
+        if (File.Exists(path)) return;
+        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        try
         {
-            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
-            Disk.CreateData(Path, Label);
+            Disk.CreateData(path, Label);
         }
-        return new Disk(File.Open(Path, FileMode.Open, ReadOnly ? FileAccess.Read : FileAccess.ReadWrite, ReadOnly ? FileShare.Read : FileShare.None), ReadOnly);
+        catch (IOException) when (File.Exists(path))
+        {
+            // Made by another machine (or engine) at the same time.
+        }
+    }
+
+    /// <summary>Opens the file, made first if it is not there, for one machine.</summary>
+    internal Disk Open()
+    {
+        EnsureFile();
+        try
+        {
+            return new Disk(File.Open(Path, FileMode.Open, ReadOnly ? FileAccess.Read : FileAccess.ReadWrite, ReadOnly ? FileShare.Read : FileShare.None), ReadOnly);
+        }
+        catch (IOException e) when (e is not FileNotFoundException)
+        {
+            throw new IOException($"the volume {Path} is in use: a volume is the disk of one machine at a time", e);
+        }
     }
 }
 

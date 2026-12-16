@@ -24,7 +24,7 @@ public sealed class EngineFixture : IDisposable
     {
         var options = new OciOptions { CacheDirectory = Path.Combine(Temp, "cache") };
         using (var image = OciImage.Load(TestImages.Build(Temp), options)) ImageId = image.Id!;
-        Daemon = DockerDaemon.Listen("tcp://127.0.0.1:0", new EngineOptions { Images = options, Network = new NetworkConfig() });
+        Daemon = DockerDaemon.Listen("tcp://127.0.0.1:0", new EngineOptions { Images = options, Network = new NetworkConfig(), VolumeDirectory = Path.Combine(Temp, "volumes") });
         EndPoint = IPEndPoint.Parse(Daemon.Host["tcp://".Length..]);
         Http = new HttpClient { BaseAddress = new Uri("http://" + EndPoint + "/v1.47/"), Timeout = TimeSpan.FromMinutes(2) };
     }
@@ -322,5 +322,78 @@ public sealed class EngineTests(EngineFixture fixture) : IClassFixture<EngineFix
         Assert.Equal(HttpStatusCode.NotFound, (await _http.GetAsync($"containers/{id}/json")).StatusCode);
         var all = (await _http.GetFromJsonAsync<JsonArray>("containers/json?all=1"))!;
         Assert.DoesNotContain(all, c => c!["Id"]!.GetValue<string>() == id);
+    }
+
+    [Fact]
+    public async Task NamedVolumesKeepDataAcrossContainers()
+    {
+        string name = "vol-" + Guid.NewGuid().ToString("N")[..8];
+        var created = await _http.PostAsync("volumes/create", JsonContent.Create(new JsonObject { ["Name"] = name, ["Labels"] = new JsonObject { ["app"] = "test" } }));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        // A volume that is empty takes what the image has at its path, as docker's (the test image has /data).
+        string writer = await CreateAsync(null, "ls /data; echo kept > /data/note", r =>
+        {
+            // The image's user is app; its /data is root's, as the volume's is now.
+            r["User"] = "root";
+            r["HostConfig"] = new JsonObject { ["Binds"] = new JsonArray(name + ":/data") };
+        });
+        await StartAsync(writer);
+        Assert.Equal(0, await WaitAsync(writer));
+        Assert.Equal("kept\nkept2\nnew\n", Demux(await _http.GetByteArrayAsync($"containers/{writer}/logs?stdout=1")).Stdout);
+        var mounts = (await InspectAsync(writer))["Mounts"]!.AsArray();
+        Assert.Equal("volume", mounts.Single()!["Type"]!.GetValue<string>());
+        Assert.Equal(name, mounts.Single()!["Name"]!.GetValue<string>());
+        // In use while a container names it, running or not.
+        Assert.Equal(HttpStatusCode.Conflict, (await _http.DeleteAsync($"volumes/{name}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.DeleteAsync($"containers/{writer}")).StatusCode);
+
+        string reader = await CreateAsync(null, "cat /data/note; touch /data/other 2>/dev/null || echo read-only", r =>
+        {
+            r["User"] = "root";
+            r["HostConfig"] = new JsonObject
+            {
+                ["Mounts"] = new JsonArray(new JsonObject { ["Type"] = "volume", ["Source"] = name, ["Target"] = "/data", ["ReadOnly"] = true }),
+            };
+        });
+        await StartAsync(reader);
+        Assert.Equal(0, await WaitAsync(reader));
+        Assert.StartsWith("kept\n", Demux(await _http.GetByteArrayAsync($"containers/{reader}/logs?stdout=1")).Stdout);
+        Assert.EndsWith("read-only\n", Demux(await _http.GetByteArrayAsync($"containers/{reader}/logs?stdout=1")).Stdout);
+        await _http.DeleteAsync($"containers/{reader}");
+
+        var listed = (await _http.GetFromJsonAsync<JsonObject>("volumes?filters=" + Uri.EscapeDataString("{\"label\":[\"app=test\"]}")))!;
+        Assert.Contains(listed["Volumes"]!.AsArray(), v => v!["Name"]!.GetValue<string>() == name);
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.DeleteAsync($"volumes/{name}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.GetAsync($"volumes/{name}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task AnAnonymousVolumeGoesWithItsContainer()
+    {
+        string id = await CreateAsync(null, "echo x > /scratch/f", r =>
+        {
+            r["User"] = "root";
+            r["HostConfig"] = new JsonObject
+            {
+                ["Mounts"] = new JsonArray(new JsonObject { ["Type"] = "volume", ["Target"] = "/scratch" }),
+            };
+        });
+        string volume = (await InspectAsync(id))["Mounts"]!.AsArray().Single()!["Name"]!.GetValue<string>();
+        Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync($"volumes/{volume}")).StatusCode);
+        await StartAsync(id);
+        Assert.Equal(0, await WaitAsync(id));
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.DeleteAsync($"containers/{id}?v=1")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.GetAsync($"volumes/{volume}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task NetworksAreListedByLabel()
+    {
+        string name = "net-" + Guid.NewGuid().ToString("N")[..8];
+        var created = await _http.PostAsync("networks/create", JsonContent.Create(new JsonObject { ["Name"] = name, ["Labels"] = new JsonObject { ["project"] = name } }));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var listed = (await _http.GetFromJsonAsync<JsonArray>("networks?filters=" + Uri.EscapeDataString($"{{\"label\":[\"project={name}\"]}}")))!;
+        Assert.Equal(name, listed.Single()!["Name"]!.GetValue<string>());
+        await _http.DeleteAsync($"networks/{name}");
     }
 }

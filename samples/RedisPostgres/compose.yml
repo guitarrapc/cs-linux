@@ -1,0 +1,16 @@
+# The sample's servers from docker compose, run by cslinux dockerd (see README.md):
+#   cslinux dockerd -H tcp://127.0.0.1:2375 &
+#   DOCKER_HOST=tcp://127.0.0.1:2375 docker compose up -d
+services:
+  redis:
+    image: redis:7-alpine
+    volumes: [ "redis-data:/data" ]
+    ports: [ "127.0.0.1:6379:6379" ]
+  postgres:
+    image: postgres:17-alpine
+    environment: { POSTGRES_PASSWORD: pw }
+    volumes: [ "pgdata:/var/lib/postgresql/data" ]
+    ports: [ "127.0.0.1:5432:5432" ]
+volumes:
+  redis-data:
+  pgdata:

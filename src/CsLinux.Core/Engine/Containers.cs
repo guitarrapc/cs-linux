@@ -29,11 +29,11 @@ internal sealed record PublishedContainerPort(ContainerPort Port, string HostIP,
 /// <summary>Where a client asks a port to be published.</summary>
 internal sealed record PortBinding(string HostIP, string HostPort);
 
-/// <summary>A bind mount of HostConfig.Mounts (docker run --mount): of its types, bind is served.</summary>
-internal sealed record MountRequest(string Type, string Source, string Target, bool ReadOnly);
+/// <summary>A mount of HostConfig.Mounts (docker run --mount): of its types, bind and volume are served.</summary>
+internal sealed record MountRequest(string Type, string Source, string Target, bool ReadOnly, bool NoCopy = false);
 
-/// <summary>A directory of the host bound to a path of the container.</summary>
-internal sealed record Bind(string Host, string Guest, bool ReadOnly);
+/// <summary>A directory of the host (or, with <paramref name="IsVolume"/>, a named volume) bound to a path of the container.</summary>
+internal sealed record Bind(string Host, string Guest, bool ReadOnly, bool IsVolume = false, bool NoCopy = false);
 
 /// <summary>What a client says of a container it creates: the members of the API's request this engine takes.</summary>
 internal sealed class CreateRequest
@@ -85,7 +85,8 @@ internal sealed class CreateRequest
             if (h["Mounts"] is JsonArray mounts)
             {
                 foreach (var mo in mounts.OfType<JsonObject>())
-                    r.Mounts.Add(new MountRequest(Str(mo, "Type"), Str(mo, "Source"), Str(mo, "Target"), Bool(mo, "ReadOnly")));
+                    r.Mounts.Add(new MountRequest(Str(mo, "Type"), Str(mo, "Source"), Str(mo, "Target"), Bool(mo, "ReadOnly"),
+                        mo["VolumeOptions"] is JsonObject vo && Bool(vo, "NoCopy")));
             }
         }
         if (o["NetworkingConfig"]?["EndpointsConfig"] is JsonObject endpoints)
@@ -123,10 +124,19 @@ internal sealed class CreateRequest
             }
         }
         if (StopSignal != "" && Signals.Parse(StopSignal) is null) throw EngineException.BadRequest($"invalid signal: {StopSignal}");
-        // As docker's: a bind mount's source is a directory that is there; volumes and tmpfs, which this engine has none of, are refused.
+        // As docker's: a bind mount's source is a directory that is there, a volume's a name (or
+        // none, for an anonymous one); tmpfs, which this engine has none of, is refused.
         foreach (var m in Mounts)
         {
-            if (m.Type != "bind") throw EngineException.BadRequest($"mounts of type \"{m.Type}\" are not served; bind mounts are");
+            if (m.Type == "volume")
+            {
+                if (m.Source != "" && !Volume.IsName(m.Source))
+                    throw EngineException.BadRequest($"invalid volume name \"{m.Source}\": only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed");
+                if (!m.Target.StartsWith('/') || m.Target.TrimEnd('/') == "")
+                    throw EngineException.BadRequest($"the volume mount at \"{m.Target}\": the target is an absolute path other than /");
+                continue;
+            }
+            if (m.Type != "bind") throw EngineException.BadRequest($"mounts of type \"{m.Type}\" are not served; bind and volume mounts are");
             if (!Path.IsPathFullyQualified(m.Source) || !m.Target.StartsWith('/'))
                 throw EngineException.BadRequest($"the bind mount of \"{m.Source}\" at \"{m.Target}\": both are absolute paths");
             if (!Directory.Exists(m.Source))
@@ -154,9 +164,9 @@ internal sealed class CreateRequest
         }
         var parts = rest.Split(':');
         if (parts.Length > 2 || parts[0] == "") throw EngineException.BadRequest($"the bind \"{text}\" is not HOSTDIR:PATH[:OPTIONS]");
-        bool readOnly = false;
-        // As docker's: a comma list of options, of which ro is the one that matters here; SELinux's
-        // labels, a desktop's file sharing, propagation and nocopy have nothing to change on a machine.
+        bool readOnly = false, noCopy = false;
+        // As docker's: a comma list of options, of which ro (and nocopy, for a volume) matter here;
+        // SELinux's labels, a desktop's file sharing and propagation have nothing to change on a machine.
         if (parts.Length == 2)
         {
             foreach (var option in parts[1].Split(','))
@@ -164,16 +174,21 @@ internal sealed class CreateRequest
                 switch (option)
                 {
                     case "ro": readOnly = true; break;
-                    case "rw" or "z" or "Z" or "cached" or "delegated" or "consistent" or "nocopy" or "shared" or "rshared"
+                    case "nocopy": noCopy = true; break;
+                    case "rw" or "z" or "Z" or "cached" or "delegated" or "consistent" or "shared" or "rshared"
                         or "slave" or "rslave" or "private" or "rprivate":
                         break;
                     default: throw EngineException.BadRequest($"the bind \"{text}\": the option \"{option}\" is not one of docker's");
                 }
             }
         }
-        // A source that is no absolute path is a named volume's, which this engine has none of.
+        // As docker's: a source that is no absolute path is a named volume's.
         if (!Path.IsPathFullyQualified(host))
-            throw EngineException.BadRequest($"the bind \"{text}\": named volumes are not served; a bind's source is a host directory's absolute path");
+        {
+            if (!Volume.IsName(host))
+                throw EngineException.BadRequest($"the bind \"{text}\": \"{host}\" is neither a volume's name ([a-zA-Z0-9][a-zA-Z0-9_.-]) nor an absolute path");
+            return new Bind(host, parts[0], readOnly, IsVolume: true, NoCopy: noCopy);
+        }
         return new Bind(host, parts[0], readOnly);
     }
 }
@@ -262,7 +277,22 @@ internal sealed class Container(DockerEngine engine, string id, string name, Cre
             {
             }
         }
-        if (vm != null) await Task.Run(vm.Dispose).ConfigureAwait(false);
+        if (vm != null)
+        {
+            if (vm.HasVolumes && !vm.Exited)
+            {
+                try
+                {
+                    using var cts = new CancellationTokenSource(DockerEngine.KillWait);
+                    await vm.SyncAsync(cts.Token).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // A machine that cannot sync any more has nothing left to write.
+                }
+            }
+            await Task.Run(vm.Dispose).ConfigureAwait(false);
+        }
         Image.Dispose();
     }
 
@@ -345,6 +375,7 @@ public sealed partial class DockerEngine
             if (c.Command().Length == 0) throw EngineException.BadRequest("no command specified");
             request.Validate();
             NetworkOf(request);
+            CreateVolumesOf(request);
             if (request.OpenStdin) c.Input = new InputPipe();
             lock (_lock)
             {
@@ -392,13 +423,31 @@ public sealed partial class DockerEngine
         foreach (var text in request.Binds)
         {
             var b = CreateRequest.ParseBind(text);
+            if (b.IsVolume)
+            {
+                config.Volumes.Add(VolumeFor(b.Host, b.Guest, b.ReadOnly, b.NoCopy));
+                continue;
+            }
             // As docker's: a host directory that is not there is made. A bind of a file is not served: a machine mounts directories.
             if (File.Exists(b.Host)) throw EngineException.BadRequest($"the bind \"{text}\": binds are of directories");
             Directory.CreateDirectory(b.Host);
             config.Mounts.Add(new Mount(b.Host, b.Guest, b.ReadOnly));
         }
-        foreach (var m in request.Mounts) config.Mounts.Add(new Mount(m.Source, m.Target, m.ReadOnly));
-        var vm = new Machine(config);
+        foreach (var m in request.Mounts)
+        {
+            if (m.Type == "volume") config.Volumes.Add(VolumeFor(m.Source, m.Target, m.ReadOnly, m.NoCopy));
+            else config.Mounts.Add(new Mount(m.Source, m.Target, m.ReadOnly));
+        }
+        Machine vm;
+        try
+        {
+            vm = new Machine(config);
+        }
+        catch (IOException e)
+        {
+            // A volume that another container's machine has: a volume is one machine's disk at a time.
+            throw EngineException.Conflict(e.Message);
+        }
         _ = vm.RunAsync();
         c.Vm = vm;
         c.Network = on;
@@ -461,7 +510,7 @@ public sealed partial class DockerEngine
         catch when (c.Request.AutoRemove)
         {
             // As docker's: a container removed when it ends is removed when it cannot start too.
-            await RemoveAsync(c).ConfigureAwait(false);
+            await RemoveAsync(c, anonymousVolumes: true).ConfigureAwait(false);
             throw;
         }
         w.Send(started ? 204 : 304);
@@ -592,6 +641,8 @@ public sealed partial class DockerEngine
                 {
                     using var cts = new CancellationTokenSource(KillWait);
                     await vm.KillImageProgramsAsync(cts.Token).ConfigureAwait(false);
+                    // What the run wrote to its volumes is in their files once it has ended.
+                    if (vm.HasVolumes) await vm.SyncAsync(cts.Token).ConfigureAwait(false);
                 }
                 catch (Exception e) when (!vm.Exited)
                 {
@@ -631,7 +682,7 @@ public sealed partial class DockerEngine
         {
             try
             {
-                await RemoveAsync(c).ConfigureAwait(false);
+                await RemoveAsync(c, anonymousVolumes: true).ConfigureAwait(false);
             }
             catch (Exception e)
             {
@@ -641,7 +692,11 @@ public sealed partial class DockerEngine
     }
 
     /// <summary>Takes a container off the list and ends its machine, once.</summary>
-    private async Task RemoveAsync(Container c)
+    /// <summary>
+    /// Removes the container; with <paramref name="anonymousVolumes"/> (docker rm -v, and a
+    /// container removed when it ends) its anonymous volumes go with it, as docker's.
+    /// </summary>
+    private async Task RemoveAsync(Container c, bool anonymousVolumes)
     {
         bool listed;
         lock (_lock)
@@ -652,6 +707,7 @@ public sealed partial class DockerEngine
                 if (e.Container == c) _execs.Remove(id);
         }
         if (listed) await c.ReleaseAsync().ConfigureAwait(false);
+        if (listed && anonymousVolumes) RemoveAnonymousVolumesOf(c.Request);
     }
 
     /// <summary>Reads a resize request's rows (h) and columns (w).</summary>
@@ -835,7 +891,7 @@ public sealed partial class DockerEngine
         }
         catch when (c.Request.AutoRemove)
         {
-            await RemoveAsync(c).ConfigureAwait(false);
+            await RemoveAsync(c, anonymousVolumes: true).ConfigureAwait(false);
             throw;
         }
         w.Send(204);
@@ -947,7 +1003,7 @@ public sealed partial class DockerEngine
             case "running" when !r.Flag("force"):
                 throw EngineException.Conflict($"cannot remove container \"/{c.Name}\": container is running: stop the container before removing or force remove");
         }
-        await RemoveAsync(c).ConfigureAwait(false);
+        await RemoveAsync(c, r.Flag("v")).ConfigureAwait(false);
         w.Send(204);
     }
 
@@ -1005,7 +1061,7 @@ public sealed partial class DockerEngine
                     ["PortBindings"] = req.PortBindingsJson?.DeepClone(), ["Binds"] = Strings(req.Binds),
                 },
                 ["NetworkSettings"] = new JsonObject { ["Ports"] = ports, ["Networks"] = networks, ["IPAddress"] = "" },
-                ["Mounts"] = new JsonArray(),
+                ["Mounts"] = MountsJson(req),
             });
         }
         finally
@@ -1014,40 +1070,53 @@ public sealed partial class DockerEngine
         }
     }
 
-    private static JsonObject LabelsJson(Dictionary<string, string> labels)
+    internal static JsonObject LabelsJson(IReadOnlyDictionary<string, string> labels)
     {
         var o = new JsonObject();
         foreach (var (k, v) in labels) o[k] = v;
         return o;
     }
 
-    private async Task ContainerList(HttpRequest r, HttpResponse w)
+    /// <summary>A request's filters: the API's object of lists by name (or, in an older form, of sets).</summary>
+    internal static Dictionary<string, List<string>> Filters(HttpRequest r)
     {
-        // The filters taken: the API's object of lists by name, for a container's name, ID, state and labels.
         var filters = new Dictionary<string, List<string>>();
-        if (r.Q("filters") is { Length: > 0 } rawFilters)
+        if (r.Q("filters") is not { Length: > 0 } rawFilters) return filters;
+        try
         {
-            try
+            if (JsonNode.Parse(rawFilters) is JsonObject f)
             {
-                if (JsonNode.Parse(rawFilters) is JsonObject f)
+                foreach (var (name, values) in f)
                 {
-                    foreach (var (name, values) in f)
+                    filters[name] = values switch
                     {
-                        filters[name] = values switch
-                        {
-                            JsonArray a => [.. a.Select(v => v?.GetValue<string>() ?? "")],
-                            // An older form: an object of sets.
-                            JsonObject set => [.. set.Where(kv => kv.Value is JsonValue b && b.TryGetValue(out bool on) && on).Select(kv => kv.Key)],
-                            _ => [],
-                        };
-                    }
+                        JsonArray a => [.. a.Select(v => v?.GetValue<string>() ?? "")],
+                        JsonObject set => [.. set.Where(kv => kv.Value is JsonValue b && b.TryGetValue(out bool on) && on).Select(kv => kv.Key)],
+                        _ => [],
+                    };
                 }
             }
-            catch (System.Text.Json.JsonException e)
-            {
-                throw EngineException.BadRequest("the filters: " + e.Message);
-            }
         }
+        catch (System.Text.Json.JsonException e)
+        {
+            throw EngineException.BadRequest("the filters: " + e.Message);
+        }
+        return filters;
+    }
+
+    /// <summary>Whether <paramref name="labels"/> have every label of a label filter ("key" or "key=value").</summary>
+    internal static bool HasLabels(IReadOnlyDictionary<string, string> labels, List<string> wanted)
+        => wanted.All(want =>
+        {
+            int eq = want.IndexOf('=');
+            string key = eq < 0 ? want : want[..eq];
+            return labels.TryGetValue(key, out var got) && (eq < 0 || got == want[(eq + 1)..]);
+        });
+
+    private async Task ContainerList(HttpRequest r, HttpResponse w)
+    {
+        // The filters taken: for a container's name, ID, state and labels.
+        var filters = Filters(r);
         List<string> F(string name) => filters.TryGetValue(name, out var v) ? v : [];
         bool all = r.Flag("all") || F("status").Count > 0;
         List<Container> listed;
@@ -1078,7 +1147,7 @@ public sealed partial class DockerEngine
                 {
                     ["Id"] = c.Id, ["Names"] = new JsonArray("/" + c.Name), ["Image"] = c.Request.Image, ["ImageID"] = "sha256:" + c.ImageId,
                     ["Command"] = string.Join(' ', c.Command()), ["Created"] = c.Created.ToUnixTimeSeconds(), ["State"] = c.State, ["Status"] = Status(c),
-                    ["Ports"] = ports, ["Labels"] = LabelsJson(c.Request.Labels), ["Mounts"] = new JsonArray(),
+                    ["Ports"] = ports, ["Labels"] = LabelsJson(c.Request.Labels), ["Mounts"] = MountsJson(c.Request),
                     ["NetworkSettings"] = new JsonObject { ["Networks"] = networks },
                 });
             }
