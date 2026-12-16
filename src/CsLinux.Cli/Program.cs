@@ -28,6 +28,9 @@ const string Usage = """
           --initrd <file>     initramfs (cpio) in place of the kernel's base one
           --disk <file>       attach a disk image (repeatable; /dev/wda, /dev/wdb, ...)
           --disk-ro <file>    attach a disk image read-only
+          --data <file>       a persistent data disk, made on first use: with --distro, the
+                              distribution's changes (what apt or apk installed) are kept there
+                              instead of in memory, for the next boot with the same file
           --image <image>     run in a linux/arm64 OCI image: a reference (alpine, ghcr.io/o/r:tag),
                               pulled once and cached; or a path: an OCI image layout (a directory
                               or a tar of one), a docker save archive, or a converted image.
@@ -185,6 +188,7 @@ try
             case "--initrd": config.Initrd = File.ReadAllBytes(Next()); break;
             case "--disk": config.Disks.Add(new Disk(File.Open(Next(), FileMode.Open, FileAccess.ReadWrite))); break;
             case "--disk-ro": config.Disks.Add(new Disk(File.OpenRead(Next()), readOnly: true)); break;
+            case "--data": config.Disks.Add(Disk.Data(Next())); break;
             case "--image": config.Image = OpenImage(Next()); break;
             case "--distro": config.Image = DistroImage.Open(DistroPath(Next())); break;
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
@@ -269,6 +273,8 @@ if (hint != null) Console.Error.WriteLine("cslinux: " + hint);
 if (program == null && config.Initrd == null && config.Image == null)
     config.Initrd = ConsoleShell.EndOnExit(LinuxWasm2Cs.KernelBundle.Initrd);
 var sw = Stopwatch.StartNew();
+// The machine stops without unmounting: write the guest's caches to its disks first.
+bool writable = config.Disks.Any(d => !d.ReadOnly);
 config.Console = program == null ? Console.OpenStandardOutput() : showConsole ? Console.OpenStandardError() : null;
 using var machine = new Machine(config);
 using var viewer = config.Display is null ? null : StartViewer(machine, displayListen);
@@ -314,7 +320,7 @@ if (program != null)
         Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
     };
     string stopSignal = (config.Image as CsLinux.Oci.OciImage)?.Config.StopSignalName ?? "TERM";
-    return await RunProgram(machine, command, puts, gets, publish, tty, stopSignal, stop.Token, cts.Token);
+    return await RunProgram(machine, command, puts, gets, publish, tty, stopSignal, writable, stop.Token, cts.Token);
 }
 
 bool raw = !Console.IsInputRedirected && Terminal.TryEnterRaw();
@@ -331,7 +337,12 @@ try
         {
             // Ctrl-] stops the machine (the guest gets Ctrl-C itself in raw mode).
             int stop = Array.IndexOf(buf, (byte)0x1d, 0, n);
-            if (stop >= 0) { cts.Cancel(); return; }
+            if (stop >= 0)
+            {
+                if (writable) Sync(machine, cts.Token).Wait(TimeSpan.FromSeconds(10));
+                cts.Cancel();
+                return;
+            }
             machine.Input(buf.AsSpan(0, n));
         }
         // The end of piped input: Ctrl-D at the start of a line, the console's end of file. The
@@ -373,7 +384,7 @@ finally
 
 /// <summary>Runs one program in the guest with the host's stdin, stdout and stderr; returns its exit code.</summary>
 static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(string Host, string Guest)> puts, List<(string Guest, string Host)> gets,
-    List<(string Network, System.Net.IPEndPoint Host, string Guest)> publish, bool tty, string stopSignal, CancellationToken stop, CancellationToken ct)
+    List<(string Network, System.Net.IPEndPoint Host, string Guest)> publish, bool tty, string stopSignal, bool sync, CancellationToken stop, CancellationToken ct)
 {
     var run = machine.RunAsync(ct);
     using var published = Publish(machine, publish);
@@ -430,6 +441,7 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         await published.DrainAsync(TimeSpan.FromSeconds(2));
         if (raw) { Terminal.Restore(); raw = false; }
         foreach (var (guest, host) in gets) await Copy.GetAsync(machine, guest, host, ct);
+        if (sync) await Sync(machine, ct);
         return status.Signal != 0 ? 128 + status.Signal : status.ExitCode;
     }
     catch (Exception e)
@@ -661,6 +673,19 @@ static (string, string) SplitPair(string v, bool hostFirst)
 }
 
 /// <summary>An image from a path (a converted image file, or one to convert and cache), or a reference (cached, or pulled).</summary>
+// sync in the guest, so that what it wrote to its disks is in their files before the machine stops.
+static async Task Sync(Machine machine, CancellationToken ct)
+{
+    try
+    {
+        await machine.ExecAsync(new GuestCommand("sync"), ct);
+    }
+    catch (Exception e) when (e is not OperationCanceledException)
+    {
+        Console.Error.WriteLine($"cslinux: sync before stopping failed: {e.Message}");
+    }
+}
+
 // --distro's value: a file, else a distribution's name (fetched once into the cache).
 static string DistroPath(string value)
 {
