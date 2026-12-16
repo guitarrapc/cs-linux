@@ -49,8 +49,13 @@ internal sealed unsafe class NativeCode : IDisposable
         return map;
     }
 
-    /// <summary>Whether this host runs the code: Linux or Windows on x64 with LZCNT, or Linux, Windows or macOS on arm64 (<see cref="Arm64Emitter"/>).</summary>
-    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+    /// <summary>
+    /// Whether this host runs the code: Linux or Windows on x64 with LZCNT, or Linux, Windows or macOS on arm64 (<see cref="Arm64Emitter"/>).
+    /// On macOS only under NativeAOT: CoreCLR keeps its own JIT code in MAP_JIT memory too, so the
+    /// arena's write toggle (pthread_jit_write_protect_np) takes the execute right from the very
+    /// managed code that made the call, which faults on return. CoreCLR runs the IL back end there.
+    /// </summary>
+    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled
             : (OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt)
         && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
 
