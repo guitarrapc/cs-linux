@@ -9,9 +9,10 @@ internal sealed class StackDropped : Exception
 }
 
 /// <summary>
-/// Runs every kernel task on a thread of its own. The kernel has one CPU and changes tasks only
-/// through the <c>wasm_switch_to</c> import, so exactly one of these threads runs kernel code at
-/// any time; the others wait on their own semaphore until a switch hands the CPU back to them.
+/// Runs every kernel task of one CPU on a thread of its own. A CPU changes tasks only through the
+/// <c>wasm_switch_to</c> import, so exactly one of its threads runs kernel code at any time; the
+/// others wait on their own semaphore until a switch hands the CPU back to them. The UP kernel has
+/// one of these; the SMP kernel one per CPU, each switching the tasks of its own instance.
 /// </summary>
 /// <remarks>
 /// A thread whose task has ended goes back to a pool and runs the next new task: starting a
@@ -19,7 +20,7 @@ internal sealed class StackDropped : Exception
 /// exec and exit. A spare is started in the background whenever the pool runs out. A switch
 /// wakes its target on the switching thread's CPU (<see cref="Affinity"/>).
 /// </remarks>
-internal sealed class Tasks(Machine machine)
+internal sealed class Tasks(Machine machine, int cpu = 0)
 {
     /// <summary>Stack size of a kernel thread: wasm recursion becomes .NET recursion.</summary>
     private const int ThreadStackSize = 256 << 20;
@@ -67,7 +68,7 @@ internal sealed class Tasks(Machine machine)
         s.Thread = new Thread(() => Loop(s), ThreadStackSize)
         {
             IsBackground = true,
-            Name = "kernel-task-" + n,
+            Name = cpu == 0 ? "kernel-task-" + n : $"kernel-cpu{cpu}-task-{n}",
         };
         lock (_lock)
         {
@@ -141,7 +142,7 @@ internal sealed class Tasks(Machine machine)
     /// Gives the CPU from <paramref name="prev"/> to <paramref name="next"/>; returns, on
     /// <paramref name="prev"/>'s thread, the task that later switches back to it.
     /// </summary>
-    public long SwitchTo(LinuxWasm2Cs.Kernel k, long prev, long next, bool isNew, bool prevDead)
+    public long SwitchTo(Action<long, long> retFromFork, long prev, long next, bool isNew, bool prevDead)
     {
         if (machine.Exited) throw StackDropped.Instance;
         KStack self, target;
@@ -156,7 +157,7 @@ internal sealed class Tasks(Machine machine)
                 if (_parked.Remove(next, out var o) && o != self) old = o;
                 start = !Take(() =>
                 {
-                    k.ret_from_fork(prev, next);
+                    retFromFork(prev, next);
                     throw new InvalidOperationException("a task returned from ret_from_fork");
                 }, out target);
             }
@@ -182,6 +183,20 @@ internal sealed class Tasks(Machine machine)
         Unpin(self);
         if (self.Dropped || machine.Exited) throw StackDropped.Instance;
         return Volatile.Read(ref _from);
+    }
+
+    /// <summary>
+    /// wasm_stack_drop (SMP): <paramref name="task"/> started on a fresh stack on another CPU, so
+    /// its stack here never runs again; it unwinds.
+    /// </summary>
+    public void DropStack(long task)
+    {
+        KStack? s;
+        lock (_lock)
+        {
+            if (!_parked.Remove(task, out s)) return;
+        }
+        Drop(s);
     }
 
     private static void Unpin(KStack s)

@@ -13,7 +13,7 @@ The version compared is in the [README](README.md).
 | The guest's CPU | an engine of its own in C# (`kernel/cpu`) in kwemu's place: guest code is translated to x64 or arm64 machine code the first time it runs (0.35 µs an instruction), to CIL where no machine code can be made, and an interpreter of every instruction behind them | kwemu (the kernel's own AArch64 interpreter, translated with the kernel); opt-in `--jit=block` translates a block after 16 runs on kwemu (x64 machine code on Linux x64, IL elsewhere), `--jit` compiles hot regions through WebAssembly to IL |
 | What runs as machine code | almost every instruction: integer, atomics and exclusives, scalar and vector floating point, AdvSIMD, the crypto extensions (165 of 28.8 G instructions of the SDK workload were interpreted) | integer instructions and a few SIMD moves; floating point, most SIMD, atomics and system instructions go back to kwemu |
 | Host back ends | x64 (Linux, Windows), arm64 (first stage, run on Windows on Arm and emulators), CIL anywhere | x64 machine code on Linux; IL elsewhere, which a NativeAOT build cannot run, so `--jit=block` interprets there |
-| Several guest CPUs | ✅ `--cpus N` (the SMP kernel, an engine per CPU) | ❌ one CPU |
+| Several guest CPUs | ✅ `--cpus N` (the SMP kernel, an engine per CPU); not under Native AOT, where the kernel is linked in once | ✅ `--cpus N` / `MachineConfig.Cpus` (the SMP kernel, an instance per CPU, Native AOT included); kwemu interprets on every CPU, the BasicBlock JIT is for one CPU |
 | Correctness checks | instruction-by-instruction differential tests against Unicorn (tens of millions of random cases); host instructions counted to compare changes | `CSLINUX_BBJIT_VERIFY` (a block or region run both ways, kwemu's result kept); end-to-end tests |
 | The host process | .NET runtime with its JIT (the kernel is CIL made at run time) | one NativeAOT binary (no runtime needed) |
 
@@ -34,6 +34,6 @@ The version compared is in the [README](README.md).
 | Distribution images | ✅ Alpine, Debian (downloaded on first use) | ✅ `--distro` (a file) |
 | Display | virtio-gpu (3D through virglrenderer on Windows), a Wayland compositor, a Windows desktop app | kwfb framebuffer, a built-in web viewer (`--display`) |
 | Snapshots | ✅ to a file, resumed in another process | ✅ `SnapshotAsync` / `Restore` |
-| Free page reporting (balloon) | ✅ | ❌ |
+| Free page reporting (balloon) | ✅ continuous: a kernel built with `virtio_balloon`, whose free page reporting the host discards | ✅ at trims: `TrimMemoryAsync` / `--trim <seconds>` discard the pages free at a park point (the release kernel has no `virtio_balloon`), pausing the guest a few milliseconds |
 | Host programs as guest commands | ✅ host commands (kwcmd) | ✅ `HostProgram` |
 | License | MIT (kernel and CPU engine GPL-2.0) | MIT (kernel package GPL-2.0-only) |
