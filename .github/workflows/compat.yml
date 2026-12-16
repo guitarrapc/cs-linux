@@ -1,10 +1,11 @@
 name: compat
 
 # Real software's own test suites in a Debian guest under --jit=block, on one CPU and on two:
-# CPython's standard library tests, zlib's and Lua's, built from source with gcc, and a Node.js
-# program whose V8 JIT rewrites its own code (scripts/compat-test.sh). They catch what small tests
-# miss (a wrong flag in one rarely used condition made glibc's pthread_sigmask succeed). About
-# 10 minutes a leg: daily, by hand, and on pull requests that change the CPU engines.
+# CPython's standard library tests, zlib's and Lua's, built from source with gcc, a Node.js program
+# whose V8 JIT rewrites its own code, and cargo new/build/run of a Rust project (timed in the job's
+# summary) (scripts/compat-test.sh). They catch what small tests miss (a wrong flag in one rarely
+# used condition made glibc's pthread_sigmask succeed). About 15 minutes a leg: daily, by hand, and
+# on pull requests that change the CPU engines.
 
 on:
   schedule:
