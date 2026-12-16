@@ -20,14 +20,7 @@ namespace CsLinux.Jit.Block;
 /// </remarks>
 internal sealed unsafe class NativeCode : IDisposable
 {
-    /// <summary>
-    /// The register that holds the data TLB's address while code runs (set by the entry stub, never
-    /// written by code): a look-up through it encodes without a 32-bit displacement, which keeps
-    /// the inline TLB check about 6 bytes shorter at every access.
-    /// </summary>
-    internal const R TlbBase = R.R8;
-
-    private static readonly R[] s_hosts = [R.R12, R.R10, R.Rbx, R.Rbp, R.R13, R.Rsi, R.Rdi, R.R9];
+    private static readonly R[] s_hosts = [R.R12, R.R10, R.Rbx, R.Rbp, R.R13, R.Rsi, R.Rdi, R.R8, R.R9];
 
     /// <summary>
     /// The guest registers kept in a host register everywhere (sp, the link register, the first
@@ -35,7 +28,7 @@ internal sealed unsafe class NativeCode : IDisposable
     /// them across regions so often that storing and reloading pooled ones at each handoff cost more
     /// than a pool gave. A loop borrows the host register of one it names little instead.
     /// </summary>
-    private static readonly int[] s_fixed = [31, 30, 0, 1, 2, 3, 19, 29];
+    private static readonly int[] s_fixed = [31, 30, 0, 1, 2, 3, 19, 20, 29];
 
     /// <summary>The host register of each guest register (31: sp) kept in one everywhere, else none (Rsp).</summary>
     public static readonly R[] Map = MakeMap();
@@ -236,7 +229,6 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Store(new Mem(R.R15, L.HostLimit), R.Rax);
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Load(Map[g], new Mem(R.R15, L.X + 8 * g));
-        a.Lea(TlbBase, new Mem(R.R15, L.Tlb));
         a.Load(Budget, new Mem(R.R15, L.Budget));
         a.JmpReg(R.R11);
         int exit = a.Length;

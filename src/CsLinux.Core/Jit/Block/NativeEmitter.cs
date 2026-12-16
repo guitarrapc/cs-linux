@@ -1810,9 +1810,9 @@ internal sealed partial class NativeEmitter
             if (bytes > 1) a.Lea(R.Rax, new Mem(R.Rcx, bytes - 1));
             else a.Mov(R.Rax, R.Rcx);
             a.Shift(X64.Shr, R.Rax, 12);
-            a.Alu(X64.Cmp, R.Rax, new Mem(NativeCode.TlbBase, h, R.Rdx));
+            a.Alu(X64.Cmp, R.Rax, new Mem(R.R15, L.Tlb + h, R.Rdx));
             a.J(CC.NE, miss);
-            a.Load(R.Rdx, new Mem(NativeCode.TlbBase, h + 8, R.Rdx));
+            a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rdx));
             a.AluImm(X64.And, R.Rcx, 0xfff, false);
             a.Bind(hit);
             if (exit < 0) exit = ExitHere();
@@ -1844,9 +1844,9 @@ internal sealed partial class NativeEmitter
         if (bytes > 1) a.Lea(R.Rdx, new Mem(R.Rax, bytes - 1));
         else a.Mov(R.Rdx, R.Rax);
         a.Shift(X64.Shr, R.Rdx, 12);
-        a.Alu(X64.Cmp, R.Rdx, new Mem(NativeCode.TlbBase, h, R.Rcx));
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb + h, R.Rcx));
         a.J(CC.NE, miss);
-        a.Load(R.Rdx, new Mem(NativeCode.TlbBase, h + 8, R.Rcx));
+        a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
         Offset();
         a.Bind(hit);
         if (exit < 0) exit = ExitHere();
