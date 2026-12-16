@@ -158,6 +158,7 @@ public class X64VerifierTests
     [InlineData("link slot code not a code pointer")]
     [InlineData("call to an address not a stub")]
     [InlineData("indexed access")]
+    [InlineData("miss stub with a secret address")]
     [InlineData("page plus more than an offset")]
     [InlineData("load through a Const base")]
     [InlineData("secret into the state")]
@@ -202,6 +203,8 @@ public class X64VerifierTests
             "state store out of range" => a => a.Store(new Mem(R.R15, L.VRegs), x0),
             "link slot code not a code pointer" => a => { a.MovImm(R.Rcx, Slots); a.Store(new Mem(R.Rcx), x0); },
             "call to an address not a stub" => a => a.CallTo(0x7000_0600),
+            // The miss stub finds its set from rax: a host address there would index the TLB.
+            "miss stub with a secret address" => a => { a.Mov(R.Rax, R.R15); a.Mov(R.Rdx, x1); a.MovImm(R.R11, 8); a.CallTo(s_stubs.MissRead); },
             "indexed access" => a => a.Load(x0, new Mem(R.R15, L.Tlb, x1)),
             // A page plus more than its offset: the guest address, not the offset in the page.
             "page plus more than an offset" => a =>
