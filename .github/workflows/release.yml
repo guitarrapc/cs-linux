@@ -29,6 +29,8 @@ on:
       - Directory.Build.props
       - src/CsLinux.Cli/CsLinux.Cli.csproj
       - src/CsLinux.Core/CsLinux.Core.csproj
+      - THIRD-PARTY.md
+      - "licenses/**"
 
 permissions:
   contents: read
@@ -134,9 +136,10 @@ jobs:
         run: |
           name="cslinux_v${{ steps.version.outputs.version }}_${{ matrix.os }}_${{ matrix.arch }}"
           mkdir -p "dist/$name"
-          # The binary carries the kernel (GPL-2.0-only): its license, notices and the source's
-          # whereabouts (THIRD-PARTY.md) travel with it.
+          # The binary carries the kernel (GPL-2.0-only): its license texts (licenses/), notices and
+          # the source's whereabouts (THIRD-PARTY.md) travel with it, as go-linux's releases do.
           cp alone/cslinux${{ matrix.exe }} LICENSE README.md THIRD-PARTY.md "dist/$name/"
+          cp -R licenses "dist/$name/"
           # A zip for Windows, as go-linux's releases have; a gzipped tar elsewhere.
           if [ "${{ matrix.os }}" = windows ]; then
             (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)

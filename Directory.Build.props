@@ -23,5 +23,9 @@
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" Visible="false" />
     <None Include="$(MSBuildThisFileDirectory)THIRD-PARTY.md" Pack="true" PackagePath="/" Visible="false" />
+    <!-- The license texts THIRD-PARTY.md points to: the kernel's GPL-2.0 and the notices of what it
+         and the binary carry. -->
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)licenses/**/*" Pack="true" PackagePath="licenses" Visible="false" />
   </ItemGroup>
 </Project>
