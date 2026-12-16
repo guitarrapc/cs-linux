@@ -1100,7 +1100,8 @@ internal sealed unsafe class BlockCpu
                 Forget(b);
             }
         }
-        known = _byPc.TryGetValue(pc, out b);
+        // Looked up again only if it was there: what took it out (above) adds nothing.
+        if (known) known = _byPc.TryGetValue(pc, out b);
         if (!known)
         {
             ref byte count = ref _counts[(int)((pc * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))];
@@ -1409,14 +1410,17 @@ internal sealed unsafe class BlockCpu
         if (p.Checked == _flushes) return true;
         // Only the lines translations were made from: a page is compared again after each flush
         // (each switch of address space too), most of it often not code that ran.
-        for (ulong lines = p.Lines; lines != 0; lines &= lines - 1)
+        // A run of lines at a time: one compare of more bytes each.
+        for (ulong lines = p.Lines; lines != 0;)
         {
             int i = BitOperations.TrailingZeroCount(lines);
-            if (!new ReadOnlySpan<byte>(_base + lin + 64 * (ulong)i, 64).SequenceEqual(p.Copy.AsSpan(64 * i, 64)))
+            int end = i + BitOperations.TrailingZeroCount(~(lines >> i));
+            if (!new ReadOnlySpan<byte>(_base + lin + 64 * (ulong)i, 64 * (end - i)).SequenceEqual(p.Copy.AsSpan(64 * i, 64 * (end - i))))
             {
                 DropPage(lin);
                 return false;
             }
+            lines = end >= 64 ? 0 : lines & ~0UL << end;
         }
         p.Checked = _flushes;
         return true;
