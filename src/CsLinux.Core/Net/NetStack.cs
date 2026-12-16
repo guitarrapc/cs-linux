@@ -298,8 +298,12 @@ internal sealed partial class NetStack
 
     // ------------------------------------------------------------------ UDP: DHCP, DNS and flows
 
-    /// <summary>How long a flow lives without a datagram either way.</summary>
-    private static readonly TimeSpan UdpIdle = TimeSpan.FromSeconds(60);
+    /// <summary>
+    /// How long a flow lives without a datagram either way: Linux's conntrack keeps a UDP flow
+    /// that has seen replies 120 s (nf_conntrack_udp_timeout_stream), so a quiet flow, such as a
+    /// QUIC connection between requests, keeps its host port as it would behind a Linux NAT.
+    /// </summary>
+    private static readonly TimeSpan UdpIdle = TimeSpan.FromSeconds(120);
     /// <summary>Flows; a new one closes the least recently used.</summary>
     private const int MaxFlows = 256;
     /// <summary>Datagrams a flow keeps until it is open; more are dropped, as a network may.</summary>
