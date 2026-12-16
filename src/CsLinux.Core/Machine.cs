@@ -15,6 +15,8 @@ public sealed unsafe partial class Machine : IDisposable
     private const ulong KernelImagePages = LinuxWasm2Cs.KernelBundle.ImagePages;
 
     private readonly MachineConfig _config;
+
+    internal MachineConfig Config => _config;
     private readonly LinearMemory _memory;
     /// <summary>The UP kernel; null when the machine runs the SMP kernel (<see cref="MachineConfig.Cpus"/> above 1).</summary>
     private readonly KernelModule? _kernel;

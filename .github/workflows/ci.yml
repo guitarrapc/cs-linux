@@ -11,6 +11,9 @@ permissions:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
+  # The JIT checks below run short commands: translate from the first instruction, not after the
+  # CLI's warm-up (MachineConfig.JitWarmup), so that they test translated code.
+  CSLINUX_BBJIT_WARMUP: "0"
 
 jobs:
   cs-linux:
