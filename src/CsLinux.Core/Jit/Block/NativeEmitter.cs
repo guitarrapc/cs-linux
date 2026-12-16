@@ -309,8 +309,7 @@ internal sealed class NativeEmitter
     {
         var a = _a;
         foreach (byte b in GuardNop) a.Byte(b);
-        foreach (int g in _lent) a.Store(XMem(g), NativeCode.Map[g]);
-        foreach (int g in _pooled) a.Load(_map[g], XMem(g));
+        Prologue();
         var before = WrittenBefore();
         for (_bi = 0; _bi < _blocks.Length; _bi++)
         {
@@ -667,6 +666,17 @@ internal sealed class NativeEmitter
 
     private void StorePool() => StorePool(_wmask);
 
+    /// <summary>
+    /// The region's guest registers apart as its code wants them: the lent ones stored, the pooled
+    /// ones loaded. On entry, and where code goes on in the region after <see cref="StorePool"/>
+    /// (which it undoes: the two are not to be repeated one without the other).
+    /// </summary>
+    private void Prologue()
+    {
+        foreach (int g in _lent) _a.Store(XMem(g), NativeCode.Map[g]);
+        foreach (int g in _pooled) _a.Load(_map[g], XMem(g));
+    }
+
     private void StorePool(uint written)
     {
         foreach (int g in _pooled)
@@ -706,15 +716,18 @@ internal sealed class NativeEmitter
             a.Alu(X64.Cmp, R.Rax, R.Rcx);
             a.J(CC.E, _starts[j]);
         }
-        if (ret && s_hostRet && _pooled.Count == 0 && _lent.Count == 0)
+        bool pool = _pooled.Count != 0 || _lent.Count != 0;
+        if (ret && s_hostRet && (!pool || s_poolCall))
         {
             // The return the innermost call kept (CallOut) if it is to it: the host's ret, which
-            // its return stack predicts. (Not where a pool is: storing it is not repeatable.)
+            // its return stack predicts. The pool stored first, and back as it was if not.
+            if (pool) StorePool();
             int other = a.NewLabel();
             a.Alu(X64.Cmp, R.Rax, new Mem(R.Rsp, 8));
             a.J(CC.NE, other);
             a.Ret();
             a.Bind(other);
+            if (pool) Prologue();
         }
         long slot = _code.NewSlot(3);
         if (slot != 0)
@@ -757,16 +770,22 @@ internal sealed class NativeEmitter
     /// CSLINUX_BBJIT_HOSTCALL=0: guest calls and returns are jumps only, not also host calls and
     /// returns (<see cref="CallOut"/>).
     /// </summary>
+    /// <summary>
+    /// CSLINUX_BBJIT_POOLCALL=0: a region that keeps guest registers apart (pooled or lent) does
+    /// not make host calls and returns (<see cref="CallOut"/>), as before they stored the pool.
+    /// </summary>
+    private static readonly bool s_poolCall = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_POOLCALL") != "0";
+
     private static readonly bool s_hostRet = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_HOSTCALL") != "0";
 
     /// <summary>
     /// A guest call returning to ret, as a host one: pushes ret and calls out (the code there), so
     /// that a guest return to ret (ExitDynamic) is the host's ret, to just after the call, which
     /// goes on at ret. The host's return stack predicts it, where a jump through the exit's slot
-    /// to one of the many places a function returns to would mostly not be. Not in a region that
-    /// keeps guest registers apart (pooled, lent): the code after the call starts with them as on
-    /// entry. Not deeper than the host stack keeps (<see cref="NativeCode.CallDepth"/>): there, a
-    /// plain jump.
+    /// to one of the many places a function returns to would mostly not be. The code after the
+    /// call starts as an entry does (a region that keeps guest registers apart, pooled or lent,
+    /// stores them before the call and takes them apart again there). Not deeper than the host
+    /// stack keeps (<see cref="NativeCode.CallDepth"/>): there, a plain jump.
     /// </summary>
     /// <remarks>
     /// Frames are {ret, the host return}; the entry pushes a bottom one that returns to the exit,
@@ -777,10 +796,15 @@ internal sealed class NativeEmitter
     /// </remarks>
     private bool CallOut(ulong ret, Action @out)
     {
-        if (!s_hostRet || _pooled.Count != 0 || _lent.Count != 0) return false;
+        if (!s_hostRet) return false;
+        bool pool = _pooled.Count != 0 || _lent.Count != 0;
+        if (pool && !s_poolCall) return false;
         var a = _a;
         Spill(_fl, _fl64);
         _fl = Flags.Incoming;
+        // A region that keeps guest registers apart stores them as an exit does, and both ways
+        // on (after the call, and out) start by taking them apart again, as on entry.
+        if (pool) StorePool();
         int deep = a.NewLabel(), call = a.NewLabel();
         a.Alu(X64.Cmp, R.Rsp, S(L.HostLimit));
         a.J(CC.BE, deep);
@@ -788,11 +812,13 @@ internal sealed class NativeEmitter
         a.Push(R.Rcx);
         a.Call(call);
         a.Lea(R.Rsp, new Mem(R.Rsp, 8));
+        if (pool) Prologue();
         ExitNext(ret, end: true);
         _cold.Add(() =>
         {
             a.Bind(call);
             a.Bind(deep);
+            if (pool) Prologue();
             _fl = Flags.Incoming;
             @out();
         });
@@ -1748,8 +1774,15 @@ internal sealed class NativeEmitter
         int h = write ? 16 : 0;
         int miss = a.NewLabel(), hit = a.NewLabel();
         Count(48);
-        a.Mov(R.Rcx, R.Rax);
-        a.Shift(X64.Shr, R.Rcx, 12 - 5);
+        if (s_bmi2)
+        {
+            a.Rorx(R.Rcx, R.Rax, 12 - 5);
+        }
+        else
+        {
+            a.Mov(R.Rcx, R.Rax);
+            a.Shift(X64.Shr, R.Rcx, 12 - 5);
+        }
         a.AluImm(X64.And, R.Rcx, (L.TlbSets - 1) << 5, false);
         if (bytes > 1) a.Lea(R.Rdx, new Mem(R.Rax, bytes - 1));
         else a.Mov(R.Rdx, R.Rax);
@@ -1772,6 +1805,9 @@ internal sealed class NativeEmitter
             a.Jmp(hit);
         });
     }
+
+    /// <summary>CSLINUX_BBJIT_BMI2=0: not the BMI2 instructions, though the host has them.</summary>
+    private static readonly bool s_bmi2 = System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_BMI2") != "0";
 
     /// <summary>rcx = the offset of the guest address in rax in its page.</summary>
     private void Offset()

@@ -19,11 +19,18 @@ public class X64VerifierTests
     }
 
     /// <summary>rdx = the host address of the guest page of the address in rax, rcx the offset in it (the emitter's inline TLB lookup); to label miss on a miss.</summary>
-    private static void Access(X64 a, int miss, bool write, int bytes = 8)
+    private static void Access(X64 a, int miss, bool write, int bytes = 8, bool bmi2 = false)
     {
         int h = write ? 16 : 0;
-        a.Mov(R.Rcx, R.Rax);
-        a.Shift(X64.Shr, R.Rcx, 12 - 5);
+        if (bmi2)
+        {
+            a.Rorx(R.Rcx, R.Rax, 12 - 5);
+        }
+        else
+        {
+            a.Mov(R.Rcx, R.Rax);
+            a.Shift(X64.Shr, R.Rcx, 12 - 5);
+        }
         a.AluImm(X64.And, R.Rcx, (L.TlbSets - 1) << 5, false);
         a.Lea(R.Rdx, new Mem(R.Rax, bytes - 1));
         a.Shift(X64.Shr, R.Rdx, 12);
@@ -35,19 +42,19 @@ public class X64VerifierTests
     }
 
     /// <summary>Guest x0 (rbx... the host register of guest x0) = [x1 + 8]; [x1] = x2; out to the exit. fold: the page and offset added first.</summary>
-    private static void Body(X64 a, Action<X64>? extra = null, bool fold = false)
+    private static void Body(X64 a, Action<X64>? extra = null, bool fold = false, bool bmi2 = false)
     {
         R x0 = NativeCode.Map[0], x1 = NativeCode.Map[1], x2 = NativeCode.Map[2];
         int miss = a.NewLabel(), miss2 = a.NewLabel(), hit = a.NewLabel(), hit2 = a.NewLabel(), done = a.NewLabel();
         foreach (byte b in NativeEmitter.GuardNop) a.Byte(b);
         a.AluImm(X64.Sub, R.R14, 3);
         a.Lea(R.Rax, new Mem(x1, 8));
-        Access(a, miss, false);
+        Access(a, miss, false, bmi2: bmi2);
         a.Bind(hit);
         if (fold) a.Alu(X64.Add, R.Rdx, R.Rcx);
         a.Load(x0, fold ? new Mem(R.Rdx) : new Mem(R.Rdx, 0, R.Rcx));
         a.Mov(R.Rax, x1);
-        Access(a, miss2, true);
+        Access(a, miss2, true, bmi2: bmi2);
         a.Bind(hit2);
         if (fold) a.Alu(X64.Add, R.Rdx, R.Rcx);
         a.Store(fold ? new Mem(R.Rdx) : new Mem(R.Rdx, 0, R.Rcx), x2);
@@ -74,6 +81,13 @@ public class X64VerifierTests
     {
         Assert.Null(Check(a => Body(a)));
         Assert.Null(Check(a => Body(a, fold: true)));
+        Assert.Null(Check(a => Body(a, bmi2: true)));
+        // rorx's encodings: into each scratch register from each register, both widths; between guest registers.
+        foreach (R d in (R[])[R.Rax, R.Rcx, R.Rdx, R.R11])
+            for (int r = 0; r < 16; r++)
+                if (r != 4)
+                    Assert.Null(Check(a => { a.Rorx(d, (R)r, 9); a.Rorx(d, (R)r, 3, false); a.MovImm(R.Rax, 1); a.JmpTo(s_stubs.Exit); }));
+        Assert.Null(Check(a => { a.Rorx(NativeCode.Map[0], NativeCode.Map[1], 9); a.Rorx(NativeCode.Map[30], NativeCode.Map[19], 60); a.MovImm(R.Rax, 1); a.JmpTo(s_stubs.Exit); }));
         // A link slot and the jump cache.
         Assert.Null(Check(a =>
         {
@@ -206,6 +220,16 @@ public class X64VerifierTests
         string? why = Check(a => Body(a, bad));
         Assert.NotNull(why);
         Assert.Contains(rule, why);
+    }
+
+    [Fact]
+    public void RorxKeepsSecretsAndOnlyItsForm()
+    {
+        // A secret rotated is still a secret.
+        Assert.Contains("secret into a guest register", Check(a => Body(a, a => { a.Load(R.Rcx, new Mem(R.R15, L.A64Exit)); a.Rorx(NativeCode.Map[0], R.Rcx, 7); })));
+        // Not a memory operand, nor another VEX instruction (shrx).
+        Assert.Contains("undecoded", Check(a => { foreach (byte b in (byte[])[0xc4, 0xe3, 0xfb, 0xf0, 0x08, 0x07]) a.Byte(b); }));
+        Assert.Contains("undecoded", Check(a => { foreach (byte b in (byte[])[0xc4, 0xe2, 0xfb, 0xf7, 0xc8]) a.Byte(b); }));
     }
 
     /// <summary>A guest call as NativeEmitter.CallOut writes it: returning to ret, out to the exit.</summary>

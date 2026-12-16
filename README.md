@@ -612,7 +612,9 @@ rounds: this host's slow memory phases, described below.)
   or the frame pointer (x29) first try the page sp's last found, and a
   base register's in a loop that leaves or steps it the page its last
   found, with one compare. The x64 load or store then addresses the page
-  plus the offset in it (`[page + offset]`), without adding them first. AdvSIMD, floating
+  plus the offset in it (`[page + offset]`), without adding them first,
+  and the TLB's set comes from one BMI2 `rorx` where the host has it
+  (`CSLINUX_BBJIT_BMI2=0`: not). AdvSIMD, floating
   point, AES, SHA-1/SHA-256 and CRC32 instructions the x64 code calls out
   for to a C# implementation on the same registers (FPCR other than the default
   goes to the guest CPU, and FPSR's exception flags are not kept). What
@@ -686,7 +688,10 @@ CPU's return stack predicts (`CSLINUX_BBJIT_HOSTCALL=0`: jumps only): a
 call checks rsp against a limit the entry sets (64 calls deep), pushes the
 return pc (a constant) and calls out; a return compares its pc with the
 top frame's and returns only if they match, to the code after the call,
-which drops the pc and goes on at it. `X64Verifier` allows push, call to
+which drops the pc and goes on at it. A region that keeps guest registers
+in host ones across a loop stores them before the call and the return
+check and takes them up again after, as an entry does
+(`CSLINUX_BBJIT_POOLCALL=0`: such regions only jump). `X64Verifier` allows push, call to
 a label, ret and naming rsp only in exactly these forms, with no jump
 into them, and checks the code after a call as an entry: the host stack
 then only ever holds checked returns, above the entry's bottom frame,
