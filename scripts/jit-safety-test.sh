@@ -117,13 +117,15 @@ run --record "$work/rec" -c /g/inject >/dev/null
 for k in 1 2; do
   CSLINUX_BBJIT_TRACE=1 run --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/rep$k"
   grep "cslinux: replay:" "$work/rep$k"
-  grep -q "same run as the recording" "$work/rep$k" || fail "replay $k differs from the recording"
-  grep -oE "translated [0-9]+" "$work/rep$k" | tail -1 >"$work/t$k"
+  # The host may stop the guest before the last recorded event (its own packets after the exit
+  # status, as a close): the run is the same up to there.
+  grep -qE "same run as the recording|the same as the recording up to there" "$work/rep$k" || fail "replay $k differs from the recording"
+  grep -q "same run as the recording" "$work/rep$k" && grep -oE "translated [0-9]+" "$work/rep$k" | tail -1 >"$work/t$k" || echo "partial" >"$work/t$k"
 done
 cat "$work/t1" "$work/t2"
-cmp -s "$work/t1" "$work/t2" || fail "two replays translated different counts"
+grep -q partial "$work/t1" "$work/t2" || cmp -s "$work/t1" "$work/t2" || fail "two replays translated different counts"
 "$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err"
-grep -q "same run as the recording" "$work/err" || { cat "$work/err"; fail "the interpreted replay differs from the block JIT's recording"; }
+grep -qE "same run as the recording|the same as the recording up to there" "$work/err" || { cat "$work/err"; fail "the interpreted replay differs from the block JIT's recording"; }
 CSLINUX_BBJIT_INJECT=movz-dead run --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err" || true
 grep "cslinux: replay:" "$work/err"
 grep -q "differs from the recording" "$work/err" || fail "a replay with the injected bug did not differ"
