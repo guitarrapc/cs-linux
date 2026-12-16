@@ -252,6 +252,9 @@ internal sealed class Arm64
 
     public void Eor(int rd, int rn, int rm, bool x = true) => Emit((x ? 0xca000000u : 0x4a000000u) | (uint)rm << 16 | (uint)rn << 5 | (uint)rd);
 
+    /// <summary>EOR (shifted register, 64 bits): rd = rn ^ (rm &gt;&gt; lsr).</summary>
+    public void EorLsr(int rd, int rn, int rm, int lsr) => Emit(0xca400000u | (uint)rm << 16 | (uint)lsr << 10 | (uint)rn << 5 | (uint)rd);
+
     public void Orr(int rd, int rn, int rm) => Emit(0xaa000000 | (uint)rm << 16 | (uint)rn << 5 | (uint)rd);
 
     public void And(int rd, int rn, int rm) => Emit(0x8a000000 | (uint)rm << 16 | (uint)rn << 5 | (uint)rd);

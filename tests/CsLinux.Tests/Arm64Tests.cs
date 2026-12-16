@@ -17,6 +17,17 @@ public class Arm64Tests
     }
 
     [Fact]
+    public void EorShifted()
+    {
+        // eor x10, x10, x11, lsr #12; eor x10, x10, x17, lsr #12
+        Assert.Equal("ca4b314a ca51314a", Words(a =>
+        {
+            a.EorLsr(10, 10, 11, 12);
+            a.EorLsr(10, 10, 17, 12);
+        }));
+    }
+
+    [Fact]
     public void Encodings()
     {
         string got = Words(a =>

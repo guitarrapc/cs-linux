@@ -841,35 +841,44 @@ internal sealed class Arm64Emitter
     /// </summary>
     private void Access(int bytes, bool write, bool split = false)
     {
+        Tlb(bytes, write, ExitHere());
+        if (!split) _a.Add(Ip0, Ip0, T1);
+    }
+
+    /// <summary>
+    /// x16 = the page's host address and x10 the offset in it, through the TLB (write: the write
+    /// entries), or to exit for kwemu. Uses x9-x11.
+    /// </summary>
+    private void Tlb(int bytes, bool write, int exit)
+    {
         var a = _a;
         int h = write ? 16 : 0;
         int miss = a.NewLabel(), hit = a.NewLabel();
         a.Ubfx(Ip0, Ip1, 12, L.TlbBits);
         a.Add(Ip0, S, Ip0, 5);
         a.Ldr(T1, Ip0, L.Tlb + h);
+        // The tag against the page of the access's last byte.
         if (bytes > 1)
         {
             a.AddImm(T2, Ip1, bytes - 1);
-            a.Lsr(T2, T2, 12);
+            a.EorLsr(T1, T1, T2, 12);
         }
         else
         {
-            a.Lsr(T2, Ip1, 12);
+            a.EorLsr(T1, T1, Ip1, 12);
         }
-        a.Eor(T1, T1, T2);
         a.Cbnz(T1, miss);
         a.Ldr(Ip0, Ip0, L.Tlb + h + 8);
         a.Ubfx(T1, Ip1, 0, 12);
         // The miss stub returns the page and the offset apart, as a hit has them.
         a.Bind(hit);
-        if (!split) a.Add(Ip0, Ip0, T1);
-        int exit = ExitHere();
         int info = bytes | (write ? 1 << 16 : 0);
         _cold.Add(() =>
         {
-            // The second way and the fill: a shared stub, x16 the page's host address (0: to
-            // kwemu) and x10 the offset.
+            // The second way and the fill: a shared stub (x11 the page of the last byte), x16
+            // the page's host address (0: to kwemu) and x10 the offset.
             a.Bind(miss);
+            a.Lsr(T2, bytes > 1 ? T2 : Ip1, 12);
             a.MovImm(T0, (ulong)info);
             a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
             a.Blr(T1);
