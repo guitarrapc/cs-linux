@@ -752,6 +752,11 @@ osx-arm64, osx-x64, win-x64 and win-arm64 and runs the smoke test
 tested by hand: the NativeAOT binary (`-r win-x64`, which needs the
 Visual Studio C++ build tools) and `dotnet test`.
 
+The x64 binaries (linux-x64, osx-x64, win-x64) are built for x86-64-v3:
+a processor with AVX2, BMI1/2 and FMA (Intel Haswell or AMD Excavator,
+2013, and later). Publish with `-p:IlcInstructionSet=x86-64-v2` for an
+older one.
+
 On Windows, as with go-linux:
 
 - A host directory (`-v`, `Mounts`) has no Linux permissions: the guest
