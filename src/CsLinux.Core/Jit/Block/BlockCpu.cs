@@ -38,7 +38,7 @@ namespace CsLinux.Jit.Block;
 /// (<see cref="NativeCode.Smp"/>).
 /// </para>
 /// </remarks>
-internal sealed unsafe class BlockCpu
+internal sealed unsafe partial class BlockCpu
 {
     // The kernel's function table: kwslots (wasm2cs --table-calls) put these four functions there.
     // The generated constants follow the kernel build (they moved from 8622 with unkernel 261208).
@@ -109,7 +109,7 @@ internal sealed unsafe class BlockCpu
     /// Blocks the native back end refuses (or that wait long for it without one) go to IL, which .NET compiles:
     /// only with one CPU, since its exclusive store is a plain compare and store, not a host atomic.
     /// </summary>
-    private bool IlBackEnd => RuntimeFeature.IsDynamicCodeSupported && _shared == null;
+    private bool IlBackEnd => RuntimeFeature.IsDynamicCodeSupported && _shared == null && !s_deterministic;
     private readonly List<ulong> _sharedPages = [];
     private readonly FetchWalk[] _fetch = new FetchWalk[FetchEntries];
     private readonly byte[] _counts = new byte[1 << CountBits];
@@ -253,9 +253,13 @@ internal sealed unsafe class BlockCpu
         public bool Guarded;
         public object? Target;
         public Func<nint, ulong>? Del;
-        /// <summary>No instruction writes memory or ends in an SVC (<see cref="Verify"/> can check it).</summary>
+        /// <summary>No instruction writes memory or ends in an SVC (<see cref="Shadow"/> checks only these on an SMP machine).</summary>
         public bool Pure = code != null && Array.TrueForAll(code, i => !i.Stores && i.Op != Op.Svc);
         public uint[]? Words;
+        /// <summary>The words of the region's other blocks (<see cref="More"/> goes once the code is made), for a divergence bundle.</summary>
+        public (ulong Pc, uint[] Words)[]? MoreWords;
+        /// <summary>A shadow run checked it (sampled mode checks each translation's first run).</summary>
+        public bool Shadowed;
         /// <summary>The <see cref="_resetGen"/> it was made in: the native worker drops it after a reset.</summary>
         public int ResetGen;
     }
@@ -350,6 +354,7 @@ internal sealed unsafe class BlockCpu
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
+        if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
@@ -463,16 +468,6 @@ internal sealed unsafe class BlockCpu
                 if (!Cold(cpu, regs, ref left, out uint ev)) return ev;
                 continue;
             }
-            if (s_verify && b.Pure)
-            {
-                if (!Verify(b, cpu, regs, ref left)) return Le32(cpu + CpuEvKind);
-                if (*irq != 0)
-                {
-                    StoreRegs(regs);
-                    return Event(cpu, EvInterrupt, left);
-                }
-                continue;
-            }
             int ji = JumpIndex(_pc);
             if (b.Native != 0)
             {
@@ -489,6 +484,17 @@ internal sealed unsafe class BlockCpu
                 if (site != 0) LinkSite(site - 1, b);
             }
             else if (_native[4 * ji] != (_pc ^ _epoch) && b.Fn != 0) CacheNative(b, ji);
+            if (ShadowDue(b))
+            {
+                // Run both ways and compared (BlockCpu.Shadow.cs): kwemu's result stands.
+                if (!Shadow(b, cpu, regs, ref left)) return Le32(cpu + CpuEvKind);
+                if (*irq != 0)
+                {
+                    StoreRegs(regs);
+                    return Event(cpu, EvInterrupt, left);
+                }
+                continue;
+            }
             long lim = (long)Math.Min(left, (ulong)MaxRun);
             Budget = lim;
             ulong next = Invoke(b);
@@ -707,6 +713,7 @@ internal sealed unsafe class BlockCpu
             DropPage(lin);
             return 0;
         }
+        if (_snaps != null && !Snapshot(va, lin, write)) return 0;
         SetTlb(vpn, (ulong)_base + lin, write);
         return (nint)(_base + lin + (va & 0xfff));
     }
@@ -1059,7 +1066,7 @@ internal sealed unsafe class BlockCpu
     private void LinkSite(int n, Block b)
     {
         // Not under the worker's lock (held while it makes a region): only this thread empties the arena.
-        if (s_verify || _linkArena != _nc!.Generation || b.ArenaGen != _linkArena || b.Gen == Dead) return;
+        if (_verifyAll || _linkArena != _nc!.Generation || b.ArenaGen != _linkArena || b.Gen == Dead) return;
         _nc.Link(n, b.Cell, b.Native);
     }
 
@@ -1067,7 +1074,7 @@ internal sealed unsafe class BlockCpu
     private void CacheX(Block b, int i)
     {
         Unguard(b);
-        if (s_verify) return;
+        if (_verifyAll) return;
         _xjump[4 * i + 1] = (ulong)b.Native;
         _xjump[4 * i + 2] = (ulong)b.Cell;
         _xjump[4 * i] = b.Pc ^ _epoch;
@@ -1104,7 +1111,7 @@ internal sealed unsafe class BlockCpu
     /// <summary>Puts a block that is ready in the jump cache translated code reads.</summary>
     private void CacheNative(Block b, int i)
     {
-        if (s_verify) return; // Verify runs one block at a time.
+        if (_verifyAll) return; // Shadow runs one block at a time.
         _native[4 * i + 1] = (ulong)b.Fn;
         _native[4 * i + 2] = (ulong)b.Cell;
         _native[4 * i] = b.Pc ^ _epoch;
@@ -1131,6 +1138,7 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     private Block? Lookup(ulong cpu, ulong pc)
     {
+        if (_quarantine != null && _quarantine.Contains(pc)) return null;
         ref var e = ref _jump[JumpIndex(pc)];
         if (e.Tag == (pc ^ _epoch) && *e.Block!.Cell == _gen) return e.Block;
         bool known = _byPc.TryGetValue(pc, out var b);
@@ -1178,7 +1186,7 @@ internal sealed unsafe class BlockCpu
         var code = Translate(pc, lin);
         if (s_trace2) Console.Error.WriteLine($"bbjit: translate {pc:x} lin {lin:x} n {code?.Length ?? 0}");
         var nb = new Block(pc, lin, code);
-        if (s_verify && code != null) nb.Words = new ReadOnlySpan<uint>(_base + lin + (pc & 0xfff), code.Length).ToArray();
+        if (s_shadow && code != null) nb.Words = new ReadOnlySpan<uint>(_base + lin + (pc & 0xfff), code.Length).ToArray();
         if (code != null)
         {
             if (_pages.TryGetValue(lin, out var p) && !Unchanged(lin))
@@ -1194,7 +1202,8 @@ internal sealed unsafe class BlockCpu
             }
             p.Blocks.Add(nb);
             Mark(p, lin, pc, code.Length);
-            if (!s_verify || s_verifyRegions) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
+            if (!s_verifyBlocksOnly) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
+            if (s_shadow && nb.More != null) nb.MoreWords = Array.ConvertAll(nb.More, m => (m.Pc, Array.ConvertAll(m.Code, i => i.W)));
             // Verify runs only what writes no memory: a region's other blocks too.
             if (nb.More != null && !Array.TrueForAll(nb.More, m => Array.TrueForAll(m.Code, i => !i.Stores && i.Op != Op.Svc))) nb.Pure = false;
             if (nb.More != null)
@@ -1285,7 +1294,7 @@ internal sealed unsafe class BlockCpu
         int k = 0;
         while (k < n)
         {
-            var i = A64.Decode(words[k]);
+            var i = A64.Decode(s_inject && (words[k] & ~31u) == InjectWord ? words[k] ^ 0x20 : words[k]);
             if (i.Op == Op.LoadStore && i.Excl == 1 && (!i.Load || !Rerunnable(words + k, n - k)))
                 i.Op = Op.Fallback; // kwemu runs it, with its own monitor
             else if (_shared != null && A64.IsIsb(words[k]))
@@ -1340,12 +1349,21 @@ internal sealed unsafe class BlockCpu
     /// reads a register (or the flags) that it or a later one writes before the load or an earlier one
     /// has written it. Where the store cannot be made in the block, kwemu runs the sequence again.
     /// </summary>
-    private static bool Rerunnable(uint* words, int n)
+    private static bool Rerunnable(uint* words, int n) => Rerunnable(words, n, out _);
+
+    /// <summary>
+    /// As <see cref="Rerunnable(uint*, int)"/>; written: the registers (bit 32: the flags) the
+    /// sequence writes, the store's status register too. Translated code that leaves at the load for
+    /// kwemu to run the sequence again may have left them changed: kwemu writes them before it reads them.
+    /// </summary>
+    private static bool Rerunnable(uint* words, int n, out ulong written)
     {
         const ulong Flags = 1UL << 32;
+        written = 0;
         var ld = A64.Decode(words[0]);
         if (ld.Rn == ld.Rt) return false;
-        ulong written = 1UL << ld.Rt, readFirst = 1UL << ld.Rn;
+        written = 1UL << ld.Rt;
+        ulong readFirst = 1UL << ld.Rn;
         for (int k = 1; k < n && k < 16; k++)
         {
             var i = A64.Decode(words[k]);
@@ -1356,6 +1374,7 @@ internal sealed unsafe class BlockCpu
                 if (i.Load || i.Size != ld.Size) return false;
                 reads = 1UL << i.Rt | 1UL << i.Rn;
                 readFirst |= reads & ~written;
+                written |= 1UL << (int)(w >> 16 & 31);
                 return (readFirst & written & ~(1UL << ld.Rt)) == 0;
             }
             switch (i.Op)
@@ -1434,7 +1453,7 @@ internal sealed unsafe class BlockCpu
                 if ((t & 3) != 0 || !seen.Add(t)) continue;
                 // A block with a translation of its own is linked to, not taken in again: regions
                 // that took every known successor translated the same code about five times over.
-                if (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < _threshold / 2) continue;
+                if (_byPc.ContainsKey(t) || _quarantine != null && _quarantine.Contains(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < _threshold / 2) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
@@ -1634,7 +1653,7 @@ internal sealed unsafe class BlockCpu
     /// block is translated): the guest runs the block on kwemu meanwhile, and the making and the
     /// checking of the code (<see cref="CodeCheck"/>) stay off its path.
     /// </summary>
-    private static readonly bool s_async = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ASYNC") != "0" && Environment.ProcessorCount > 1;
+    private static readonly bool s_async = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ASYNC") != "0" && Environment.ProcessorCount > 1 && !s_deterministic;
 
     private readonly ConcurrentQueue<Block> _nqueue = new(), _nhot = new();
     private readonly SemaphoreSlim _nsignal = new(0);
@@ -1773,75 +1792,6 @@ internal sealed unsafe class BlockCpu
             int n = Volatile.Read(ref _working);
             if (n >= s_workers || Interlocked.CompareExchange(ref _working, n + 1, n) != n) return;
         }
-    }
-
-    private static readonly bool s_verify = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_VERIFY") is "1" or "regions";
-
-    /// <summary>CSLINUX_BBJIT_VERIFY=regions: verifies regions of blocks too (a block alone with 1).</summary>
-    private static readonly bool s_verifyRegions = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_VERIFY") == "regions";
-
-    /// <summary>
-    /// Runs a block that writes no memory as translated, then the same instructions on kwemu from
-    /// the same registers, and reports where they differ (CSLINUX_BBJIT_VERIFY=1); kwemu's result
-    /// stands. False: kwemu ended in an event.
-    /// </summary>
-    private bool Verify(Block b, ulong cpu, ulong regs, ref ulong left)
-    {
-        var x0 = new ReadOnlySpan<byte>(_s + L.X, 256).ToArray();
-        BlockOps.LoadFlags((nint)_s);
-        uint nzcv0 = *(uint*)(_s + L.Nzcv);
-        ulong tpidr0 = *(ulong*)(_s + L.Tpidr), pc0 = _pc;
-        var v0 = new ReadOnlySpan<byte>(_base + regs + RegsV, 512).ToArray();
-        long lim = (long)Math.Min(left, (ulong)MaxRun);
-        Budget = lim;
-        ulong next = Invoke(b);
-        _linesDirty = true;
-        int reason = Reason;
-        Reason = 0;
-        ulong ran = (ulong)(lim - Budget);
-        var xt = new ReadOnlySpan<byte>(_s + L.X, 256).ToArray();
-        BlockOps.LoadFlags((nint)_s);
-        uint nzcvt = *(uint*)(_s + L.Nzcv) & 0xf0000000;
-        ulong tpidrt = *(ulong*)(_s + L.Tpidr);
-        var vt = new ReadOnlySpan<byte>(_base + regs + RegsV, 512).ToArray();
-        // Back to where the block started, and kwemu runs as many instructions.
-        x0.CopyTo(new Span<byte>(_s + L.X, 256));
-        *(uint*)(_s + L.Nzcv) = nzcv0;
-        *(int*)(_s + L.FlagKind) = 0;
-        *(ulong*)(_s + L.Tpidr) = tpidr0;
-        v0.CopyTo(new Span<byte>(_base + regs + RegsV, 512));
-        _pc = pc0;
-        if (ran == 0)
-        {
-            if (reason == Exit.Kwemu) return KwemuRun(cpu, regs, ref left, 1, out _);
-            return Cold(cpu, regs, ref left, out _);
-        }
-        StoreRegs(regs);
-        Put64(cpu + CpuBudget, ran);
-        uint ev = (uint)Kwemu(cpu, regs);
-        ulong retired = ran - Le64(cpu + CpuBudget);
-        left -= retired;
-        _c.Kwemu += (long)retired;
-        var diff = new System.Text.StringBuilder();
-        if (ev != EvBudget || retired != ran) diff.Append($" kwemu stopped with event {ev} after {retired} of {ran}");
-        LoadRegs(regs);
-        for (int r = 0; r < 32; r++)
-        {
-            ulong t = BinaryPrimitives.ReadUInt64LittleEndian(xt.AsSpan(8 * r)), k = X[r];
-            if (t != k) diff.Append($" x{r}: {t:x} kwemu {k:x} (was {BinaryPrimitives.ReadUInt64LittleEndian(x0.AsSpan(8 * r)):x});");
-        }
-        if (next != _pc && ev == EvBudget) diff.Append($" pc: {next:x} kwemu {_pc:x};");
-        if (nzcvt != (*(uint*)(_s + L.Nzcv) & 0xf0000000)) diff.Append($" nzcv: {nzcvt:x} kwemu {*(uint*)(_s + L.Nzcv):x} (was {nzcv0:x});");
-        if (tpidrt != *(ulong*)(_s + L.Tpidr)) diff.Append(" tpidr;");
-        if (!vt.AsSpan().SequenceEqual(new ReadOnlySpan<byte>(_base + regs + RegsV, 512))) diff.Append(" V registers;");
-        if (diff.Length > 0)
-            Console.Error.WriteLine($"bbjit verify: block {b.Pc:x} [{string.Join(' ', b.Words!.Select(w => w.ToString("x8")))}] ran {ran} reason {reason}:{diff}");
-        if (ev != EvBudget || retired != ran)
-        {
-            Put64(cpu + CpuBudget, left);
-            return false;
-        }
-        return true;
     }
 
     private readonly Dictionary<ulong, int> _coldHist = [];

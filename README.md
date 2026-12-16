@@ -663,9 +663,9 @@ rounds: this host's slow memory phases, described below.)
   one; `CSLINUX_BBJIT_WORKERS=<n>` sets the count, `CSLINUX_BBJIT_ASYNC=0`
   makes it on the guest's thread), a block the CPU keeps coming back to
   before it is made going to the front of their queue; IL blocks (those it refuses) are compiled on the
-  thread pool, the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
-  block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
-  store-free region, with the blocks it takes in).
+  thread pool, the busiest first. `CSLINUX_BBJIT_VERIFY` checks
+  translations against the guest CPU while a workload runs (shadow runs,
+  below).
   `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the
   guest CPU, by word and count, when the process exits. Machine
   code is checked before it runs (below; `CSLINUX_BBJIT_CHECK=0`
@@ -744,9 +744,70 @@ these words: a BL only to a frame push and with the pop right after it,
 the push and the pop nowhere else and never as a branch target, a RET only
 right after the load of the frame's x30, and the return pc pushed a
 constant. The guest test programs (atomics, SIMD) run under
-both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
-translations against kwemu while a workload runs. Without a JIT, no
+both the translator and the interpreter in the tests and must agree. Without a JIT, no
 code is made from what the guest runs.
+
+The verifier keeps the host safe from translated code; it does not prove
+that a translation computes what the guest instruction does. A wrong
+translation makes the guest compute something else, quietly, and timing
+decides which runs go through it (code is translated on worker threads
+while kwemu runs the block). So the block JIT can check itself against
+kwemu, the reference, while a workload runs, and when the two disagree
+it keeps a record that reproduces the disagreement without the workload:
+
+- **Shadow runs** (`CSLINUX_BBJIT_VERIFY`). A shadow run runs a
+  translation from the current state, puts the registers and every word
+  of memory it changed back, has kwemu run as many instructions, and
+  compares registers, NZCV, FPCR, FPSR.QC, the V registers, the pc it
+  left at and every page it touched. The guest keeps kwemu's result, so a
+  wrong translation never reaches it in a checked run. The pages are
+  found through the TLB, which is emptied first, so that each page's
+  first access misses and is copied before it is made (64 pages at most;
+  the run then leaves for kwemu). `1` checks every block alone, `regions`
+  every region, alone (no links: each comes back to the dispatcher);
+  both are for debugging (about 100 times slower). `sample` (or
+  `sample:N`) checks each translation's first run and one dispatcher
+  entry in N (997) with links on, for normal runs (a few percent). After a
+  divergence in sample mode every region is checked alone for 200,000
+  entries, so that one that goes wrong again is found by itself rather
+  than in a chain. On an SMP machine other CPUs write memory meanwhile,
+  so only regions that write no memory are checked there.
+- **On a divergence** cslinux prints the region, its words and what
+  differs, and writes a bundle (JSON: the region's words at their
+  addresses, its input registers, every page it touched as it was before,
+  both results, the version, host and `CSLINUX_*` settings) to
+  `CSLINUX_BBJIT_BUNDLE_DIR` (default `$TMPDIR/cslinux-bbjit`).
+  `CSLINUX_BBJIT_ON_DIVERGENCE` says what then: `quarantine` (default:
+  that start never runs translated again and every translation is
+  dropped), `report`, or `abort` (the process stops at once, for CI and
+  for a run that must not go on).
+- **A repro from the bundle.** `scripts/bbjit-repro.py bundle.json -o
+  repro.c` writes a guest program (no libc) that maps the bundle's pages
+  at their addresses, puts the region's words in place (the rest of their
+  pages UDF, SVC as BRK) and runs the region from the same registers 64
+  times through signal frames. The first runs go through kwemu and the
+  later ones through the translation, so `cslinux --jit=block -v
+  .:/r -c /r/repro` prints `DIVERGENCE` and what differs if the bug is
+  still there, and `all runs agree` once it is fixed; it runs under
+  qemu-aarch64 and on arm64 Linux as well. The program is the regression
+  test.
+- **Deterministic mode** (`CSLINUX_BBJIT_DETERMINISTIC=1`) makes code on
+  the guest's thread when a block reaches the threshold (no worker
+  threads, no IL on the thread pool), so that a run translates at the
+  same instruction every time and a sampled check picks the same runs.
+  The guest's clock and interrupts still follow the host's time.
+- `scripts/jit-safety-test.sh` (CI, x64 and arm64) tests all of this
+  end to end: `CSLINUX_BBJIT_INJECT=movz-dead` makes the translator get
+  one instruction wrong (`tests/CsLinux.Tests/Guest/inject.c` runs it);
+  shadow runs must catch it, keep the guest right, write a bundle and
+  quarantine it, `abort` must stop, and the bundle's repro must show the
+  divergence with the bug and agree without it. Every region of the flags
+  and atomics programs and a shell workload, sampled, must show no
+  divergence.
+
+If something goes wrong with `--jit=block`, run it again with
+`CSLINUX_BBJIT_VERIFY=sample` (or `regions` if it is small) and attach
+the bundle; `--jit=none` runs everything on kwemu.
 
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
 and over in one machine, as Go's `b.Loop()` does: each until its runs
