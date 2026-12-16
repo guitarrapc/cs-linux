@@ -150,12 +150,13 @@ internal sealed class Arm64Verifier
         if (_index.Length < count)
         {
             int m = Math.Max(count, 2 * _index.Length);
-            (_index, _reach, _queued, _vpubs, _states) = (new int[m], new bool[m], new bool[m], new uint[m], new V[m * Tracked.Length]);
+            (_index, _reach, _vpubs, _states) = (new int[m], new bool[m], new uint[m], new V[m * Tracked.Length]);
         }
         for (int k = 0; k < n; k++)
             if (leader[k] >= 0) _index[leader[k]] = k;
         _reach.AsSpan(0, count).Clear();
-        _queued.AsSpan(0, count).Clear();
+        if (_queued.Length < (count + 63) >> 6) _queued = new ulong[Math.Max((count + 63) >> 6, 2 * _queued.Length)];
+        _queued.AsSpan(0, (count + 63) >> 6).Clear();
         // The entry: guest registers in their host registers (always guest data: Write keeps
         // secrets out), the budget and the state (only ever themselves); the scratch registers anything.
         _r.AsSpan().Fill(Public);
@@ -168,10 +169,10 @@ internal sealed class Arm64Verifier
         Merge(0);
         for (int next = 0; ;)
         {
-            while (next < count && !_queued[next]) next++;
+            next = NextQueued(_queued, next, count);
             if (next == count) break;
             int b = next;
-            _queued[b] = false;
+            _queued[b >> 6] &= ~(1UL << b);
             var st = _states.AsSpan(b * Tracked.Length, Tracked.Length);
             for (int j = 0; j < Tracked.Length; j++) _r[Tracked[j]] = st[j];
             _vpub = _vpubs[b];
@@ -214,7 +215,23 @@ internal sealed class Arm64Verifier
     private static readonly int[] Tracked = [9, 10, 11, 16, 17];
 
     private int[] _index = [], _flow = [];
-    private bool[] _reach = [], _queued = [];
+    private bool[] _reach = [];
+    /// <summary>Leaders queued for another pass: a bit each.</summary>
+    private ulong[] _queued = [];
+
+    /// <summary>The first queued leader at or after from, or count if none.</summary>
+    private static int NextQueued(ulong[] queued, int from, int count)
+    {
+        int w = from >> 6, words = (count + 63) >> 6;
+        if (w >= words) return count;
+        ulong m = queued[w] & (~0UL << (from & 63));
+        while (m == 0)
+        {
+            if (++w == words) return count;
+            m = queued[w];
+        }
+        return Math.Min((w << 6) + System.Numerics.BitOperations.TrailingZeroCount(m), count);
+    }
     private uint[] _vpubs = [];
     private int _next;
 
@@ -253,7 +270,7 @@ internal sealed class Arm64Verifier
         }
         if (changed)
         {
-            _queued[b] = true;
+            _queued[b >> 6] |= 1UL << b;
             if (b < _next) _next = b;
         }
     }

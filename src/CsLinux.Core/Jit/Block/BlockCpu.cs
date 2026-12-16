@@ -1679,12 +1679,13 @@ internal sealed unsafe class BlockCpu
     private int _published, _synced;
 
     /// <summary>
-    /// Threads that make native code (CSLINUX_BBJIT_WORKERS): two where the host has four CPUs or
+    /// Threads that make native code (CSLINUX_BBJIT_WORKERS): three where the host has four CPUs or
     /// more and the guest one (the guest's thread runs kwemu while blocks wait in the queue: in an
-    /// SDK build two thirds of the blocks kwemu ran had been queued), else one.
+    /// SDK build two thirds of the blocks kwemu ran had been queued; 100 runs of ls -l in Debian
+    /// took 1.50 s with two, 1.40 s with three and 1.45 s with four on four CPUs), else one.
     /// </summary>
     private int NativeWorkers => int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_WORKERS"), out int n) && n > 0
-        ? Math.Min(n, 8) : _shared == null && Environment.ProcessorCount >= 4 ? 2 : 1;
+        ? Math.Min(n, 8) : _shared == null && Environment.ProcessorCount >= 4 ? 3 : 1;
 
     private void NativeEnqueue(Block b, bool hot = false)
     {
