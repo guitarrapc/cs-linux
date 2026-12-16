@@ -5,7 +5,9 @@ The same guest workloads on each, side by side, by
 workload and the stop), the fastest of three runs, in seconds; "boot" is a command that does nothing.
 cs-linux and go-linux run the workloads in an `alpine:3.22` image, Rulidot in its own Alpine distro
 image (both BusyBox). The .NET SDK rows run `mcr.microsoft.com/dotnet/sdk:11.0` (linux/arm64) in 2 GiB
-of guest memory, each step timed inside the guest, in one machine. "host" is the same command run by the
+of guest memory, each step timed inside the guest, in one machine. The ASP.NET Core rows do the same
+with `dotnet new web`, then time `dotnet run` from the host until the app's first answer through a
+published port (`-p 18080:8080`), and one more request after it. "host" is the same command run by the
 host itself (x64, with its own tools and its own .NET SDK 11).
 
 The [bench workflow](../../.github/workflows/bench.yml) runs the script weekly and by hand (Linux x64,

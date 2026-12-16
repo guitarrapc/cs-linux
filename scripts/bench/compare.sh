@@ -11,7 +11,10 @@
 # workloads in the alpine image (from public.ecr.aws: Docker Hub limits
 # anonymous pulls, and go-linux asks the registry on every run); Rulidot in its own Alpine image (its default
 # distro). --dotnet adds the .NET SDK rows (mcr.microsoft.com/dotnet/sdk,
-# 2 GiB of guest memory): they take minutes per run.
+# 2 GiB of guest memory): they take minutes per run. With them come the
+# ASP.NET Core rows: `dotnet new web`, its build, and `dotnet run` until the
+# app's first answer through a published port (-p WEB_PORT:8080), timed on
+# the host by polling it with curl.
 set -euo pipefail
 
 RUNS=3
@@ -118,6 +121,63 @@ t dotnet --version && t dotnet new console -o app && cd app && t dotnet build &&
   done
   for k in 0 1 2 3; do
     row="| ${names[$k]} |"
+    for ((c = 0; c < i; c++)); do row+=" ${RES[$c,$k]} |"; done
+    echo "$row"
+  done
+
+  # ASP.NET Core: the guest prints its step times, then runs the app; the host
+  # times `dotnet run` from that point to the first answer on the published
+  # port, then one more request.
+  WEB_PORT="${WEB_PORT:-18080}"
+  web() {
+    local port="$1" prefix="$2" log pid start="" s e i
+    log=$(mktemp)
+    local g='cd "$(mktemp -d)" && export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 ASPNETCORE_URLS=http://0.0.0.0:'"$port"' &&
+t() { s=$(date +%s.%N); "$@" >/dev/null 2>&1 || { echo FAIL; return 1; }; e=$(date +%s.%N); awk "BEGIN { printf \"%.1f\\n\", $e - $s }"; } &&
+t dotnet new web -o app && cd app && t dotnet build && echo run && exec dotnet run --no-build --no-launch-profile'
+    $prefix "$g" >"$log" 2>/dev/null &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ -z "$start" ] && grep -qx run "$log"; then start=$(now); fi
+      if [ -n "$start" ] && curl -sf -m 5 -o /dev/null "http://127.0.0.1:$WEB_PORT/"; then
+        e=$(now)
+        sed -n 1,2p "$log"
+        awk "BEGIN { printf \"%.1f\\n\", $e - $start }"
+        s=$(now); curl -sf -m 10 -o /dev/null "http://127.0.0.1:$WEB_PORT/" || true; e=$(now)
+        awk "BEGIN { printf \"%.3f\\n\", $e - $s }"
+        break
+      fi
+      sleep 0.5
+    done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -f "$log"
+  }
+  wnames=('`dotnet new web`' '`dotnet build` (web)' '`dotnet run` to the first response' 'a later request')
+  WCOLS=()
+  if [ -n "${CSLINUX:-}" ]; then
+    WCOLS+=("cs-linux|8080|$CSLINUX --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
+    WCOLS+=("cs-linux --jit=block|8080|$CSLINUX --jit=block --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
+    # Roslyn compiles on several threads: the SMP kernel, one guest CPU per host core (at most 4).
+    cpus=$(nproc); [ "$cpus" -gt 4 ] && cpus=4
+    [ "$cpus" -gt 1 ] && WCOLS+=("cs-linux --jit=block --cpus $cpus|8080|$CSLINUX --jit=block --cpus $cpus --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
+  fi
+  [ -n "${GOLINUX:-}" ] && WCOLS+=("go-linux|8080|$GOLINUX run -m 2048 -p $WEB_PORT:8080 $SDK sh -c")
+  command -v dotnet >/dev/null && WCOLS+=("host|$WEB_PORT|bash -c")
+  echo
+  header="| |"; rule="| --- |"
+  for col in "${WCOLS[@]}"; do header+=" ${col%%|*} |"; rule+=" --- |"; done
+  echo "$header"
+  echo "$rule"
+  i=0
+  for col in "${WCOLS[@]}"; do
+    rest="${col#*|}"
+    mapfile -t out < <(web "${rest%%|*}" "${rest#*|}")
+    for k in 0 1 2 3; do RES[$i,$k]="${out[$k]:-FAIL}"; done
+    i=$((i + 1))
+  done
+  for k in 0 1 2 3; do
+    row="| ${wnames[$k]} |"
     for ((c = 0; c < i; c++)); do row+=" ${RES[$c,$k]} |"; done
     echo "$row"
   done
