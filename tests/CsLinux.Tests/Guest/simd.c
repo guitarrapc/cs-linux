@@ -85,6 +85,12 @@ __attribute__((noinline)) static void vec(void){
 __attribute__((noinline)) static void crypto(void){
   uint8x16_t a = rv(), k = rv();
   mixv(vaeseq_u8(a,k)); mixv(vaesdq_u8(a,k)); mixv(vaesmcq_u8(a)); mixv(vaesimcq_u8(a));
+  // SHA-512 and RAX1 (as words: the build's -march has no sha3).
+  { uint8x16_t d = rv(), n = rv(), m = rv();
+    asm volatile("mov v20.16b, %0.16b\n mov v21.16b, %1.16b\n mov v22.16b, %2.16b\n"
+      ".inst 0xce768ab4\n .inst 0xce7682b4\n .inst 0xce7686b5\n .inst 0xcec082b6\n .inst 0xce768e94\n"
+      "mov %0.16b, v20.16b\n mov %1.16b, v21.16b\n mov %2.16b, v22.16b" : "+w"(d), "+w"(n), "+w"(m) :: "v20", "v21", "v22", "v23");
+    mixv(d); mixv(n); mixv(m); }
   uint32x4_t x = vreinterpretq_u32_u8(a), y = vreinterpretq_u32_u8(k), z = vreinterpretq_u32_u8(rv()); u32 e = (u32)rnd();
   MV(u32(vsha1cq_u32(x,e,y))); MV(u32(vsha1pq_u32(x,e,y))); MV(u32(vsha1mq_u32(x,e,y))); mix(vsha1h_u32(e)); MV(u32(vsha1su0q_u32(x,y,z))); MV(u32(vsha1su1q_u32(x,y)));
   MV(u32(vsha256hq_u32(x,y,z))); MV(u32(vsha256h2q_u32(x,y,z))); MV(u32(vsha256su0q_u32(x,y))); MV(u32(vsha256su1q_u32(x,y,z)));
