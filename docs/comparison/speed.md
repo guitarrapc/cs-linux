@@ -49,6 +49,22 @@ between regions (a quarter of its samples land on a region's first instruction: 
 7 to 8 guest instructions); 7% is kwemu running blocks not translated yet (some waiting for the native
 worker: without the x64 checker, build took about 10% less).
 
+After #93 (on x64 a guest call is also a host call, and a return to where the innermost call returns
+is the host's `ret`, which the CPU's return stack predicts), the same script, cs-linux 9366314 with
+`CSLINUX_BBJIT_HOSTCALL=0` and without it in turns, two rounds each. The machine ran slower than for the
+table above (the same code took 129 s, not 124 s):
+
+| | `new` | `restore` | `build` | `build --no-incremental` | Whole script |
+| --- | --- | --- | --- | --- | --- |
+| host calls off | 9.6, 10.0 | 18.6, 16.9 | 36.9, 36.2 | 37.9, 35.2 | 129.4, 129.7 |
+| host calls on | 8.7, 8.7 | 14.9, 18.7 | 36.4, 34.3 | 36.9, 36.5 | 122.8, 124.2 |
+
+About 5% less on the whole script. Counted with `CSLINUX_BBJIT_TRACE=1` on `dotnet new console` and
+`dotnet build`, exits that go through an exit's slot fell from 613 to 348 million and slot misses from 91
+to 31 million. On `CsLinux.Bench` (medians of five alternating rounds), `sort` took 10% less and
+`spawn` 19% less; `loop` did not change. Checking regions on two native workers at once (tried before
+#93) did not pay: without the checker at all, the SDK steps take about 2% less now, within the noise.
+
 - Rulidot is about 3.4 times as fast on every step. That points at the speed of the translated code
   itself, not at any one step: about 6 ns per guest instruction in cs-linux (`perf`), against about
   1.4 ns in Rulidot (its docs: 28.8 billion instructions in about 40 s).
