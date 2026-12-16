@@ -91,7 +91,15 @@ internal sealed class Arm64
         return _labels.Count - 1;
     }
 
-    public void Bind(int label) => _labels[label] = Count;
+    public void Bind(int label) => _labels[label] = _lastBound = Count;
+
+    private int _lastBound = -1;
+
+    /// <summary>
+    /// Whether nothing goes on past the code so far: its last word is an unconditional branch (b,
+    /// br or ret) and no label is bound after it.
+    /// </summary>
+    public bool Closed => Count > 0 && _lastBound != Count && ((_code[Count - 1] & 0xfc000000) == 0x14000000 || (_code[Count - 1] & 0xfffffc1f) is 0xd61f0000 or 0xd65f0000);
 
     /// <summary>The word a bound label is at.</summary>
     public int Offset(int label) => _labels[label];
