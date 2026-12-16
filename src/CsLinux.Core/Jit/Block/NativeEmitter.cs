@@ -1724,8 +1724,9 @@ internal sealed class NativeEmitter
     /// instruction. The host address is a guest page's plus the offset in the page, never the
     /// guest address plus something (Spectre variant 1: a mispredicted look-up stays within a page
     /// of guest memory). With a base register (bas), the page its accesses last found is tried first.
+    /// inRcx: the address is in rcx, not rax, and rax is left as it may (one move fewer).
     /// </summary>
-    private void Access(int bytes, bool write, int bas = -1, int exit = -1)
+    private void Access(int bytes, bool write, int bas = -1, int exit = -1, bool inRcx = false)
     {
         var a = _a;
         if (bas >= 0)
@@ -1738,7 +1739,8 @@ internal sealed class NativeEmitter
             bool fill = write || stack;
             int other = a.NewLabel(), done = a.NewLabel(), kwemu = ExitHere();
             Count(40);
-            a.Mov(R.Rcx, R.Rax);
+            // The address in rcx already (inRcx: rax is not needed past the access), else in rax.
+            if (!inRcx) a.Mov(R.Rcx, R.Rax);
             a.Alu(X64.Xor, R.Rcx, S(va));
             a.AluImm(X64.Cmp, R.Rcx, 4096 - bytes);
             a.J(CC.A, other);
@@ -1750,6 +1752,12 @@ internal sealed class NativeEmitter
             _cold.Add(() =>
             {
                 a.Bind(other);
+                if (inRcx)
+                {
+                    // rax = the address again: rcx is it xor the line's page.
+                    a.Mov(R.Rax, R.Rcx);
+                    a.Alu(X64.Xor, R.Rax, S(va));
+                }
                 Count(32);
                 // A read through sp's page on a page it may not write (copy-on-write after a fork,
                 // say): through the read TLB, the page left as it was.
@@ -1776,6 +1784,44 @@ internal sealed class NativeEmitter
         int h = write ? 16 : 0;
         int miss = a.NewLabel(), hit = a.NewLabel();
         Count(48);
+        if (inRcx)
+        {
+            // The address in rcx (inRcx): the set in rdx, the page compared in rax, and the offset
+            // straight from rcx, one move fewer than from rax; on a miss, the stub's registers.
+            if (s_bmi2)
+            {
+                a.Rorx(R.Rdx, R.Rcx, 12 - 5);
+            }
+            else
+            {
+                a.Mov(R.Rdx, R.Rcx);
+                a.Shift(X64.Shr, R.Rdx, 12 - 5);
+            }
+            a.AluImm(X64.And, R.Rdx, (L.TlbSets - 1) << 5, false);
+            if (bytes > 1) a.Lea(R.Rax, new Mem(R.Rcx, bytes - 1));
+            else a.Mov(R.Rax, R.Rcx);
+            a.Shift(X64.Shr, R.Rax, 12);
+            a.Alu(X64.Cmp, R.Rax, new Mem(R.R15, L.Tlb + h, R.Rdx));
+            a.J(CC.NE, miss);
+            a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rdx));
+            a.AluImm(X64.And, R.Rcx, 0xfff, false);
+            a.Bind(hit);
+            if (exit < 0) exit = ExitHere();
+            int info1 = bytes | (write ? 1 << 16 : 0);
+            _cold.Add(() =>
+            {
+                // The stub's inputs: rax the address, rdx the tag (it finds the set itself).
+                a.Bind(miss);
+                a.Mov(R.Rdx, R.Rax);
+                a.Mov(R.Rax, R.Rcx);
+                a.MovImm(R.R11, (ulong)info1);
+                a.CallTo(_code.MissStub[write ? 1 : 0]);
+                a.Test(R.Rdx, R.Rdx);
+                a.J(CC.E, exit);
+                a.Jmp(hit);
+            });
+            return;
+        }
         if (s_bmi2)
         {
             a.Rorx(R.Rcx, R.Rax, 12 - 5);
@@ -1837,6 +1883,14 @@ internal sealed class NativeEmitter
         var a = _a;
         int bytes = 1 << i.Size;
         int total = i.Pair ? 2 * bytes : bytes;
+        // sp's page everywhere (and the frame pointer's, which mostly points into the stack too), a
+        // base register's in the loops that leave it or step it.
+        ulong pc = _pc0 + 4 * (ulong)_k;
+        bool line = i.Mode != Mode.Literal && (i.Rn is 31 or 29 || InLoopSteady(pc, i.Rn));
+        // Without write-back the address goes straight into rcx, where the line's compare and the
+        // offset want it (Access): rax, the address, is not needed after the access then.
+        bool inRcx = i.Mode is not (Mode.Pre or Mode.Post or Mode.Literal);
+        var va = inRcx ? R.Rcx : R.Rax;
         switch (i.Mode)
         {
             case Mode.Literal:
@@ -1850,32 +1904,29 @@ internal sealed class NativeEmitter
                 // LSL (UXTX/SXTX): base + index << amount in one lea.
                 var idx = In(R.Rcx, i.Rm);
                 var bas = In(R.Rax, i.Rn, true);
-                a.Lea(R.Rax, new Mem(bas, 0, idx, 1 << i.Amount));
+                a.Lea(va, new Mem(bas, 0, idx, 1 << i.Amount));
                 break;
             }
             case Mode.Reg:
                 Ld(R.Rcx, i.Rm);
                 Extend(R.Rcx, i.Option, i.Amount);
                 Ld(R.Rax, i.Rn, true);
-                a.Alu(X64.Add, R.Rax, R.Rcx);
+                if (inRcx) a.Alu(X64.Add, R.Rcx, R.Rax);
+                else a.Alu(X64.Add, R.Rax, R.Rcx);
                 break;
             default:
                 if (i.Imm != 0 && i.Imm is >= int.MinValue and <= int.MaxValue)
                 {
-                    a.Lea(R.Rax, new Mem(In(R.Rax, i.Rn, true), (int)i.Imm));
+                    a.Lea(va, new Mem(In(va, i.Rn, true), (int)i.Imm));
                 }
                 else
                 {
-                    Ld(R.Rax, i.Rn, true);
-                    if (i.Imm != 0) AluConst(X64.Add, R.Rax, (ulong)i.Imm, true);
+                    Ld(va, i.Rn, true);
+                    if (i.Imm != 0) AluConst(X64.Add, va, (ulong)i.Imm, true);
                 }
                 break;
         }
-        // sp's page everywhere (and the frame pointer's, which mostly points into the stack too), a
-        // base register's in the loops that leave it or step it.
-        ulong pc = _pc0 + 4 * (ulong)_k;
-        bool line = i.Mode != Mode.Literal && (i.Rn is 31 or 29 || InLoopSteady(pc, i.Rn));
-        Access(total, !i.Load, line ? i.Rn : -1);
+        Access(total, !i.Load, line ? i.Rn : -1, inRcx: inRcx);
 
         // The page in rdx, the offset in it in rcx (Access): rcx is read by each access, so loads
         // put into it last and stores take their values through r11.
