@@ -688,7 +688,10 @@ CPU's return stack predicts (`CSLINUX_BBJIT_HOSTCALL=0`: jumps only): a
 call checks rsp against a limit the entry sets (64 calls deep), pushes the
 return pc (a constant) and calls out; a return compares its pc with the
 top frame's and returns only if they match, to the code after the call,
-which drops the pc and goes on at it. `X64Verifier` allows push, call to
+which drops the pc and goes on at it. A region that keeps guest registers
+in host ones across a loop stores them before the call and the return
+check and takes them up again after, as an entry does
+(`CSLINUX_BBJIT_POOLCALL=0`: such regions only jump). `X64Verifier` allows push, call to
 a label, ret and naming rsp only in exactly these forms, with no jump
 into them, and checks the code after a call as an entry: the host stack
 then only ever holds checked returns, above the entry's bottom frame,

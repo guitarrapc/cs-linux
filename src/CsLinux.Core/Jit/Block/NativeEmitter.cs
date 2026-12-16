@@ -716,11 +716,11 @@ internal sealed class NativeEmitter
             a.Alu(X64.Cmp, R.Rax, R.Rcx);
             a.J(CC.E, _starts[j]);
         }
-        if (ret && s_hostRet)
+        bool pool = _pooled.Count != 0 || _lent.Count != 0;
+        if (ret && s_hostRet && (!pool || s_poolCall))
         {
             // The return the innermost call kept (CallOut) if it is to it: the host's ret, which
             // its return stack predicts. The pool stored first, and back as it was if not.
-            bool pool = _pooled.Count != 0 || _lent.Count != 0;
             if (pool) StorePool();
             int other = a.NewLabel();
             a.Alu(X64.Cmp, R.Rax, new Mem(R.Rsp, 8));
@@ -770,6 +770,12 @@ internal sealed class NativeEmitter
     /// CSLINUX_BBJIT_HOSTCALL=0: guest calls and returns are jumps only, not also host calls and
     /// returns (<see cref="CallOut"/>).
     /// </summary>
+    /// <summary>
+    /// CSLINUX_BBJIT_POOLCALL=0: a region that keeps guest registers apart (pooled or lent) does
+    /// not make host calls and returns (<see cref="CallOut"/>), as before they stored the pool.
+    /// </summary>
+    private static readonly bool s_poolCall = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_POOLCALL") != "0";
+
     private static readonly bool s_hostRet = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_HOSTCALL") != "0";
 
     /// <summary>
@@ -791,12 +797,13 @@ internal sealed class NativeEmitter
     private bool CallOut(ulong ret, Action @out)
     {
         if (!s_hostRet) return false;
+        bool pool = _pooled.Count != 0 || _lent.Count != 0;
+        if (pool && !s_poolCall) return false;
         var a = _a;
         Spill(_fl, _fl64);
         _fl = Flags.Incoming;
         // A region that keeps guest registers apart stores them as an exit does, and both ways
         // on (after the call, and out) start by taking them apart again, as on entry.
-        bool pool = _pooled.Count != 0 || _lent.Count != 0;
         if (pool) StorePool();
         int deep = a.NewLabel(), call = a.NewLabel();
         a.Alu(X64.Cmp, R.Rsp, S(L.HostLimit));
