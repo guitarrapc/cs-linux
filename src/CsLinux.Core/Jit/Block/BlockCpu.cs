@@ -41,7 +41,9 @@ namespace CsLinux.Jit.Block;
 internal sealed unsafe class BlockCpu
 {
     // The kernel's function table: kwslots (wasm2cs --table-calls) put these four functions there.
-    public const int KwRunSlot = 8622, KwSetPgdSlot = 8623, KwFlushTlbAllSlot = 8624, KwFlushTlbRangeSlot = 8625;
+    // The generated constants follow the kernel build (they moved from 8622 with unkernel 261208).
+    public const int KwRunSlot = (int)LinuxWasm2Cs.Kernel.KwRunSlot, KwSetPgdSlot = (int)LinuxWasm2Cs.Kernel.KwSetPgdSlot,
+        KwFlushTlbAllSlot = (int)LinuxWasm2Cs.Kernel.KwFlushTlbAllSlot, KwFlushTlbRangeSlot = (int)LinuxWasm2Cs.Kernel.KwFlushTlbRangeSlot;
 
     // struct kw_cpu (public fields) and struct kw_regs.
     private const ulong CpuPhysBase = 0, CpuPgd = 8, CpuIrq = 16, CpuBudget = 24, CpuICount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;

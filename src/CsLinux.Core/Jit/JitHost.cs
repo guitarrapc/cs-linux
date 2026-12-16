@@ -139,7 +139,7 @@ internal sealed unsafe class JitHost(Machine machine, bool requested)
     internal const int Slots = 1024;
 
     /// <summary>The index after kwemu's last slot: where the guest CPU's own slots begin.</summary>
-    internal const int SlotsEnd = 8622;
+    internal const int SlotsEnd = (int)LinuxWasm2Cs.Kernel.TableCallSlotsStart;
 
     private readonly Dictionary<int, (FuncRef Stub, Pending? Pending)> _slots = [];
 
