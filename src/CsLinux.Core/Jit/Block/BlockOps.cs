@@ -84,6 +84,9 @@ internal static class StateLayout
     public const int LinkSite = A64Helper + 8;
     /// <summary>arm64: the stub a guarded region's entry leads to (<see cref="NativeCode.StaleStub"/>).</summary>
     public const int A64Stale = LinkSite + 8;
+    /// <summary>x64: the host rsp of the native entry's bottom frame, and how far below it calls may push.</summary>
+    public const int HostSp = A64Stale + 8;
+    public const int HostLimit = HostSp + 8;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
