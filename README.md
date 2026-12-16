@@ -196,6 +196,14 @@ zip), one native binary (NativeAOT) in an archive with the licenses and notices 
 [Requirements](#requirements). `cslinux version` tells which it is.
 A nightly build of main (pre-release `nightly-YYYYMMDD`, the same
 archives) comes out each day main has changed.
+Every archive, `checksums.txt` and (for a tag) NuGet package of a release
+or nightly has a SLSA build-provenance attestation from
+`release.yml` on a GitHub-hosted runner:
+
+```sh
+gh attestation verify cslinux_v0.1.0_linux_amd64.tar.gz -R guitarrapc/cs-linux \
+  --signer-workflow guitarrapc/cs-linux/.github/workflows/release.yml
+```
 
 ```sh
 curl -fsSLO https://github.com/guitarrapc/cs-linux/releases/download/v0.1.0/cslinux_v0.1.0_linux_amd64.tar.gz
