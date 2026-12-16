@@ -98,6 +98,7 @@ internal sealed partial class NativeEmitter
         bool q = (w >> 30 & 1) != 0, u = (w >> 29 & 1) != 0;
         int size = (int)(w >> 22 & 3), es = 1 << size;
         int rd = (int)(w & 31), rn = (int)(w >> 5 & 31), rm = (int)(w >> 16 & 31);
+        if ((w & 0xffa0fc00) == 0x7ea0d400) return ScalarFp(w, rd, rn, rm);
         if ((w & 0x7f800000) == 0x1e000000) return FpCompareConvert(w, rd, rn, rm) || (w & 0x80000000) == 0 && ScalarFp(w, rd, rn, rm);
         if ((w & 0x9f200c00) == 0x0e200000) return ThreeDiff(w >> 12 & 15, u, q, size, rd, rn, rm);
         if ((w & 0x9f200400) == 0x0e200400) return ThreeSame(w >> 11 & 0x1f, u, q, size, rd, rn, rm);
@@ -820,7 +821,9 @@ internal sealed partial class NativeEmitter
     /// </summary>
     private bool ScalarFp(uint w, int rd, int rn, int rm)
     {
-        uint type = w >> 22 & 3;
+        // FABD (scalar): FSUB with the sign cleared.
+        bool abd = (w & 0xffa0fc00) == 0x7ea0d400;
+        uint type = abd ? w >> 22 & 1 : w >> 22 & 3;
         if (type > 1) return false;
         int es = type == 0 ? 4 : 8;
         var a = _a;
@@ -842,8 +845,8 @@ internal sealed partial class NativeEmitter
             a.StoreImm(Vr(rd, 8), 0);
             return true;
         }
-        if ((w & 0xff200c00) != 0x1e200800) return false;
-        uint op = w >> 12 & 15;
+        if (!abd && (w & 0xff200c00) != 0x1e200800) return false;
+        uint op = abd ? 3 : w >> 12 & 15;
         if (op > 3) return false;
         byte opcode = op switch { 0 => 0x59, 1 => 0x5e, 2 => 0x58, _ => 0x5c }; // mul, div, add, sub
         int slow = a.NewLabel(), done = a.NewLabel(), exit = ExitHere();
@@ -855,6 +858,15 @@ internal sealed partial class NativeEmitter
         LoadV(X1, rm);
         a.Sse(es == 8 ? 0xf2 : 0xf3, X0, X1, opcode);
         a.MovqFromXmm(R.Rax, X0);
+        if (abd && es == 8)
+        {
+            a.Shift(X64.Shl, R.Rax, 1);
+            a.Shift(X64.Shr, R.Rax, 1);
+        }
+        else if (abd)
+        {
+            a.AluImm(X64.And, R.Rax, int.MaxValue, false);
+        }
         // A NaN: its magnitude (shifted past the sign) above infinity's.
         if (es == 8)
         {
@@ -992,6 +1004,19 @@ internal sealed partial class NativeEmitter
             a.Bind(done);
             _fl = Flags.Mat;
             _host = false;
+            return true;
+        }
+        if (!sf && (w & 0xff200c00) == 0x1e200c00)
+        {
+            // FCSEL: the condition first (it may use rax, rcx and rdx); moves keep the host flags.
+            Prepare();
+            var cc = Cond(w >> 12 & 15);
+            Begin();
+            a.Load(R.Rax, Vr(rm), dbl ? 8 : 4);
+            a.Load(R.Rdx, Vr(rn), dbl ? 8 : 4);
+            a.Cmov(cc, R.Rax, R.Rdx);
+            a.Store(Vr(rd), R.Rax);
+            a.StoreImm(Vr(rd, 8), 0);
             return true;
         }
         if (!sf && (w & 0xff3e7c00) == 0x1e204000 && ((w >> 15) & 3) is 1 or 2)
