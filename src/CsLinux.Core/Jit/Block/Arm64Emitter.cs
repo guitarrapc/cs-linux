@@ -729,7 +729,9 @@ internal sealed class Arm64Emitter
             case Op.BR:
             {
                 int t = R(i.Rn, Ip1);
-                a.Mov(Ip1, t);
+                // TBI: the top byte of a branch target is not part of it (A64.Untag).
+                a.Sbfx(T0, t, 0, 56);
+                a.And(Ip1, t, T0);
                 if (Bits(w, 24, 21) == 1)
                 {
                     a.MovImm(Map[30], Pc + 4);

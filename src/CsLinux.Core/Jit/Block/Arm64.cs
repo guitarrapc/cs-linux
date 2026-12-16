@@ -277,6 +277,9 @@ internal sealed class Arm64
 
     public void Lsr(int rd, int rn, int shift) => Ubfm(rd, rn, shift, 63);
 
+    /// <summary>rd = rn's bits lsb up, width wide, sign-extended.</summary>
+    public void Sbfx(int rd, int rn, int lsb, int width) => Emit(0x93400000 | (uint)lsb << 16 | (uint)(lsb + width - 1) << 10 | (uint)rn << 5 | (uint)rd);
+
     public void Lsl(int rd, int rn, int shift) => Ubfm(rd, rn, (64 - shift) & 63, 63 - shift);
 
     /// <summary>rd = the bits lsb up of rn, width wide.</summary>

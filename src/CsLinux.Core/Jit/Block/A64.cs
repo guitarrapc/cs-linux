@@ -151,6 +151,13 @@ internal static class A64
     /// <summary>Values kwemu gives EL0 for CTR_EL0 and DCZID_EL0.</summary>
     public const ulong KwemuCtr = 0x8444c004, KwemuDczid = 4;
 
+    /// <summary>
+    /// A branch target without its top byte (TBI0: bits 56-63 are a tag where bit 55 is clear),
+    /// as kwemu takes BR, BLR, RET and the pc it starts at since KW_ABI_VERSION 7 (OCaml 5 tags
+    /// return addresses with bit 60). Data addresses keep the top byte.
+    /// </summary>
+    public static ulong Untag(ulong t) => t & (ulong)((long)(t << 8) >> 8);
+
     public static uint Bits(uint w, int hi, int lo) => (w >> lo) & (uint)((1UL << (hi - lo + 1)) - 1);
 
     public static long Sext(ulong v, int n) => (long)(v << (64 - n)) >> (64 - n);
