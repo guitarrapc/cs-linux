@@ -935,6 +935,12 @@ internal sealed class Arm64Emitter
                 break;
             }
             default:
+                if (i.Imm is > -4096 and < 4096 and not 0)
+                {
+                    // One add from the base's register, not a move and an add.
+                    _a.AddImm(Ip1, R(i.Rn, Ip1, sp: true), (int)i.Imm);
+                    break;
+                }
                 Base(i.Rn);
                 AddConst(i.Imm);
                 break;
