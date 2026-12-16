@@ -11,11 +11,11 @@ namespace CsLinux;
 public static class Distros
 {
     /// <summary>The unkernel release the images come from: the kernel's own.</summary>
-    public const string Release = "v0.3.0-261208-e33fa0c";
+    public const string Release = "v0.3.0-261211-8c60aa6";
 
     private static readonly (string Name, string File, long Size, string Sha256)[] s_images =
     [
-        ("alpine", "alpine.erofs", 4046848, "dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a"),
+        ("alpine", "alpine.erofs", 4046848, "562fe5903b78ff621cb06ba89c16a07a62eb951fbbad3a2873975a09541c28bc"),
         ("debian", "debian.erofs", 77791232, "15c80aff5089bf6cbcd82964bcecafa1bea5086aa526170bcbd4974b947cdf78"),
     ];
 

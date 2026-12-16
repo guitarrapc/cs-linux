@@ -7,7 +7,7 @@ carries the same. cs-linux's own code is MIT licensed
 
 ## The kernel
 
-`LinuxWasm2Cs` 0.8.0, the NuGet package cs-linux references, is the Linux
+`LinuxWasm2Cs` 0.11.0, the NuGet package cs-linux references, is the Linux
 kernel and initramfs that [unkernel](https://github.com/pithings/unkernel)
 builds for WebAssembly, translated into C# by
 [wasm2cs](https://github.com/guitarrapc/wasm2cs). It is licensed
@@ -22,7 +22,7 @@ the same build, and the initramfs they share:
 - **Linux** v7.3.8 with unkernel's patches and its `arch/wasm`, and
   unkernel's own code of the kernel, its emulator of the guest's CPU
   (kwemu) included (GPL-2.0).
-- **BusyBox** 1.37.0, Alpine Linux's `busybox-static-1.37.0-r31` package,
+- **BusyBox** 1.37.0, Alpine Linux's `busybox-static-1.37.0-r32` package,
   in the initramfs (GPL-2.0), linked statically with Alpine's **musl**.
 - **unkernel's own programs** of the initramfs, its `kw` layer (`kwbox`,
   `kw-overlay`, `/usr/lib/kw/`, `libvulkan_kw.so`, `kw_drv_video.so` and
@@ -39,13 +39,13 @@ the same build, and the initramfs they share:
 Its complete source, at the revisions built:
 
 - unkernel's release
-  [v0.3.0-261208-e33fa0c](https://github.com/pithings/unkernel/releases/tag/v0.3.0-261208-e33fa0c)
+  [v0.3.0-261211-8c60aa6](https://github.com/pithings/unkernel/releases/tag/v0.3.0-261211-8c60aa6)
   (commit
-  [e33fa0c](https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1)),
+  [8c60aa6](https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81)),
   whose assets `unkernel-up.wasm` (SHA-256
-  `e0e3869c8a863001a3d6e109f4e42127c25a67064d7213d0402fd5321b7ac881`) and
+  `00c447f7a6ff672b773d002b7e917982f436cf188a5a858f680d78798e084b69`) and
   `unkernel-smp.wasm` (SHA-256
-  `eb96c54d2a0bc77cf40681dd35ba35fab7f95b76a37b3678c8702f0ef27b05ea`) are
+  `39989e29104ca630eeeecc370f903150cbed52e8d14d886deb19db63293f3c49`) are
   the kernels translated. Its tree has the kernel's patches
   (`kernel/patches/linux`), unkernel's own code, and how the kernel and
   its initramfs are built (`kernel/build.sh`, `guest/base/pins.sh`).
@@ -54,9 +54,9 @@ Its complete source, at the revisions built:
   (v7.3.8), from kernel.org, which unkernel's build patches.
 - BusyBox 1.37.0: <https://busybox.net>, and Alpine's aports at
   [c3ef5d10](https://gitlab.alpinelinux.org/alpine/aports/-/tree/c3ef5d10e6ef6528852c51f0564963e2f8c1be19/main/busybox),
-  the package's build of `1.37.0-r31`.
+  the package's build of `1.37.0-r32`.
 - The translation: [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs)
-  v0.10.0, which translates the assets with wasm2cs (replacing a few of
+  v0.11.0, which translates the assets with wasm2cs (replacing a few of
   the kernel's runtime helpers with C# bodies, `overrides/`) and
   publishes the package.
 

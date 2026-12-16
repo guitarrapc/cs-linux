@@ -6,7 +6,7 @@ How each does it. What each can do is in [go-linux-cs-linux-features.md](go-linu
 
 | Item | go-linux | cs-linux |
 | --- | --- | --- |
-| Source wasm | unkernel `unkernel-up.wasm` v0.3.0-261207-8a09fc1 (pinned by SHA-256) | unkernel `unkernel-up.wasm` and `unkernel-smp.wasm` v0.3.0-261208-e33fa0c (pinned by SHA-256, in LinuxWasm2Cs 0.10.0) |
+| Source wasm | unkernel `unkernel-up.wasm` v0.3.0-261207-8a09fc1 (pinned by SHA-256) | unkernel `unkernel-up.wasm` and `unkernel-smp.wasm` v0.3.0-261211-8c60aa6 (pinned by SHA-256, in LinuxWasm2Cs 0.11.0) |
 | Preprocessing | linux-wasm's `kwslots` rewrites `kw_run` and the TLB flushes to go through replaceable table slots (8622–8625) | none (translated as is) |
 | Translation | wasm2go v0.7.0 → `github.com/goccy/linuxwasm2go` (about 480 MB of Go in p0–p6) | wasm2cs, run by linuxwasm2cs's `scripts/gen-kernel.sh` → the NuGet package `LinuxWasm2Cs` (about 53 MB of C#, 14 files) |
 | Distribution | the generated Go module, fetched as a dependency | the compiled NuGet package (about 5 MB, with Wasm2Cs.Runtime inside), fetched from nuget.org |

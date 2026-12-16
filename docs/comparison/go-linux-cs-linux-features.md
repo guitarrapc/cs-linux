@@ -6,7 +6,7 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 
 | Feature | go-linux | cs-linux | Notes |
 | --- | --- | --- | --- |
-| Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | unkernel v0.3.0-261207-8a09fc1 (go-linux) and v0.3.0-261208-e33fa0c (cs-linux, since LinuxWasm2Cs 0.10.0) |
+| Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | unkernel v0.3.0-261207-8a09fc1 (go-linux) and v0.3.0-261211-8c60aa6 (cs-linux, since LinuxWasm2Cs 0.11.0) |
 | Default system | BusyBox initramfs | BusyBox initramfs | |
 | Memory size | ✅ `Limits.MemoryBytes` (256 MiB by default) | ✅ `MachineConfig.MemoryBytes` (256 MiB by default) | |
 | Several guest CPUs | ― one CPU | ✅ `MachineConfig.Cpus` / `--cpus` (up to 16): unkernel's SMP kernel, an instance per CPU; `--jit=block` translates on every CPU | |
