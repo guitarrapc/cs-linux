@@ -368,6 +368,29 @@ internal sealed class Arm64Emitter
             return;
         }
         int i = L.JumpIndex(pc);
+        if (s_direct && NativeEmitter.SamePage && pc >> 12 == _blocks[0].Pc >> 12 && Array.TrueForAll(_blocks, x => x.Pc >> 12 == pc >> 12))
+        {
+            // Into the region's own page: no cell to check (see NativeEmitter.ExitNext). Link
+            // points the b at the code, or at the chain through the jump cache if out of reach.
+            int toLink = a.NewLabel(), chain = a.NewLabel();
+            int b = a.Count;
+            a.B(toLink);
+            int n = _code.SiteCount + _sites.Count;
+            _sites.Add((-1 - chain, b));
+            _cold.Add(() =>
+            {
+                a.Bind(toLink);
+                a.MovImm(Ip1, pc);
+                a.MovImm(T0, (ulong)n + 1);
+                a.StrW(T0, S, L.LinkSite);
+                a.B(_toExit);
+                a.Bind(chain);
+                a.MovImm(Ip1, pc);
+                a.MovImm(T2, (ulong)(_jump + 32L * i));
+                Chain(T2);
+            });
+            return;
+        }
         if (s_direct)
         {
             // A direct link (NativeCode.Link): the dispatcher puts the cell of the code for pc in
