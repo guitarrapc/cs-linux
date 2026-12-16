@@ -932,17 +932,37 @@ internal sealed class Arm64Emitter
                 AddConst(i.Imm);
                 break;
         }
-        bool split = !i.Pair;
-        Access(i.Pair ? 2 * bytes : bytes, !i.Load, split);
+        bool split = i.Regs == 1 && i.Selem == 0;
+        Access(i.Regs * bytes, !i.Load, split);
         if (i.Simd)
         {
             a.Ldr(T0, S, L.VRegs);
             const int v = 16;
-            if (i.Pair)
+            if (i.Selem != 0)
             {
-                                for (int k = 0; k < 2; k++)
+                // Interleaved or single-lane: element by element through T2.
+                int log = System.Numerics.BitOperations.Log2((uint)i.Esize);
+                foreach (var (_, voff, moff) in A64.StructMoves(i))
                 {
-                    int r = k == 0 ? i.Rt : i.Rt2;
+                    if (i.Load)
+                    {
+                        a.LdSt(log, 1, T2, Ip0, moff);
+                        a.LdSt(log, 0, T2, T0, voff);
+                    }
+                    else
+                    {
+                        a.LdSt(log, 1, T2, T0, voff);
+                        a.LdSt(log, 0, T2, Ip0, moff);
+                    }
+                }
+                if (A64.ZeroUpper(i))
+                    for (int k = 0; k < i.Regs; k++) a.LdSt(3, 0, Arm64.Zr, T0, 16 * i.Reg(k) + 8);
+            }
+            else if (!split)
+            {
+                for (int k = 0; k < i.Regs; k++)
+                {
+                    int r = i.Reg(k);
                     if (i.Load)
                     {
                         a.LdSt(i.Size, 1, v, Ip0, k * bytes, true);
@@ -1007,6 +1027,11 @@ internal sealed class Arm64Emitter
     {
         if (i.Mode == Mode.Pre)
         {
+            Wr(i.Rn, Ip1, true);
+        }
+        else if (i.PostRm)
+        {
+            _a.Add(Ip1, Ip1, R(i.Rm, T0));
             Wr(i.Rn, Ip1, true);
         }
         else if (i.Mode == Mode.Post)

@@ -84,6 +84,27 @@ internal struct Insn
     public long Imm;
     public int Rt, Rt2, Rn, Rm, Option, Amount;
 
+    /// <summary>LD1/ST1 (multiple structures): the V registers Rt, Rt+1, ... (modulo 32) it moves; 0 for any other.</summary>
+    public int Count;
+
+    /// <summary>
+    /// LD2-LD4/ST2-ST4 (multiple structures): the elements per structure; the single-structure forms
+    /// (<see cref="Lanes"/>) set it too, 1-4. 0 for any other (LD1/ST1 multiple included).
+    /// </summary>
+    public int Selem;
+
+    /// <summary>A single-structure form: one lane (<see cref="Index"/>) of each register, or all of them (<see cref="Rep"/>, LDnR).</summary>
+    public bool Lanes, Rep;
+
+    /// <summary>A post-indexed LD1/ST1 that adds register <see cref="Rm"/>, not <see cref="Imm"/>.</summary>
+    public bool PostRm;
+
+    /// <summary>The registers a load or store moves: one, two for a pair, or <see cref="Count"/>.</summary>
+    public readonly int Regs => Count != 0 ? Count : Pair ? 2 : 1;
+
+    /// <summary>The k-th register of <see cref="Regs"/>.</summary>
+    public readonly int Reg(int k) => k == 0 ? Rt : Count != 0 ? (Rt + k) & 31 : Rt2;
+
     /// <summary>Branches, ADR and literal loads: the target relative to the instruction (ADRP: to its page).</summary>
     public long Off;
 
@@ -363,6 +384,16 @@ internal static class A64
     private static void DecodeLoadStore(ref Insn i)
     {
         uint w = i.W;
+        if ((w & 0xbf800000) is 0x0c000000 or 0x0c800000)
+        {
+            DecodeMultiple(ref i);
+            return;
+        }
+        if ((w & 0xbf800000) is 0x0d000000 or 0x0d800000)
+        {
+            DecodeSingleStructure(ref i);
+            return;
+        }
         if ((w & 0x3b000000) == 0x18000000)
         {
             i.Rt = (int)Bits(w, 4, 0);
@@ -393,6 +424,147 @@ internal static class A64
         else if ((w & 0x38000000) == 0x28000000) DecodePair(ref i);
         else if ((w & 0x3b000000) == 0x38000000 || (w & 0x3b000000) == 0x39000000) DecodeSingle(ref i);
     }
+
+    /// <summary>
+    /// LD1 and ST1 (multiple structures) of 1-4 registers, without offset or post-indexed by the bytes
+    /// moved or a register: the bytes in order, whatever the element size (the guest is little-endian).
+    /// The interleaving LD2-LD4 and ST2-ST4 stay with kwemu.
+    /// </summary>
+    private static void DecodeMultiple(ref Insn i)
+    {
+        uint w = i.W;
+        bool post = Bits(w, 23, 23) == 1;
+        int rm = (int)Bits(w, 20, 16);
+        if (Bits(w, 21, 21) != 0 || !post && rm != 0) return;
+        uint opcode = Bits(w, 15, 12);
+        int count = opcode switch { 7 => 1, 10 => 2, 6 => 3, 2 => 4, 0 => 4, 4 => 3, 8 => 2, _ => 0 };
+        if (count == 0) return;
+        if (opcode is 0 or 4 or 8)
+        {
+            // LD2-LD4, ST2-ST4: interleaved; 64-bit vectors of doublewords are reserved.
+            if (Bits(w, 30, 30) == 0 && Bits(w, 11, 10) == 3) return;
+            i.Selem = count;
+            i.Esize = 1 << (int)Bits(w, 11, 10);
+        }
+        i.Simd = true;
+        i.Load = Bits(w, 22, 22) == 1;
+        i.Size = Bits(w, 30, 30) == 1 ? 4 : 3;
+        i.Count = count;
+        i.Rt = (int)Bits(w, 4, 0);
+        i.Rn = (int)Bits(w, 9, 5);
+        i.Mode = post ? Mode.Post : Mode.Offset;
+        if (post && rm != 31)
+        {
+            i.PostRm = true;
+            i.Rm = rm;
+        }
+        else if (post)
+        {
+            i.Imm = count << i.Size;
+        }
+        i.Op = Op.LoadStore;
+    }
+
+    /// <summary>
+    /// LD1-LD4 and ST1-ST4 (single structure: one lane of each register) and LD1R-LD4R (to all lanes),
+    /// without offset or post-indexed by the bytes moved or a register.
+    /// </summary>
+    private static void DecodeSingleStructure(ref Insn i)
+    {
+        uint w = i.W;
+        bool post = Bits(w, 23, 23) == 1, load = Bits(w, 22, 22) == 1;
+        int rm = (int)Bits(w, 20, 16);
+        if (!post && rm != 0) return;
+        uint opcode = Bits(w, 15, 13), s = Bits(w, 12, 12), size = Bits(w, 11, 10), q = Bits(w, 30, 30);
+        int selem = (int)((opcode & 1) << 1 | Bits(w, 21, 21)) + 1;
+        int es, index = 0;
+        bool rep = false;
+        switch (opcode >> 1)
+        {
+            case 0:
+                es = 1;
+                index = (int)(q << 3 | s << 2 | size);
+                break;
+            case 1:
+                if ((size & 1) != 0) return;
+                es = 2;
+                index = (int)(q << 2 | s << 1 | size >> 1);
+                break;
+            case 2:
+                if (size == 0)
+                {
+                    es = 4;
+                    index = (int)(q << 1 | s);
+                }
+                else if (size == 1 && s == 0)
+                {
+                    es = 8;
+                    index = (int)q;
+                }
+                else return;
+                break;
+            default:
+                if (!load || s != 0) return;
+                es = 1 << (int)size;
+                rep = true;
+                break;
+        }
+        i.Simd = true;
+        i.Load = load;
+        i.Lanes = true;
+        i.Rep = rep;
+        i.Selem = selem;
+        i.Count = selem;
+        i.Esize = es;
+        i.Index = index;
+        i.Q = q == 1;
+        i.Size = System.Numerics.BitOperations.Log2((uint)es);
+        i.Rt = (int)Bits(w, 4, 0);
+        i.Rn = (int)Bits(w, 9, 5);
+        i.Mode = post ? Mode.Post : Mode.Offset;
+        if (post && rm != 31)
+        {
+            i.PostRm = true;
+            i.Rm = rm;
+        }
+        else if (post)
+        {
+            i.Imm = selem * es;
+        }
+        i.Op = Op.LoadStore;
+    }
+
+    /// <summary>
+    /// The element moves of an interleaving or single-structure load or store (<see cref="Insn.Selem"/>):
+    /// the register, the byte offset in the V register file and the one in memory, each of
+    /// <see cref="Insn.Esize"/> bytes. Loads of whole 64-bit vectors also zero the upper halves (<see cref="ZeroUpper"/>).
+    /// </summary>
+    public static List<(int Reg, int VOff, int MOff)> StructMoves(in Insn i)
+    {
+        var m = new List<(int, int, int)>();
+        int es = i.Esize;
+        if (i.Lanes)
+        {
+            int lanes = i.Rep ? (i.Q ? 16 : 8) / es : 1;
+            for (int s = 0; s < i.Selem; s++)
+            {
+                int reg = (i.Rt + s) & 31;
+                for (int e = 0; e < lanes; e++) m.Add((reg, 16 * reg + (i.Rep ? e : i.Index) * es, s * es));
+            }
+            return m;
+        }
+        int elements = (1 << i.Size) / es;
+        for (int e = 0; e < elements; e++)
+            for (int s = 0; s < i.Selem; s++)
+            {
+                int reg = (i.Rt + s) & 31;
+                m.Add((reg, 16 * reg + e * es, (e * i.Selem + s) * es));
+            }
+        return m;
+    }
+
+    /// <summary>Whether a structure load zeroes the upper 64 bits of its registers (64-bit vectors, whole).</summary>
+    public static bool ZeroUpper(in Insn i) => i.Load && (!i.Lanes || i.Rep) && !(i.Lanes ? i.Q : i.Size == 4);
 
     /// <summary>LDXR, LDAXR, STXR, STLXR, LDAR, STLR (single register); pairs and ARMv8.1 forms stay with kwemu.</summary>
     private static void DecodeExclusive(ref Insn i)

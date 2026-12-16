@@ -1655,7 +1655,7 @@ internal sealed class BlockEmitter
     {
         var il = _il;
         int bytes = 1 << i.Size;
-        int total = i.Pair ? 2 * bytes : bytes;
+        int total = i.Regs * bytes;
         // The address.
         switch (i.Mode)
         {
@@ -1686,8 +1686,8 @@ internal sealed class BlockEmitter
         if (i.Simd)
         {
             _vregs ??= il.DeclareLocal(typeof(nint));
-            VAccess(i.Rt, 0, i);
-            if (i.Pair) VAccess(i.Rt2, bytes, i);
+            if (i.Selem != 0) StructAccess(i);
+            else for (int k = 0; k < i.Regs; k++) VAccess(i.Reg(k), k * bytes, i);
         }
         else if (i.Load)
         {
@@ -1709,6 +1709,13 @@ internal sealed class BlockEmitter
         if (i.Mode == Mode.Pre)
         {
             il.Emit(OpCodes.Ldloc, _va);
+            StX(i.Rn, true, true);
+        }
+        else if (i.PostRm)
+        {
+            il.Emit(OpCodes.Ldloc, _va);
+            LdX(i.Rm);
+            il.Emit(OpCodes.Add);
             StX(i.Rn, true, true);
         }
         else if (i.Mode == Mode.Post)
@@ -1753,6 +1760,49 @@ internal sealed class BlockEmitter
         LdX(rt);
         if (i.Size < 3) _il.Emit(OpCodes.Conv_U4);
         _il.Emit(i.Size switch { 0 => OpCodes.Stind_I1, 1 => OpCodes.Stind_I2, 2 => OpCodes.Stind_I4, _ => OpCodes.Stind_I8 });
+    }
+
+    /// <summary>An interleaving or single-lane load or store, element by element (<see cref="A64.StructMoves"/>).</summary>
+    private void StructAccess(Insn i)
+    {
+        var il = _il;
+        var (ld, st) = i.Esize switch
+        {
+            1 => (OpCodes.Ldind_U1, OpCodes.Stind_I1),
+            2 => (OpCodes.Ldind_U2, OpCodes.Stind_I2),
+            4 => (OpCodes.Ldind_U4, OpCodes.Stind_I4),
+            _ => (OpCodes.Ldind_I8, OpCodes.Stind_I8),
+        };
+        void V(int off)
+        {
+            il.Emit(OpCodes.Ldloc, _vregs!);
+            I4(off);
+            il.Emit(OpCodes.Add);
+        }
+        foreach (var (_, voff, moff) in A64.StructMoves(i))
+        {
+            if (i.Load)
+            {
+                V(voff);
+                At(moff);
+            }
+            else
+            {
+                At(moff);
+                V(voff);
+            }
+            il.Emit(ld);
+            il.Emit(st);
+        }
+        if (A64.ZeroUpper(i))
+        {
+            for (int k = 0; k < i.Regs; k++)
+            {
+                V(16 * i.Reg(k) + 8);
+                il.Emit(OpCodes.Ldc_I8, 0L);
+                il.Emit(OpCodes.Stind_I8);
+            }
+        }
     }
 
     /// <summary>A V register's load or store at _p + offset: a load zeroes the register's bytes past those loaded.</summary>
