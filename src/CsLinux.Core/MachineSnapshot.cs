@@ -34,9 +34,10 @@ public sealed class MachineSnapshot
     private const int ImageHeadBytes = 64 << 10;
 
     internal MachineSnapshot(string kernel, ulong memoryBytes, IReadOnlyList<PageRun> pages, ulong monotonicNs, VsockState vsock, bool network,
-        ImageIdentity? image, IReadOnlyList<string> mounts, IReadOnlyList<string> programs, bool guestEnd)
+        ImageIdentity? image, IReadOnlyList<string> mounts, IReadOnlyList<string> programs, bool guestEnd, int cpus = 1)
     {
         Kernel = kernel;
+        Cpus = cpus;
         MemoryBytes = memoryBytes;
         Pages = pages;
         MonotonicNs = monotonicNs;
@@ -50,6 +51,11 @@ public sealed class MachineSnapshot
 
     /// <summary>The kernel build the memory belongs to; no other build can resume it.</summary>
     internal string Kernel { get; }
+    /// <summary>
+    /// The saved machine's CPUs (<see cref="MachineConfig.Cpus"/>), which a restored machine has too:
+    /// each CPU's tasks were parked on it and resume there.
+    /// </summary>
+    public int Cpus { get; }
     /// <summary>The RAM of the saved machine, which a restored machine has too.</summary>
     public ulong MemoryBytes { get; }
     internal IReadOnlyList<PageRun> Pages { get; }
@@ -88,9 +94,12 @@ public sealed class MachineSnapshot
     /// <summary>Reports why a snapshot cannot be a memory of this kernel build: a snapshot may come from a file anyone wrote.</summary>
     internal void Validate()
     {
-        if (Kernel != LinuxWasm2Cs.KernelBundle.KernelDigest)
-            throw new InvalidDataException($"the snapshot was saved by another kernel build ({Kernel[..Math.Min(12, Kernel.Length)]}, this one is {LinuxWasm2Cs.KernelBundle.KernelDigest[..12]})");
-        if (MemoryBytes < Machine.KernelImageBytes || MemoryBytes % 65536 != 0 || MemoryBytes > 1UL << 32)
+        if (Cpus is < 1 or > Machine.MaxCpus)
+            throw new InvalidDataException($"the snapshot's machine had {Cpus} CPUs; a machine has 1 to {Machine.MaxCpus}");
+        string digest = KernelDigestFor(Cpus);
+        if (Kernel != digest)
+            throw new InvalidDataException($"the snapshot was saved by another kernel build ({Kernel[..Math.Min(12, Kernel.Length)]}, this one is {digest[..12]})");
+        if (MemoryBytes < Machine.KernelImageBytesFor(Cpus) || MemoryBytes % 65536 != 0 || MemoryBytes > 1UL << 32)
             throw new InvalidDataException($"the snapshot's memory size {MemoryBytes} is not one of this kernel");
         ulong end = 0;
         foreach (var run in Pages)
@@ -104,6 +113,10 @@ public sealed class MachineSnapshot
         }
     }
 
+    /// <summary>The build of the kernel a machine of that many CPUs runs: the UP kernel for one, the SMP kernel for more.</summary>
+    internal static string KernelDigestFor(int cpus) =>
+        cpus > 1 ? LinuxWasm2Cs.KernelBundle.SmpKernelDigest : LinuxWasm2Cs.KernelBundle.KernelDigest;
+
     /// <summary>Writes the snapshot: a header, then the memory the machine used, uncompressed. <see cref="Read"/> reads it back.</summary>
     public void WriteTo(Stream output)
     {
@@ -113,6 +126,8 @@ public sealed class MachineSnapshot
             Vsock = new SnapshotVsock { Ready = Vsock.Ready, GuestCid = Vsock.GuestCid, MaxPacket = Vsock.MaxPacket },
             Network = Network, Image = Image is null ? null : new SnapshotImage { Size = Image.Size, Head = Image.Head },
             Mounts = [.. Mounts], Programs = [.. Programs], GuestEnd = GuestEnd, Runs = Pages.Count,
+            // A snapshot of one CPU leaves the count out: it reads as before.
+            Cpus = Cpus == 1 ? null : Cpus,
         }, SnapshotJson.Default.SnapshotHeader);
         output.Write(Encoding.ASCII.GetBytes(Magic));
         Span<byte> u = stackalloc byte[16];
@@ -155,7 +170,7 @@ public sealed class MachineSnapshot
         }
         var s = new MachineSnapshot(h.Kernel ?? "", h.MemoryBytes, runs, h.MonotonicNs,
             new VsockState(h.Vsock?.Ready ?? false, h.Vsock?.GuestCid ?? 0, h.Vsock?.MaxPacket ?? 0), h.Network,
-            h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], h.Programs ?? [], h.GuestEnd);
+            h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], h.Programs ?? [], h.GuestEnd, h.Cpus ?? 1);
         s.Validate();
         return s;
     }
@@ -177,6 +192,7 @@ internal sealed class SnapshotHeader
     public List<string>? Programs { get; set; }
     public bool GuestEnd { get; set; }
     public int Runs { get; set; }
+    public int? Cpus { get; set; }
 }
 
 internal sealed class SnapshotVsock

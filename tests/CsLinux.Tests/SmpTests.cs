@@ -103,6 +103,76 @@ public sealed class SmpTests
         Assert.Equal(ExitKind.Halt, exit.Kind);
     }
 
+    private static MachineSnapshot RoundTrip(MachineSnapshot snapshot)
+    {
+        var buffer = new MemoryStream();
+        snapshot.WriteTo(buffer);
+        buffer.Position = 0;
+        return MachineSnapshot.Read(buffer);
+    }
+
+    [Theory]
+    [InlineData(GuestJit.None)]
+    [InlineData(GuestJit.BasicBlock)]
+    public async Task AMachineOfSeveralCpusIsSavedAndRestored(GuestJit jit)
+    {
+        MachineSnapshot snapshot;
+        using (var m = new Machine(new MachineConfig { Cpus = 4, Jit = jit, ExecTimeout = Timeout }))
+        {
+            _ = m.RunAsync();
+            await WaitForCpusAsync(m, 4);
+            // A process per CPU that runs through the snapshot (its count replaced whole, so a read never sees it half written), and one that sleeps.
+            await ShAsync(m, "echo saved > /tmp/note; " +
+                "for i in 1 2 3 4; do (n=0; while :; do n=$((n+1)); [ $((n % 200)) = 0 ] && echo $n > /tmp/s$i && mv /tmp/s$i /tmp/spin$i; done) >/dev/null 2>&1 & done; " +
+                "(while :; do echo x >> /tmp/ticks; sleep 1; done) >/dev/null 2>&1 & " +
+                "until [ -f /tmp/spin1 ] && [ -f /tmp/spin2 ] && [ -f /tmp/spin3 ] && [ -f /tmp/spin4 ]; do sleep 0.1; done");
+            snapshot = RoundTrip(await m.SnapshotAsync());
+            Assert.Equal(4, snapshot.Cpus);
+            Assert.True((ulong)snapshot.StoredBytes < snapshot.MemoryBytes);
+            await ShAsync(m, "echo later > /tmp/note");
+        }
+
+        for (int i = 0; i < 2; i++)
+        {
+            // A config left at one CPU takes the snapshot's.
+            using var r = Machine.Restore(snapshot, new MachineConfig { Jit = jit, ExecTimeout = Timeout });
+            Assert.Equal(4, r.Cpus);
+            _ = r.RunAsync();
+            Assert.Equal("saved\n", await ShAsync(r, "cat /tmp/note"));
+            Assert.Equal("4\n0-3\n", await ShAsync(r, "nproc; cat /sys/devices/system/cpu/online"));
+            int ticks = (await ShAsync(r, "cat /tmp/ticks")).Length;
+            string before = await ShAsync(r, "cat /tmp/spin1 /tmp/spin2 /tmp/spin3 /tmp/spin4");
+            await ShAsync(r, $"echo mine-{i} > /tmp/note; sleep 2");
+            Assert.Equal($"mine-{i}\n", await ShAsync(r, "cat /tmp/note"));
+            // The processes of the saved machine run on, on every CPU.
+            Assert.True((await ShAsync(r, "cat /tmp/ticks")).Length > ticks);
+            var after = (await ShAsync(r, "cat /tmp/spin1 /tmp/spin2 /tmp/spin3 /tmp/spin4")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var was = before.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            for (int p = 0; p < 4; p++) Assert.True(long.Parse(after[p]) > long.Parse(was[p]), $"spinner {p + 1}: {was[p]} -> {after[p]}");
+            string stat = await ShAsync(r,
+                "for i in 1 2 3 4; do (i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done) & done; wait; grep '^cpu[0-9]' /proc/stat");
+            Assert.Equal(4, stat.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+            // A restored machine of several CPUs is saved again.
+            var again = await r.SnapshotAsync();
+            Assert.Equal(4, again.Cpus);
+        }
+    }
+
+    [Fact]
+    public async Task ARestoreKeepsTheSnapshotsCpus()
+    {
+        using var m = new Machine(new MachineConfig { Cpus = 2, ExecTimeout = Timeout });
+        _ = m.RunAsync();
+        await WaitForCpusAsync(m, 2);
+        var snapshot = await m.SnapshotAsync();
+        Assert.Throws<ArgumentException>(() => Machine.Restore(snapshot, new MachineConfig { Cpus = 4 }));
+        var config = new MachineConfig { Cpus = 2, ExecTimeout = Timeout };
+        using var r = Machine.Restore(snapshot, config);
+        Assert.Equal(2, r.Cpus);
+        _ = r.RunAsync();
+        Assert.Equal("2\n", await ShAsync(r, "nproc"));
+    }
+
     [Fact]
     public void CpusAreOneToMaxCpus()
     {

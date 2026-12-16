@@ -52,9 +52,10 @@ public sealed unsafe partial class Machine : IDisposable
         _config = config;
         _restoredFrom = snapshot;
         ulong pages = ((snapshot?.MemoryBytes ?? _config.MemoryBytes) + PageSize - 1) / PageSize;
-        if (_config.Cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
-        bool smp = _config.Cpus > 1;
-        if (smp && snapshot != null) throw new NotSupportedException("a machine of several CPUs cannot be restored from a snapshot");
+        // A restored machine has the saved one's CPUs (Restore checks the config against them).
+        _cpus = snapshot?.Cpus ?? _config.Cpus;
+        if (_cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
+        bool smp = _cpus > 1;
         ulong imagePages = smp ? SmpKernelImagePages : KernelImagePages;
         if (pages < imagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({imagePages * PageSize} bytes)");
         if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
@@ -100,7 +101,7 @@ public sealed unsafe partial class Machine : IDisposable
         _tasks = new Tasks(this);
         if (smp)
         {
-            _smp = new SmpCpus(this, _host, _config.Cpus);
+            _smp = new SmpCpus(this, _host, _cpus, resume: snapshot != null);
             _irqWord = _smp.Start();
         }
         else
@@ -181,7 +182,8 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly Action<long, long>? _retFromFork;
 
     /// <summary>The guest's CPUs (<see cref="MachineConfig.Cpus"/>).</summary>
-    public int Cpus => _config.Cpus;
+    public int Cpus => _cpus;
+    private readonly int _cpus;
     internal SemaphoreSlim Wake => _wake;
     internal CancellationToken Done => _done.Token;
     public bool Exited => _done.IsCancellationRequested;

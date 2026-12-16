@@ -10,6 +10,9 @@ public sealed partial class Machine
 
     internal const ulong KernelImageBytes = KernelImagePages * PageSize;
 
+    /// <summary>The bytes of the image of the kernel a machine of that many CPUs runs.</summary>
+    internal static ulong KernelImageBytesFor(int cpus) => (cpus > 1 ? SmpKernelImagePages : KernelImagePages) * PageSize;
+
     private readonly SemaphoreSlim _snapshotGate = new(1, 1);
     private TaskCompletionSource<MachineSnapshot>? _snapshotRequest;
     private readonly MachineSnapshot? _restoredFrom;
@@ -25,7 +28,6 @@ public sealed partial class Machine
     public async Task<MachineSnapshot> SnapshotAsync(CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref _started) == 0) throw new InvalidOperationException("the machine is not running: call RunAsync first");
-        if (_smp != null) throw new NotSupportedException("a machine of several CPUs cannot be saved");
         var image = MachineSnapshot.ImageIdentity.Of(_config.Image);
         // The kernel takes a snapshot request only once it has booted: the session service answering says that it has.
         (await DialVsockAsync(GuestProcess.Port, cancellationToken).ConfigureAwait(false)).Reset();
@@ -42,7 +44,7 @@ public sealed partial class Machine
                 if (done != request.Task) throw Stopped();
                 var snap = await request.Task.ConfigureAwait(false);
                 return new MachineSnapshot(snap.Kernel, snap.MemoryBytes, snap.Pages, snap.MonotonicNs, snap.Vsock, snap.Network, image,
-                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Keys], _guestEndInstalled);
+                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Keys], _guestEndInstalled, snap.Cpus);
             }
             finally
             {
@@ -110,8 +112,8 @@ public sealed partial class Machine
         }
         Flush();
         var (ready, cid, maxPacket) = _vsock.Announced();
-        request.TrySetResult(new MachineSnapshot(LinuxWasm2Cs.KernelBundle.KernelDigest, size, runs, MonotonicNs,
-            new MachineSnapshot.VsockState(ready, cid, maxPacket), _net != null, null, [], [], false));
+        request.TrySetResult(new MachineSnapshot(MachineSnapshot.KernelDigestFor(Cpus), size, runs, MonotonicNs,
+            new MachineSnapshot.VsockState(ready, cid, maxPacket), _net != null, null, [], [], false, Cpus));
         return 0;
     }
 
@@ -124,11 +126,15 @@ public sealed partial class Machine
     /// nothing when the config allows nothing). Mounts and host programs are free: the saved
     /// machine's are taken away and the config's put in place. Call <see cref="RunAsync"/> to
     /// continue it. Its wall clock is the host's, and its monotonic clock goes on from the snapshot.
+    /// It has the saved machine's <see cref="MachineSnapshot.Cpus"/>: a config left at one CPU is
+    /// given them (the config is not changed), and one that names another count is refused (each CPU's tasks resume on it).
     /// </summary>
     public static Machine Restore(MachineSnapshot snapshot, MachineConfig? config = null)
     {
         snapshot.Validate();
         config ??= new MachineConfig();
+        if (config.Cpus != 1 && config.Cpus != snapshot.Cpus)
+            throw new ArgumentException($"the snapshot's machine had {snapshot.Cpus} CPUs, the config has {config.Cpus}");
         var image = MachineSnapshot.ImageIdentity.Of(config.Image);
         if (snapshot.Image is null && image is not null) throw new ArgumentException("the snapshot's machine booted the base system, the config has an image");
         if (snapshot.Image is not null && image is null) throw new ArgumentException("the snapshot's machine booted an image, the config has none");
@@ -140,7 +146,7 @@ public sealed partial class Machine
     /// <summary>Puts a snapshot's memory and host state in place of the new instance's. The kernel image's own memory is cleared first.</summary>
     private unsafe void ApplySnapshot(MachineSnapshot s)
     {
-        new Span<byte>(_memory.Base, checked((int)KernelImageBytes)).Clear();
+        new Span<byte>(_memory.Base, checked((int)KernelImageBytesFor(s.Cpus))).Clear();
         foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
         // Interrupts raised for the saved kernel are gone with their host.
         *(int*)(_memory.Base + _irqWord) = 0;

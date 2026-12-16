@@ -532,8 +532,18 @@ return to the dispatcher (an ISB is one, as is every interrupt): IC IVAU
 goes to kwemu, which drops the page's translations there, and the other
 CPUs drop theirs from a shared log. Blocks the native code generator
 refuses stay with kwemu there, not with the IL back end, whose exclusive
-store is not a host atomic. `GuestJit.Region` applies to one CPU only. A
-machine of several CPUs cannot be saved or restored yet.
+store is not a host atomic. `GuestJit.Region` applies to one CPU only.
+
+A machine of several CPUs is saved and restored like one of a single CPU.
+The kernel parks every CPU's tasks and holds the other CPUs in their idle
+loop while CPU 0 hands the memory over; a restore starts CPU 0 at
+`kw_resume`, and the kernel asks for the others, which the host enters at
+`kw_secondary_resume`. Each CPU's tasks resume on it, so the restored
+machine has the snapshot's `Cpus` (a config left at 1 takes them; another
+count is refused). Snapshots after boot (JIT, linux-x64, 4 cores): 16 MiB
+on 1 CPU, 23 MiB on 2, 31 MiB on 4 (each CPU has kwemu state of its
+own), saved in about 50 ms, the restored machine's first answer in 80 to
+100 ms.
 
 ## Giving memory back
 
