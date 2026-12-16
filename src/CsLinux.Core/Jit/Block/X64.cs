@@ -217,6 +217,26 @@ internal sealed class X64
         ModRM(reg, m);
     }
 
+    /// <summary>movq xmm(x), r64.</summary>
+    public void MovqToXmm(int x, R r)
+    {
+        Byte(0x66);
+        RexRR(true, x, (int)r);
+        Byte(0x0f);
+        Byte(0x6e);
+        ModRR(x, (int)r);
+    }
+
+    /// <summary>movq r64, xmm(x).</summary>
+    public void MovqFromXmm(R r, int x)
+    {
+        Byte(0x66);
+        RexRR(true, x, (int)r);
+        Byte(0x0f);
+        Byte(0x7e);
+        ModRR(x, (int)r);
+    }
+
     /// <summary>An SSE instruction xmm(reg), xmm(rm).</summary>
     public void Sse(int prefix, int reg, int rm, params ReadOnlySpan<byte> opcode)
     {
