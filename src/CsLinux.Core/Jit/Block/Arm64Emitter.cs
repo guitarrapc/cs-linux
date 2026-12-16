@@ -188,7 +188,7 @@ internal sealed class Arm64Emitter
     private int _stale;
 
     /// <summary>The direct link sites of the region's exits (words of their mov and b).</summary>
-    private readonly List<(int Mov, int B)> _sites = [];
+    private readonly List<(int Mov, int B, int N)> _sites = [];
 
     /// <summary>CSLINUX_BBJIT_DIRECT=0: static exits link through {code, cell} slots, not directly.</summary>
     private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DIRECT") != "0";
@@ -375,8 +375,8 @@ internal sealed class Arm64Emitter
             int toLink = a.NewLabel(), chain = a.NewLabel();
             int b = a.Count;
             a.B(toLink);
-            int n = _code.SiteCount + _sites.Count;
-            _sites.Add((-1 - chain, b));
+            int n = _code.ReserveSite();
+            _sites.Add((-1 - chain, b, n));
             _cold.Add(() =>
             {
                 a.Bind(toLink);
@@ -405,8 +405,8 @@ internal sealed class Arm64Emitter
             a.Cbnz(T0, toLink);
             int b = a.Count;
             a.B(chain);
-            int n = _code.SiteCount + _sites.Count;
-            _sites.Add((mov, b));
+            int n = _code.ReserveSite();
+            _sites.Add((mov, b, n));
             _cold.Add(() =>
             {
                 a.Bind(toLink);

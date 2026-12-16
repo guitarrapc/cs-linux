@@ -76,7 +76,11 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>The host's calling convention is Win64 (arguments in rcx, rdx, r8; rsi and rdi callee-saved; 32 bytes of shadow space).</summary>
     private static readonly bool s_win64 = OperatingSystem.IsWindows();
 
-    private const nuint ArenaSize = 512 << 20;
+    /// <summary>
+    /// The arena's size. x64: 1 GB, so that `dotnet new` plus `dotnet build` (about 500 MB of code) fit
+    /// without a reset that throws away every translation; arm64 keeps 512 MB.
+    /// </summary>
+    private static readonly nuint ArenaSize = IsArm64 ? 512u << 20 : 1u << 30;
     /// <summary>Windows: the arena is reserved whole and committed in steps of this many bytes as code fills it.</summary>
     private const int CommitStep = 16 << 20;
     /// <summary>The arena where code runs (read-execute) and where it is written (read-write).</summary>
@@ -121,6 +125,9 @@ internal sealed unsafe class NativeCode : IDisposable
 
     public NativeCode(long miss, long helper)
     {
+        long slots = (long)_slots, slotsEnd = (long)(_slots + 2 * SlotCount), zero = (long)_zeroCell;
+        _verifier = new(() => new Arm64Verifier(slots, slotsEnd, zero));
+        _x64Check = new(() => new X64Verifier(slots, slotsEnd, zero));
         if (s_win64)
         {
             // A section of reserved pages, committed as code fills it.
@@ -350,22 +357,38 @@ internal sealed unsafe class NativeCode : IDisposable
 
     private readonly List<(long Mov, long Jmp)> _sites = [];
 
-    /// <summary>The number the next region's first link site gets.</summary>
-    public int SiteCount => _sites.Count;
+    /// <summary>The next link site number (<see cref="ReserveSite"/>).</summary>
+    private int _siteNext;
+
+    /// <summary>
+    /// A number for a link site of a region being made: the regions made at once (several workers)
+    /// each take their own. A number whose region is never added stays unlinked.
+    /// </summary>
+    public int ReserveSite() => Interlocked.Increment(ref _siteNext) - 1;
+
+    /// <summary>Link site numbers given out since the arena was last emptied (traces).</summary>
+    public int SiteCount => Volatile.Read(ref _siteNext);
 
     /// <summary>Records a region's link sites, at its code's address, in the order their numbers were given.</summary>
-    public void AddSites(X64 code, nint at, nint cold, List<(int Mov, int Jmp)> sites)
+    public void AddSites(X64 code, nint at, nint cold, List<(int Mov, int Jmp, int N)> sites)
     {
         lock (_sites)
-            foreach (var (mov, jmp) in sites) _sites.Add((mov < 0 ? 0 : code.RunAt(mov, at, cold), code.RunAt(jmp, at, cold)));
+            foreach (var (mov, jmp, n) in sites) PutSite(n, (mov < 0 ? 0 : code.RunAt(mov, at, cold), code.RunAt(jmp, at, cold)));
+    }
+
+    /// <summary>Records site n (under the sites' lock); the numbers before it that are not recorded yet read as none.</summary>
+    private void PutSite(int n, (long Mov, long Jmp) site)
+    {
+        while (_sites.Count <= n) _sites.Add((0, 0));
+        _sites[n] = site;
     }
 
     /// <summary>Records an arm64 region's link sites (words of their mov and b), once it is placed.</summary>
-    public void AddSites(Arm64 code, List<(int Mov, int B)> sites)
+    public void AddSites(Arm64 code, List<(int Mov, int B, int N)> sites)
     {
         lock (_sites)
             // A link into the region's own page: no mov; the chain's address, negated, in its place.
-            foreach (var (mov, b) in sites) _sites.Add((mov < 0 ? -code.RunAt(code.Offset(-1 - mov)) : code.RunAt(mov), code.RunAt(b)));
+            foreach (var (mov, b, n) in sites) PutSite(n, (mov < 0 ? -code.RunAt(code.Offset(-1 - mov)) : code.RunAt(mov), code.RunAt(b)));
     }
 
     /// <summary>Link sites written (traces).</summary>
@@ -381,6 +404,8 @@ internal sealed unsafe class NativeCode : IDisposable
             if ((uint)n >= (uint)_sites.Count) return;
             (mov, jmp) = _sites[n];
         }
+        // A number whose region was not added (refused, or not added yet).
+        if (jmp == 0) return;
         if (IsArm64)
         {
             LinkArm64(mov, jmp, cell, target);
@@ -467,16 +492,20 @@ internal sealed unsafe class NativeCode : IDisposable
     private static readonly string? s_dump = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DUMP");
 
     /// <summary>The assembler <see cref="Arm64Emitter"/> writes each translation with, reused.</summary>
-    public Arm64 Arm { get; } = new();
+    public Arm64 Arm => t_arm ??= new();
+
+    // The assemblers and checkers, one per thread that makes code (several workers may).
+    [ThreadStatic] private static Arm64? t_arm;
+    [ThreadStatic] private static X64? t_x64;
 
     /// <summary>The checker of arm64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
-    public Arm64Verifier? Verifier => CodeCheck.Enabled ? _verifier ??= new Arm64Verifier((long)_slots, (long)(_slots + 2 * SlotCount), (long)_zeroCell) : null;
+    public Arm64Verifier? Verifier => CodeCheck.Enabled ? _verifier.Value : null;
 
     /// <summary>The checker of x64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
-    public X64Verifier? X64Check => CodeCheck.Enabled ? _x64Check ??= new X64Verifier((long)_slots, (long)(_slots + 2 * SlotCount), (long)_zeroCell) : null;
+    public X64Verifier? X64Check => CodeCheck.Enabled ? _x64Check.Value : null;
 
-    private Arm64Verifier? _verifier;
-    private X64Verifier? _x64Check;
+    private readonly ThreadLocal<Arm64Verifier> _verifier;
+    private readonly ThreadLocal<X64Verifier> _x64Check;
 
     /// <summary>arm64: the stub that makes code written through the writable view visible to instruction fetch.</summary>
     private nint _flush, _isb, _serialize;
@@ -529,6 +558,14 @@ internal sealed unsafe class NativeCode : IDisposable
     /// where it goes.
     /// </summary>
     public nint Add(Arm64 code, ulong pc = 0)
+    {
+        lock (_addLock) return AddLocked(code, pc);
+    }
+
+    /// <summary>Held while code is placed in the arena or slots are taken (workers make code at once).</summary>
+    private readonly object _addLock = new();
+
+    private nint AddLocked(Arm64 code, ulong pc)
     {
         if (_window < 0 && !NextWindow()) return 0;
         int len = code.Length, split = code.Split;
@@ -728,6 +765,11 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Copies code in; 0 if the arena is full (empty it with <see cref="Clear"/>).</summary>
     public nint Add(X64 code, ulong pc = 0)
     {
+        lock (_addLock) return AddLocked(code, pc);
+    }
+
+    private nint AddLocked(X64 code, ulong pc)
+    {
         if (_used + code.Length > (int)ArenaSize) return 0;
         if (_used + code.Length > _committed) Commit(ref _committed, _used + code.Length);
         byte* at = _arena + _used;
@@ -740,8 +782,13 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Copies x64 code in, its cold part (if any) apart: where it starts, 0 if the arena is full.</summary>
     public nint Add(X64 code, ulong pc, out nint cold)
     {
+        lock (_addLock) return AddLocked(code, pc, out cold);
+    }
+
+    private nint AddLocked(X64 code, ulong pc, out nint cold)
+    {
         cold = 0;
-        if (code.Split < 0) return Add(code, pc);
+        if (code.Split < 0) return AddLocked(code, pc);
         int hot = code.Split, rest = code.Length - hot;
         if (_used + hot > ColdStart || _coldUsed + rest > (int)ArenaSize) return 0;
         if (_used + hot > _committed) Commit(ref _committed, _used + hot);
@@ -765,8 +812,8 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Guest calls deep the host stack keeps (NativeEmitter.CallOut).</summary>
     public const int CallDepth = 64;
 
-    /// <summary>The assembler the emitter writes each translation with, reused (one thread translates).</summary>
-    public X64 Assembler { get; } = new();
+    /// <summary>The assembler the emitter writes each translation with, reused (one per thread that translates).</summary>
+    public X64 Assembler => t_x64 ??= new();
 
     /// <summary>Bytes of the arena in use (the stubs and the code).</summary>
     public int Used => IsArm64 ? _stubsEnd + _a64Bytes : _used + (_coldUsed - ColdStart);
@@ -774,6 +821,7 @@ internal sealed unsafe class NativeCode : IDisposable
     public void Clear()
     {
         lock (_sites) _sites.Clear();
+        _siteNext = 0;
         (_used, _slotsUsed, _coldUsed, _window, _a64Bytes) = (_stubsEnd, 0, ColdStart, -1, 0);
         Generation++;
     }
@@ -813,6 +861,9 @@ internal sealed unsafe class NativeCode : IDisposable
         Synchronize();
     }
 
+    /// <summary>The arena's use (traces).</summary>
+    public string FullWhy => $"hot {_used >> 20} MB cold {(_coldUsed - ColdStart) >> 20} MB window {_window >> 20} MB slots {_slotsUsed}";
+
     public bool Full => IsArm64
         ? _window + 2 * WindowSize > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096
         : _used > ColdStart - (1 << 20) || _coldUsed > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
@@ -820,9 +871,13 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>A new link for an exit (unlinked), or 0 if there are none left (until <see cref="Clear"/>).</summary>
     public long NewSlot(int n = 1)
     {
-        if (_slotsUsed + n > SlotCount) return 0;
-        ulong* slot = _slots + 2 * _slotsUsed;
-        _slotsUsed += n;
+        ulong* slot;
+        lock (_addLock)
+        {
+            if (_slotsUsed + n > SlotCount) return 0;
+            slot = _slots + 2 * _slotsUsed;
+            _slotsUsed += n;
+        }
         new Span<ulong>(slot, 2 * n).Clear();
         return (long)slot;
     }
@@ -859,6 +914,8 @@ internal sealed unsafe class NativeCode : IDisposable
         }
         NativeMemory.Free(_slots);
         NativeMemory.Free(_zeroCell);
+        _verifier.Dispose();
+        _x64Check.Dispose();
     }
 
     /// <summary>
