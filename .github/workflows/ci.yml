@@ -35,6 +35,12 @@ jobs:
           # The arm64 back end's code for the same work, checked on x64 (never run).
           head -c 1000000 /dev/zero | CSLINUX_BBJIT_TRACE=1 CSLINUX_BBJIT_A64DRY=1 alone/cslinux --jit=block --timeout 120 -- sha256sum 2>trace.txt
           grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused|code" trace.txt; exit 1; }
+          # Every flag setter against every flags reader (tests/CsLinux.Tests/Guest/flags.c): both
+          # back ends' code for it must pass the checker too.
+          for dry in 0 1; do
+            CSLINUX_BBJIT_TRACE=1 CSLINUX_BBJIT_A64DRY=$dry alone/cslinux --jit=block --timeout 120 -v "$PWD/tests/CsLinux.Tests/Guest:/g:ro" -c '/g/flags; /g/flags' 2>trace.txt
+            grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code (A64DRY=$dry)"; grep -E "refused" trace.txt | head; exit 1; }
+          done
       - name: Publish (ReadyToRun)
         run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out
       - name: Smoke test
