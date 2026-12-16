@@ -59,6 +59,30 @@ internal sealed class Arm64Emitter
     /// </summary>
     public static readonly bool NativeSimd = HostHasSimd();
 
+    /// <summary>The host has FJCVTZS (FEAT_JSCVT), which JavaScript engines use for ToInt32.</summary>
+    public static readonly bool NativeJscvt = NativeSimd && HostHasJscvt();
+
+    /// <summary>
+    /// A SIMD or floating point instruction SimdFp runs even when the host runs the rest: SHA-512
+    /// (FEAT_SHA512 is not required), FJCVTZS without FEAT_JSCVT.
+    /// </summary>
+    internal static bool HelperAlways(in Insn i) =>
+        i.Hop == Hop.Sha512 || !NativeJscvt && SimdFp.IsFjcvtzs(i.W);
+
+    private static bool HostHasJscvt()
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux()) return (GetAuxval(16) & 1UL << 13) != 0; // AT_HWCAP: JSCVT
+            if (OperatingSystem.IsWindows()) return IsProcessorFeaturePresent(44); // PF_ARM_V83_JSCVT_INSTRUCTIONS_AVAILABLE
+            if (OperatingSystem.IsMacOS()) return Sysctl("hw.optional.arm.FEAT_JSCVT");
+        }
+        catch (Exception)
+        {
+        }
+        return false;
+    }
+
     private static bool HostHasSimd()
     {
         if (Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SIMD") == "helper") return false;
@@ -1199,8 +1223,7 @@ internal sealed class Arm64Emitter
                 ReEncode(w, Rd(), Rn(), RmF);
                 return;
             }
-            // SHA-512 and FJCVTZS through the helper always: the host need not have FEAT_SHA512 or FEAT_JSCVT.
-            if (!NativeSimd || i.Hop == Hop.Sha512 || SimdFp.IsFjcvtzs(w))
+            if (!NativeSimd || HelperAlways(i))
             {
                 Helper(i);
                 return;
