@@ -48,6 +48,10 @@ if [ "$code" != 0 ]; then
 fi
 tail -15 /w/build.log
 find artifacts/bin -maxdepth 3 -type d | head -20
-cd / && sync && umount /w
-[ "$code" = 0 ] && echo "runtime-build: done"
+# MSBuild's and the compiler servers' processes keep files open on the disk.
+[ -x .dotnet/dotnet ] && .dotnet/dotnet build-server shutdown >/dev/null 2>&1 || true
+pkill -f "MSBuild.dll|VBCSCompiler|dotnet" 2>/dev/null || true
+cd / && sync
+umount /w 2>/dev/null || umount -l /w || true
+if [ "$code" = 0 ]; then echo "runtime-build: done"; fi
 exit "$code"
