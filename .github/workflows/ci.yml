@@ -53,7 +53,8 @@ jobs:
       - name: Test
         run: dotnet test tests/CsLinux.Tests -c Release
 
-  # The samples build, and the playground runs C# and Go programs in its sandboxes.
+  # The samples build, the playground runs C# and Go programs in its sandboxes, and RedisPostgres
+  # serves from Redis and PostgreSQL in machines, with their data kept over a restart.
   samples:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -68,6 +69,8 @@ jobs:
         run: for p in samples/*/*.csproj; do dotnet build "$p" -c Release; done
       - name: Playground smoke test
         run: samples/Playground/smoke-test.sh
+      - name: RedisPostgres smoke test
+        run: samples/RedisPostgres/smoke-test.sh
 
   # Windows: the native block JIT under NativeAOT (x64: Win64 calling convention; both: the section arena).
   windows:

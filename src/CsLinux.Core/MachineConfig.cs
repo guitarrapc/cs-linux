@@ -29,7 +29,10 @@ public sealed class Disk
         return new Disk(File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None));
     }
 
-    private static void CreateData(string path)
+    internal static void CreateData(string path) => CreateData(path, null);
+
+    /// <summary>Makes a data disk from the kernel's template, its file system labelled <paramref name="label"/> (null keeps kwdata).</summary>
+    internal static void CreateData(string path, string? label)
     {
         // kwsparse, gzip-compressed: "KWSPARS1", u64 size, u32 block size, u32 count, the block
         // indices (u64, ascending), then the blocks; every other block is zeros.
@@ -54,6 +57,7 @@ public sealed class Disk
                     long index = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(b[(24 + i * 8)..]);
                     RandomAccess.Write(file, b.Slice(data + i * block, block), index * block);
                 }
+                if (label is not null) Relabel(file, label);
             }
             File.Move(tmp, path);
         }
@@ -61,6 +65,102 @@ public sealed class Disk
         {
             File.Delete(tmp);
         }
+    }
+
+    /// <summary>
+    /// Sets the label of the ext4 file system in <paramref name="file"/> (its primary superblock,
+    /// at byte 1024), with the superblock's checksum (metadata_csum: CRC32C of what precedes it).
+    /// </summary>
+    private static void Relabel(Microsoft.Win32.SafeHandles.SafeFileHandle file, string label)
+    {
+        var sb = new byte[1024];
+        if (RandomAccess.Read(file, sb, 1024) != sb.Length || sb[0x38] != 0x53 || sb[0x39] != 0xEF)
+            throw new InvalidDataException("the kernel's data disk template is not ext4");
+        var name = System.Text.Encoding.ASCII.GetBytes(label);
+        if (name.Length > 16) throw new ArgumentException("an ext4 label has at most 16 bytes", nameof(label));
+        sb.AsSpan(0x78, 16).Clear();
+        name.CopyTo(sb.AsSpan(0x78));
+        const uint MetadataCsum = 0x400;
+        if ((System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(0x64)) & MetadataCsum) != 0)
+        {
+            uint crc = 0xFFFFFFFF;
+            foreach (byte x in sb.AsSpan(0, 0x3FC)) crc = System.Numerics.BitOperations.Crc32C(crc, x);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(0x3FC), crc);
+        }
+        RandomAccess.Write(file, sb, 1024);
+    }
+}
+
+/// <summary>
+/// A volume, as <c>docker run -v NAME:PATH</c> gives one: a persistent disk of its own, kept in a
+/// file of the host, with an ext4 file system that the machine has mounted at
+/// <see cref="GuestPath"/> of its root (in an OCI image's root when it has one) before its
+/// programs start. A new volume is empty. The file is made on first use from the kernel's data
+/// disk template (4 GiB, sparse), labelled <c>kwvolume</c> so that the base system does not take
+/// it for its data disk (<see cref="Disk.Data"/>).
+/// </summary>
+/// <remarks>
+/// The guest's file system is the guest's: ownership and modes are kept as the guest sets them,
+/// which a host directory (<see cref="Mount"/>) cannot do, so a server that insists on owning its
+/// data directory (PostgreSQL) can have it here. Stop the machine's programs and run
+/// <c>sync</c> before the machine stops, so that what they wrote is in the file.
+/// </remarks>
+public sealed class Volume
+{
+    /// <summary>The label of a volume's file system.</summary>
+    public const string Label = "kwvolume";
+
+    /// <param name="path">The host file; made when it does not exist.</param>
+    /// <param name="guestPath">The absolute guest path to mount it at, made if it does not exist. Not "/".</param>
+    /// <param name="readOnly">Mounts it read-only.</param>
+    public Volume(string path, string guestPath, bool readOnly = false)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentNullException.ThrowIfNull(guestPath);
+        Path = System.IO.Path.GetFullPath(path);
+        GuestPath = Mount.CleanGuestPath(guestPath);
+        ReadOnly = readOnly;
+    }
+
+    /// <summary>
+    /// A named volume: the file <c>NAME.img</c> in <see cref="Directory"/>, so that machines
+    /// given the same name share one disk over time (one machine at a time).
+    /// </summary>
+    /// <param name="name">Letters, digits, '.', '_' and '-', starting with a letter or digit.</param>
+    public static Volume Named(string name, string guestPath, bool readOnly = false)
+    {
+        if (!IsName(name)) throw new ArgumentException($"volume name '{name}': letters, digits, '.', '_' and '-', starting with a letter or digit", nameof(name));
+        return new Volume(System.IO.Path.Combine(Directory, name + ".img"), guestPath, readOnly);
+    }
+
+    /// <summary>Whether <paramref name="name"/> is a volume's name (else a path).</summary>
+    public static bool IsName(string name)
+        => name.Length > 0 && char.IsAsciiLetterOrDigit(name[0]) && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+
+    /// <summary>
+    /// Where named volumes are kept: <c>volumes</c> in CSLINUX_CACHE, or in the user's cache
+    /// directory (as the distribution images).
+    /// </summary>
+    public static string Directory
+        => System.IO.Path.Combine(Environment.GetEnvironmentVariable("CSLINUX_CACHE") is { Length: > 0 } c
+            ? c
+            : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "cslinux"), "volumes");
+
+    public string Path { get; }
+    /// <summary>The guest path, cleaned ("/a/./b/" is "/a/b").</summary>
+    public string GuestPath { get; }
+    public bool ReadOnly { get; }
+
+    /// <summary>Opens the file, made first if it is not there; <paramref name="created"/> says whether it was.</summary>
+    internal Disk Open(out bool created)
+    {
+        created = !File.Exists(Path);
+        if (created)
+        {
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
+            Disk.CreateData(Path, Label);
+        }
+        return new Disk(File.Open(Path, FileMode.Open, ReadOnly ? FileAccess.Read : FileAccess.ReadWrite, ReadOnly ? FileShare.Read : FileShare.None), ReadOnly);
     }
 }
 
@@ -95,7 +195,7 @@ public sealed class Mount
     public bool ReadOnly { get; }
 
     /// <summary>The clean form of a mount's guest path, or why it cannot be one.</summary>
-    private static string CleanGuestPath(string p)
+    internal static string CleanGuestPath(string p)
     {
         // The guest's mount helper takes the path as an argument and passes names on in a
         // comma-separated option string.
@@ -188,6 +288,12 @@ public sealed class MachineConfig
     public byte[]? Initrd { get; set; }
 
     public IList<Disk> Disks { get; } = [];
+
+    /// <summary>
+    /// Persistent disks mounted at paths of the machine's root, as docker's volumes; they follow
+    /// <see cref="Disks"/> (an image's included) as devices.
+    /// </summary>
+    public IList<Volume> Volumes { get; } = [];
 
     /// <summary>
     /// The machine's root file system (its first disk, /dev/wda), read-only, under an overlay whose

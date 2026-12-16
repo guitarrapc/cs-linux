@@ -62,7 +62,10 @@ const string Usage = """
           --display-wait      boot once a page shows the display, so that programs that start
                               with the machine find its GL and video decoding (needs --display)
       -v, --volume <host>:<guest>[:ro]
-                              mount a host directory at a guest path (repeatable; :ro for read-only)
+                              mount a host directory at a guest path (repeatable; :ro for read-only).
+                              A name that is no directory (pgdata:/var/lib/postgresql/data) is a
+                              volume, as docker's: a disk of its own, ext4, made empty on first use
+                              and kept in the cache directory (a file: <file>.img:<guest>)
       -c, --command <text>    run <text> with sh -c in the guest
       -e, --env KEY=VALUE     environment of the command (repeatable)
       -w, --workdir <dir>     working directory of the command
@@ -196,7 +199,13 @@ try
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
-            case "-v" or "--volume": config.Mounts.Add(ParseVolume(Next())); break;
+            case "-v" or "--volume":
+                switch (ParseVolume(Next()))
+                {
+                    case Mount m: config.Mounts.Add(m); break;
+                    case Volume v: config.Volumes.Add(v); break;
+                }
+                break;
             case "-c" or "--command": program = ["sh", "-c", Next()]; break;
             case "-e" or "--env": env.Add(Next()); break;
             case "-w" or "--workdir": workdir = Next(); break;
@@ -277,7 +286,7 @@ if (program == null && config.Initrd == null && config.Image == null)
     config.Initrd = ConsoleShell.EndOnExit(LinuxWasm2Cs.KernelBundle.Initrd);
 var sw = Stopwatch.StartNew();
 // The machine stops without unmounting: write the guest's caches to its disks first.
-bool writable = config.Disks.Any(d => !d.ReadOnly);
+bool writable = config.Disks.Any(d => !d.ReadOnly) || config.Volumes.Any(v => !v.ReadOnly);
 config.Console = program == null ? Console.OpenStandardOutput() : showConsole ? Console.OpenStandardError() : null;
 using var machine = new Machine(config);
 using var viewer = config.Display is null ? null : StartViewer(machine, displayListen);
@@ -305,14 +314,24 @@ if (displayWait && viewer is not null)
         Console.CancelKeyPress -= onCancel;
     }
 }
-// With a program, the first Ctrl-C stops it as docker stop does; the next stops the machine.
+// With a program, the first Ctrl-C or SIGTERM stops it as docker stop does (with the image's stop
+// signal, then SIGKILL after 10 s), and what it wrote reaches the disks; the next stops the machine.
 using var stop = new CancellationTokenSource();
+void Interrupt()
+{
+    if (program != null && !stop.IsCancellationRequested) stop.Cancel();
+    else cts.Cancel();
+}
 Console.CancelKeyPress += (_, e) =>
 {
     e.Cancel = true;
-    if (program != null && !stop.IsCancellationRequested) stop.Cancel();
-    else cts.Cancel();
+    Interrupt();
 };
+using var onTerm = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, c =>
+{
+    c.Cancel = true;
+    Interrupt();
+});
 
 if (program != null)
 {
@@ -652,16 +671,22 @@ static (string, System.Net.IPEndPoint, string) ParsePublish(string spec)
 }
 
 /// <summary>Parses <c>host:guest[:ro]</c>; the host path may hold colons itself (C:\dir).</summary>
-static Mount ParseVolume(string v)
+// -v's value: a host directory (a Mount), or a volume (a disk of its own): a name, kept in
+// Volume.Directory, or a file (*.img, or one that exists).
+static object ParseVolume(string v)
 {
     bool readOnly = false;
     if (v.EndsWith(":ro", StringComparison.Ordinal)) { readOnly = true; v = v[..^3]; }
     else if (v.EndsWith(":rw", StringComparison.Ordinal)) v = v[..^3];
     int i = v.LastIndexOf(':');
-    if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <host>:<guest>[:ro], got '{v}'");
-    string host = Path.GetFullPath(v[..i]);
-    if (!Directory.Exists(host)) throw new ArgumentException($"--volume: {v[..i]} is not a directory");
-    return new Mount(host, v[(i + 1)..], readOnly);
+    if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <host>:<guest>[:ro] or <volume>:<guest>[:ro], got '{v}'");
+    string source = v[..i], guest = v[(i + 1)..];
+    if (Volume.IsName(source) && !Directory.Exists(source) && !File.Exists(source) && !source.EndsWith(".img", StringComparison.Ordinal))
+        return Volume.Named(source, guest, readOnly);
+    if (File.Exists(source) || source.EndsWith(".img", StringComparison.Ordinal)) return new Volume(source, guest, readOnly);
+    string host = Path.GetFullPath(source);
+    if (!Directory.Exists(host)) throw new ArgumentException($"--volume: {source} is not a directory");
+    return new Mount(host, guest, readOnly);
 }
 
 /// <summary>
@@ -681,7 +706,7 @@ static async Task Sync(Machine machine, CancellationToken ct)
 {
     try
     {
-        await machine.ExecAsync(new GuestCommand("sync"), ct);
+        await machine.SyncAsync(ct);
     }
     catch (Exception e) when (e is not OperationCanceledException)
     {

@@ -63,7 +63,8 @@ public sealed unsafe partial class Machine : IDisposable
         if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
         // An image is the first disk (/dev/wda), before the configured ones.
         _disks = _config.Image is { } image ? [new Disk(image.OpenFileSystem(), readOnly: true), .. _config.Disks] : [.. _config.Disks];
-        if (_disks.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks, an image's included");
+        if (_disks.Count + _config.Volumes.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks, an image's and the volumes included");
+        ResolveVolumes();
         ResolveMounts();
         ResolvePrograms();
 
@@ -334,6 +335,8 @@ public sealed unsafe partial class Machine : IDisposable
             _blocks?.Free();
             _smp?.FreeBlocks();
             _memory.Dispose();
+            // The volumes' files are the machine's own (other disks are the caller's).
+            foreach (var (_, disk, _) in _volumes) disk.Stream.Dispose();
         }
     }
 }
