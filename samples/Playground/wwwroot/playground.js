@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const code = $("code"), gutter = $("gutter"), output = $("output"), diagnosticsList = $("diagnostics");
 const language = $("language"), build = $("build"), view = $("view");
 const views = {
-  csharp: [["run", "Run"], ["il", "IL"], ["csharp", "C#"], ["lowered", "C# (lowered)"]],
+  csharp: [["run", "Run"], ["il", "IL"], ["csharp", "C#"], ["lowered", "C# (lowered)"], ["jitasm", "JIT Asm (arm64)"]],
   go: [["run", "Run"], ["asm", "Asm (arm64)"]],
 };
 let errorLines = new Set();
@@ -157,7 +157,8 @@ async function pollStatus() {
     el.textContent = l.error ? l.error
       : l.ready ? `guest ready · ${language.value === "go" ? "base system" : l.detail} · guest JIT ${s.jit} · ${s.timeoutSeconds} s limit`
       : "guest starting…";
-    if (!s.cSharp.ready && !s.cSharp.error || !s.go.ready && !s.go.error) setTimeout(pollStatus, 1000);
+    const pending = [s.cSharp, s.cSharpJitAsm, s.go].some((x) => !x.ready && !x.error);
+    if (pending) setTimeout(pollStatus, 1000);
   } catch { setTimeout(pollStatus, 2000); }
 }
 language.addEventListener("change", pollStatus);

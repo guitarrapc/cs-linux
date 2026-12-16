@@ -139,13 +139,19 @@ public sealed class DotnetSandbox : Sandbox
 
     private DotnetSandbox(SandboxOptions options) : base(options) { }
 
-    public static async Task<DotnetSandbox> CreateAsync(SandboxOptions options, CSharpCompiler compiler, string imageReference, ILogger log, CancellationToken ct)
+    /// <param name="disassemble">
+    /// A sandbox for the JIT Asm view: the runtime starts with DOTNET_JitDisasm and without tiering
+    /// (what the program would run once warm), and the runner only has the JIT compile the
+    /// program's methods; the listings come on the standard output.
+    /// </param>
+    public static async Task<DotnetSandbox> CreateAsync(SandboxOptions options, CSharpCompiler compiler, string imageReference, bool disassemble, ILogger log, CancellationToken ct)
     {
+        string name = disassemble ? "dotnet (JIT asm)" : "dotnet";
         var sandbox = new DotnetSandbox(options);
         var sw = Stopwatch.StartNew();
         var image = await OciImage.PullAsync(imageReference, cancellationToken: ct);
         sandbox.Image = image;
-        log.LogInformation("dotnet: image {Image} ready in {Elapsed}", imageReference, sw.Elapsed);
+        log.LogInformation("{Name}: image {Image} ready in {Elapsed}", name, imageReference, sw.Elapsed);
 
         // The runner and the program it warms up with, compiled like every program.
         string runnerSource;
@@ -172,7 +178,8 @@ public sealed class DotnetSandbox : Sandbox
         // Started apart from the session, so that it lives on with no host end: a restored machine
         // has none of the saved machine's sessions.
         var start = await vm.ExecAsync(new GuestCommand("sh", "-c",
-            $"setsid dotnet /opt/pg/runner.dll {Dir} /opt/pg/warmup.dll </dev/null >/dev/null 2>{Dir}/runner.log &")
+            (disassemble ? "DOTNET_JitDisasm='*' DOTNET_JitDisasmDiffable=1 DOTNET_TieredCompilation=0 " : "") +
+            $"setsid dotnet /opt/pg/runner.dll {Dir} /opt/pg/warmup.dll {(disassemble ? "--prepare" : "")} </dev/null >/dev/null 2>{Dir}/runner.log &")
         { User = "app" });
         if (start.ExitCode != 0) throw new InvalidOperationException("the runner did not start: " + start.Stderr);
         while (!await vm.ExistsAsync($"{Dir}/ready", ct))
@@ -184,8 +191,8 @@ public sealed class DotnetSandbox : Sandbox
         await Task.Delay(500, ct);
         var snapshotStart = sw.Elapsed;
         sandbox.Snapshot = await vm.SnapshotAsync(ct);
-        log.LogInformation("dotnet: runner warmed up and saved ({Mib} MiB) after {Elapsed}; snapshot took {Snap} ms",
-            sandbox.Snapshot.StoredBytes >> 20, sw.Elapsed, (sw.Elapsed - snapshotStart).TotalMilliseconds);
+        log.LogInformation("{Name}: runner warmed up and saved ({Mib} MiB) after {Elapsed}; snapshot took {Snap} ms",
+            name, sandbox.Snapshot.StoredBytes >> 20, sw.Elapsed, (sw.Elapsed - snapshotStart).TotalMilliseconds);
         return sandbox;
     }
 

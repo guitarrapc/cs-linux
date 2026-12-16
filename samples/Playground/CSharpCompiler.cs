@@ -125,4 +125,51 @@ public sealed class CSharpCompiler
             .ToList();
         return types.Count == 0 ? "" : decompiler.DecompileTypesAsString(types);
     }
+
+    /// <summary>The names of the assembly's types as the JIT names them (Namespace.Outer+Nested), without &lt;Module&gt;.</summary>
+    public static HashSet<string> TypeNames(byte[] assembly)
+    {
+        using var module = new PEFile("Program.dll", new MemoryStream(assembly));
+        var md = module.Metadata;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var handle in md.TypeDefinitions)
+        {
+            var type = md.GetTypeDefinition(handle);
+            string name = md.GetString(type.Name);
+            if (name == "<Module>") continue;
+            for (var outer = type.GetDeclaringType(); !outer.IsNil; outer = md.GetTypeDefinition(outer).GetDeclaringType())
+            {
+                type = md.GetTypeDefinition(outer);
+                name = md.GetString(type.Name) + "+" + name;
+            }
+            string ns = md.GetString(type.Namespace);
+            names.Add(ns.Length == 0 ? name : ns + "." + name);
+        }
+        return names;
+    }
+
+    /// <summary>
+    /// The listings of DOTNET_JitDisasm for the program's own methods: the runtime lists every
+    /// method it compiles, the runner's and the framework's too.
+    /// </summary>
+    public static string FilterJitListing(string output, HashSet<string> typeNames)
+    {
+        const string header = "; Assembly listing for method ";
+        var kept = new System.Text.StringBuilder();
+        foreach (var block in output.Split(header).Skip(1))
+        {
+            // "Program+<>c:<<Main>$>b__0_0(int):int:this (FullOpts)": the type is before the last
+            // ':' that precedes the parameter list; generic instantiations add [...].
+            int paren = block.IndexOf('(');
+            string signature = paren < 0 ? block : block[..paren];
+            int colon = signature.LastIndexOf(':');
+            if (colon < 0) continue;
+            string type = signature[..colon];
+            int generic = type.IndexOf('[');
+            if (generic >= 0) type = type[..generic];
+            if (!typeNames.Contains(type)) continue;
+            kept.Append(header).Append(block.TrimEnd()).Append("\n\n");
+        }
+        return kept.Length == 0 ? "; no method of the program was compiled" : kept.ToString().TrimEnd() + "\n";
+    }
 }

@@ -2,7 +2,8 @@
 
 A playground for C# and Go in the spirit of SharpLab and the Go Playground:
 write a program in the browser, run it, and for C# see what the compiler
-made of it as IL, as decompiled C#, or as lowered C#. Every program runs in
+made of it as IL, as decompiled C#, or as lowered C#, and what the guest's
+.NET JIT made of it as arm64 machine code. Every program runs in
 a cs-linux machine of its own, restored from a snapshot and thrown away
 after the run.
 
@@ -46,6 +47,15 @@ emulated.
   entry point, with its standard output and error sent to FIFOs that the
   host's command reads.
 
+- **JIT Asm** has a second .NET sandbox of the same kind, whose runtime
+  starts with `DOTNET_JitDisasm=*` and without tiered compilation. Its runner
+  does not run the program: it calls `RuntimeHelpers.PrepareMethod` on each
+  of the program's methods, and the runtime lists the arm64 code its JIT made
+  (fully optimized for Release, minimal optimizations for Debug, as the
+  assembly's `DebuggableAttribute` asks). The host keeps the listings of the
+  program's own types. This is the guest's real JIT on its real (emulated)
+  arm64 CPU, not a model of it.
+
 Because each run gets a fresh machine from the snapshot, nothing a program
 does (files, processes, a `reboot`) is seen by the next one.
 
@@ -57,6 +67,7 @@ does (files, processes, a `reboot`) is seen by the next one.
 | IL | the program's types disassembled (ICSharpCode.Decompiler) | |
 | C# | the assembly decompiled back to C# | |
 | C# (lowered) | decompiled as C# 1: lambdas, async methods, iterators and patterns as the compiler rewrote them | |
+| JIT Asm (arm64) | the guest's .NET JIT listing (`DOTNET_JitDisasm`) for the program's methods, compiled without running them | |
 | Asm (arm64) | | `go build -gcflags=-S` for the program's package |
 
 The views other than Run follow the code as it is typed. The program, the
@@ -72,8 +83,9 @@ On a 4-core x64 cloud machine, with the guest interpreted (no guest JIT):
 | compile on the host (warm) | 10-90 ms | 40-170 ms |
 | restore the snapshot | 30-40 ms | 10-15 ms |
 | run hello world in the guest | 0.3-0.5 s | 30-40 ms |
-| sandbox ready after start | about 5 s (+ the image pull) | 0.2 s |
-| snapshot size | 51 MiB | 14 MiB |
+| JIT Asm of a small program | 0.7-1 s | |
+| sandbox ready after start | about 5 s, JIT Asm 3 s more (+ the image pull) | 0.2 s |
+| snapshot size | 51 MiB, JIT Asm 48 MiB | 14 MiB |
 
 ## Security
 
