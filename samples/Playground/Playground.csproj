@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- A SharpLab-style playground for C# (and Go) whose programs run in disposable cs-linux machines. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CsLinux.Core/CsLinux.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.13.0" />
+    <PackageReference Include="ICSharpCode.Decompiler" Version="11.3.0.10298" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The guest's runner is compiled by the playground itself, with the same compiler as the programs. -->
+    <Compile Remove="Runner/**" />
+    <EmbeddedResource Include="Runner/Runner.cs" LogicalName="Runner.cs" />
+  </ItemGroup>
+</Project>

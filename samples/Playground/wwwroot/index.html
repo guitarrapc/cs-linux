@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cs-linux playground</title>
+<link rel="stylesheet" href="playground.css">
+</head>
+<body>
+<header>
+  <h1>cs-linux playground</h1>
+  <label>Language
+    <select id="language">
+      <option value="csharp">C#</option>
+      <option value="go">Go</option>
+    </select>
+  </label>
+  <label>Build
+    <select id="build">
+      <option value="debug">Debug</option>
+      <option value="release">Release</option>
+    </select>
+  </label>
+  <label>View
+    <select id="view"></select>
+  </label>
+  <button id="run" title="Run (Ctrl+Enter)">Run</button>
+  <button id="format" title="gofmt">Format</button>
+  <button id="share" title="Copy a link to this program">Share</button>
+  <span id="status" class="status"></span>
+</header>
+<main>
+  <section class="pane editor-pane">
+    <div class="editor">
+      <pre id="gutter" aria-hidden="true"></pre>
+      <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+    </div>
+    <ul id="diagnostics"></ul>
+  </section>
+  <section class="pane output-pane">
+    <pre id="output"></pre>
+    <footer id="timing"></footer>
+  </section>
+</main>
+<script src="playground.js"></script>
+</body>
+</html>
