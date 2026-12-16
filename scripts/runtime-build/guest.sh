@@ -14,6 +14,8 @@ t=$(now)
 apt-get update >/dev/null 2>&1
 apt-get install -y --no-install-recommends cmake llvm lld clang build-essential python-is-python3 curl git \
   libicu-dev liblttng-ust-dev libssl-dev libkrb5-dev ninja-build cpio zlib1g-dev ca-certificates >/dev/null 2>&1
+# The root overlay is memory: drop the downloaded packages and lists.
+apt-get clean && rm -rf /var/lib/apt/lists/*
 echo "apt-get install: $(( $(now) - t )) s"
 
 mkdir -p /w && mount /dev/wdb /w
@@ -33,13 +35,27 @@ if [ ! -d runtime ]; then
 fi
 cd runtime && git log --oneline -1
 
-step "build.sh -subset $subsets $*"
-t=$(now)
-set +e
-./build.sh -subset "$subsets" "$@" > /w/build.log 2>&1
-code=$?
-set -e
-echo "build.sh: $(( $(now) - t )) s, exit $code"
+# The guest has at most 4 GiB and no swap. NuGet's static graph restore of a whole subset list
+# loads every project at once and was killed (exit 137) for clr+libs, so the subsets are built one
+# after another, and .NET processes are asked to keep their heaps small.
+export DOTNET_GCConserveMemory=7 DOTNET_gcServer=0
+(low=999999; while :; do a=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+  [ "$a" -lt "$low" ] && low=$a && echo "$low" > /w/memlow; sleep 10; done) &
+mon=$!
+code=0
+: > /w/build.log
+for s in $(echo "$subsets" | tr '+' ' '); do
+  step "build.sh -subset $s $*"
+  t=$(now)
+  set +e
+  ./build.sh -subset "$s" "$@" >> /w/build.log 2>&1
+  code=$?
+  set -e
+  echo "build.sh -subset $s: $(( $(now) - t )) s, exit $code, lowest MemAvailable $(cat /w/memlow 2>/dev/null) MB"
+  [ "$code" = 0 ] || break
+done
+kill "$mon" 2>/dev/null || true
+if [ "$code" != 0 ]; then dmesg 2>/dev/null | grep -i -E "killed process|out of memory" | tail -5 || true; fi
 if [ "$code" != 0 ]; then
   # The first errors with what led to them (NuGet's retries name the URL), without stack frames.
   grep -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/build.log | grep -v -E "^[0-9]+: +at " | head -60 || true
