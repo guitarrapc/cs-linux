@@ -1,0 +1,41 @@
+name: upstream-sync
+
+# Watches the upstream projects listed in docs/comparison/upstream.json and
+# opens or updates an "upstream-sync" issue when they have new commits.
+# It uses no actions (its actions.lock entry is empty); the checkout is plain git.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/upstream-sync.yml
+      - scripts/upstream-sync.sh
+      - docs/comparison/upstream.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Check upstreams
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'pull_request' && '--dry-run' || '' }}
+        run: scripts/upstream-sync.sh $DRY_RUN

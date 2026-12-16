@@ -32,3 +32,4 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 
 - A change that adds or changes a feature updates its rows in the same PR.
 - Moving to a newer version of the other project updates "Versions compared" above.
+- `upstream.json` records the upstream commit these documents were last checked against. When upstream moves, the `upstream-sync` workflow opens an issue labelled `upstream-sync` with the new commits; the pull request that closes it updates the rows they affect, `upstream.json` and "Versions compared" (see [docs/github-actions.md](../github-actions.md#following-upstream)).
