@@ -165,6 +165,96 @@ public class Arm64VerifierTests
         Assert.Equal(new uint[] { 0xd29bde10, 0xf2b35790, 0xf2cacf10, 0xf2e24690 }, w.Words.ToArray());
     }
 
+    /// <summary>
+    /// The guest call form as Arm64Emitter makes it: a call (depth test, frame push at the BL's
+    /// target, pop after it) to pc 0x400000 returning to 0x400004, and a return through the top frame.
+    /// </summary>
+    private static void CallForm(Arm64 a, string? breakIt = null)
+    {
+        int deep = a.NewLabel(), call = a.NewLabel(), go = a.NewLabel(), notTop = a.NewLabel();
+        a.Emit(HostCall.LoadLimit);
+        a.Emit(HostCall.ReadSp);
+        a.Emit(HostCall.Room);
+        a.Tbz(10, 63, go);
+        a.B(deep);
+        a.Bind(go);
+        if (breakIt == "secret return pc") a.Ldr(9, 28, L.Tlb - 8);
+        else a.MovFixed(9, 0x400004);
+        a.Bl(call);
+        a.Emit(HostCall.Pop);
+        a.MovImm(17, 0x400004);
+        // The return: the host's if the top frame's pc is the guest's.
+        a.Emit(HostCall.LoadPc);
+        a.Eor(9, 9, 17);
+        a.Cbnz(9, notTop);
+        if (breakIt != "ret without load") a.Emit(HostCall.LoadReturn);
+        if (breakIt == "secret pc at ret") a.Ldr(17, 28, L.Tlb - 8);
+        a.Ret();
+        a.Bind(notTop);
+        Exit(a);
+        a.Bind(call);
+        if (breakIt != "no push") a.Emit(HostCall.Push);
+        a.Bind(deep);
+        a.MovImm(17, 0x400000);
+        Exit(a);
+    }
+
+    [Fact]
+    public void HostCallPasses()
+    {
+        Assert.Null(Check(a => CallForm(a)));
+        Assert.NotNull(Check(a => CallForm(a, "secret return pc")));
+        Assert.NotNull(Check(a => CallForm(a, "ret without load")));
+        Assert.NotNull(Check(a => CallForm(a, "secret pc at ret")));
+        Assert.NotNull(Check(a => CallForm(a, "no push")));
+        // sp and x30 only in the form's words.
+        Assert.NotNull(Check(a => { a.Emit(HostCall.Push); a.MovImm(17, 0x400000); Exit(a); }));
+        Assert.NotNull(Check(a => { a.MovImm(17, 0x400000); a.Emit(HostCall.Pop); Exit(a); }));
+        Assert.NotNull(Check(a => { a.MovImm(17, 0x400000); a.Emit(HostCall.LoadReturn); Exit(a); }));
+        Assert.NotNull(Check(a => { a.MovImm(17, 0x400000); a.Ret(); }));
+        Assert.NotNull(Check(a => { a.StpPre(9, 30, 31, -32); a.MovImm(17, 0x400000); Exit(a); }));
+        Assert.NotNull(Check(a => { a.AddImm(31, 31, 32); a.MovImm(17, 0x400000); Exit(a); }));
+        // A branch to the pop, the push or the ret.
+        Assert.NotNull(Check(a =>
+        {
+            int pop = a.NewLabel(), call = a.NewLabel();
+            a.MovFixed(9, 0x400004);
+            a.Cbz(0, pop);
+            a.Bl(call);
+            a.Bind(pop);
+            a.Emit(HostCall.Pop);
+            a.MovImm(17, 0x400004);
+            Exit(a);
+            a.Bind(call);
+            a.Emit(HostCall.Push);
+            a.MovImm(17, 0x400000);
+            Exit(a);
+        }));
+        Assert.NotNull(Check(a =>
+        {
+            int push = a.NewLabel();
+            a.MovFixed(9, 0x400004);
+            a.B(push);
+            a.Bind(push);
+            a.Emit(HostCall.Push);
+            a.MovImm(17, 0x400000);
+            Exit(a);
+        }));
+        // A BL to anything but a frame push.
+        Assert.NotNull(Check(a =>
+        {
+            int call = a.NewLabel();
+            a.MovFixed(9, 0x400004);
+            a.Bl(call);
+            a.Emit(HostCall.Pop);
+            a.MovImm(17, 0x400004);
+            Exit(a);
+            a.Bind(call);
+            a.MovImm(17, 0x400000);
+            Exit(a);
+        }));
+    }
+
     [Theory]
     [InlineData("writes the state register")]
     [InlineData("writes the budget register")]
