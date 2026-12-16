@@ -14,6 +14,7 @@
     <None Include="Guest/simd" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/flags" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/tbi" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/fjcvtzs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/smp" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/inject" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/fuzz" CopyToOutputDirectory="PreserveNewest" />
