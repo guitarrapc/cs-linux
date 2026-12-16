@@ -17,6 +17,25 @@ are added by hand, newest first.
 Targets: the .NET SDK steps at a realistic speed first, 70% of the host's speed in the end, and faster
 than Rulidot.
 
+## 2026-12-16, ASP.NET Core (`dotnet new web`), 4 cores (Intel Xeon @ 2.3 GHz, a cloud container)
+
+- cs-linux 0179eda (NativeAOT)
+- go-linux (main of the day; no JIT)
+
+The ASP.NET Core rows only, one run each, in seconds. "a later request" is the second request, while
+the app is still warming up; after a few dozen requests it answers in 5 to 30 ms, and the published port
+itself adds about 3 ms (a BusyBox `nc` server answers in that time in every mode).
+
+| | cs-linux | cs-linux --jit=block | cs-linux --jit=block --cpus 4 | go-linux | host |
+| --- | --- | --- | --- | --- | --- |
+| `dotnet new web` | 113.9 | 38.6 | 45.7 | 90.3 | 1.8 |
+| `dotnet build` (web) | 460.9 | 124.0 | 66.5 | 367.7 | 3.4 |
+| `dotnet run` to the first response | 153.4 | 47.4 | 28.5 | 138.2 | 0.6 |
+| a later request | 0.056 | 0.202 | 0.168 | 0.064 | 0.009 |
+
+Most of the build is the compiler: `Csc` took 67 of the 90 s of a `--jit=block` build
+(`-clp:PerformanceSummary`). Roslyn compiles on several threads, which is why more guest CPUs halve it.
+
 ## 2026-12-15 (night), Rulidot's SDK script on both, one machine
 
 The SDK rows above and Rulidot's own numbers do not measure the same thing. Rulidot's script
