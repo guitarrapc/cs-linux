@@ -46,6 +46,11 @@ const string Usage = """
                               (else the guest CPU interprets); region (also plain --jit) compiles
                               hot regions through the guest CPU's JIT to .NET code; none: the
                               guest CPU interprets everything
+          --deterministic     run on virtual time with seeded randomness so a run repeats exactly
+                              (one CPU; for reproducing failures)
+          --record <file>     --deterministic, and write which idle took each host event to <file>
+          --replay <file>     --deterministic, giving host events to the idles <file> recorded, so
+                              the run repeats the recorded one instruction for instruction
           --display[=<w>x<h>] give the guest a display (/dev/fb0, default 1024x768) with an evdev
                               keyboard, mouse and tablet, shown by a web page that cslinux serves
           --sound             give the guest a sound card (ALSA hw:0,0, playback), played by the
@@ -199,6 +204,9 @@ try
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
+            case "--deterministic": config.Deterministic = true; break;
+            case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
+            case "--replay": config.Deterministic = true; config.DeterministicReplay = Next(); break;
             case "-v" or "--volume":
                 switch (ParseVolume(Next()))
                 {

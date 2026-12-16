@@ -255,6 +255,7 @@ or apt, would find no package manager or no network.
 | `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 30 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
+| `--deterministic`, `--record <file>`, `--replay <file>` | run on virtual time with seeded randomness, host events only at the guest's idles (one CPU); `--record` also writes which idle took each host event, and `--replay` repeats that run instruction for instruction (see [Speed](#speed)) |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
 | `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
 | `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
@@ -855,7 +856,36 @@ it keeps a record that reproduces the disagreement without the workload:
   the guest's thread when a block reaches the threshold (no worker
   threads, no IL on the thread pool), so that a run translates at the
   same instruction every time and a sampled check picks the same runs.
-  The guest's clock and interrupts still follow the host's time.
+  `--deterministic` turns it on with the rest of a deterministic run.
+- **Record and replay** (`--deterministic`, `--record <file>`,
+  `--replay <file>`; `MachineConfig.Deterministic`,
+  `DeterministicRecord` and `DeterministicReplay` in the library). A
+  deterministic run takes nothing from the host's timing:
+  - The guest's clocks are virtual. They advance 1 µs at each read, and
+    an idle with a timer skips to the timer at once. The wall clock
+    starts at 2026-01-01.
+  - `random_get` is a seeded PRNG.
+  - Host interrupts and vsock packets reach the guest only at its idles.
+  - The block JIT translates synchronously.
+
+  The kernel preempts user code by an instruction budget, so the guest
+  then runs the same instructions in the same order as long as it gets
+  the same host events at the same idles. `--record` writes which idle
+  took which events, with the packets' bytes. `--replay` hands the guest
+  those packets at those idles and drops the host's own, waiting until
+  the host has caught up (its connections and bytes) before each. At
+  each event the replay compares the virtual time, the count of clock
+  reads and a hash of every packet the guest has sent with the
+  recording. It ends with `cslinux: replay: same run as the recording`
+  or the first event where the two differ.
+  
+  A recording made with `--jit=block` replays the same with
+  `--jit=none`. So a failure seen once under the block JIT can be rerun
+  at will, interpreted to tell a translation bug from a guest bug, and
+  with shadow runs or a fix to see whether the run changes. Only vsock
+  traffic is recorded, which covers commands, mounts, `--put` and
+  programs. Network packets (`--allow`), console input and display
+  input are not. `--cpus` above 1 is refused.
 - **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
   A guest program writes 1-12 random instructions (integer data
   processing and flags, AdvSIMD and FP of any encoding, loads, stores and

@@ -58,6 +58,14 @@ public sealed unsafe partial class Machine : IDisposable
         _cpus = snapshot?.Cpus ?? _config.Cpus;
         if (_cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
         bool smp = _cpus > 1;
+        if (_config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1")
+        {
+            if (smp) throw new ArgumentException("MachineConfig.Deterministic needs one CPU");
+            ulong seed = ulong.TryParse(Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC_SEED"), out ulong env) ? env : _config.DeterministicSeed;
+            _det = new DeterministicClock(seed, Math.Max(1, _config.DeterministicClockStepNs), _config.DeterministicEpoch);
+            CsLinux.Jit.Block.BlockCpu.s_deterministic = true;
+        }
+        else if (_config.DeterministicRecord != null || _config.DeterministicReplay != null) throw new ArgumentException("DeterministicRecord and DeterministicReplay need Deterministic");
         ulong imagePages = smp ? SmpKernelImagePages : KernelImagePages;
         if (pages < imagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({imagePages * PageSize} bytes)");
         if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
@@ -192,7 +200,14 @@ public sealed unsafe partial class Machine : IDisposable
     public bool Exited => _done.IsCancellationRequested;
 
     /// <summary>Nanoseconds since the machine was made: the kernel's monotonic clock.</summary>
-    internal ulong MonotonicNs => _clockOffsetNs + (ulong)(_clock.ElapsedTicks * (1_000_000_000.0 / Stopwatch.Frequency));
+    internal ulong MonotonicNs => _det != null ? _clockOffsetNs + _det.Now : _clockOffsetNs + (ulong)(_clock.ElapsedTicks * (1_000_000_000.0 / Stopwatch.Frequency));
+
+    /// <summary>Virtual time and seeded randomness (<see cref="MachineConfig.Deterministic"/>); null for host time.</summary>
+    internal DeterministicClock? Det => _det;
+    private readonly DeterministicClock? _det;
+
+    /// <summary>Whether host interrupts wait for the guest's idle (<see cref="MachineConfig.Deterministic"/>).</summary>
+    internal bool IrqsPending => Volatile.Read(ref _pendingIrqs) != 0;
 
     /// <summary>Boots the kernel and completes when it powers off, panics or is stopped.</summary>
     public Task<MachineExit> RunAsync(CancellationToken cancellationToken = default)
@@ -205,25 +220,49 @@ public sealed unsafe partial class Machine : IDisposable
         // Mounts and host programs are put in place as soon as the guest is up.
         if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || _config.Network.Name is not null || resume) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
         _gl?.StartForwarder();
-        StartTrimTimer();
+        if (_det != null) StartDeterministic();
+        // A deterministic guest takes no host timer's work (its interrupts would land at any time).
+        else StartTrimTimer();
         return _exit.Task;
     }
 
     /// <summary>Queues a packet for the guest and raises the vsock interrupt; any thread may call it.</summary>
     private void DeliverVsock(byte[] pkt)
     {
+        // A replay's guest takes the recorded packets instead.
+        if (Replaying)
+        {
+            if (IsVsockRequest(pkt)) Interlocked.Increment(ref _hostRequests);
+            Interlocked.Add(ref _hostBytes, VsockPayload(pkt));
+            Volatile.Write(ref _hostSentAt, Environment.TickCount64);
+            WakeIdle();
+            return;
+        }
         lock (_toGuest) _toGuest.Enqueue(pkt);
         RaiseIrqs(1 << IrqVsock);
     }
 
     internal byte[]? PeekVsockPacket()
     {
-        lock (_toGuest) return _toGuest.TryPeek(out var p) ? p : null;
+        lock (_toGuest)
+        {
+            if (Replaying) return _replayed.TryPeek(out var r) ? r : null;
+            return _det != null && _vsockVisible == 0 ? null : _toGuest.TryPeek(out var p) ? p : null;
+        }
     }
 
     internal byte[]? TakeVsockPacket()
     {
-        lock (_toGuest) return _toGuest.TryDequeue(out var p) ? p : null;
+        lock (_toGuest)
+        {
+            if (Replaying) return _replayed.TryDequeue(out var r) ? r : null;
+            if (_det != null)
+            {
+                if (_vsockVisible == 0) return null;
+                _vsockVisible--;
+            }
+            return _toGuest.TryDequeue(out var p) ? p : null;
+        }
     }
 
     /// <summary>Queues bytes for the guest's console input.</summary>
@@ -305,6 +344,7 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        if (_det != null) EndDeterministic();
         _trimTimer?.Dispose();
         // A kernel task leaves at its next entry into the host (CheckExited), or, in a loop that
         // never enters it (as a kernel whose memory a guest program corrupted might run), where
