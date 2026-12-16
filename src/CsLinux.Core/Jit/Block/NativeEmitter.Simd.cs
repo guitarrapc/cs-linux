@@ -33,6 +33,12 @@ internal sealed partial class NativeEmitter
     private static Mem Vr(int v, int offset = 0) => new(R.Rcx, 16 * v + offset);
 
     private void LoadV(int x, int v) => _a.Sse(0xf3, x, Vr(v), 0x6f);
+
+    /// <summary>
+    /// movq: a scalar operand's low 8 bytes (the rest zero). Scalar results are stored as two 8-byte
+    /// halves, which a 16-byte load could not take from the store buffer.
+    /// </summary>
+    private void LoadS(int x, int v) => _a.Sse(0xf3, x, Vr(v), 0x7e);
     private void StoreV(int v, int x) => _a.Sse(0xf3, x, Vr(v), 0x7f);
     private void P(int x, int y, params ReadOnlySpan<byte> op) => _a.Sse(0x66, x, y, op);
     private void PImm(int x, int y, int imm, params ReadOnlySpan<byte> op)
@@ -854,8 +860,8 @@ internal sealed partial class NativeEmitter
         a.Load(R.Rax, new Mem(R.Rcx, -20), 4);
         a.TestImm(R.Rax, 0x07c00000, false);
         a.J(CC.NE, slow);
-        LoadV(X0, rn);
-        LoadV(X1, rm);
+        LoadS(X0, rn);
+        LoadS(X1, rm);
         a.Sse(es == 8 ? 0xf2 : 0xf3, X0, X1, opcode);
         a.MovqFromXmm(R.Rax, X0);
         if (abd && es == 8)
@@ -916,9 +922,9 @@ internal sealed partial class NativeEmitter
             // FCMP, FCMPE (register or #0.0): NZCV less 1000, equal 0110, greater 0010; a NaN (unordered) to SimdFp.
             var (slow, done) = Cold(w);
             Begin();
-            LoadV(X0, rn);
+            LoadS(X0, rn);
             if ((w & 8) != 0) P(X1, X1, 0xef);
-            else LoadV(X1, rm);
+            else LoadS(X1, rm);
             // ucomisd / ucomiss
             a.SseWide(dbl ? 0x66 : 0, X0, X1, false, 0x2e);
             a.J(CC.P, slow);
@@ -966,7 +972,7 @@ internal sealed partial class NativeEmitter
             // 0x80..0) to SimdFp, which saturates.
             var (slow, done) = Cold(w);
             Begin();
-            LoadV(X0, rn);
+            LoadS(X0, rn);
             a.SseWide(pre, (int)R.Rax, X0, sf, 0x2c);
             if (sf)
             {
@@ -988,7 +994,7 @@ internal sealed partial class NativeEmitter
             // A NaN, an infinity, -0 or a magnitude past 2^63 to SimdFp.
             var (slow, done) = Cold(w);
             Begin();
-            LoadV(X0, rn);
+            LoadS(X0, rn);
             a.MovqFromXmm(R.R11, X0);
             a.MovImm(R.Rdx, 0x8000000000000000);
             a.Alu(X64.Cmp, R.R11, R.Rdx);

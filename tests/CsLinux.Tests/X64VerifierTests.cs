@@ -284,6 +284,7 @@ public class X64VerifierTests
     [Fact]
     public void FpCompareAndConvertFormsPass() => Assert.Null(Check(a => Body(a, a => SimdForm(a, a =>
     {
+        a.Sse(0xf3, 1, new Mem(R.Rcx, 64), 0x7e);             // movq xmm1, [V4]
         a.SseWide(0x66, 0, 1, false, 0x2e);                   // ucomisd
         a.Set(CC.B, R.Rax);
         a.Movzx8(R.Rax, R.Rax);

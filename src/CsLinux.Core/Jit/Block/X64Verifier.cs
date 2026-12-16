@@ -1222,6 +1222,15 @@ internal sealed class X64Verifier
                 if (d.IsMem) return Fail("SSE operand in memory");
                 if (d.Lock || d.P66 || d.F2 == d.F3) return Fail("SSE prefix");
                 return Write(d.Reg, XPub(d.Rm) ? Public : Secret, d.W ? 8 : 4);
+            case 0x17e when d.F3 && d.IsMem:
+            {
+                // movq xmm, m64: a scalar operand's low half, the rest zero.
+                if (d.Lock || d.P66 || d.F2) return Fail("SSE prefix");
+                if (!Load(d, 8, out var v)) return false;
+                if (IsSecret(v)) return Fail("secret into an XMM register");
+                SetXpub(x, true);
+                return true;
+            }
         }
         if (d.Op != 0x16f && d.Op != 0x17f && IsSseOp(d.Op) || d.Op == 0x16f && d.P66)
         {
