@@ -606,7 +606,7 @@ internal sealed unsafe partial class BlockCpu
     private void LoadRegs(ulong regs)
     {
         Buffer.MemoryCopy(_base + regs, _s + L.X, 256, 256);
-        _pc = Le64(regs + RegsPC);
+        _pc = A64.Untag(Le64(regs + RegsPC));
         *(uint*)(_s + L.Nzcv) = Le32(regs + RegsNzcv);
         *(int*)(_s + L.FlagKind) = 0;
         // kwemu may have run anything since: the translated code's monitor is clear.

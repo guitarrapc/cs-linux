@@ -1434,6 +1434,11 @@ internal sealed partial class NativeEmitter
             }
             case Op.BR:
                 Ld(R.Rax, i.Rn);
+                // TBI: the top byte of a branch target is not part of it (A64.Untag).
+                a.Mov(R.Rcx, R.Rax);
+                a.Shift(X64.Shl, R.Rcx, 8);
+                a.Shift(X64.Sar, R.Rcx, 8);
+                a.Alu(X64.And, R.Rax, R.Rcx);
                 if (Bits(w, 24, 21) == 1)
                 {
                     StConst(30, Pc + 4, R.Rcx);

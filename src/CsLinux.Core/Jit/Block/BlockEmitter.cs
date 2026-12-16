@@ -1131,6 +1131,8 @@ internal sealed class BlockEmitter
             }
             case Op.BR:
                 LdX(i.Rn);
+                // TBI: the top byte of a branch target is not part of it (A64.Untag).
+                il.Emit(OpCodes.Call, typeof(A64).GetMethod(nameof(A64.Untag))!);
                 if (Bits(w, 24, 21) == 1)
                 {
                     il.Emit(OpCodes.Stloc, _t);
