@@ -36,7 +36,12 @@ set +e
 code=$?
 set -e
 echo "build.sh: $(( $(now) - t )) s, exit $code"
-grep -E "error|Build FAILED|Failed to build" /w/build.log | head -20 || true
+if [ "$code" != 0 ]; then
+  # The first errors with what led to them (NuGet's retries name the URL), without stack frames.
+  grep -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/build.log | grep -v -E "^[0-9]+: +at " | head -60 || true
+  first=$(grep -n -m1 -E "error" /w/build.log | cut -d: -f1)
+  [ -n "$first" ] && sed -n "$(( first > 20 ? first - 20 : 1 )),$(( first + 10 ))p" /w/build.log
+fi
 tail -15 /w/build.log
 find artifacts/bin -maxdepth 3 -type d | head -20
 cd / && sync && umount /w
