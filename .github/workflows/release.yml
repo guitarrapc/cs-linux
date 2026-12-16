@@ -5,12 +5,23 @@ name: Release
 # It also packs the NuGet packages, the tool CsLinux.Cli (one package per host system and the
 # package that points to them) and the library CsLinux, and stages them on nuget.org, where a
 # person promotes them.
+# Once a day (and on demand), when main has commits the last one lacks, it also publishes a nightly
+# build as a pre-release (tag nightly-YYYYMMDD, version 0.0.0-nightly.YYYYMMDD): the same archives,
+# checksums and provenance, no NuGet packages. The newest 7 nightlies are kept.
 # A pull request that changes this workflow builds the Linux archives and packages without
 # releasing them.
 on:
   push:
     tags:
       - "v*"
+  schedule:
+    - cron: "0 18 * * *" # 03:00 JST
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Publish a nightly even when the last one has the same commit
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -35,7 +46,40 @@ jobs:
     timeout-minutes: 5
     outputs:
       include: ${{ steps.pick.outputs.include }}
+      nightly: ${{ steps.kind.outputs.nightly }}
+      version: ${{ steps.kind.outputs.version }}
+      tag: ${{ steps.kind.outputs.tag }}
+      skip: ${{ steps.kind.outputs.skip }}
     steps:
+      # What this run makes: a release (v* tag), a nightly (schedule, workflow_dispatch) or nothing
+      # (pull request). A scheduled nightly is skipped when the newest nightly is of this commit.
+      - id: kind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          nightly=false; skip=false; tag=""
+          case "$EVENT" in
+            schedule|workflow_dispatch)
+              nightly=true
+              day=$(TZ=Asia/Tokyo date +%Y%m%d)
+              version="0.0.0-nightly.$day"; tag="nightly-$day"
+              last=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name | startswith("nightly-"))][0].tag_name // ""')
+              if [ -n "$last" ] && [ "$FORCE" != true ]; then
+                last_sha=$(gh api "repos/$GH_REPO/commits/$last" --jq .sha)
+                if [ "$last_sha" = "$GITHUB_SHA" ]; then
+                  echo "::notice::$last already has $GITHUB_SHA: no new nightly"
+                  skip=true
+                fi
+              fi
+              ;;
+            push) version="${GITHUB_REF_NAME#v}" ;;
+            *) version="0.0.0-pr$PR" ;;
+          esac
+          { echo "nightly=$nightly"; echo "version=$version"; echo "tag=$tag"; echo "skip=$skip"; } >> "$GITHUB_OUTPUT"
       - id: pick
         env:
           ALL: >-
@@ -55,6 +99,7 @@ jobs:
 
   build:
     needs: targets
+    if: needs.targets.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -72,9 +117,7 @@ jobs:
       - name: Version
         id: version
         shell: bash
-        run: |
-          if [ "${{ github.ref_type }}" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-pr${{ github.event.pull_request.number }}"; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+        run: echo "version=${{ needs.targets.outputs.version }}" >> "$GITHUB_OUTPUT"
       - name: Publish (NativeAOT)
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -p:CslinuxVersion=${{ steps.version.outputs.version }} -o out
       - name: Smoke test (the binary alone)
@@ -109,10 +152,12 @@ jobs:
           path: dist/${{ steps.archive.outputs.file }}
           if-no-files-found: error
       # The tool's package for this host system (CsLinux.Cli.<rid>): NativeAOT builds only for the
-      # system it runs on, so each runner packs its own.
+      # system it runs on, so each runner packs its own. A nightly has no packages.
       - name: Pack the tool (${{ matrix.rid }})
+        if: needs.targets.outputs.nightly != 'true'
         run: dotnet pack src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -p:Version=${{ steps.version.outputs.version }} -p:CslinuxVersion=${{ steps.version.outputs.version }} -o nupkg
       - uses: actions/upload-artifact@v7.0.2
+        if: needs.targets.outputs.nightly != 'true'
         with:
           name: nupkg-${{ matrix.rid }}
           path: nupkg/*.nupkg
@@ -121,6 +166,8 @@ jobs:
   # The packages that don't depend on the host system: the tool's top package (CsLinux.Cli, which
   # names the per-system packages) and the library (CsLinux).
   packages:
+    needs: targets
+    if: needs.targets.outputs.nightly != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -132,9 +179,7 @@ jobs:
           dotnet-version: "11.0.x"
       - name: Version
         id: version
-        run: |
-          if [ "${{ github.ref_type }}" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-pr${{ github.event.pull_request.number }}"; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+        run: echo "version=${{ needs.targets.outputs.version }}" >> "$GITHUB_OUTPUT"
       - name: Pack
         run: |
           dotnet pack src/CsLinux.Cli -c Release -p:Version=${{ steps.version.outputs.version }} -o nupkg
@@ -151,8 +196,12 @@ jobs:
           path: nupkg/*.nupkg
           if-no-files-found: error
 
+  # A nightly skips the packages job: success or skipped both do.
   release:
-    if: github.ref_type == 'tag'
+    if: >-
+      !cancelled() && needs.build.result == 'success'
+      && (needs.packages.result == 'success' || needs.packages.result == 'skipped')
+      && (github.ref_type == 'tag' || needs.targets.outputs.nightly == 'true')
     needs: [targets, build, packages]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -164,6 +213,7 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           path: dist
+          pattern: cslinux_*
           merge-multiple: true
       - name: Checksums
         working-directory: dist
@@ -179,6 +229,7 @@ jobs:
             dist/*.zip
             dist/checksums.txt
       - name: Create the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -187,6 +238,25 @@ jobs:
           shopt -s nullglob
           pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $pre dist/*.tar.gz dist/*.zip dist/checksums.txt
+      # The nightly's tag is made here, on this run's commit. A second run on the same day replaces
+      # that day's nightly. Older nightlies past the newest 7 go, with their tags.
+      - name: Create the nightly
+        if: needs.targets.outputs.nightly == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.targets.outputs.tag }}
+          VERSION: ${{ needs.targets.outputs.version }}
+        run: |
+          shopt -s nullglob
+          if gh release view "$TAG" > /dev/null 2>&1; then gh release delete "$TAG" --cleanup-tag --yes; fi
+          git_ref=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/'"$TAG"'") | .ref')
+          [ -z "$git_ref" ] || gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG"
+          notes="Nightly build of $GITHUB_SHA (\`cslinux version\`: cslinux v$VERSION). A snapshot of $GITHUB_REF_NAME for trying out the latest changes, not a release."
+          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "Nightly $VERSION" \
+            --notes "$notes" dist/*.tar.gz dist/*.zip dist/checksums.txt
+          gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name | startswith("nightly-")) | .tag_name] | sort | reverse | .[7:] | .[]' |
+            while read -r old; do gh release delete "$old" --cleanup-tag --yes; done
 
   # nuget.org, staged: the packages go to a staging group (cs-linux-v<version>) and become
   # public only when a person promotes the group on nuget.org. No API key is stored: NuGet/login

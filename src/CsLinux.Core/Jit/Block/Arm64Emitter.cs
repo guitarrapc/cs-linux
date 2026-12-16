@@ -494,7 +494,7 @@ internal sealed class Arm64Emitter
     }
 
     /// <summary>Continues at the pc in x17: a return into the region, else through the links or the jump cache (or out).</summary>
-    private void ExitDynamic(bool chain = true)
+    private void ExitDynamic(bool chain = true, bool ret = false)
     {
         var a = _a;
         if (!chain)
@@ -507,6 +507,18 @@ internal sealed class Arm64Emitter
             a.MovImm(T0, _blocks[j].Pc);
             a.Eor(T0, T0, Ip1);
             a.Cbz(T0, _starts[j]);
+        }
+        if (ret && HostCalls)
+        {
+            // The return the innermost call kept (CallOut) if it is to it: the host's ret, which
+            // its return stack predicts.
+            int notTop = a.NewLabel();
+            a.Emit(HostCall.LoadPc);
+            a.Eor(T0, T0, Ip1);
+            a.Cbnz(T0, notTop);
+            a.Emit(HostCall.LoadReturn);
+            a.Ret();
+            a.Bind(notTop);
         }
         long slot = _code.NewSlot(3);
         if (slot == 0)
@@ -546,6 +558,50 @@ internal sealed class Arm64Emitter
             JumpEntry(T2);
             Link(T2, Ip0, dynamic: true);
         });
+    }
+
+    /// <summary>
+    /// CSLINUX_BBJIT_HOSTCALL=0: guest calls and returns are jumps only, not also host calls and
+    /// returns (<see cref="CallOut"/>).
+    /// </summary>
+    public static readonly bool HostCalls = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_HOSTCALL") != "0";
+
+    /// <summary>
+    /// A guest call returning to ret, as a host one (as NativeEmitter's): a frame {ret, the host
+    /// return} on the host stack, pushed by the code a BL goes to, so that a guest return to ret
+    /// (ExitDynamic) is the host's RET, which the return stack predicts, to just after the BL,
+    /// which pops the frame and goes on at ret. Not deeper than the stack keeps
+    /// (<see cref="NativeCode.CallDepth"/>): there, a plain jump. NZCV is left alone (the depth
+    /// test is a TBZ).
+    /// </summary>
+    /// <remarks>
+    /// The entry pushes a bottom frame that returns to the exit, and the exit drops them all.
+    /// A return goes to the top frame's code only if the guest's return pc is its ret.
+    /// Arm64Verifier keeps the forms (<see cref="HostCall"/>).
+    /// </remarks>
+    private bool CallOut(ulong ret, Action @out)
+    {
+        if (!HostCalls) return false;
+        var a = _a;
+        int deep = a.NewLabel(), call = a.NewLabel(), go = a.NewLabel();
+        a.Emit(HostCall.LoadLimit);
+        a.Emit(HostCall.ReadSp);
+        a.Emit(HostCall.Room);
+        a.Tbz(T1, 63, go);
+        a.B(deep);
+        a.Bind(go);
+        a.MovFixed(T0, ret);
+        a.Bl(call);
+        a.Emit(HostCall.Pop);
+        ExitNext(ret, end: true);
+        _cold.Add(() =>
+        {
+            a.Bind(call);
+            a.Emit(HostCall.Push);
+            a.Bind(deep);
+            @out();
+        });
+        return true;
     }
 
     /// <summary>r = the jump cache entry of the pc in x17 (uses x9).</summary>
@@ -622,7 +678,12 @@ internal sealed class Arm64Emitter
                 return false;
             }
             case Op.B:
-                if (Bits(w, 31, 31) == 1) a.MovImm(Map[30], Pc + 4);
+                if (Bits(w, 31, 31) == 1)
+                {
+                    a.MovImm(Map[30], Pc + 4);
+                    ulong target = Pc + (ulong)i.Off;
+                    if (CallOut(Pc + 4, () => ExitNext(target))) return true;
+                }
                 ExitNext(Pc + (ulong)i.Off, end: true);
                 return true;
             case Op.BCond:
@@ -633,8 +694,12 @@ internal sealed class Arm64Emitter
             {
                 int t = R(i.Rn, Ip1);
                 a.Mov(Ip1, t);
-                if (Bits(w, 24, 21) == 1) a.MovImm(Map[30], Pc + 4);
-                ExitDynamic();
+                if (Bits(w, 24, 21) == 1)
+                {
+                    a.MovImm(Map[30], Pc + 4);
+                    if (CallOut(Pc + 4, () => ExitDynamic())) return true;
+                }
+                ExitDynamic(ret: Bits(w, 24, 21) == 2);
                 return true;
             }
             case Op.Svc:
@@ -1153,5 +1218,34 @@ internal sealed class Arm64Emitter
         a.Blr(T1);
         a.Cbnz(Ip0, exit, false);
         if (i.XWrite >= 0 && Mapped(i.XWrite)) a.Ldr(Map[i.XWrite], S, L.X + 8 * i.XWrite);
+    }
+}
+
+/// <summary>
+/// The words of the guest call form (<see cref="Arm64Emitter"/>'s CallOut and returns), the only
+/// ones that name sp or x30 in translated code: Arm64Verifier allows them only as these.
+/// </summary>
+internal static class HostCall
+{
+    /// <summary>ldr x10, [x28, HostLimit]; add x11, sp, #0; sub x10, x11, x10 (then TBZ x10, #63).</summary>
+    public static readonly uint LoadLimit = Word(a => a.Ldr(10, Arm64Emitter.S, StateLayout.HostLimit)),
+        ReadSp = Word(a => a.AddImm(11, 31, 0)),
+        Room = Word(a => a.Sub(10, 11, 10)),
+        /// <summary>stp x9, x30, [sp, #-16]!: the frame {return pc, host return}, at a BL's target only.</summary>
+        Push = Word(a => a.StpPre(9, 30, 31, -16)),
+        /// <summary>add sp, sp, #16: just after a BL only.</summary>
+        Pop = Word(a => a.AddImm(31, 31, 16)),
+        /// <summary>ldr x9, [sp]: the top frame's return pc.</summary>
+        LoadPc = Word(a => a.Ldr(9, 31, 0)),
+        /// <summary>ldr x30, [sp, #8]: the top frame's host return, just before a RET only.</summary>
+        LoadReturn = Word(a => a.Ldr(30, 31, 8));
+
+    public const uint Ret = 0xd65f03c0;
+
+    private static uint Word(Action<Arm64> f)
+    {
+        var a = new Arm64();
+        f(a);
+        return a.Words[0];
     }
 }

@@ -20,7 +20,9 @@ namespace CsLinux.Jit.Block;
 /// <item>Every instruction is one of a known list: data processing, SIMD and floating point
 /// without memory access, the loads and stores below, branches inside the code, BR and BLR,
 /// MRS/MSR NZCV and CLREX. No ADR, no literal loads, no system instructions, no SVC.</item>
-/// <item>x18, x29 and x30 are never named, sp is never used; x28 (the state) is never written,
+/// <item>x18, x29 and x30 are never named, sp is never used, but in the guest call form
+/// (<see cref="HostCall"/>: a BL to a frame push, the pop after it, a RET right after loading the
+/// top frame's return); x28 (the state) is never written,
 /// x27 (the budget) only by adding to or subtracting from itself.</item>
 /// <item>Loads and stores go only to: the state (stores only to the guest registers, TPIDR,
 /// the exit reason and the exclusive monitor), a TLB entry (loads), a guest page's host address
@@ -118,9 +120,17 @@ internal sealed class Arm64Verifier
         for (int k = 0; k < n; k++)
         {
             uint w = code[k];
+            // The guest call form's words, only where the form has them.
+            if (w == HostCall.Push && (k == 0 || !NoFall(code[k - 1]))) return $"{k}: frame push not at a call's target";
+            if (w == HostCall.Pop && (k == 0 || !IsBl(code[k - 1]))) return $"{k}: frame pop not after a call";
+            if (w == HostCall.Ret && (k == 0 || code[k - 1] != HostCall.LoadReturn)) return $"{k}: ret not after its return's load";
+            if (w == HostCall.LoadReturn && (k + 1 >= n || code[k + 1] != HostCall.Ret)) return $"{k}: return load not before a ret";
             if (Target(w, k, out int t, out bool falls))
             {
                 if (t < 0 || t >= n) return $"{k}: branch out of the code";
+                if (IsBl(w) ? code[t] != HostCall.Push || k + 1 >= n || code[k + 1] != HostCall.Pop
+                    : code[t] == HostCall.Push || code[t] == HostCall.Pop || code[t] == HostCall.Ret)
+                    return $"{k}: branch breaks the call form";
                 leader[t] = 1;
                 if (k + 1 < n) leader[k + 1] = 1;
                 flow[k] = 2 * t + (falls ? 1 : 0);
@@ -179,6 +189,19 @@ internal sealed class Arm64Verifier
                 int f = flow[k];
                 if (f == -1) continue;
                 if (f == -2) break;
+                if (IsBl(w))
+                {
+                    // What follows the call runs once a return comes to it, from code anywhere: as
+                    // at an entry.
+                    Span<V> saved = stackalloc V[Tracked.Length];
+                    for (int j = 0; j < Tracked.Length; j++) saved[j] = _r[Tracked[j]];
+                    uint vpub = _vpub;
+                    foreach (int r in Tracked) _r[r] = Secret;
+                    _vpub = 0;
+                    Merge(leader[k + 1]);
+                    for (int j = 0; j < Tracked.Length; j++) _r[Tracked[j]] = saved[j];
+                    _vpub = vpub;
+                }
                 Merge(leader[f >> 1]);
                 if ((f & 1) == 0) break;
             }
@@ -266,8 +289,9 @@ internal sealed class Arm64Verifier
     private static bool Target(uint w, int k, out int t, out bool falls)
     {
         falls = true;
-        if ((w & 0xfc000000) == 0x14000000)
+        if ((w & 0x7c000000) == 0x14000000)
         {
+            // B, and BL (the call form's: the return comes back as at an entry).
             falls = false;
             t = k + (int)A64.Sext(w & 0x3ffffff, 26);
             return true;
@@ -286,9 +310,15 @@ internal sealed class Arm64Verifier
         return false;
     }
 
-    /// <summary>BR and B: no fall through.</summary>
+    /// <summary>BR, B and the call form's RET: no fall through.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool Ends(uint w) => (w & 0xfffffc1f) == 0xd61f0000 || (w & 0xfc000000) == 0x14000000;
+    private static bool Ends(uint w) => (w & 0xfffffc1f) == 0xd61f0000 || (w & 0xfc000000) == 0x14000000 || w == HostCall.Ret;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBl(uint w) => (w & 0xfc000000) == 0x94000000;
+
+    /// <summary>Control never runs on past w to the next word.</summary>
+    private static bool NoFall(uint w) => Ends(w) || IsBl(w);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool Fail(string why)
@@ -352,12 +382,32 @@ internal sealed class Arm64Verifier
 
     private bool Step(uint w)
     {
+        if (StepCallForm(w, out bool ok)) return ok;
         if ((w & 0x1c000000) == 0x14000000) return BranchSys(w);
         if ((w & 0x0a000000) == 0x08000000) return LoadStore(w);
         if ((w & 0x1c000000) == 0x10000000) return DpImm(w);
         if ((w & 0x0e000000) == 0x0a000000) return DpReg(w);
         if ((w & 0x0e000000) == 0x0e000000) return SimdFp(w);
         return Fail("unknown instruction class");
+    }
+
+    /// <summary>
+    /// The guest call form (<see cref="HostCall"/>), the only words that name sp or x30. The host
+    /// stack holds only frames {return pc, host return} pushed by a BL's target, whose return is
+    /// the word after the BL (checked as an entry), above the entry's bottom frame: so a RET (only
+    /// right after the top frame's return is loaded) lands on checked code or the exit.
+    /// </summary>
+    private bool StepCallForm(uint w, out bool ok)
+    {
+        ok = true;
+        if (w == HostCall.LoadLimit || w == HostCall.Room) _r[10] = Secret;
+        else if (w == HostCall.ReadSp) _r[11] = Secret;
+        else if (w == HostCall.LoadPc) _r[9] = Public;
+        else if (w == HostCall.Push || w == HostCall.Pop || w == HostCall.LoadReturn) { }
+        else if (w == HostCall.Ret) ok = !IsSecret(_r[17]) || Fail("return with a secret pc");
+        else if (IsBl(w)) ok = _r[9].Kind == K.Const && !IsSecret(_r[9]) || Fail("call without a constant return pc");
+        else return false;
+        return true;
     }
 
     private bool BranchSys(uint w)

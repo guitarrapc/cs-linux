@@ -172,6 +172,13 @@ internal sealed class Arm64
         Emit(op | (uint)(bit >> 5) << 31 | (uint)(bit & 31) << 19 | (uint)rt);
     }
 
+    /// <summary>BL to a label (only in the guest call form, <see cref="Arm64Emitter"/>'s CallOut).</summary>
+    public void Bl(int label)
+    {
+        _fixes.Add((Count, label, Fix.Imm26));
+        Emit(0x94000000);
+    }
+
     public void Br(int rn) => Emit(0xd61f0000 | (uint)rn << 5);
 
     public void Blr(int rn) => Emit(0xd63f0000 | (uint)rn << 5);
