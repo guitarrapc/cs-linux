@@ -212,6 +212,7 @@ internal sealed unsafe partial class Host
         var pkt = new byte[VsockHost.HeaderSize + length];
         new ReadOnlySpan<byte>(Mem + hdr, VsockHost.HeaderSize).CopyTo(pkt);
         new ReadOnlySpan<byte>(Mem + data, length).CopyTo(pkt.AsSpan(VsockHost.HeaderSize));
+        machine.Det?.Sent(pkt);
         machine.Vsock.HandlePacket(pkt);
         return 0;
     }

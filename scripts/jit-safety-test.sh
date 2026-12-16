@@ -8,7 +8,8 @@
 #     shell workload, checking every region and sampled;
 #   - the in-guest fuzzer (scripts/jit-fuzz.sh) agrees with kwemu and finds the injected bug;
 #   - a fault in translated code is reported and stops the process; other faults reach the runtime;
-#   - deterministic mode translates the same blocks in two runs of the same program.
+#   - a --record run replays the same (--replay) with the block JIT, translating the same, and
+#     interpreted; a replay with the injected bug reports where it differs.
 # usage: scripts/jit-safety-test.sh <cslinux binary>
 set -euo pipefail
 bin=$(realpath "$1")
@@ -109,11 +110,21 @@ if [ "$(uname -s)" = Linux ]; then
   grep -q "inject nre: caught" "$work/err" || { cat "$work/err"; fail "NullReferenceException not caught with the crash handler in place"; }
 fi
 
-# 9. Deterministic mode: two runs of one program translate the same.
+# 9. Deterministic record/replay (--record/--replay): a recorded block-JIT run replays the same,
+# twice with the block JIT (translating the same) and once interpreted, and a replay with the
+# injected bug reports where it differs.
+run --record "$work/rec" -c /g/inject >/dev/null
 for k in 1 2; do
-  CSLINUX_BBJIT_DETERMINISTIC=1 CSLINUX_BBJIT_TRACE=1 run -c /g/flags >/dev/null 2>"$work/det$k"
-  grep -oE "translated [0-9]+" "$work/det$k" | tail -1 >"$work/t$k"
+  CSLINUX_BBJIT_TRACE=1 run --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/rep$k"
+  grep "cslinux: replay:" "$work/rep$k"
+  grep -q "same run as the recording" "$work/rep$k" || fail "replay $k differs from the recording"
+  grep -oE "translated [0-9]+" "$work/rep$k" | tail -1 >"$work/t$k"
 done
 cat "$work/t1" "$work/t2"
-cmp -s "$work/t1" "$work/t2" || echo "::warning::deterministic mode: the two runs translated different counts (guest timing)"
+cmp -s "$work/t1" "$work/t2" || fail "two replays translated different counts"
+"$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err"
+grep -q "same run as the recording" "$work/err" || { cat "$work/err"; fail "the interpreted replay differs from the block JIT's recording"; }
+CSLINUX_BBJIT_INJECT=movz-dead run --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err" || true
+grep "cslinux: replay:" "$work/err"
+grep -q "differs from the recording" "$work/err" || fail "a replay with the injected bug did not differ"
 echo "jit safety: ok"

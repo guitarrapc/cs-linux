@@ -56,7 +56,9 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     }
 
     private ulong ClockNs(int id) =>
-        id == ClockRealtime ? (ulong)(DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).Ticks * 100 : machine.MonotonicNs;
+        id != ClockRealtime ? machine.MonotonicNs
+        : machine.Det is { } det ? det.Realtime(machine.MonotonicNs)
+        : (ulong)(DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).Ticks * 100;
 
     // ------------------------------------------------------------------ WASI
 
@@ -83,14 +85,18 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     {
         CheckExited();
         if ((uint)id > ClockThreadCpuTime) return ErrnoInval;
+        // A deterministic guest's time moves only when it reads it, and host interrupts wait for its idle.
+        var det = machine.Det;
+        det?.Read();
         BinaryPrimitives.WriteUInt64LittleEndian(Bytes((uint)result, 8), ClockNs(id));
-        if (id != ClockRealtime) machine.DeliverIrqs();
+        if (id != ClockRealtime && det == null) machine.DeliverIrqs();
         return ErrnoSuccess;
     }
 
     public int random_get(KernelModule m, int buf, int len)
     {
-        RandomNumberGenerator.Fill(Bytes((uint)buf, len));
+        if (machine.Det is { } det) det.Fill(Bytes((uint)buf, len));
+        else RandomNumberGenerator.Fill(Bytes((uint)buf, len));
         return ErrnoSuccess;
     }
 
@@ -259,6 +265,21 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
             long left = s.Deadline > now ? (long)Math.Min(s.Deadline - now, (ulong)long.MaxValue) : 0;
             if (waitNs < 0 || left < waitNs) waitNs = left;
         }
+        if (machine.Det != null)
+        {
+            // Virtual time: this idle takes the host's events, or reaches the earliest timer at once.
+            try
+            {
+                machine.DeterministicIdle(token, waitNs);
+            }
+            catch (OperationCanceledException)
+            {
+                throw StackDropped.Instance;
+            }
+            CheckExited();
+            WriteReady(subs, output, nevents);
+            return ErrnoSuccess;
+        }
         try
         {
             machine.IdleWait(token, waitNs);
@@ -317,7 +338,7 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     {
         CheckExited();
         Thread.Yield();
-        machine.DeliverIrqs();
+        if (machine.Det == null) machine.DeliverIrqs();
         return ErrnoSuccess;
     }
 
