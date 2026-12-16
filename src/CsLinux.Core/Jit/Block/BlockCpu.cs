@@ -1589,6 +1589,22 @@ internal sealed unsafe partial class BlockCpu
         (vp.Gen, vp.Lin) = (_gen, lin);
     }
 
+    /// <summary>
+    /// Forgets the blocks of virtual page vpn (mapping lin) whose first instruction kwemu runs: they
+    /// hold no code, so no page of translations drops them, and the jump cache would keep sending
+    /// that pc to kwemu after the guest wrote new code there (a JIT reusing its code memory).
+    /// </summary>
+    private void ForgetUntranslated(ulong vpn, ulong lin)
+    {
+        if (!_vpages.TryGetValue(vpn, out var vp)) return;
+        foreach (var b in vp.Blocks.ToArray())
+        {
+            if (b.N != 0 || b.Lin != lin) continue;
+            if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b) _byPc.Remove(b.Pc);
+            Forget(b);
+        }
+    }
+
     private void DropVPage(ulong vpn, ulong lin)
     {
         if (!_vpages.TryGetValue(vpn, out var vp)) return;
@@ -1903,6 +1919,7 @@ internal sealed unsafe partial class BlockCpu
             {
                 _shared?.Publish(page, this);
                 if (_pages.ContainsKey(page)) DropPage(page);
+                ForgetUntranslated(X[g] >> 12, page);
             }
             return;
         }

@@ -796,6 +796,18 @@ it keeps a record that reproduces the disagreement without the workload:
   threads, no IL on the thread pool), so that a run translates at the
   same instruction every time and a sampled check picks the same runs.
   The guest's clock and interrupts still follow the host's time.
+- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
+  A guest program writes 1-12 random instructions (integer data
+  processing and flags, AdvSIMD and FP of any encoding, loads, stores and
+  LSE atomics on a buffer) and a RET into an executable page, and runs
+  them 12 times from the same random registers, V registers, NZCV, FPCR
+  and buffer: the first runs on kwemu, the later ones translated, and
+  every run must match the first. A seed reproduces a failure exactly
+  (`/g/fuzz <seed> <cases>`), and a failing case prints its words and
+  inputs. CI runs four seeds on every change and the compat workflow 40
+  new seeds a day on x64 and arm64. Its first run found that on x64 a
+  condition that always holds (CSEL ..., NV) clobbered lazy flags kept in
+  the host's, which a later FCCMP read.
 - `scripts/jit-safety-test.sh` (CI, x64 and arm64) tests all of this
   end to end: `CSLINUX_BBJIT_INJECT=movz-dead` makes the translator get
   one instruction wrong (`tests/CsLinux.Tests/Guest/inject.c` runs it);

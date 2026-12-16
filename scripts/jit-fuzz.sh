@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Differential fuzzing of the block JIT's translators against kwemu, in the guest
+# (tests/CsLinux.Tests/Guest/fuzz.c): each seed runs <cases> random instruction sequences, each
+# 12 times from the same state, the first runs on kwemu and the later ones translated
+# (CSLINUX_BBJIT_DETERMINISTIC=1); every run must match the first. A failing seed prints the
+# case's words and inputs and reproduces with:  cslinux --jit=block -v <Guest>:/g:ro -c '/g/fuzz <seed> <cases>'
+# usage: scripts/jit-fuzz.sh <cslinux binary> [first seed] [seeds] [cases]
+set -uo pipefail
+bin=$(realpath "$1")
+# Translated from the start: the CLI otherwise leaves the first 30M instructions to kwemu.
+export CSLINUX_BBJIT_WARMUP=${CSLINUX_BBJIT_WARMUP:-0}
+first=${2:-1}; seeds=${3:-8}; cases=${4:-2000}
+root=$(cd "$(dirname "$0")/.." && pwd)
+guest="$root/tests/CsLinux.Tests/Guest"
+failed=0
+for s in $(seq "$first" $((first + seeds - 1))); do
+  out=$(CSLINUX_BBJIT_DETERMINISTIC=1 "$bin" --jit=block --timeout 900 -v "$guest:/g:ro" -c "/g/fuzz $s $cases" 2>&1)
+  line=$(echo "$out" | grep "^FUZZ " || true)
+  echo "${line:-seed $s: no result}"
+  if [ -z "$line" ] || ! echo "$line" | grep -q " mismatches=0 "; then
+    failed=1
+    echo "::error::fuzz seed $s: $(echo "$out" | grep -m1 -A1 MISMATCH | head -c 300)"
+    echo "$out" | grep -A40 MISMATCH | head -120
+  fi
+done
+exit $failed

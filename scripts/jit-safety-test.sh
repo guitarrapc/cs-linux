@@ -6,10 +6,13 @@
 #     (if clang and ld.lld are there);
 #   - shadow runs of correct code find nothing (no false alarms) on the guest test programs and a
 #     shell workload, checking every region and sampled;
+#   - the in-guest fuzzer (scripts/jit-fuzz.sh) agrees with kwemu and finds the injected bug;
 #   - deterministic mode translates the same blocks in two runs of the same program.
 # usage: scripts/jit-safety-test.sh <cslinux binary>
 set -euo pipefail
 bin=$(realpath "$1")
+# Translated from the start: the CLI otherwise leaves the first 30M instructions to kwemu.
+export CSLINUX_BBJIT_WARMUP=${CSLINUX_BBJIT_WARMUP:-0}
 root=$(cd "$(dirname "$0")/.." && pwd)
 guest="$root/tests/CsLinux.Tests/Guest"
 work=$(mktemp -d)
@@ -76,7 +79,17 @@ grep -E "^bbjit: shadow runs" "$work/err"
 grep -q "divergences 0" "$work/err" || { grep "DIVERGENCE" "$work/err" | head; fail "shell: false divergence"; }
 grep -qE "shadow runs [1-9]" "$work/err" || fail "shell: no shadow run"
 
-# 7. Deterministic mode: two runs of one program translate the same.
+# 7. The fuzzer: seeds 1-3 and 11 (which found CSNEG ..., NV clobbering lazy host flags) agree
+# run by run; it finds the injected bug; its hash (of kwemu's results) is the interpreter's.
+"$root/scripts/jit-fuzz.sh" "$bin" 1 3 1000 || fail "fuzz found a translation that differs from kwemu"
+"$root/scripts/jit-fuzz.sh" "$bin" 11 1 3000 || fail "fuzz seed 11 (regression)"
+out=$(CSLINUX_BBJIT_INJECT=movz-dead CSLINUX_BBJIT_DETERMINISTIC=1 run -c "/g/fuzz 1 300" || true)
+echo "$out" | grep -qE "mismatches=[1-9]" || fail "fuzz did not find the injected bug: $(echo "$out" | tail -1)"
+a=$("$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" -c "/g/fuzz 2 300" | grep -o "hash=.*")
+b=$(CSLINUX_BBJIT_DETERMINISTIC=1 run -c "/g/fuzz 2 300" | grep -o "hash=.*")
+[ "$a" = "$b" ] || fail "fuzz hash: interpreter $a, block JIT $b"
+
+# 8. Deterministic mode: two runs of one program translate the same.
 for k in 1 2; do
   CSLINUX_BBJIT_DETERMINISTIC=1 CSLINUX_BBJIT_TRACE=1 run -c /g/flags >/dev/null 2>"$work/det$k"
   grep -oE "translated [0-9]+" "$work/det$k" | tail -1 >"$work/t$k"

@@ -16,6 +16,8 @@ on:
       - "src/CsLinux.Core/Jit/**"
       - "scripts/compat-test.sh"
       - "scripts/compat/**"
+      - "scripts/jit-fuzz.sh"
+      - "tests/CsLinux.Tests/Guest/fuzz*"
       - ".github/workflows/compat.yml"
 
 permissions:
@@ -49,3 +51,28 @@ jobs:
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
       - name: Test suites in the guest (--jit=block)
         run: scripts/compat-test.sh out-aot/cslinux --jit=block --cpus ${{ matrix.cpus }}
+
+  # Differential fuzzing of the translators against kwemu (tests/CsLinux.Tests/Guest/fuzz.c):
+  # new seeds every day (from the day of the year), so the fuzzer keeps covering new cases. A
+  # failure prints the seed, the case's words and inputs; scripts/jit-fuzz.sh says how to rerun it.
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, runner: ubuntu-latest }
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
+    name: fuzz (${{ matrix.rid }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Publish (NativeAOT)
+        run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
+      - name: Fuzz (40 seeds x 3000 cases)
+        run: scripts/jit-fuzz.sh out-aot/cslinux $(( 10#$(date -u +%j) * 1000 )) 40 3000

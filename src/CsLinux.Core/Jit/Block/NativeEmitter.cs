@@ -959,7 +959,10 @@ internal sealed partial class NativeEmitter
         bool invert = (cond & 1) == 1;
         if (c == 7)
         {
+            // AL and NV hold always: a compare that holds, which ends lazy flags kept in the host's
+            // (the fuzzer found CSNEG ..., NV between SUBS and FCCMP ..., LE taking Z from it).
             a.Alu(X64.Cmp, R.Rax, R.Rax);
+            _host = false;
             return CC.E;
         }
         CC? cc = null;
@@ -976,6 +979,7 @@ internal sealed partial class NativeEmitter
                 {
                     case 1 or 3 or 4: // CS, VS, HI: C and V are clear
                         a.Alu(X64.Cmp, R.Rax, R.Rax);
+                        _host = false;
                         return invert ? CC.E : CC.NE;
                     default:
                         cc = c switch { 0 => CC.E, 2 => CC.S, 5 => CC.GE, _ => CC.G };
