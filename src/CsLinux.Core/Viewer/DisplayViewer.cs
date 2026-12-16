@@ -32,6 +32,7 @@ public sealed class DisplayViewer : IDisposable
     private readonly GuestDisplay _display;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _stop = new();
+    private readonly TaskCompletionSource _shown = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private DisplayViewer(Machine machine, GuestDisplay display, TcpListener listener)
     {
@@ -50,6 +51,9 @@ public sealed class DisplayViewer : IDisposable
             return new Uri($"http://{host}:{ep.Port}/");
         }
     }
+
+    /// <summary>Completes when a page first connects to show the display (and to render its GL and decode its video).</summary>
+    public Task Shown => _shown.Task;
 
     /// <summary>Starts serving the display of <paramref name="machine"/> on <paramref name="endpoint"/> (port 0: any free port).</summary>
     public static DisplayViewer Start(Machine machine, IPEndPoint endpoint)
@@ -206,7 +210,8 @@ public sealed class DisplayViewer : IDisposable
 
     // Messages to the page: 1 mode (u16 width, u16 height; 0x0 when nothing is shown),
     // 2 tiles (u16 count, then per tile u16 x, y, w, h and w*h*4 bytes of B, G, R, X),
-    // 3 input (u8 open devices: 1 keyboard, 2 mouse, 4 tablet; u8 1 when the guest has a sound card),
+    // 3 input (u8 open devices: 1 keyboard, 2 mouse, 4 tablet; u8 1 when the guest has a sound card;
+    // u8 1 when it has virtio-gpu 3D),
     // 4 sound (u32 rate, u8 channels, u8 bits: 8 unsigned or 16 signed little endian, u8 0, PCM).
     // Messages from the page: 1 key (u16 code, u8 down), 2 pointer at (u16 x, u16 y: 0..65535
     // across the picture), 3 button (u16 code, u8 down), 4 wheel (i16 dy, i16 dx), 5 relative
@@ -275,6 +280,7 @@ public sealed class DisplayViewer : IDisposable
             }
         }
         var receive = Task.Run(() => ReceiveLoop(ws, gl, va, gpu, cts.Token));
+        _shown.TrySetResult();
         // Sound: the kernel's thread hands over each chunk; a bounded queue (about 2 s at most)
         // carries it to this page, dropping the oldest when the page falls behind.
         var sound = System.Threading.Channels.Channel.CreateBounded<byte[]>(new System.Threading.Channels.BoundedChannelOptions(256)
@@ -369,7 +375,7 @@ public sealed class DisplayViewer : IDisposable
             if (open != inputs)
             {
                 inputs = open;
-                await Send(ws, sendLock, new byte[] { 3, (byte)open, _machine.Sound is null ? (byte)0 : (byte)1 }, ct);
+                await Send(ws, sendLock, new byte[] { 3, (byte)open, _machine.Sound is null ? (byte)0 : (byte)1, _machine.GpuLink is null ? (byte)0 : (byte)1 }, ct);
             }
             var mode = _display.Mode;
             bool full = false;

@@ -25,6 +25,10 @@ internal static class ViewerPage
 const canvas = document.getElementById("screen");
 const ctx = canvas.getContext("2d", { alpha: false });
 const bar = document.getElementById("bar");
+// What the machine has (the first input message says): until then a VA connection waits, so its
+// host knows whether to hand pictures to the virtio-gpu renderer.
+let has3d = false, machineKnown;
+const machine = new Promise((r) => { machineKnown = r; });
 let ws = null, mode = { w: 0, h: 0 }, open = 0, hasSound = false, audio = null, audioAt = 0, frames = 0, lastStat = performance.now(), fps = 0;
 const KEYBOARD = 1, MOUSE = 2, TABLET = 4;
 
@@ -124,6 +128,8 @@ function onMessage(ev) {
     case 3:
       open = v.getUint8(1);
       hasSound = v.byteLength > 2 && v.getUint8(2) === 1;
+      has3d = v.byteLength > 3 && v.getUint8(3) === 1;
+      machineKnown();
       if (!(open & MOUSE) && document.pointerLockElement === canvas) document.exitPointerLock();
       status();
       break;
@@ -259,12 +265,15 @@ function vaOpen(id) {
   vaConns.set(id, conn);
   const serve = () => { if (vaListen) vaListen(conn); else conn.reset(); };
   if (vaHost) return serve();
-  vaHost = import("/unkernel.js").then((m) => {
+  vaHost = machine.then(() => import("/unkernel.js")).then(async (m) => {
     if (typeof VideoDecoder !== "function") throw new Error("no WebCodecs VideoDecoder in this browser");
     const vsock = { listen(port, accept) { vaListen = accept; return { close() { vaListen = null; } }; } };
-    // With virtio-gpu 3D the pictures go straight into the guest's GL resources (zero copy).
+    // With virtio-gpu 3D the pictures go straight into the guest's GL resources (zero copy). The
+    // host takes the renderer only when it is made, and a guest may decode before its first GL
+    // use (vainfo, a player started before the compositor), so the renderer is made now.
     // Exposed for checking from DevTools: cslinux.va.stats, cslinux.gpu.stats.
-    cslinux.va = new m.VaHost(vsock, {}, (s) => console.log(s), gpuR ?? undefined);
+    const gpu = has3d ? gpuR ?? await gpuRenderer() : undefined;
+    cslinux.va = new m.VaHost(vsock, {}, (s) => console.log(s), gpu);
   }).catch((e) => { console.error("va:", e); });
   vaHost.then(serve);
 }

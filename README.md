@@ -249,6 +249,7 @@ or apt, would find no package manager or no network.
 | `--gl` | offload the guest's GL to the display page's WebGL2: with `--gpu` the virtio-gpu has virgl 3D, so Mesa's `virgl` driver (X's modesetting with glamor, Wayland compositors, GL programs) renders there; without it, programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`, unkernel's vtest path) do. Either way they render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
 | `--va` | decode the guest's video in the display page's WebCodecs `VideoDecoder` (VA-API: VP9, H.264, AV1; the base's `kw_drv_video.so`, which libva loads for the virtio-gpu device); implies `--gpu` (needs `--display`) |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
+| `--display-wait` | boot only once a page shows the display: GL (`--gl`) and video decoding (`--va`) are the page's, so a program that starts with the machine (a compositor, a browser) without a page falls back to the CPU for good |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
 | `-- <program> [args...]` | run a program in the guest the same way |
 | `-e KEY=VALUE` / `-w <dir>` / `-u <user>` | environment, working directory and user of the command |
@@ -323,16 +324,19 @@ cslinux --distro debian -m 2048 --display --va --jit \
 
 Browsers use `--va` too when they composite with the virtio-gpu's GL.
 Chromium does so on Wayland (as unkernel runs it), for example under the
-`cage` kiosk compositor (`cage`, `chromium` and `udev` installed from
-Debian; the image starts no udev daemon, and libinput finds the display's
-keyboard, mouse and tablet only through one). A 720p
-VP9 clip (30 fps) played at 0.1x real time with Chromium's software
-decoder, showing about 0.3 frames per second, and at real time with
-`--gpu --gl --va`, decoding about 20 and showing about 10 frames per
-second (same host as above):
+`cage` kiosk compositor (`cage`, `chromium`, `udev`, `libva2` and
+`libva-drm2` installed from Debian; the image starts no udev daemon, and
+libinput finds the display's keyboard, mouse and tablet only through one;
+without libva, Chromium decodes on the guest's CPU). A 720p VP9 clip
+(30 fps) played at 0.1x real time with Chromium's software decoder,
+showing about 0.3 frames per second; with `--gpu --gl --va` it plays at
+0.85x, showing about 11 frames per second on one CPU, and at real time
+showing about 23 with `--cpus 2` (same host as above; the viewer was headless Chromium, decoding
+and compositing in software). `--display-wait` holds the boot until the
+page is open, so that cage and Chromium find the page's GL and decoder:
 
 ```sh
-cslinux --distro debian -m 3500 --display --gpu --gl --va --jit -c '
+cslinux --distro debian -m 3500 --cpus 2 --display=1280x720 --gpu --gl --va --sound --display-wait --jit -c '
   export XDG_RUNTIME_DIR=/tmp/xdg LIBSEAT_BACKEND=noop WLR_RENDERER=gles2 \
          WLR_NO_HARDWARE_CURSORS=1
   mkdir -p -m 700 $XDG_RUNTIME_DIR
@@ -342,6 +346,9 @@ cslinux --distro debian -m 3500 --display --gpu --gl --va --jit -c '
     --enable-features=VaapiVideoDecoder,VaapiIgnoreDriverChecks,VaapiVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxGL \
     file:///tmp/clip.html'
 ```
+
+Chromium plays sound through ALSA (it finds no PulseAudio), so with
+`--sound` the page plays it once you click the picture.
 
 The page's counters are in its DevTools console as `cslinux.va.stats`
 and `cslinux.gpu.stats`.
