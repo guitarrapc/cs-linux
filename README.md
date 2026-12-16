@@ -194,6 +194,8 @@ for Linux and macOS on amd64 and arm64 (and Windows, experimental, as a
 zip), one native binary (NativeAOT) in an archive with the licenses and notices of what it carries
 ([THIRD-PARTY.md](THIRD-PARTY.md)); or build it as in
 [Requirements](#requirements). `cslinux version` tells which it is.
+A nightly build of main (pre-release `nightly-YYYYMMDD`, the same
+archives) comes out each day main has changed.
 
 ```sh
 curl -fsSLO https://github.com/guitarrapc/cs-linux/releases/download/v0.1.0/cslinux_v0.1.0_linux_amd64.tar.gz
