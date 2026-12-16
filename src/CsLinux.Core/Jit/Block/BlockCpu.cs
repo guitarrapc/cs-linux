@@ -101,7 +101,7 @@ internal sealed unsafe class BlockCpu
     private long _sharedSeen;
 
     /// <summary>
-    /// Blocks the native back end refuses (or that wait long for it) go to IL, which .NET compiles:
+    /// Blocks the native back end refuses (or that wait long for it without one) go to IL, which .NET compiles:
     /// only with one CPU, since its exclusive store is a plain compare and store, not a host atomic.
     /// </summary>
     private bool IlBackEnd => RuntimeFeature.IsDynamicCodeSupported && _shared == null;
@@ -443,7 +443,13 @@ internal sealed unsafe class BlockCpu
             _linkSite = 0;
             if (b == null || !b.Ready)
             {
-                if (b != null && b.N > 0 && ++b.Waits == Impatient && IlBackEnd) Enqueue(b, hot: true);
+                if (b != null && b.N > 0 && ++b.Waits == Impatient)
+                {
+                    // To the front: of the native worker's queue if there is one (IL would keep the
+                    // block from native code for good: a claimed block is made once), else of IL's.
+                    if (_nc != null && s_async) NativeEnqueue(b, hot: true);
+                    else if (IlBackEnd) Enqueue(b, hot: true);
+                }
                 if (!Cold(cpu, regs, ref left, out uint ev)) return ev;
                 continue;
             }
@@ -1562,7 +1568,7 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     private static readonly bool s_async = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ASYNC") != "0" && Environment.ProcessorCount > 1;
 
-    private readonly ConcurrentQueue<Block> _nqueue = new();
+    private readonly ConcurrentQueue<Block> _nqueue = new(), _nhot = new();
     private readonly SemaphoreSlim _nsignal = new(0);
     /// <summary>Held while the worker makes code, and by <see cref="Reset"/>.</summary>
     private readonly object _nlock = new();
@@ -1574,9 +1580,9 @@ internal sealed unsafe class BlockCpu
     /// <summary>Blocks the worker made code for, and how many of those this thread has synchronized with.</summary>
     private int _published, _synced;
 
-    private void NativeEnqueue(Block b)
+    private void NativeEnqueue(Block b, bool hot = false)
     {
-        _nqueue.Enqueue(b);
+        (hot ? _nhot : _nqueue).Enqueue(b);
         if (_nworker == null)
         {
             _nworker = new Thread(NativeWork) { IsBackground = true, Name = "bbjit native" };
@@ -1592,16 +1598,16 @@ internal sealed unsafe class BlockCpu
     {
         while (true)
         {
-            if (_nqueue.IsEmpty)
+            if (_nqueue.IsEmpty && _nhot.IsEmpty)
             {
                 Interlocked.Exchange(ref _nidle, 1);
                 // A block queued before the flag was seen set: look again before waiting. The
                 // timeout only bounds the cost of a missed signal, which the protocol rules out.
-                if (_nqueue.IsEmpty) _nsignal.Wait(100);
+                if (_nqueue.IsEmpty && _nhot.IsEmpty) _nsignal.Wait(100);
                 Interlocked.Exchange(ref _nidle, 0);
             }
             if (_nstop) return;
-            while (_nqueue.TryDequeue(out var b))
+            while (_nhot.TryDequeue(out var b) || _nqueue.TryDequeue(out b))
             {
                 if (_nstop) return;
                 if (b.Gen == Dead || _machine.Exited || Interlocked.Exchange(ref b.Claimed, 1) != 0) continue;
