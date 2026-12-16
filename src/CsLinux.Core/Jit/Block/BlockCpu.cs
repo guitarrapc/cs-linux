@@ -60,10 +60,10 @@ internal sealed unsafe partial class BlockCpu
     public const int Threshold = 16;
 
     /// <summary>
-    /// How many times before it is translated to native code (x64 or arm64): each start of a cold
-    /// block on kwemu costs a call into kw_run (about 2 us the first time, 1 us after, mostly cache
-    /// misses), and native links do not end when code is dropped (entries are guarded), so more
-    /// code costs less than it did. The SDK's new and build took 10-15% less on x64 than with
+    /// How many times before it is translated to native code (x64 or arm64): until then the block
+    /// runs on the first tier (Interp; a call into kw_run cost about 2 us the first time, 1 us
+    /// after, mostly cache misses, before there was one), and native links do not end when code is
+    /// dropped (entries are guarded), so more code costs less than it did. The SDK's new and build took 10-15% less on x64 than with
     /// <see cref="Threshold"/>; 2 was no better. CSLINUX_BBJIT_THRESHOLD sets another.
     /// </summary>
     public const int NativeThreshold = 4;
@@ -142,7 +142,7 @@ internal sealed unsafe partial class BlockCpu
     {
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
-        public long ColdWaiting, PgdReturns, Native2, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+        public long FirstTier, ColdWaiting, PgdReturns, Native2, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
     private struct JumpEntry
@@ -382,7 +382,7 @@ internal sealed unsafe partial class BlockCpu
         else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         JitCrash.Unregister(_crashSlot);
@@ -624,8 +624,9 @@ internal sealed unsafe partial class BlockCpu
     }
 
     /// <summary>
-    /// Runs the block at pc, which has no translation (yet), on kwemu: up to the end of the block as
-    /// it would be translated, in stretches that end before each instruction that may store (whose
+    /// Runs the block at pc, which has no translation (yet), up to its end as it would be
+    /// translated: on the first tier (Interp) and kwemu for each instruction the first tier does
+    /// not take, or (CSLINUX_BBJIT_INTERP=0, shadow runs) on kwemu alone, in stretches that end before each instruction that may store (whose
     /// target is known only once the instructions before it ran). False: that ended in an event.
     /// </summary>
     private bool Cold(ulong cpu, ulong regs, ref ulong left, out uint ev)
@@ -641,6 +642,23 @@ internal sealed unsafe partial class BlockCpu
         uint* code = (uint*)(_base + lin + (_pc & 0xfff));
         int n = (int)Math.Min((PageSize - (_pc & 0xfff)) / 4, MaxBlock);
         int k = 0;
+        if (s_interp && !s_shadow)
+        {
+            // The first tier (Interp), with kwemu for each instruction it does not take: only that
+            // one, so its target is the only one InvalidateStoreTarget has to find.
+            ev = 0;
+            while (true)
+            {
+                ulong start = _pc;
+                if (Interp(lin, n - k, ref left)) return true;
+                k += (int)((_pc - start) / 4);
+                if (left == 0 || k >= n) return true;
+                uint w = code[k];
+                if (!KwemuRun(cpu, regs, ref left, 1, out ev)) return false;
+                k++;
+                if (k >= n || A64.BranchOrSvc(w)) return true;
+            }
+        }
         while (k < n)
         {
             int j = k;
@@ -1212,6 +1230,7 @@ internal sealed unsafe partial class BlockCpu
         if (!known)
         {
             ref byte count = ref _counts[(int)((pc * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))];
+            if (s_interpOnly) return null;
             if (count < _threshold - 1)
             {
                 count++;

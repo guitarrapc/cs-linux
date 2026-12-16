@@ -727,7 +727,13 @@ rounds: this host's slow memory phases, described below.)
   for 500 µs before it sleeps, so the guest's thread
   rarely has to wake one, `CSLINUX_BBJIT_POLL=<µs>` sets it), a block the CPU keeps coming back to
   before it is made going to the front of their queue; IL blocks (those it refuses) are compiled on the
-  thread pool, the busiest first. `CSLINUX_BBJIT_VERIFY` checks
+  thread pool, the busiest first. Until its native code is ready, a block
+  runs on a first tier in cslinux: the integer instructions, branches and
+  plain loads and stores, as the translator decodes them, on the native
+  code's registers and TLB, with the guest CPU for any other instruction
+  (an entry into the guest CPU costs about a microsecond on cold code;
+  `CSLINUX_BBJIT_INTERP=0` leaves those blocks to the guest CPU, `only`
+  translates nothing, which tests use). `CSLINUX_BBJIT_VERIFY` checks
   translations against the guest CPU while a workload runs (shadow runs,
   below).
   `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the

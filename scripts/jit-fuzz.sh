@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Differential fuzzing of the block JIT's translators against kwemu, in the guest
 # (tests/CsLinux.Tests/Guest/fuzz.c): each seed runs <cases> random instruction sequences, each
-# 12 times from the same state, the first runs on kwemu and the later ones translated
-# (CSLINUX_BBJIT_DETERMINISTIC=1); every run must match the first. A failing seed prints the
-# case's words and inputs and reproduces with:  cslinux --jit=block -v <Guest>:/g:ro -c '/g/fuzz <seed> <cases>'
+# 12 times from the same state, the first runs on the first tier (and kwemu) and the later ones
+# translated (CSLINUX_BBJIT_DETERMINISTIC=1); every run must match the first. Each seed runs again
+# with the first runs on kwemu alone (CSLINUX_BBJIT_INTERP=0): the hash of all the runs' results
+# must be the same, so the first tier agrees with kwemu. A failing seed prints the case's words and
+# inputs and reproduces with:  cslinux --jit=block -v <Guest>:/g:ro -c '/g/fuzz <seed> <cases>'
 # usage: scripts/jit-fuzz.sh <cslinux binary> [first seed] [seeds] [cases]
 set -uo pipefail
 bin=$(realpath "$1")
@@ -21,6 +23,12 @@ for s in $(seq "$first" $((first + seeds - 1))); do
     failed=1
     echo "::error::fuzz seed $s: $(echo "$out" | grep -m1 -A1 MISMATCH | head -c 300)"
     echo "$out" | grep -A40 MISMATCH | head -120
+    continue
+  fi
+  ref=$(CSLINUX_BBJIT_INTERP=0 CSLINUX_BBJIT_DETERMINISTIC=1 "$bin" --jit=block --timeout 900 -v "$guest:/g:ro" -c "/g/fuzz $s $cases" 2>&1 | grep -o "hash=[0-9a-f]*" || true)
+  if [ "$ref" != "$(echo "$line" | grep -o "hash=[0-9a-f]*")" ]; then
+    failed=1
+    echo "::error::fuzz seed $s: the first tier's hash differs from kwemu's (${ref:-no result}); find the case with CSLINUX_BBJIT_INTERP=only and -v"
   fi
 done
 exit $failed
