@@ -336,7 +336,7 @@ public sealed unsafe partial class Machine : IDisposable
             _smp?.FreeBlocks();
             _memory.Dispose();
             // The volumes' files are the machine's own (other disks are the caller's).
-            foreach (var (_, disk, _) in _volumes) disk.Stream.Dispose();
+            foreach (var (_, disk) in _volumes) disk.Stream.Dispose();
         }
     }
 }

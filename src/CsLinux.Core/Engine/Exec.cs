@@ -25,6 +25,7 @@ internal sealed class Execution(string id, Container container, string[] cmd, Li
 internal sealed record EngineNetwork(string Id, string Name, DateTimeOffset Created)
 {
     public MachineNetwork Network { get; } = new();
+    public Dictionary<string, string> Labels { get; init; } = [];
 }
 
 public sealed partial class DockerEngine
@@ -397,7 +398,7 @@ public sealed partial class DockerEngine
         ["Id"] = n.Id, ["Name"] = n.Name, ["Created"] = Stamp(n.Created), ["Scope"] = "local",
         ["Driver"] = Predefined.TryGetValue(n.Name, out var d) ? d : "bridge",
         ["IPAM"] = new JsonObject { ["Driver"] = "default", ["Config"] = new JsonArray() }, ["Containers"] = new JsonObject(),
-        ["Options"] = new JsonObject(), ["Labels"] = new JsonObject(),
+        ["Options"] = new JsonObject(), ["Labels"] = LabelsJson(n.Labels),
     };
 
     /// <summary>The network of this engine the container is to be on, or null for docker's own.</summary>
@@ -460,13 +461,17 @@ public sealed partial class DockerEngine
 
     private void NetworkCreate(HttpRequest r, HttpResponse w)
     {
-        string name = CreateRequest.Str(ReadJson(r, 1 << 20), "Name");
+        var o = ReadJson(r, 1 << 20);
+        string name = CreateRequest.Str(o, "Name");
+        var labels = new Dictionary<string, string>();
+        if (o["Labels"] is JsonObject l)
+            foreach (var (k, v) in l) labels[k] = v?.GetValue<string>() ?? "";
         if (name == "") throw EngineException.BadRequest("a network needs a name");
         EngineNetwork n;
         lock (_lock)
         {
             if (_networks.Values.Any(x => x.Name == name)) throw EngineException.Conflict($"network with name {name} already exists");
-            n = new EngineNetwork(NewId(), name, DateTimeOffset.UtcNow);
+            n = new EngineNetwork(NewId(), name, DateTimeOffset.UtcNow) { Labels = labels };
             _networks[n.Id] = n;
         }
         w.Json(201, new JsonObject { ["Id"] = n.Id, ["Warning"] = "" });
@@ -480,7 +485,20 @@ public sealed partial class DockerEngine
 
     private void NetworkList(HttpRequest r, HttpResponse w)
     {
-        lock (_lock) w.Json(200, new JsonArray([.. _networks.Values.Select(n => (JsonNode)Describe(n))]));
+        // As docker's filters: a name or an ID (in part), a driver, a type (builtin or custom) and labels.
+        // docker compose lists its project's networks by label and removes what it is given.
+        var filters = Filters(r);
+        List<string> F(string key) => filters.TryGetValue(key, out var v) ? v : [];
+        bool Fits(EngineNetwork n)
+        {
+            string driver = Predefined.TryGetValue(n.Name, out var d) ? d : "bridge";
+            return (F("name") is not { Count: > 0 } names || names.Any(x => n.Name.Contains(x, StringComparison.Ordinal)))
+                && (F("id") is not { Count: > 0 } ids || ids.Any(x => n.Id.StartsWith(x, StringComparison.Ordinal)))
+                && (F("driver") is not { Count: > 0 } drivers || drivers.Contains(driver))
+                && (F("type") is not { Count: > 0 } types || types.Contains(Predefined.ContainsKey(n.Name) ? "builtin" : "custom"))
+                && HasLabels(n.Labels, F("label"));
+        }
+        lock (_lock) w.Json(200, new JsonArray([.. _networks.Values.Where(Fits).Select(n => (JsonNode)Describe(n))]));
     }
 
     private void NetworkInspect(HttpRequest r, HttpResponse w) => w.Json(200, Describe(NetworkNamed(r.Values["id"])));

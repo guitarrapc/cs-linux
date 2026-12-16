@@ -27,6 +27,12 @@ public sealed class EngineOptions
     /// </summary>
     public string? PublishAddress { get; set; }
 
+    /// <summary>
+    /// Where volumes are kept (a file NAME.img for each); null is <see cref="Volume.Directory"/>,
+    /// where the cslinux command keeps its named volumes.
+    /// </summary>
+    public string? VolumeDirectory { get; set; }
+
     /// <summary>Takes the failures no request is answered with (the end of a container's run, an automatic removal); null is stderr.</summary>
     public Action<string>? ErrorLog { get; set; }
 }
@@ -39,9 +45,9 @@ public sealed class EngineOptions
 /// <remarks>
 /// A container is one machine on its image. What is served is what running containers takes:
 /// images (pull, list, inspect, remove), containers (create, start, attach, wait, logs, inspect,
-/// list, stop, restart, kill, remove, resize), exec, copying files in and out, and networks
-/// (listed and named, but their containers do not reach each other yet). Building images,
-/// volumes, events and the rest of the API are answered with "not found". This is go-linux's
+/// list, stop, restart, kill, remove, resize), exec, copying files in and out, networks, and
+/// volumes (create, list, inspect, remove, prune; a volume is a disk of one machine at a time).
+/// Building images, events and the rest of the API are answered with "not found". This is go-linux's
 /// engine package, ported.
 /// </remarks>
 public sealed partial class DockerEngine : IDisposable
@@ -176,6 +182,13 @@ public sealed partial class DockerEngine : IDisposable
                     ("POST", "resize") => ExecResize,
                     _ => null,
                 };
+            case "volumes":
+                if (seg.Length == 1 && m == "GET") return Sync(VolumeList);
+                if (seg.Length == 2 && S(1) == "create" && m == "POST") return Sync(VolumeCreate);
+                if (seg.Length == 2 && S(1) == "prune" && m == "POST") return Sync(VolumePrune);
+                if (seg.Length == 2 && m == "GET") return With("name", S(1), Sync(VolumeInspect));
+                if (seg.Length == 2 && m == "DELETE") return With("name", S(1), Sync(VolumeRemove));
+                return null;
             case "networks":
                 if (seg.Length == 1 && m == "GET") return Sync(NetworkList);
                 if (seg.Length == 2 && S(1) == "create" && m == "POST") return Sync(NetworkCreate);

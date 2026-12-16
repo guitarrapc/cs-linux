@@ -70,6 +70,20 @@ public sealed class VolumeTests : IDisposable
     }
 
     [Fact]
+    public async Task AnEmptyVolumeTakesTheImagesFilesUnlessNoCopy()
+    {
+        using var image = OciImage.Load(TestImages.Build(_temp), new OciOptions { CacheDirectory = Path.Combine(_temp, "cache") });
+        foreach (bool noCopy in new[] { false, true })
+        {
+            var config = new MachineConfig { Image = image, ExecTimeout = Timeout };
+            config.Volumes.Add(new Volume(Path.Combine(_temp, $"copy-{noCopy}.img"), "/data") { NoCopy = noCopy });
+            using var m = new Machine(config);
+            _ = m.RunAsync();
+            Assert.Equal(noCopy ? "" : "kept\nkept2\nnew\n", await ShAsync(m, "ls -A /data"));
+        }
+    }
+
+    [Fact]
     public void VolumesAreChecked()
     {
         Assert.Throws<ArgumentException>(() => new Volume(Path.Combine(_temp, "a.img"), "/"));

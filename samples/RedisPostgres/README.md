@@ -44,7 +44,7 @@ browser ──HTTP──▶ ASP.NET Core (this sample)
    a machine on it.
 2. A `Volume` (`MachineConfig.Volumes`), as `docker run -v`, gives the
    machine a disk of its own, `.data/<name>.img`: an ext4 file system,
-   4 GiB but sparse, made empty on first use and mounted at the image's
+   4 GiB but sparse, made on first use and mounted at the image's
    volume (`/data` for Redis, `/var/lib/postgresql/data` for PostgreSQL)
    before the image's entrypoint (`Machine.EntrypointCommand`) starts,
    with the environment the image needs (`POSTGRES_PASSWORD`).
@@ -72,6 +72,20 @@ cslinux --image postgres:17-alpine -m 512 -e POSTGRES_PASSWORD=pw \
 dotnet run -c Release -- \
   --ConnectionStrings:Redis=127.0.0.1:6379 \
   "--ConnectionStrings:Postgres=Host=127.0.0.1;Username=postgres;Password=pw"
+```
+
+Or from docker compose, with [compose.yml](compose.yml) and
+`cslinux dockerd` in place of a docker daemon (compose names the volumes
+after the project: `redispostgres_pgdata`, `redispostgres_redis-data`):
+
+```sh
+cslinux dockerd -H tcp://127.0.0.1:2375 &
+export DOCKER_HOST=tcp://127.0.0.1:2375
+docker compose up -d
+dotnet run -c Release -- \
+  --ConnectionStrings:Redis=127.0.0.1:6379 \
+  "--ConnectionStrings:Postgres=Host=127.0.0.1;Username=postgres;Password=pw"
+docker compose down        # down -v removes the volumes too
 ```
 
 ## Endpoints
