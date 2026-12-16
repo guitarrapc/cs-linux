@@ -1077,6 +1077,9 @@ internal sealed class X64Verifier
         bool mem = !toReg && d.IsMem;
         if (alu is 2 or 3) src = Generic(src, FlagsValue); // adc, sbb
         SetFlags(dst, src);
+        // cmp r, r: equal whatever r holds, so the flags tell nothing about it (the translator's
+        // "always" condition, AL/NV, after a region's start where rax is still the host's).
+        if (d.Op is 0x39 or 0x3b && !d.IsMem && d.Reg == d.Rm) _fpub = true;
         if (alu == 7) return true; // cmp
         V r = Generic(dst, src);
         long imm = src.A;

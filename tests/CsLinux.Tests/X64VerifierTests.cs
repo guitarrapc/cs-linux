@@ -226,6 +226,28 @@ public class X64VerifierTests
     }
 
     [Fact]
+    public void ComparingARegisterWithItselfTellsNothing()
+    {
+        // The emitter's "always" condition (AL/NV) is cmp rax, rax, also where rax holds the host's
+        // value at a region's start: the flags are the same whatever it holds.
+        R x0 = NativeCode.Map[0], x1 = NativeCode.Map[1];
+        Assert.Null(Check(a => Body(a, a =>
+        {
+            a.Load(R.Rax, new Mem(R.R15, L.A64Exit));
+            a.Alu(X64.Cmp, R.Rax, R.Rax);
+            a.Cmov(CC.E, x0, x1);
+        })));
+        string? why = Check(a => Body(a, a =>
+        {
+            a.Load(R.Rax, new Mem(R.R15, L.A64Exit));
+            a.Alu(X64.Cmp, R.Rax, R.Rcx);
+            a.Cmov(CC.E, x0, x1);
+        }));
+        Assert.NotNull(why);
+        Assert.Contains("secret", why);
+    }
+
+    [Fact]
     public void RorxKeepsSecretsAndOnlyItsForm()
     {
         // A secret rotated is still a secret.
