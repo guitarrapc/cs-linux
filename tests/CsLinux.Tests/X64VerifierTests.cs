@@ -245,6 +245,8 @@ public class X64VerifierTests
         a.Sse(0x66, 0, 1, 0xfc);           // paddb
         a.Sse(0x66, 3, 3, 0xef);           // pxor (zero)
         a.Sse(0x66, 0, 3, 0xf6);           // psadbw
+        a.Sse(0xf2, 0, 1, 0x59);           // mulsd
+        a.Sse(0xf3, 0, 1, 0x58);           // addss
         a.Sse(0xf3, 0, 0, 0x7e);           // movq (clear the high half)
         extra?.Invoke(a);
         a.Sse(0xf3, 0, new Mem(R.Rcx, 48), 0x7f);
@@ -259,6 +261,7 @@ public class X64VerifierTests
     [InlineData("SSE operand in memory")]
     [InlineData("SSE prefix")]
     [InlineData("undecoded")]
+    [InlineData("F2 prefix")]
     public void SimdOutsideItsFormsFails(string rule)
     {
         Action<X64> bad = rule switch
@@ -267,7 +270,8 @@ public class X64VerifierTests
             "secret into a V register" => a => { a.Load(R.Rdx, new Mem(R.R15, L.A64Exit)); a.MovqToXmm(4, R.Rdx); a.Sse(0x66, 0, 4, 0xfc); },
             "SSE operand in memory" => a => a.Sse(0x66, 0, new Mem(R.Rcx, 16), 0x38, 0x00),
             "SSE prefix" => a => a.Sse(0xf3, 0, 1, 0xfc),
-            "undecoded" => a => a.Sse(0x66, 0, 1, 0x58), // addpd: not in the decoder's subset
+            "undecoded" => a => a.Sse(0x66, 0, 1, 0x51), // sqrtpd: not in the decoder's subset
+            "F2 prefix" => a => a.Sse(0xf2, 0, 1, 0xfc), // F2 on anything but the scalar arithmetic
             _ => throw new ArgumentException(rule),
         };
         string? why = Check(a => Body(a, a => SimdForm(a, bad)));
