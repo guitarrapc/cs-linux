@@ -299,8 +299,8 @@ internal sealed unsafe class BlockCpu
     }
 
     /// <summary>
-    /// Puts the CPU in the kernel's table, in place of kwemu's functions; null where the kernel has
-    /// no such slots or this runtime cannot generate code.
+    /// Puts the CPU in the kernel's table, in place of kwemu's functions; null where this runtime
+    /// cannot generate code. Throws when the kernel has no such functions at its slots.
     /// </summary>
     public static BlockCpu? Install(Machine machine) =>
         Install(machine, machine.Kernel.__indirect_function_table, KwRunSlot, null);
@@ -318,13 +318,16 @@ internal sealed unsafe class BlockCpu
         // The IL back end has no barriers: other CPUs need native code.
         if (shared != null && !NativeCode.Supported) return null;
         uint KwRunSlot = (uint)runSlot, KwSetPgdSlot = KwRunSlot + 1, KwFlushTlbAllSlot = KwRunSlot + 2, KwFlushTlbRangeSlot = KwRunSlot + 3;
-        if (table.Size <= KwFlushTlbRangeSlot) return null;
+        if (table.Size <= KwFlushTlbRangeSlot) throw new InvalidOperationException($"the kernel's table ends before slot {KwFlushTlbRangeSlot}");
         FuncRef? Slot(uint slot, string name) => table.Get(slot) is FuncRef f && f.Name == name ? f : null;
         var run = Slot(KwRunSlot, "kw_run");
         var setPgd = Slot(KwSetPgdSlot, "kw_set_pgd");
         var flushAll = Slot(KwFlushTlbAllSlot, "kw_flush_tlb_all");
         var flushRange = Slot(KwFlushTlbRangeSlot, "kw_flush_tlb_range");
-        if (run == null || setPgd == null || flushAll == null || flushRange == null) return null;
+        // The slots are the generated constants of the kernel build: a kernel whose functions are
+        // not there was built differently from the package, and running it interpreted would hide that.
+        if (run == null || setPgd == null || flushAll == null || flushRange == null)
+            throw new InvalidOperationException($"the kernel's table has no kw_run, kw_set_pgd, kw_flush_tlb_all and kw_flush_tlb_range at slots {KwRunSlot}..{KwFlushTlbRangeSlot}");
         var cpu = new BlockCpu(machine, run, setPgd, flushAll, flushRange, shared);
         table.Set(KwRunSlot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "bbjit.kw_run"));
         table.Set(KwSetPgdSlot, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "bbjit.kw_set_pgd"));
