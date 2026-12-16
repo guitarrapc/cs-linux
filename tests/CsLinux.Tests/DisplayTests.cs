@@ -114,13 +114,16 @@ public sealed class DisplayTests
             other.Options.SetRequestHeader("Origin", "http://evil.example");
             await Assert.ThrowsAnyAsync<WebSocketException>(() => other.ConnectAsync(ws, CancellationToken.None));
         }
+        Assert.False(viewer.Shown.IsCompleted);
         using var own = new ClientWebSocket();
         own.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
         await own.ConnectAsync(ws, CancellationToken.None);
-        // The first messages say which input devices are open (none) and that nothing is shown.
+        // The first messages say which input devices are open (none), that there is no sound card
+        // and no virtio-gpu 3D, and that nothing is shown.
         var buf = new byte[16];
         var first = await own.ReceiveAsync(buf, CancellationToken.None);
-        Assert.Equal(new byte[] { 3, 0, 0 }, buf[..first.Count]);
+        Assert.Equal(new byte[] { 3, 0, 0, 0 }, buf[..first.Count]);
+        Assert.True(viewer.Shown.IsCompleted);
         var second = await own.ReceiveAsync(buf, CancellationToken.None);
         Assert.Equal(new byte[] { 1, 0, 0, 0, 0 }, buf[..second.Count]);
     }

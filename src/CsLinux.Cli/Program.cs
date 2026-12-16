@@ -54,6 +54,8 @@ const string Usage = """
                               display page's WebCodecs; implies --gpu (needs --display)
           --display-listen [<ip>:]<port>
                               where that page is served (default 127.0.0.1:6080; port 0: any)
+          --display-wait      boot once a page shows the display, so that programs that start
+                              with the machine find its GL and video decoding (needs --display)
       -v, --volume <host>:<guest>[:ro]
                               mount a host directory at a guest path (repeatable; :ro for read-only)
       -c, --command <text>    run <text> with sh -c in the guest
@@ -167,6 +169,7 @@ var deny = new List<string>();
 bool allowPrivate = false;
 double? timeout = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
+bool displayWait = false;
 try
 {
     if (runMode) config.MemoryBytes = 512UL << 20;
@@ -200,6 +203,7 @@ try
             case "--display": config.Display = DisplaySize.Default; break;
             case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
             case "--display-listen": displayListen = ParseListen(Next()); break;
+            case "--display-wait": displayWait = true; break;
             case "--sound": config.Sound = true; break;
             case "--gpu": config.Gpu = true; break;
             case "--gl": config.Gl = true; break;
@@ -242,6 +246,7 @@ try
     if (config.Network.Proxy is not null && allow.Count == 0) throw new ArgumentException("--proxy needs --allow");
     if (displayListen.Port != 6080 || !displayListen.Address.Equals(System.Net.IPAddress.Loopback))
         if (config.Display is null) throw new ArgumentException("--display-listen needs --display");
+    if (displayWait && config.Display is null) throw new ArgumentException("--display-wait needs --display");
     if (config.Gpu && config.Display is null) throw new ArgumentException("--gpu needs --display");
     if (config.Gl && config.Display is null) throw new ArgumentException("--gl needs --display (its page renders the GL)");
     if (config.Va && config.Display is null) throw new ArgumentException("--va needs --display (its page decodes the video)");
@@ -270,6 +275,27 @@ using var viewer = config.Display is null ? null : StartViewer(machine, displayL
 if (config.Display is not null && viewer is null) return 1;
 using var cts = new CancellationTokenSource();
 if (timeout is double t) cts.CancelAfter(TimeSpan.FromSeconds(t));
+if (displayWait && viewer is not null)
+{
+    // The guest asks for GL and video decoding as its programs start, and without a page they
+    // fall back to the CPU for good (Mesa's software rendering, a software decoder).
+    Console.Error.WriteLine($"cslinux: waiting for the display page at {viewer.Address}");
+    using var waitStop = new CancellationTokenSource();
+    ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; waitStop.Cancel(); };
+    Console.CancelKeyPress += onCancel;
+    try
+    {
+        await viewer.Shown.WaitAsync(CancellationTokenSource.CreateLinkedTokenSource(cts.Token, waitStop.Token).Token);
+    }
+    catch (OperationCanceledException)
+    {
+        return 130;
+    }
+    finally
+    {
+        Console.CancelKeyPress -= onCancel;
+    }
+}
 // With a program, the first Ctrl-C stops it as docker stop does; the next stops the machine.
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
