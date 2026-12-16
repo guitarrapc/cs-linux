@@ -148,8 +148,32 @@ __attribute__((noinline)) static void vec3(void){
   QC("sqxtun %0.8b, %2.8h", "w"(a)); QC("sqxtun %0.8b, %2.8h", "w"(vshrq_n_u16(vreinterpretq_u16_u8(a), 9))); QC("uqxtn %0.4h, %2.4s", "w"(b)); QC("sqxtn %0.8b, %2.8h", "w"(vreinterpretq_u8_s16(vshrq_n_s16(vreinterpretq_s16_u8(c), 8))));
   QC("mov %0.16b, %2.16b\n sqxtn2 %0.16b, %3.8h", "w"(a), "w"(c)); QC("mov %0.16b, %2.16b\n uqxtn2 %0.8h, %3.4s", "w"(b), "w"(vshrq_n_u32(vreinterpretq_u32_u8(a), 17)));
 }
+static unsigned char lbuf[4096 + 256] __attribute__((aligned(4096)));
+__attribute__((noinline)) static void ldst(void){
+  // LD1/ST1 (multiple structures): 1-4 registers, 64- and 128-bit, no offset and post-indexed (immediate and register),
+  // register numbers wrapping past v31, and accesses across a page boundary.
+  for (int k = 0; k < 256; k++) lbuf[4096 - 128 + k] = (unsigned char)rnd();
+  for (int base = 4096 - 128; base <= 4096 + 64; base += 24) {
+    unsigned char *p = lbuf + base, *q = p; long step = 8 + (rnd() & 7);
+    uint8x16_t r[4];
+    asm volatile("ld1 {v0.16b}, [%0]\n mov %1.16b, v0.16b" : "+r"(q), "=w"(r[0]) :: "v0", "memory"); mixv(r[0]);
+    asm volatile("ld1 {v1.8b, v2.8b}, [%0], #16\n mov %1.16b, v1.16b\n mov %2.16b, v2.16b" : "+r"(q), "=w"(r[0]), "=w"(r[1]) :: "v1", "v2", "memory"); mixv(r[0]); mixv(r[1]); mixl((u64)(q - p), 1);
+    asm volatile("ld1 {v30.4s, v31.4s, v0.4s}, [%0], %4\n mov %1.16b, v30.16b\n mov %2.16b, v31.16b\n mov %3.16b, v0.16b" : "+r"(q), "=w"(r[0]), "=w"(r[1]), "=w"(r[2]) : "r"(step) : "v30", "v31", "v0", "memory"); mixv(r[0]); mixv(r[1]); mixv(r[2]); mixl((u64)(q - p), 2);
+    q = p;
+    asm volatile("ld1 {v4.2d, v5.2d, v6.2d, v7.2d}, [%0], #64\n mov %1.16b, v4.16b\n mov %2.16b, v5.16b\n mov %3.16b, v6.16b\n mov %4.16b, v7.16b" : "+r"(q), "=w"(r[0]), "=w"(r[1]), "=w"(r[2]), "=w"(r[3]) :: "v4", "v5", "v6", "v7", "memory"); mixv(r[0]); mixv(r[1]); mixv(r[2]); mixv(r[3]); mixl((u64)(q - p), 3);
+    asm volatile("ld1 {v29.8b, v30.8b, v31.8b, v0.8b}, [%0]\n mov %1.16b, v29.16b\n mov %2.16b, v0.16b" : "+r"(q), "=w"(r[0]), "=w"(r[1]) :: "v29", "v30", "v31", "v0", "memory"); mixv(r[0]); mixv(r[1]);
+    // Stores of what the loads gave, back somewhere else.
+    uint8x16_t a = rv(), b = rv(), c = rv(), d = rv(); q = p;
+    asm volatile("mov v16.16b, %1.16b\n mov v17.16b, %2.16b\n mov v18.16b, %3.16b\n mov v19.16b, %4.16b\n st1 {v16.16b, v17.16b, v18.16b, v19.16b}, [%0], #64" : "+r"(q) : "w"(a), "w"(b), "w"(c), "w"(d) : "v16", "v17", "v18", "v19", "memory"); mixl((u64)(q - p), 4);
+    q = p + 8;
+    asm volatile("mov v31.16b, %1.16b\n mov v0.16b, %2.16b\n st1 {v31.8b, v0.8b}, [%0], %3" : "+r"(q) : "w"(c), "w"(a), "r"(step) : "v31", "v0", "memory"); mixl((u64)(q - p), 5);
+    asm volatile("mov v20.16b, %1.16b\n mov v21.16b, %2.16b\n mov v22.16b, %3.16b\n st1 {v20.2s, v21.2s, v22.2s}, [%0]" : "+r"(q) : "w"(d), "w"(b), "w"(a) : "v20", "v21", "v22", "memory");
+    asm volatile("mov v3.16b, %1.16b\n st1 {v3.16b}, [%0], #16" : "+r"(q) : "w"(b) : "v3", "memory"); mixl((u64)(q - p), 6);
+    for (int k = 0; k < 96; k += 8) { u64 v; __builtin_memcpy(&v, p + k, 8); mixl(v, 7); }
+  }
+}
 void _start(void){
-  for (int i = 0; i < 400; i++) { fp(); vec(); vec2(); vec3(); crypto(); }
+  for (int i = 0; i < 400; i++) { fp(); vec(); vec2(); vec3(); ldst(); crypto(); }
 #ifdef TRACE
   flush();
 #endif

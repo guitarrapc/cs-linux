@@ -84,6 +84,18 @@ internal struct Insn
     public long Imm;
     public int Rt, Rt2, Rn, Rm, Option, Amount;
 
+    /// <summary>LD1/ST1 (multiple structures): the V registers Rt, Rt+1, ... (modulo 32) it moves; 0 for any other.</summary>
+    public int Count;
+
+    /// <summary>A post-indexed LD1/ST1 that adds register <see cref="Rm"/>, not <see cref="Imm"/>.</summary>
+    public bool PostRm;
+
+    /// <summary>The registers a load or store moves: one, two for a pair, or <see cref="Count"/>.</summary>
+    public readonly int Regs => Count != 0 ? Count : Pair ? 2 : 1;
+
+    /// <summary>The k-th register of <see cref="Regs"/>.</summary>
+    public readonly int Reg(int k) => k == 0 ? Rt : Count != 0 ? (Rt + k) & 31 : Rt2;
+
     /// <summary>Branches, ADR and literal loads: the target relative to the instruction (ADRP: to its page).</summary>
     public long Off;
 
@@ -363,6 +375,11 @@ internal static class A64
     private static void DecodeLoadStore(ref Insn i)
     {
         uint w = i.W;
+        if ((w & 0xbf800000) is 0x0c000000 or 0x0c800000)
+        {
+            DecodeMultiple(ref i);
+            return;
+        }
         if ((w & 0x3b000000) == 0x18000000)
         {
             i.Rt = (int)Bits(w, 4, 0);
@@ -392,6 +409,38 @@ internal static class A64
         else if ((w & 0x3f200c00) == 0x38200000) DecodeAtomic(ref i);
         else if ((w & 0x38000000) == 0x28000000) DecodePair(ref i);
         else if ((w & 0x3b000000) == 0x38000000 || (w & 0x3b000000) == 0x39000000) DecodeSingle(ref i);
+    }
+
+    /// <summary>
+    /// LD1 and ST1 (multiple structures) of 1-4 registers, without offset or post-indexed by the bytes
+    /// moved or a register: the bytes in order, whatever the element size (the guest is little-endian).
+    /// The interleaving LD2-LD4 and ST2-ST4 stay with kwemu.
+    /// </summary>
+    private static void DecodeMultiple(ref Insn i)
+    {
+        uint w = i.W;
+        bool post = Bits(w, 23, 23) == 1;
+        int rm = (int)Bits(w, 20, 16);
+        if (Bits(w, 21, 21) != 0 || !post && rm != 0) return;
+        int count = Bits(w, 15, 12) switch { 7 => 1, 10 => 2, 6 => 3, 2 => 4, _ => 0 };
+        if (count == 0) return;
+        i.Simd = true;
+        i.Load = Bits(w, 22, 22) == 1;
+        i.Size = Bits(w, 30, 30) == 1 ? 4 : 3;
+        i.Count = count;
+        i.Rt = (int)Bits(w, 4, 0);
+        i.Rn = (int)Bits(w, 9, 5);
+        i.Mode = post ? Mode.Post : Mode.Offset;
+        if (post && rm != 31)
+        {
+            i.PostRm = true;
+            i.Rm = rm;
+        }
+        else if (post)
+        {
+            i.Imm = count << i.Size;
+        }
+        i.Op = Op.LoadStore;
     }
 
     /// <summary>LDXR, LDAXR, STXR, STLXR, LDAR, STLR (single register); pairs and ARMv8.1 forms stay with kwemu.</summary>

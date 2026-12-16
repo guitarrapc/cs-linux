@@ -932,17 +932,17 @@ internal sealed class Arm64Emitter
                 AddConst(i.Imm);
                 break;
         }
-        bool split = !i.Pair;
-        Access(i.Pair ? 2 * bytes : bytes, !i.Load, split);
+        bool split = i.Regs == 1;
+        Access(i.Regs * bytes, !i.Load, split);
         if (i.Simd)
         {
             a.Ldr(T0, S, L.VRegs);
             const int v = 16;
-            if (i.Pair)
+            if (!split)
             {
-                                for (int k = 0; k < 2; k++)
+                for (int k = 0; k < i.Regs; k++)
                 {
-                    int r = k == 0 ? i.Rt : i.Rt2;
+                    int r = i.Reg(k);
                     if (i.Load)
                     {
                         a.LdSt(i.Size, 1, v, Ip0, k * bytes, true);
@@ -1007,6 +1007,11 @@ internal sealed class Arm64Emitter
     {
         if (i.Mode == Mode.Pre)
         {
+            Wr(i.Rn, Ip1, true);
+        }
+        else if (i.PostRm)
+        {
+            _a.Add(Ip1, Ip1, R(i.Rm, T0));
             Wr(i.Rn, Ip1, true);
         }
         else if (i.Mode == Mode.Post)

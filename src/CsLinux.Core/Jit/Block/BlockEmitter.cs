@@ -1655,7 +1655,7 @@ internal sealed class BlockEmitter
     {
         var il = _il;
         int bytes = 1 << i.Size;
-        int total = i.Pair ? 2 * bytes : bytes;
+        int total = i.Regs * bytes;
         // The address.
         switch (i.Mode)
         {
@@ -1686,8 +1686,7 @@ internal sealed class BlockEmitter
         if (i.Simd)
         {
             _vregs ??= il.DeclareLocal(typeof(nint));
-            VAccess(i.Rt, 0, i);
-            if (i.Pair) VAccess(i.Rt2, bytes, i);
+            for (int k = 0; k < i.Regs; k++) VAccess(i.Reg(k), k * bytes, i);
         }
         else if (i.Load)
         {
@@ -1709,6 +1708,13 @@ internal sealed class BlockEmitter
         if (i.Mode == Mode.Pre)
         {
             il.Emit(OpCodes.Ldloc, _va);
+            StX(i.Rn, true, true);
+        }
+        else if (i.PostRm)
+        {
+            il.Emit(OpCodes.Ldloc, _va);
+            LdX(i.Rm);
+            il.Emit(OpCodes.Add);
             StX(i.Rn, true, true);
         }
         else if (i.Mode == Mode.Post)
