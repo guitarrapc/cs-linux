@@ -100,7 +100,23 @@ internal sealed class X64Verifier
     // Per leader: the tracked registers, XMM and flags.
     private V[] _states = [];
     private uint[] _xpubs = [];
-    private bool[] _fpubs = [], _reach = [], _queued = [];
+    private bool[] _fpubs = [], _reach = [];
+    /// <summary>Leaders queued for another pass: a bit each.</summary>
+    private ulong[] _queued = [];
+
+    /// <summary>The first queued leader at or after from, or count if none.</summary>
+    private static int NextQueued(ulong[] queued, int from, int count)
+    {
+        int w = from >> 6, words = (count + 63) >> 6;
+        if (w >= words) return count;
+        ulong m = queued[w] & (~0UL << (from & 63));
+        while (m == 0)
+        {
+            if (++w == words) return count;
+            m = queued[w];
+        }
+        return Math.Min((w << 6) + System.Numerics.BitOperations.TrailingZeroCount(m), count);
+    }
     private int[] _start = [], _leaderOf = [], _leaderIndex = [];
     private D[] _insns = new D[256];
     private int _next;
@@ -171,7 +187,7 @@ internal sealed class X64Verifier
                 {
                     int m = Math.Max(64, 2 * count);
                     Array.Resize(ref _start, m);
-                    (_reach, _queued, _xpubs, _fpubs) = (new bool[m], new bool[m], new uint[m], new bool[m]);
+                    (_reach, _xpubs, _fpubs) = (new bool[m], new uint[m], new bool[m]);
                     Array.Resize(ref _states, m * Tracked.Length);
                 }
                 _start[count] = i;
@@ -185,16 +201,17 @@ internal sealed class X64Verifier
             after = d.Target >= 0 || d.Ends;
         }
         _reach.AsSpan(0, count).Clear();
-        _queued.AsSpan(0, count).Clear();
+        if (_queued.Length < (count + 63) >> 6) _queued = new ulong[Math.Max((count + 63) >> 6, 2 * _queued.Length)];
+        _queued.AsSpan(0, (count + 63) >> 6).Clear();
         EntryState();
         _next = 0;
         Merge(0);
         for (int next = 0; ;)
         {
-            while (next < count && !_queued[next]) next++;
+            next = NextQueued(_queued, next, count);
             if (next == count) break;
             int b = next;
-            _queued[b] = false;
+            _queued[b >> 6] &= ~(1UL << b);
             var st = _states.AsSpan(b * Tracked.Length, Tracked.Length);
             for (int j = 0; j < Tracked.Length; j++) _r[Tracked[j]] = st[j];
             _xpub = _xpubs[b];
@@ -363,7 +380,7 @@ internal sealed class X64Verifier
         }
         if (changed)
         {
-            _queued[b] = true;
+            _queued[b >> 6] |= 1UL << b;
             if (b < _next) _next = b;
         }
     }
