@@ -29,8 +29,12 @@ jobs:
         run: |
           mkdir alone && cp out-aot/cslinux alone/
           scripts/smoke-test.sh alone/cslinux
-          out=$(head -c 1000000 /dev/zero | alone/cslinux --jit=block --timeout 120 -- sha256sum)
+          out=$(head -c 1000000 /dev/zero | CSLINUX_BBJIT_TRACE=1 alone/cslinux --jit=block --timeout 120 -- sha256sum 2>trace.txt)
           [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ] || { echo "::error::--jit=block under NativeAOT: $out"; exit 1; }
+          grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused|code" trace.txt; exit 1; }
+          # The arm64 back end's code for the same work, checked on x64 (never run).
+          head -c 1000000 /dev/zero | CSLINUX_BBJIT_TRACE=1 CSLINUX_BBJIT_A64DRY=1 alone/cslinux --jit=block --timeout 120 -- sha256sum 2>trace.txt
+          grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused|code" trace.txt; exit 1; }
       - name: Publish (ReadyToRun)
         run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out
       - name: Smoke test
@@ -38,9 +42,16 @@ jobs:
       - name: Test
         run: dotnet test tests/CsLinux.Tests -c Release
 
-  # Windows x64: the native block JIT under NativeAOT (Win64 calling convention, VirtualAlloc arena).
-  windows-x64:
-    runs-on: windows-latest
+  # Windows: the native block JIT under NativeAOT (x64: Win64 calling convention; both: the section arena).
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: win-x64, runner: windows-latest }
+          - { rid: win-arm64, runner: windows-11-arm }
+    name: windows (${{ matrix.rid }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
       run:
@@ -53,14 +64,55 @@ jobs:
         with:
           dotnet-version: "11.0.x"
       - name: Publish (NativeAOT)
-        run: dotnet publish src/CsLinux.Cli -c Release -r win-x64 -o out-aot
+        run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
       - name: --jit=block runs native code
         run: |
           bin=out-aot/cslinux.exe
           $bin -- uname -a
           time (out=$(head -c 1000000 /dev/zero | $bin --timeout 300 -- sha256sum); echo "interpreter: $out")
-          time (out=$(head -c 1000000 /dev/zero | CSLINUX_BBJIT_TRACE=1 $bin --jit=block --timeout 300 -- sha256sum 2>trace.txt); echo "jit: $out"; grep "x64 code" trace.txt
+          time (out=$(head -c 1000000 /dev/zero | CSLINUX_BBJIT_TRACE=1 $bin --jit=block --timeout 300 -- sha256sum 2>trace.txt); echo "jit: $out"; grep " code " trace.txt
             [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ] || { echo "::error::--jit=block under NativeAOT: $out"; exit 1; }
-            grep -q "^bbjit: x64 code [1-9]" trace.txt || { echo "::error::no native code"; cat trace.txt; exit 1; })
+            grep -q "^bbjit: [a-z0-9]* code [1-9]" trace.txt || { echo "::error::no native code"; cat trace.txt; exit 1; }
+            grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused" trace.txt; exit 1; }
+            grep -q " resets 0 " trace.txt || { echo "::error::the code arena was emptied in a small run"; grep -o "resets [0-9]*" trace.txt; exit 1; })
           time $bin --jit=block --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
           time $bin --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
+
+  # Linux arm64: the native block JIT's arm64 back end under NativeAOT, and the JIT tests.
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Publish (NativeAOT)
+        run: dotnet publish src/CsLinux.Cli -c Release -r linux-arm64 -o out-aot
+      - name: --jit=block runs native code
+        run: |
+          bin=out-aot/cslinux
+          grep -m1 -E "^(Features|flags)" /proc/cpuinfo || true
+          $bin -- uname -a
+          out=$(head -c 1000000 /dev/zero | CSLINUX_BBJIT_TRACE=1 $bin --jit=block --timeout 300 -- sha256sum 2>trace.txt); echo "jit: $out"; grep "code" trace.txt || true
+          [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ] || { echo "::error::--jit=block under NativeAOT: $out"; cat trace.txt; exit 1; }
+          grep -q "^bbjit: [a-z0-9]* code [1-9]" trace.txt || { echo "::error::no native code"; cat trace.txt; exit 1; }
+          grep -q "regions checked (0 refused" trace.txt || { echo "::error::the machine code checker refused code"; grep -E "refused" trace.txt; exit 1; }
+          # A small run never fills the arena: a reset means it thinks it is full (#86 on arm64).
+          grep -q " resets 0 " trace.txt || { echo "::error::the code arena was emptied in a small run"; grep -o "resets [0-9]*" trace.txt; exit 1; }
+          # Start-up crashes came one run in two to fifteen: twenty runs of each, with and without the split.
+          for split in 1 0; do
+            for k in $(seq 20); do
+              out=$(CSLINUX_BBJIT_SPLIT=$split timeout 60 $bin --jit=block --timeout 50 -c 'i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $i' 2>&1) || true
+              [ "$out" = 20000 ] || { echo "::error::--jit=block (CSLINUX_BBJIT_SPLIT=$split) run $k: $out"; exit 1; }
+              out=$(CSLINUX_BBJIT_SPLIT=$split timeout 60 $bin --jit=block --timeout 50 -- echo ok 2>&1) || true
+              [ "$out" = ok ] || { echo "::error::--jit=block (CSLINUX_BBJIT_SPLIT=$split) echo run $k: $out"; exit 1; }
+            done
+          done
+          time $bin --jit=block --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
+          time $bin --timeout 300 -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
+          scripts/smoke-test.sh $bin
+      - name: Test (JIT)
+        run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64"

@@ -30,7 +30,7 @@ command is `cslinux`, after go-linux's `golinux`.
 - **JIT.** Two opt-in JITs compile the guest's code: `GuestJit.BasicBlock`
   translates each hot basic block (a shell loop 13.9 times as fast,
   `sha256sum` 16.8 times, process spawning 1.54 times, straight to x64
-  machine code on Linux and Windows x64 and to IL elsewhere), and `GuestJit.Region` compiles regions of hot code
+  machine code on x64 (Linux, Windows) and arm64 (Linux, Windows, macOS) hosts), and `GuestJit.Region` compiles regions of hot code
   through WebAssembly and IL (2.8 and 6.8 times). Both run on x64 and
   arm64 hosts.
 - **Docker compatible.** OCI images from any registry or from `docker
@@ -216,12 +216,19 @@ cslinux -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
 cslinux -p 8080:80 -c 'printf "HTTP/1.0 200 OK\r\n\r\nhello\n" | nc -l -p 80'
 cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
 cslinux --image alpine -c 'cat /etc/os-release'      # pulled from Docker Hub once, then cached
+cslinux --distro debian --allow '*'                   # Debian with apt (Alpine: --distro alpine, apk), downloaded once
 cslinux run -p 8080:80 nginx                          # docker-like: run, pull, save -o, images, rmi
 ```
 
 The machine has no network unless `--allow` names what it may reach,
 and a published port is on 127.0.0.1 unless the flag names another
-address.
+address. Without `--distro` or `--image` the root is the base system,
+BusyBox with no package manager; `--distro alpine` and `--distro debian`
+boot unkernel's Alpine (apk) and Debian (apt) images instead, downloaded
+from the unkernel release the kernel comes from on first use, checked
+against pinned digests and cached (`CSLINUX_CACHE` moves the cache).
+cslinux says so on stderr when its console, or a command that calls apk
+or apt, would find no package manager or no network.
 
 | option | meaning |
 | --- | --- |
@@ -231,7 +238,7 @@ address.
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
-| `--distro <file>` | boot a distribution image (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) as the root, under an overlay kept in memory |
+| `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `--jit`, `--jit=block` | compile the guest's hot code: `--jit` (or `--jit=region`) the region JIT, `--jit=block` the basic-block JIT; without it the guest CPU interprets |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
@@ -266,7 +273,7 @@ with the fbdev and evdev drivers uses it as it is
 (`/etc/X11/xorg.conf.d/10-kw-fb.conf`):
 
 ```sh
-cslinux --distro debian.erofs -m 1024 --display --sound -c glimmer
+cslinux --distro debian -m 1024 --display --sound -c glimmer
 ```
 
 With `--gl`, the page runs the guest's GL commands on the browser's
@@ -279,7 +286,7 @@ time, and GL programs wait while no page is open (`glxgears` is in Debian's
 `mesa-utils`):
 
 ```sh
-cslinux --distro debian.erofs -m 2048 --display --gl --jit \
+cslinux --distro debian -m 2048 --display --gl --jit \
   -c 'sudo X :0 & sleep 5; DISPLAY=:0 GALLIUM_DRIVER=virpipe glxgears'
 ```
 
@@ -295,7 +302,7 @@ image uses fbdev for X by default; for modesetting, point X at a
 configuration directory with a `Driver "modesetting"` device:
 
 ```sh
-cslinux --distro debian.erofs -m 2048 --display --gpu --gl --jit \
+cslinux --distro debian -m 2048 --display --gpu --gl --jit \
   -c 'mkdir /tmp/x; printf "Section \"Device\"\n Identifier \"g\"\n Driver \"modesetting\"\nEndSection\n" > /tmp/x/ms.conf;
       cp /etc/X11/xorg.conf.d/20-kw-input.conf /tmp/x; sudo X :0 -configdir /tmp/x & sleep 5; DISPLAY=:0 glxgears'
 ```
@@ -308,7 +315,7 @@ through `--va` (cloud x64 host, `--jit`, headless Chromium's software
 decoder; `ffmpeg` and `vainfo` installed from Debian):
 
 ```sh
-cslinux --distro debian.erofs -m 2048 --display --va --jit \
+cslinux --distro debian -m 2048 --display --va --jit \
   -c 'vainfo --display drm; ffmpeg -hwaccel vaapi -i clip.webm -f null -'
 ```
 
@@ -323,7 +330,7 @@ decoder, showing about 0.3 frames per second, and at real time with
 second (same host as above):
 
 ```sh
-cslinux --distro debian.erofs -m 3500 --display --gpu --gl --va --jit -c '
+cslinux --distro debian -m 3500 --display --gpu --gl --va --jit -c '
   export XDG_RUNTIME_DIR=/tmp/xdg LIBSEAT_BACKEND=noop WLR_RENDERER=gles2 \
          WLR_NO_HARDWARE_CURSORS=1
   mkdir -p -m 700 $XDG_RUNTIME_DIR
@@ -557,7 +564,7 @@ emulator's dispatch functions are very large, and the .NET JIT compiles
 methods over its size limits without optimization.
 
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
-default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64, where it
+default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64 and on Linux, Windows and macOS arm64, where it
 writes machine code itself; blocks it cannot write stay with the guest
 CPU. The Region JIT and the IL path need dynamic code and are off there.
 
@@ -582,19 +589,30 @@ rounds: this host's slow memory phases, described below.)
   (up to 32 blocks, 512 instructions). On Linux and Windows x64 it emits x64
   machine code straight into an executable arena, with sp, x30, x0-x3,
   x19, x20 and x29 kept in host registers and flags taken from the
-  host's; on arm64 hosts, and with `CSLINUX_BBJIT_NATIVE=0`, it emits
+  host's. On arm64 hosts it emits arm64 machine code: the guest's own
+  instructions with their registers renamed (x0-x8, x19-x26, x28-x30 and
+  sp kept in host registers, NZCV in the host's), SIMD and floating point
+  run on the host's V registers where it has the features. With
+  `CSLINUX_BBJIT_NATIVE=0` (and a runtime with dynamic code) it emits
   IL (`DynamicMethod`). Loads and stores go through a two-way software
   TLB of the guest's page tables, checked inline. AdvSIMD, floating
-  point, AES, SHA-1/SHA-256 and CRC32 instructions it calls out for to a
-  C# implementation on the same registers (FPCR other than the default
+  point, AES, SHA-1/SHA-256 and CRC32 instructions the x64 code calls out
+  for to a C# implementation on the same registers (FPCR other than the default
   goes to the guest CPU, and FPSR's exception flags are not kept). What
   it does not translate (SIMD loads and stores of structures, system
-  instructions, faults and system calls) runs on the guest CPU. Blocks are compiled on the thread pool,
+  instructions, faults and system calls) runs on the guest CPU. Native
+  code is made and checked on a thread of its own while the guest CPU
+  runs the block (`CSLINUX_BBJIT_ASYNC=0`: on the guest's thread); IL
+  blocks are compiled on the thread pool,
   the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
   block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
   store-free region, with the blocks it takes in).
   `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the
-  guest CPU, by word and count, when the process exits.
+  guest CPU, by word and count, when the process exits. Machine
+  code is checked before it runs (below; `CSLINUX_BBJIT_CHECK=0`
+  turns the check off), and `CSLINUX_BBJIT_A64DRY=1` on x64 also
+  translates every region to arm64 code and checks it, without running
+  it, to test the arm64 back end on an x64 machine.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly
@@ -624,13 +642,28 @@ access a bug lets through faults there instead of reaching the host's
 memory. The native code's arena is W^X: the same memory is mapped twice,
 read-write where code is copied in and read-execute where it runs (a
 memfd on Linux, a section on Windows), so no page is both writable and
-executable. One thing go-linux's BasicBlockJIT has is still missing: a
-translation runs without being proved first on its machine code (that
-its memory accesses go through the checks and its branches stay in the
-block or go to the runtime's entry points). It is planned, with
-Spectre variant 1 hardening (an address formed as a guest page's host
-address plus the offset within the page) and differential tests of the
-translator against the interpreter. `CSLINUX_BBJIT_VERIFY` checks
+executable. Every host address translated code forms is a guest page's
+host address plus the offset within the page, never the guest address
+plus something, so a mispredicted TLB look-up (Spectre variant 1) reaches
+no further than a page past guest memory. Every translation is also
+checked on its machine code before it is copied in, as go-linux's
+BasicBlockJIT does (`Arm64Verifier`, `X64Verifier`): each decodes the
+words or bytes itself and runs a dataflow that gives each register a
+kind (guest data, the state, a TLB entry, a guest page's host address,
+the V register file, a link slot, a code pointer, or secret), and proves
+that only known instructions appear, that branches stay in the code or
+go through link slots, the jump cache and the runtime's stubs, that loads
+and stores reach only the state, the TLB, guest pages from the TLB
+(stores only through a write entry) and the V registers, that the
+platform, frame, link and stack registers (x18, x29, x30 and sp; rsp)
+are never named, and that no host address or other secret reaches a
+guest register, the flags or guest memory. Code that fails is never run
+(kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). On x64 an exit to
+another region is a direct jump that starts out pointing at its own
+unlinked path; the dispatcher points it, and the cell its check reads,
+at a region it has just found holding, and writes nothing else into
+code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead). The guest test programs (atomics, SIMD) run under
+both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
 translations against kwemu while a workload runs. Without a JIT, no
 code is made from what the guest runs.
 
@@ -689,7 +722,8 @@ out/cslinux
 ### Host systems
 
 Linux x64 is tested in CI (`dotnet test` and the smoke test), and
-Windows x64 runs the NativeAOT binary with `--jit=block` in CI. Each
+Windows x64, Windows arm64 and Linux arm64 run the NativeAOT binary with
+`--jit=block` in CI (Linux arm64 also the JIT tests). Each
 release builds the NativeAOT binary for linux-x64, linux-arm64,
 osx-arm64, osx-x64, win-x64 and win-arm64 and runs the smoke test
 (`scripts/smoke-test.sh`) on each, on its own runner. Windows x64 is also

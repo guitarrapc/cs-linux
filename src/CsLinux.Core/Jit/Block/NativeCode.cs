@@ -49,10 +49,13 @@ internal sealed unsafe class NativeCode : IDisposable
         return map;
     }
 
-    /// <summary>Whether this host runs the code: Linux or Windows on x64 with LZCNT.</summary>
-    public static bool Supported => (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
-        && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt
+    /// <summary>Whether this host runs the code: Linux or Windows on x64 with LZCNT, or Linux, Windows or macOS on arm64 (<see cref="Arm64Emitter"/>).</summary>
+    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            : (OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt)
         && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
+
+    /// <summary>The host is arm64: the code is <see cref="Arm64Emitter"/>'s.</summary>
+    public static bool IsArm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
 
     /// <summary>
     /// The CPU has LZCNT, which the emitted code uses. Asked of CPUID rather than
@@ -79,6 +82,14 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>The arena where code runs (read-execute) and where it is written (read-write).</summary>
     private readonly byte* _arena, _write;
     private int _used, _stubsEnd, _committed;
+
+    /// <summary>
+    /// x64: the cold parts of regions (<see cref="X64.Split"/>) fill the arena from here up, the hot
+    /// parts (and the stubs) from the start; about 3 bytes of 8 are hot.
+    /// </summary>
+    private static readonly int ColdStart = IsArm64 ? (int)ArenaSize : (int)(ArenaSize / 8 * 3);
+
+    private int _coldUsed = ColdStart, _coldCommitted = ColdStart;
     /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
     private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
     private int _slotsUsed;
@@ -116,7 +127,14 @@ internal sealed unsafe class NativeCode : IDisposable
             _arena = (byte*)MapViewOfFile(h, FileMapRead | FileMapExecute, 0, 0, ArenaSize);
             CloseHandle(h);
             if (_write == null || _arena == null) throw new InvalidOperationException($"bbjit: MapViewOfFile failed ({Marshal.GetLastPInvokeError()})");
-            Commit(CommitStep);
+            Commit(ref _committed, CommitStep);
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            // One MAP_JIT mapping, writable or executable per thread (pthread_jit_write_protect_np).
+            _arena = _write = (byte*)Mmap(0, ArenaSize, ProtRead | ProtWrite | ProtExec, MapPrivate | MacMapAnon | MacMapJit, -1, 0);
+            if ((nint)_arena == -1) throw new InvalidOperationException($"bbjit: mmap of the code arena failed ({Marshal.GetLastPInvokeError()})");
+            _committed = _coldCommitted = (int)ArenaSize;
         }
         else
         {
@@ -136,9 +154,40 @@ internal sealed unsafe class NativeCode : IDisposable
             {
                 Close(fd);
             }
-            _committed = (int)ArenaSize;
+            _committed = _coldCommitted = (int)ArenaSize;
         }
         Miss = miss;
+        if (IsArm64)
+        {
+            var arm = Arm;
+            arm.Reset();
+            int exitA = EmitArm64Entry(arm);
+            int missR = arm.Count;
+            EmitArm64Call(arm, miss, false, true);
+            int missW = arm.Count;
+            EmitArm64Call(arm, miss, true, true);
+            int help = arm.Count;
+            EmitArm64Call(arm, helper, false, false);
+            int flush = arm.Count;
+            EmitArm64Flush(arm);
+            int isb = arm.Count;
+            arm.Isb();
+            arm.Ret();
+            arm.Resolve();
+            JitWritable(true);
+            arm.CopyTo(_write);
+            JitWritable(false);
+            _flush = (nint)(_arena + 4 * flush);
+            _isb = (nint)(_arena + 4 * isb);
+            FlushCache(_write, _arena, arm.Length);
+            Entry = (nint)_arena;
+            Exit = (long)_arena + 4 * exitA;
+            MissStub[0] = (long)_arena + 4 * missR;
+            MissStub[1] = (long)_arena + 4 * missW;
+            HelperStub = (long)_arena + 4 * help;
+            _used = _stubsEnd = (arm.Length + 63) & ~63;
+            return;
+        }
         // The stubs, at the arena's start. Win64 keeps rsi and rdi too (which hold guest registers here):
         // eight registers and 8 bytes leave rsp aligned as six and 8 do on System V.
         var saved = s_win64
@@ -170,7 +219,17 @@ internal sealed unsafe class NativeCode : IDisposable
         }
         int helperAt = a.Length;
         EmitHelperStub(a, helper);
+        // SERIALIZE (CPUID.7.0:EDX[14]) where the CPU has it: unlike CPUID it does not leave a
+        // virtual machine for the hypervisor, which costs microseconds each time.
+        int serializeAt = -1;
+        if (X86Base.IsSupported && (X86Base.CpuId(7, 0).Edx & (1 << 14)) != 0)
+        {
+            serializeAt = a.Length;
+            a.Byte(0x0f); a.Byte(0x01); a.Byte(0xe8);
+            a.Ret();
+        }
         a.CopyTo(_write, _arena);
+        if (serializeAt >= 0) _serialize = (nint)(_arena + serializeAt);
         Entry = (nint)_arena;
         Exit = (long)_arena + exit;
         Flags = (long)_arena + flags;
@@ -179,28 +238,417 @@ internal sealed unsafe class NativeCode : IDisposable
         _used = _stubsEnd = (a.Length + 63) & ~63;
     }
 
+    /// <summary>
+    /// x64: the stub links stop at once the code they lead to no longer holds
+    /// (<see cref="NativeEmitter.EmitStaleStub"/>), made with the jump cache's address and kept
+    /// with the other stubs.
+    /// </summary>
+    public long StaleStub { get; private set; }
+
+    public void AddStaleStub(long jump)
+    {
+        if (IsArm64)
+        {
+            AddArm64StaleStub(jump);
+            return;
+        }
+        var a = Assembler;
+        a.Reset();
+        NativeEmitter.EmitStaleStub(a, Exit, jump);
+        nint at = Add(a);
+        StaleStub = at;
+        _stubsEnd = _used;
+    }
+
+    /// <summary>
+    /// arm64: where a guarded region's entry leads (Arm64Emitter's tail: x17 the pc, x16 the
+    /// region's entry): the jump cache's code for the pc if it holds it and is not the guarded
+    /// region itself, else the exit. NZCV is the guest's: compares are EOR and CBZ.
+    /// </summary>
+    private void AddArm64StaleStub(long jump)
+    {
+        var a = Arm;
+        a.Reset();
+        int exit = a.NewLabel();
+        a.Lsr(9, 17, 2);
+        a.MovImm(10, L.JumpHash);
+        a.Mul(9, 9, 10);
+        a.Lsr(9, 9, 64 - L.JumpBits);
+        a.MovImm(10, (ulong)jump);
+        a.Add(9, 10, 9, 5);
+        a.Ldr(10, 28, L.Epoch);
+        a.Eor(10, 10, 17);
+        a.Ldr(11, 9, 0);
+        a.Eor(10, 10, 11);
+        a.Cbnz(10, exit);
+        a.Ldr(10, 9, 16);
+        a.Ldr(10, 10, 0);
+        a.Ldr(11, 28, L.Gen);
+        a.Eor(10, 10, 11);
+        a.Cbnz(10, exit);
+        a.Ldr(10, 9, 8);
+        a.Eor(11, 10, 16);
+        a.Cbz(11, exit);
+        a.Br(10);
+        a.Bind(exit);
+        a.Ldr(9, 28, L.A64Exit);
+        a.Br(9);
+        a.Resolve();
+        byte* at = _arena + _stubsEnd;
+        JitWritable(true);
+        a.CopyTo(_write + _stubsEnd);
+        JitWritable(false);
+        FlushCache(_write + _stubsEnd, at, a.Length);
+        StaleStub = (long)at;
+        _used = _stubsEnd = (_stubsEnd + a.Length + 63) & ~63;
+    }
+
+    /// <summary>A word that is always 0, which no flush generation is: the cell of links not made yet.</summary>
+    private readonly ulong* _zeroCell = (ulong*)NativeMemory.AllocZeroed(64);
+
+    public long ZeroCell => (long)_zeroCell;
+
+    // ---- x64 direct links ---------------------------------------------------------------
+    //
+    // An x64 exit to a static pc outside its region is
+    //
+    //     mov rdx, cell        ; 10 bytes: the target page's cell (at first the zero word)
+    //     mov rdx, [rdx]
+    //     cmp rdx, [r15+Gen]
+    //     jne unlinked
+    //     jmp target           ; rel32: at first to unlinked
+    //   unlinked:
+    //     mov rax, pc ; mov dword [r15+LinkSite], number + 1 ; jmp exit
+    //
+    // and the dispatcher, once it has found the code for pc and is about to run it, points the
+    // site at it (Link). The check passes the code (and the verifier its form) with the zero word,
+    // and Link writes only the cell of a block the dispatcher has just found holding and that
+    // block's entry, so the link stands where a {code, cell} slot did: while the target's page
+    // holds, and up to the target's entry guard once it no longer does. Nothing else writes code.
+
+    private readonly List<(long Mov, long Jmp)> _sites = [];
+
+    /// <summary>The number the next region's first link site gets.</summary>
+    public int SiteCount => _sites.Count;
+
+    /// <summary>Records a region's link sites, at its code's address, in the order their numbers were given.</summary>
+    public void AddSites(X64 code, nint at, nint cold, List<(int Mov, int Jmp)> sites)
+    {
+        lock (_sites)
+            foreach (var (mov, jmp) in sites) _sites.Add((code.RunAt(mov, at, cold), code.RunAt(jmp, at, cold)));
+    }
+
+    /// <summary>Link sites written (traces).</summary>
+    public long Links { get; private set; }
+
+    /// <summary>Points link site number n at code whose page's cell is cell (x64; the code not running).</summary>
+    public void Link(int n, ulong* cell, nint target)
+    {
+        long mov, jmp;
+        // The native worker adds sites meanwhile (only the guest's thread empties the arena).
+        lock (_sites)
+        {
+            if ((uint)n >= (uint)_sites.Count) return;
+            (mov, jmp) = _sites[n];
+        }
+        long rel = (long)target - (jmp + 5);
+        if (rel != (int)rel) return;
+        ulong* imm = (ulong*)(_write + ((byte*)mov - _arena) + 2);
+        int* disp = (int*)(_write + ((byte*)jmp - _arena) + 1);
+        // Linked again after its page's cell moved on (the same values): code left as it is.
+        if (*imm == (ulong)cell && *disp == (int)rel) return;
+        *imm = (ulong)cell;
+        *disp = (int)rel;
+        Links++;
+    }
+
+    /// <summary>Points the cells of link slots made by <see cref="NewSlot"/> (n words of 16 bytes, {code, cell} or {code, cell, pc, code, cell, pc}) at the zero word.</summary>
+    public void ZeroCells(long slot, int n)
+    {
+        ulong* p = (ulong*)slot;
+        p[1] = (ulong)_zeroCell;
+        if (n == 3) p[4] = (ulong)_zeroCell;
+    }
+
     private static readonly string? s_dump = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DUMP");
+
+    /// <summary>The assembler <see cref="Arm64Emitter"/> writes each translation with, reused.</summary>
+    public Arm64 Arm { get; } = new();
+
+    /// <summary>The checker of arm64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
+    public Arm64Verifier? Verifier => CodeCheck.Enabled ? _verifier ??= new Arm64Verifier((long)_slots, (long)(_slots + 2 * SlotCount)) : null;
+
+    /// <summary>The checker of x64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
+    public X64Verifier? X64Check => CodeCheck.Enabled ? _x64Check ??= new X64Verifier((long)_slots, (long)(_slots + 2 * SlotCount), (long)_zeroCell) : null;
+
+    private Arm64Verifier? _verifier;
+    private X64Verifier? _x64Check;
+
+    /// <summary>arm64: the stub that makes code written through the writable view visible to instruction fetch.</summary>
+    private nint _flush, _isb, _serialize;
+
+    /// <summary>
+    /// Makes this thread see the code another thread added since it last ran any (cross-modifying
+    /// code): ISB on arm64, a serializing CPUID on x64.
+    /// </summary>
+    public void Synchronize()
+    {
+        if (IsArm64) ((delegate* unmanaged<void>)_isb)();
+        else if (_serialize != 0) ((delegate* unmanaged<void>)_serialize)();
+        else if (X86Base.IsSupported) X86Base.CpuId(0, 0);
+    }
+
+    private void FlushCache(byte* write, byte* exec, int length)
+    {
+        if (OperatingSystem.IsWindows()) FlushInstructionCache(GetCurrentProcess(), (nint)exec, (nuint)length);
+        else if (OperatingSystem.IsMacOS()) SysIcacheInvalidate((nint)exec, (nuint)length);
+        else ((delegate* unmanaged<byte*, byte*, nint, void>)_flush)(write, exec, length);
+    }
+
+    /// <summary>macOS: makes the MAP_JIT arena writable (and not executable) for this thread, or back.</summary>
+    private static void JitWritable(bool writable)
+    {
+        if (OperatingSystem.IsMacOS()) PthreadJitWriteProtect(writable ? 0 : 1);
+    }
+
+    // arm64: windows of WindowSize bytes from the stubs' end, hot code from a window's start, cold
+    // code from WindowHot into it: a conditional branch (1 MiB) reaches across one.
+    private const int WindowSize = 512 << 10, WindowHot = 192 << 10;
+    private int _window = -1, _windowCold, _a64Bytes;
+
+    /// <summary>Starts the next window; false if the arena has none.</summary>
+    private bool NextWindow()
+    {
+        // Windows start at multiples of WindowSize; the first one's hot code after the stubs.
+        int at = _window < 0 ? 0 : _window + WindowSize;
+        if (at + WindowSize > (int)ArenaSize) return false;
+        _window = at;
+        _used = Math.Max(at, _stubsEnd);
+        _windowCold = Math.Max(at + WindowHot, _used);
+        if (at + WindowSize > _committed) Commit(ref _committed, at + WindowSize);
+        return true;
+    }
+
+    /// <summary>
+    /// Copies arm64 code in, its cold part (<see cref="Arm64.Split"/>) apart where its branches
+    /// reach (else in one piece); 0 if the arena is full. The code's branches are resolved for
+    /// where it goes.
+    /// </summary>
+    public nint Add(Arm64 code, ulong pc = 0)
+    {
+        if (_window < 0 && !NextWindow()) return 0;
+        int len = code.Length, split = code.Split;
+        int hot = split < 0 ? len : 4 * split, rest = len - hot;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            int windowEnd = _window + WindowSize;
+            if (rest > 0 && _used + hot <= _window + WindowHot && _windowCold + rest <= windowEnd
+                && code.Resolve((long)(_arena + _used), (long)(_arena + _windowCold)))
+            {
+                byte* at = _arena + _used, c = _arena + _windowCold;
+                code.SetEntry((ulong)at);
+                code.Placed((long)at, (long)c);
+                JitWritable(true);
+                code.CopyTo(_write + _used, 0, split);
+                code.CopyTo(_write + _windowCold, split, len / 4 - split);
+                JitWritable(false);
+                FlushCache(_write + _used, at, hot);
+                FlushCache(_write + _windowCold, c, rest);
+                if (s_dump != null) { Dump(at, hot, pc); Dump(c, rest, pc); }
+                _used = (_used + hot + 15) & ~15;
+                _windowCold = (_windowCold + rest + 15) & ~15;
+                _a64Bytes += len;
+                return (nint)at;
+            }
+            // In one piece: in the hot part's room, else from the cold part's on.
+            bool inHot = _used + len <= _window + WindowHot;
+            int place = inHot ? _used : _windowCold + len <= windowEnd ? _windowCold : -1;
+            if (place >= 0 && code.Resolve(0, 0))
+            {
+                byte* at = _arena + place;
+                code.SetEntry((ulong)at);
+                code.Placed((long)at, 0);
+                JitWritable(true);
+                code.CopyTo(_write + place, 0, len / 4);
+                JitWritable(false);
+                FlushCache(_write + place, at, len);
+                if (s_dump != null) Dump(at, len, pc);
+                if (inHot) _used = (_used + len + 15) & ~15;
+                else _windowCold = (_windowCold + len + 15) & ~15;
+                _a64Bytes += len;
+                return (nint)at;
+            }
+            if (len > WindowSize - WindowHot || !NextWindow()) return 0;
+        }
+        return 0;
+    }
+
+    private void Dump(byte* at, int length, ulong pc)
+    {
+        // Profiling: {address, length, guest pc, code} records.
+        using var f = new FileStream(s_dump!, FileMode.Append);
+        Span<byte> head = stackalloc byte[20];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head, (ulong)at);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(head[8..], length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head[12..], pc);
+        f.Write(head);
+        f.Write(new ReadOnlySpan<byte>(_write + (at - _arena), length));
+    }
+
+    // ---- arm64 stubs ----------------------------------------------------------------
+
+    /// <summary>
+    /// The entry, ulong (nint state, nint code), at the start; returns the exit's index. The entry
+    /// saves the callee-saved registers (with d8-d15: the code uses every V register), loads the
+    /// guest's from the state, the budget and NZCV, and branches to the code; the exit (x17 the
+    /// next pc) stores them and returns x17.
+    /// </summary>
+    private static int EmitArm64Entry(Arm64 a)
+    {
+        const int S = Arm64Emitter.S, B = Arm64Emitter.Budget;
+        a.StpPre(29, 30, 31, -16);
+        a.AddImm(29, 31, 0);
+        for (int r = 19; r < 29; r += 2) a.StpPre(r, r + 1, 31, -16);
+        for (int r = 8; r < 16; r += 2) a.StpPre(r, r + 1, 31, -16, true);
+        a.Mov(S, 0);
+        a.Mov(16, 1);
+        for (int g = 0; g < 32; g++)
+            if (Arm64Emitter.Map[g] >= 0) a.Ldr(Arm64Emitter.Map[g], S, L.X + 8 * g);
+        a.Ldr(B, S, L.Budget);
+        a.LdrW(9, S, L.Nzcv);
+        a.MsrNzcv(9);
+        a.Br(16);
+        int exit = a.Count;
+        a.Str(B, S, L.Budget);
+        a.MrsNzcv(9);
+        a.StrW(9, S, L.Nzcv);
+        a.StrW(Arm64.Zr, S, L.FlagKind);
+        for (int g = 0; g < 32; g++)
+            if (Arm64Emitter.Map[g] >= 0) a.Str(Arm64Emitter.Map[g], S, L.X + 8 * g);
+        a.Mov(0, 17);
+        for (int r = 14; r >= 8; r -= 2) a.LdpPost(r, r + 1, 31, 16, true);
+        for (int r = 27; r >= 19; r -= 2) a.LdpPost(r, r + 1, 31, 16);
+        a.LdpPost(29, 30, 31, 16);
+        a.Ret();
+        return exit;
+    }
+
+    /// <summary>
+    /// A call out of translated code (by BLR through the state): the TLB miss (x17 the guest
+    /// address, x11 the page of its last byte, x9 the access's info; x16 the host address, or 0)
+    /// or the <see cref="SimdFp"/> helper (x9 group &lt;&lt; 32 | word; x16 0, or 1 for kwemu).
+    /// The guest's registers and NZCV are kept (NZCV through the state, where the helper reads and
+    /// writes it); x9-x11, x16 and x30 are not.
+    /// </summary>
+    private static void EmitArm64Call(Arm64 a, long fn, bool write, bool miss)
+    {
+        const int S = Arm64Emitter.S;
+        int slow = a.NewLabel();
+        if (miss)
+        {
+            // The second way first.
+            int h = write ? 16 : 0;
+            a.Ubfx(16, 17, 12, L.TlbBits);
+            a.Add(16, S, 16, 5);
+            a.AddImm(16, 16, L.Tlb2 - L.Tlb);
+            a.Ldr(10, 16, L.Tlb + h);
+            a.Eor(10, 10, 11);
+            a.Cbnz(10, slow);
+            a.Ldr(16, 16, L.Tlb + h + 8);
+            a.Ubfx(10, 17, 0, 12);
+            a.Add(16, 16, 10);
+            a.Ret();
+        }
+        a.Bind(slow);
+        ReadOnlySpan<(int, int)> pairs = [(0, 1), (2, 3), (4, 5), (6, 7), (8, 12), (13, 14), (15, 17), (30, 9)];
+        foreach (var (r, r2) in pairs) a.StpPre(r, r2, 31, -16);
+        a.MrsNzcv(10);
+        a.StrW(10, S, L.Nzcv);
+        a.StrW(Arm64.Zr, S, L.FlagKind);
+        a.Mov(0, S);
+        if (miss)
+        {
+            a.Mov(1, 17);
+            a.Mov(2, 9, false);
+        }
+        else
+        {
+            a.Mov(1, 9, false);
+            a.Lsr(2, 9, 32);
+        }
+        a.MovImm(10, (ulong)fn);
+        a.Blr(10);
+        a.Mov(16, 0);
+        a.LdrW(10, S, L.Nzcv);
+        a.MsrNzcv(10);
+        for (int k = pairs.Length - 1; k >= 0; k--) a.LdpPost(pairs[k].Item1, pairs[k].Item2, 31, 16);
+        a.Ret();
+    }
+
+    /// <summary>
+    /// void (byte* write, byte* exec, nint length): cleans the data cache lines written through
+    /// the writable view to the point of unification and invalidates the instruction cache lines
+    /// of the executable one (line sizes from CTR_EL0).
+    /// </summary>
+    private static void EmitArm64Flush(Arm64 a)
+    {
+        a.MrsCtr(9);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            int start = pass == 0 ? 0 : 1, loop = a.NewLabel();
+            // x10 = the line size in bytes: 4 << log2 of words.
+            a.Ubfx(10, 9, pass == 0 ? 16 : 0, 4);
+            a.MovImm(11, 4);
+            a.Emit(0x9ac02000 | 10u << 16 | 11u << 5 | 10); // lslv x10, x11, x10
+            a.SubImm(13, 10, 1);
+            a.Bic(12, start, 13);
+            a.Add(14, start, 2);
+            a.Bind(loop);
+            if (pass == 0) a.DcCvau(12);
+            else a.IcIvau(12);
+            a.Add(12, 12, 10);
+            a.Emit(0xeb0e019f); // cmp x12, x14
+            a.BCond(3, loop); // b.lo
+            a.DsbIsh();
+        }
+        a.Isb();
+        a.Ret();
+    }
 
     /// <summary>Copies code in; 0 if the arena is full (empty it with <see cref="Clear"/>).</summary>
     public nint Add(X64 code, ulong pc = 0)
     {
         if (_used + code.Length > (int)ArenaSize) return 0;
-        if (_used + code.Length > _committed) Commit(_used + code.Length);
+        if (_used + code.Length > _committed) Commit(ref _committed, _used + code.Length);
         byte* at = _arena + _used;
         code.CopyTo(_write + _used, at);
-        if (s_dump != null)
-        {
-            // Profiling: {address, length, guest pc, code} records.
-            using var f = new FileStream(s_dump, FileMode.Append);
-            Span<byte> head = stackalloc byte[20];
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head, (ulong)at);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(head[8..], code.Length);
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(head[12..], pc);
-            f.Write(head);
-            f.Write(new ReadOnlySpan<byte>(_write + (at - _arena), code.Length));
-        }
+        Record(at, code.Length, pc);
         _used = (_used + code.Length + 15) & ~15;
         return (nint)at;
+    }
+
+    /// <summary>Copies x64 code in, its cold part (if any) apart: where it starts, 0 if the arena is full.</summary>
+    public nint Add(X64 code, ulong pc, out nint cold)
+    {
+        cold = 0;
+        if (code.Split < 0) return Add(code, pc);
+        int hot = code.Split, rest = code.Length - hot;
+        if (_used + hot > ColdStart || _coldUsed + rest > (int)ArenaSize) return 0;
+        if (_used + hot > _committed) Commit(ref _committed, _used + hot);
+        if (_coldUsed + rest > _coldCommitted) Commit(ref _coldCommitted, _coldUsed + rest);
+        byte* at = _arena + _used, c = _arena + _coldUsed;
+        code.CopyTo(_write + _used, at, _write + _coldUsed, c);
+        Record(at, hot, pc);
+        Record(c, rest, pc);
+        _used = (_used + hot + 15) & ~15;
+        _coldUsed = (_coldUsed + rest + 15) & ~15;
+        cold = (nint)c;
+        return (nint)at;
+    }
+
+    private void Record(byte* at, int length, ulong pc)
+    {
+        if (s_dump != null) Dump(at, length, pc);
     }
 
     /// <summary>Drops every translation's code (none may be running).</summary>
@@ -208,11 +656,53 @@ internal sealed unsafe class NativeCode : IDisposable
     public X64 Assembler { get; } = new();
 
     /// <summary>Bytes of the arena in use (the stubs and the code).</summary>
-    public int Used => _used;
+    public int Used => IsArm64 ? _stubsEnd + _a64Bytes : _used + (_coldUsed - ColdStart);
 
-    public void Clear() => (_used, _slotsUsed) = (_stubsEnd, 0);
+    public void Clear()
+    {
+        lock (_sites) _sites.Clear();
+        (_used, _slotsUsed, _coldUsed, _window, _a64Bytes) = (_stubsEnd, 0, ColdStart, -1, 0);
+        Generation++;
+    }
 
-    public bool Full => _used > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
+    /// <summary>How many times the arena was emptied: code from an earlier one is gone.</summary>
+    public int Generation { get; private set; }
+
+    /// <summary>Makes x64 code's entry no-op (<see cref="NativeEmitter.GuardNop"/>) a jump to stale.</summary>
+    public void Guard(nint entry, nint stale)
+    {
+        if (IsArm64)
+        {
+            // b stale (Arm64Emitter: in the region's window, in reach).
+            PutWord(entry, 0x14000000 | (uint)((stale - entry) / 4) & 0x3ffffff);
+            return;
+        }
+        byte* w = _write + ((byte*)entry - _arena);
+        *(int*)(w + 1) = (int)(stale - (entry + NativeEmitter.GuardSize));
+        w[0] = 0xe9;
+    }
+
+    /// <summary>Gives x64 code's entry its no-op back.</summary>
+    public void Unguard(nint entry)
+    {
+        if (IsArm64) PutWord(entry, Arm64Emitter.GuardNop);
+        else NativeEmitter.GuardNop.CopyTo(new Span<byte>(_write + ((byte*)entry - _arena), NativeEmitter.GuardSize));
+    }
+
+    /// <summary>arm64: writes the word of code at at, made visible to this thread (and, by the flush, to the others).</summary>
+    private void PutWord(nint at, uint word)
+    {
+        byte* w = _write + ((byte*)at - _arena);
+        JitWritable(true);
+        *(uint*)w = word;
+        JitWritable(false);
+        FlushCache(w, (byte*)at, 4);
+        Synchronize();
+    }
+
+    public bool Full => IsArm64
+        ? _window + 2 * WindowSize > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096
+        : _used > ColdStart - (1 << 20) || _coldUsed > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096;
 
     /// <summary>A new link for an exit (unlinked), or 0 if there are none left (until <see cref="Clear"/>).</summary>
     public long NewSlot(int n = 1)
@@ -225,14 +715,14 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     /// <summary>Windows: commits the section up to at least <paramref name="end"/> bytes, in both views.</summary>
-    private void Commit(int end)
+    private void Commit(ref int committed, int end)
     {
         int to = (int)Math.Min((long)ArenaSize, ((long)end + CommitStep - 1) / CommitStep * CommitStep);
-        nuint n = (nuint)(to - _committed);
-        if (VirtualAlloc((nint)(_write + _committed), n, MemCommit, PageReadWrite) == 0
-            || VirtualAlloc((nint)(_arena + _committed), n, MemCommit, PageExecuteRead) == 0)
+        nuint n = (nuint)(to - committed);
+        if (VirtualAlloc((nint)(_write + committed), n, MemCommit, PageReadWrite) == 0
+            || VirtualAlloc((nint)(_arena + committed), n, MemCommit, PageExecuteRead) == 0)
             throw new InvalidOperationException($"bbjit: VirtualAlloc could not commit the code arena ({Marshal.GetLastPInvokeError()})");
-        _committed = to;
+        committed = to;
     }
 
     public void Dispose()
@@ -244,6 +734,10 @@ internal sealed unsafe class NativeCode : IDisposable
                 UnmapViewOfFile((nint)_arena);
                 UnmapViewOfFile((nint)_write);
             }
+            else if (_write == _arena)
+            {
+                Munmap((nint)_arena, ArenaSize);
+            }
             else
             {
                 Munmap((nint)_arena, ArenaSize);
@@ -251,6 +745,7 @@ internal sealed unsafe class NativeCode : IDisposable
             }
         }
         NativeMemory.Free(_slots);
+        NativeMemory.Free(_zeroCell);
     }
 
     /// <summary>
@@ -264,7 +759,9 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb2 + h, R.Rcx));
         a.J(CC.NE, slow);
         a.Load(R.Rdx, new Mem(R.R15, L.Tlb2 + h + 8, R.Rcx));
-        a.Alu(X64.Add, R.Rdx, R.Rax);
+        a.Mov(R.Rcx, R.Rax, false);
+        a.AluImm(X64.And, R.Rcx, 0xfff, false);
+        a.Alu(X64.Add, R.Rdx, R.Rcx);
         a.Ret();
         a.Bind(slow);
         // Translated code runs with rsp 16-byte aligned: with the return address, six registers
@@ -386,7 +883,19 @@ internal sealed unsafe class NativeCode : IDisposable
     [DllImport("libc", EntryPoint = "munmap")]
     private static extern int Munmap(nint addr, nuint length);
 
-    private const int ProtRead = 1, ProtWrite = 2, ProtExec = 4, MapShared = 1;
+    private const int ProtRead = 1, ProtWrite = 2, ProtExec = 4, MapShared = 1, MapPrivate = 2, MacMapAnon = 0x1000, MacMapJit = 0x800;
+
+    [DllImport("libSystem.dylib", EntryPoint = "pthread_jit_write_protect_np")]
+    private static extern void PthreadJitWriteProtect(int enabled);
+
+    [DllImport("libSystem.dylib", EntryPoint = "sys_icache_invalidate")]
+    private static extern void SysIcacheInvalidate(nint start, nuint length);
+
+    [DllImport("kernel32", EntryPoint = "FlushInstructionCache")]
+    private static extern int FlushInstructionCache(nint process, nint address, nuint size);
+
+    [DllImport("kernel32", EntryPoint = "GetCurrentProcess")]
+    private static extern nint GetCurrentProcess();
     private const uint MfdCloexec = 1, MfdExec = 0x10;
 
     [DllImport("libc", EntryPoint = "memfd_create", SetLastError = true)]

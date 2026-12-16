@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+
 namespace CsLinux.Jit.Block;
 
 /// <summary>x64 general registers, by their encoding.</summary>
@@ -32,29 +35,58 @@ internal sealed class X64
 
     public ReadOnlySpan<byte> Code => _buf.AsSpan(0, Length);
 
+    // Translation writes every byte through these (1.4% of the SDK workload's time when Byte was a
+    // call): they inline, the buffer grows out of line.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Byte(int b)
     {
         int at = Length;
-        if ((uint)at >= (uint)_buf.Length) Array.Resize(ref _buf, _buf.Length * 2);
-        _buf[at] = (byte)b;
+        byte[] buf = _buf;
+        if ((uint)at >= (uint)buf.Length) buf = Grow(1);
+        buf[at] = (byte)b;
         Length = at + 1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private byte[] Grow(int n)
+    {
+        int size = _buf.Length * 2;
+        while (size < Length + n) size *= 2;
+        Array.Resize(ref _buf, size);
+        return _buf;
     }
 
     /// <summary>Empties the buffer for new code (its memory kept).</summary>
     public void Reset()
     {
         Length = 0;
+        Split = -1;
         _labels.Clear();
         _fixups.Clear();
         _abs.Clear();
+        _startLeas.Clear();
     }
 
+    /// <summary>
+    /// Where the code's cold part starts (-1: none), which <see cref="CopyTo(byte*, byte*, byte*, byte*)"/>
+    /// puts elsewhere, away from the hot parts of other code.
+    /// </summary>
+    public int Split { get; private set; } = -1;
+
+    /// <summary>What follows is cold.</summary>
+    public void MarkCold() => Split = Length;
+
+    /// <summary>The rel32 offsets of <see cref="LeaStart"/>s.</summary>
+    private readonly List<int> _startLeas = [];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void I32(int v)
     {
-        Byte(v);
-        Byte(v >> 8);
-        Byte(v >> 16);
-        Byte(v >> 24);
+        int at = Length;
+        byte[] buf = _buf;
+        if ((uint)at > (uint)(buf.Length - 4)) buf = Grow(4);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(at, 4), v);
+        Length = at + 4;
     }
 
     private void I64(ulong v)
@@ -75,6 +107,20 @@ internal sealed class X64
 
     public bool Bound(int label) => _labels[label] >= 0;
 
+    /// <summary>dst = the address the code starts at (lea dst, [rip - here]).</summary>
+    public void LeaStart(R dst)
+    {
+        int r = (int)dst;
+        Byte(0x48 | (r >= 8 ? 4 : 0));
+        Byte(0x8d);
+        Byte(0x05 | (r & 7) << 3);
+        _startLeas.Add(Length);
+        I32(-(Length + 4));
+    }
+
+    /// <summary>Where a bound label is, from the start of the code.</summary>
+    public int Offset(int label) => _labels[label];
+
     /// <summary>Patches the jumps to their labels; every label used must be bound.</summary>
     public void Resolve()
     {
@@ -88,7 +134,6 @@ internal sealed class X64
             _buf[at + 2] = (byte)(rel >> 16);
             _buf[at + 3] = (byte)(rel >> 24);
         }
-        _fixups.Clear();
     }
 
     private void Rel(int label)
@@ -226,6 +271,15 @@ internal sealed class X64
             case 2: Byte(0x66); RM(false, 0xc7, 0, m); Byte(imm); Byte(imm >> 8); break;
             default: RM(false, 0xc6, 0, m); Byte(imm); break;
         }
+    }
+
+    /// <summary>mov dst, imm64 in its 10-byte form, whatever the value (an immediate patched later).</summary>
+    public void MovAbs(R dst, ulong imm)
+    {
+        RexRR(true, 0, (int)dst);
+        Byte(0xb8 + ((int)dst & 7));
+        I32((int)imm);
+        I32((int)(imm >> 32));
     }
 
     /// <summary>mov dst, imm (the shortest form).</summary>
@@ -447,6 +501,9 @@ internal sealed class X64
 
     private readonly List<(int At, long Target)> _abs = [];
 
+    /// <summary>The jumps and calls to absolute addresses: {offset of their rel32, target}.</summary>
+    public ReadOnlySpan<(int At, long Target)> Absolutes => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_abs);
+
     /// <summary>A jump to an absolute address: rel32, fixed when the code is copied to where it runs.</summary>
     public void JmpTo(long target)
     {
@@ -488,6 +545,33 @@ internal sealed class X64
             *(int*)(dst + at) = (int)rel;
         }
     }
+
+    /// <summary>
+    /// Copies the code before <see cref="Split"/> to hot and the rest to cold (each written at its
+    /// dst, run at its run), fixing the jumps between them and to absolute addresses and the
+    /// LEAs of the start: the same code, in two places.
+    /// </summary>
+    public unsafe void CopyTo(byte* hotDst, byte* hotRun, byte* coldDst, byte* coldRun)
+    {
+        Resolve();
+        int split = Split;
+        Code[..split].CopyTo(new Span<byte>(hotDst, split));
+        Code[split..].CopyTo(new Span<byte>(coldDst, Length - split));
+        long Run(int offset) => offset < split ? (long)hotRun + offset : (long)coldRun + (offset - split);
+        byte* Dst(int offset) => offset < split ? hotDst + offset : coldDst + (offset - split);
+        void Put(int at, long target)
+        {
+            long rel = target - (Run(at) + 4);
+            if (rel is < int.MinValue or > int.MaxValue) throw new InvalidOperationException("x64: jump out of reach");
+            *(int*)Dst(at) = (int)rel;
+        }
+        foreach (var (at, label) in _fixups) Put(at, Run(_labels[label]));
+        foreach (var (at, target) in _abs) Put(at, target);
+        foreach (int at in _startLeas) Put(at, (long)hotRun);
+    }
+
+    /// <summary>Where offset runs, after <see cref="CopyTo(byte*, byte*, byte*, byte*)"/> to hotRun and coldRun.</summary>
+    public long RunAt(int offset, long hotRun, long coldRun) => Split < 0 || offset < Split ? hotRun + offset : coldRun + (offset - Split);
 
     /// <summary>bt r, bit: CF = the bit.</summary>
     public void Bt(R r, int bit, bool w = true)

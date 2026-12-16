@@ -16,8 +16,8 @@ namespace CsLinux.Jit.Block;
 /// BasicBlockJIT): <see cref="Run"/> takes kwemu's kw_run in the kernel's function table, and
 /// the TLB hooks follow kw_set_pgd, kw_flush_tlb_all and kw_flush_tlb_range. A block (straight-line
 /// code up to a branch) that has started <see cref="Threshold"/> times is translated to IL, which
-/// .NET compiles on a thread of the pool; until then, and for what the translator does not take,
-/// kwemu runs the guest's code.
+/// .NET compiles on a thread of the pool (to x64 after <see cref="X64Threshold"/>); until then,
+/// and for what the translator does not take, kwemu runs the guest's code.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -46,8 +46,20 @@ internal sealed unsafe class BlockCpu
 
     private const int MaxBlock = 64, PageSize = 4096;
 
-    /// <summary>How many times a block starts on kwemu before it is translated.</summary>
+    /// <summary>How many times a block starts on kwemu before it is translated to IL (.NET compiles it).</summary>
     public const int Threshold = 16;
+
+    /// <summary>
+    /// How many times before it is translated to x64: each start of a cold block on kwemu costs a call
+    /// into kw_run, and x64 links do not end when code is dropped (it is guarded), so more code costs
+    /// less than it did. The SDK's new and build took 10-15% less than with <see cref="Threshold"/>; 2
+    /// was no better.
+    /// arm64's links still end on every drop (<see cref="L.LinkGen"/>): it keeps <see cref="Threshold"/>.
+    /// </summary>
+    public const int X64Threshold = 4;
+
+    /// <summary>This CPU's threshold: <see cref="X64Threshold"/> with x64 code, else <see cref="Threshold"/>.</summary>
+    private readonly int _threshold = Threshold;
 
     /// <summary>Blocks before every translation is dropped (their methods are collected).</summary>
     // Guest dotnet new/build/run translates about a million blocks: fewer, and it starts over.
@@ -94,7 +106,7 @@ internal sealed unsafe class BlockCpu
     private struct Counters
     {
         public int Translated, Refused, Dropped, Resets, Misses;
-        public long GuestInsns, Native, Kwemu;
+        public long GuestInsns, Native, Kwemu, Guards;
         public long Native2, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
@@ -207,11 +219,21 @@ internal sealed unsafe class BlockCpu
         public nint Fn;
         /// <summary>Its x64 code (<see cref="NativeEmitter"/>), if it has some.</summary>
         public nint Native;
+        /// <summary>
+        /// x64 code only: where its entry jumps once guarded (<see cref="Guard"/>), and the arena's
+        /// generation the code is in.
+        /// </summary>
+        public nint Stale;
+        public int ArenaGen;
+        /// <summary>Its entry jumps to <see cref="Stale"/>: links to it stop there.</summary>
+        public bool Guarded;
         public object? Target;
         public Func<nint, ulong>? Del;
         /// <summary>No instruction writes memory or ends in an SVC (<see cref="Verify"/> can check it).</summary>
         public bool Pure = code != null && Array.TrueForAll(code, i => !i.Stores && i.Op != Op.Svc);
         public uint[]? Words;
+        /// <summary>The <see cref="_resetGen"/> it was made in: the native worker drops it after a reset.</summary>
+        public int ResetGen;
     }
 
     private const ulong Dead = ulong.MaxValue;
@@ -233,7 +255,14 @@ internal sealed unsafe class BlockCpu
         {
             _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative);
             _xjump = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
+            *(long*)(_s + L.A64Exit) = _nc.Exit;
+            *(long*)(_s + L.A64Miss) = _nc.MissStub[0];
+            *(long*)(_s + L.A64MissW) = _nc.MissStub[1];
+            *(long*)(_s + L.A64Helper) = _nc.HelperStub;
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
+            _nc.AddStaleStub((long)_xjump);
+            *(long*)(_s + L.A64Stale) = _nc.StaleStub;
+            if (!NativeCode.IsArm64) _threshold = X64Threshold;
         }
         *(ulong*)(_s + L.Gen) = _gen;
         *(ulong*)(_s + L.LinkGen) = 1;
@@ -274,10 +303,11 @@ internal sealed unsafe class BlockCpu
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
-        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)}");
-        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit");
-        if (s_trace) Console.Error.WriteLine("bbjit: unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
+        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links}");
+        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
+        if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
+        StopNative();
         if (_self.IsAllocated) _self.Free();
         NativeMemory.AlignedFree(_s);
         NativeMemory.AlignedFree(_native);
@@ -357,6 +387,7 @@ internal sealed unsafe class BlockCpu
         *(nint*)(_s + L.Irq) = (nint)irq;
         *(nint*)(_s + L.VRegs) = (nint)(_base + regs + RegsV);
         LoadRegs(regs);
+        _linkSite = 0;
         int turns = 0;
         while (true)
         {
@@ -368,6 +399,9 @@ internal sealed unsafe class BlockCpu
             if ((++turns & 255) == 0 && _machine.Exited) throw StackDropped.Instance;
             if (s_trace && (++_watch & ((1 << 22) - 1)) == 0) Console.Error.WriteLine($"bbjit: watch pc {_pc:x} cold {_c.ColdCalls} kwemu {_c.KwemuCalls} calls {_c.Calls} exits {_c.ExitKwemu} native {_c.Native}");
             var b = Lookup(cpu, _pc);
+            // The exit that came here asked to be linked to the code for _pc (x64).
+            int site = _linkPc == _pc ? _linkSite : 0;
+            _linkSite = 0;
             if (b == null || !b.Ready)
             {
                 if (b != null && b.N > 0 && ++b.Waits == Impatient && RuntimeFeature.IsDynamicCodeSupported) Enqueue(b, hot: true);
@@ -387,7 +421,17 @@ internal sealed unsafe class BlockCpu
             int ji = JumpIndex(_pc);
             if (b.Native != 0)
             {
+                // Code the native worker added since this thread last ran new code: made visible.
+                int published = Volatile.Read(ref _published);
+                if (published != _synced)
+                {
+                    _synced = published;
+                    _nc!.Synchronize();
+                }
+                // It holds (Lookup found it so): links into it run it again.
+                Unguard(b);
                 if (_xjump[4 * ji] != (_pc ^ _epoch)) CacheX(b, ji);
+                if (site != 0) LinkSite(site - 1, b);
             }
             else if (_native[4 * ji] != (_pc ^ _epoch) && b.Fn != 0) CacheNative(b, ji);
             long lim = (long)Math.Min(left, (ulong)MaxRun);
@@ -396,6 +440,16 @@ internal sealed unsafe class BlockCpu
             _linesDirty = true;
             int reason = Reason;
             Reason = 0;
+            if (*(int*)(_s + L.LinkSite) is int ls and not 0)
+            {
+                *(int*)(_s + L.LinkSite) = 0;
+                if (reason == Exit.Next)
+                {
+                    _linkSite = ls;
+                    _linkPc = next;
+                    _linkArena = _nc!.Generation;
+                }
+            }
             _c.Calls++;
             if (reason == Exit.Kwemu) _c.ExitKwemu++; else if (reason == Exit.Budget) _c.ExitBudget++; else if (reason == Exit.Next) _c.ExitNext++;
             ulong ran = (ulong)(lim - Budget);
@@ -588,7 +642,7 @@ internal sealed unsafe class BlockCpu
         if (second[0] == vpn)
         {
             (first[0], first[1], second[0], second[1]) = (second[0], second[1], first[0], first[1]);
-            return (nint)(first[1] + va);
+            return (nint)(first[1] + (va & 0xfff));
         }
         _c.Misses++;
         if (!Walk(_cpu, va, write ? AccWrite : AccRead, out ulong lin)) return 0;
@@ -598,7 +652,7 @@ internal sealed unsafe class BlockCpu
             DropPage(lin);
             return 0;
         }
-        SetTlb(vpn, (ulong)_base + lin - (vpn << 12), write);
+        SetTlb(vpn, (ulong)_base + lin, write);
         return (nint)(_base + lin + (va & 0xfff));
     }
 
@@ -809,12 +863,37 @@ internal sealed unsafe class BlockCpu
             for (int i = 0; i < L.TlbSets; i++)
             {
                 ulong* e = (ulong*)(_s + way + i * L.TlbEntry);
-                if (e[2] != InvalidTag && e[3] + (e[2] << 12) == host) (e[2], e[3]) = (InvalidTag, 0);
+                if (e[2] != InvalidTag && e[3] == host) (e[2], e[3]) = (InvalidTag, 0);
             }
         }
     }
 
     // ---- blocks --------------------------------------------------------------------
+
+    /// <summary>
+    /// Stops the links to b's x64 code at its entry, which jumps on to the jump cache's code for its
+    /// pc instead (or out): a link generation for one translation. False where b's code has no such
+    /// entry (arm64), and the links have to end (<see cref="Unlink()"/>).
+    /// </summary>
+    private bool Guard(Block b)
+    {
+        if (b.Stale == 0 || b.ArenaGen != _nc!.Generation) return false;
+        if (!b.Guarded)
+        {
+            _nc.Guard(b.Native, b.Stale);
+            b.Guarded = true;
+            _c.Guards++;
+        }
+        return true;
+    }
+
+    /// <summary>Lets links into b's x64 code run it again: b holds (it is cached or about to run).</summary>
+    private void Unguard(Block b)
+    {
+        if (!b.Guarded) return;
+        if (b.ArenaGen == _nc!.Generation) _nc.Unguard(b.Native);
+        b.Guarded = false;
+    }
 
     /// <summary>Ends the native code's links (<see cref="L.LinkGen"/>): their targets are looked up again.</summary>
     private void Unlink() => ++*(ulong*)(_s + L.LinkGen);
@@ -860,13 +939,32 @@ internal sealed unsafe class BlockCpu
     /// <summary>Runs a ready block from the dispatcher: the guest pc to go on at (the reason in the state).</summary>
     private ulong Invoke(Block b)
     {
-        if (b.Native != 0) return ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
+        if (b.Native != 0)
+        {
+            // The arm64 code keeps NZCV in the host's flags, from the state's (not lazy ones).
+            if (NativeCode.IsArm64 && *(int*)(_s + L.FlagKind) != 0) BlockOps.LoadFlags((nint)_s);
+            return ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
+        }
         return JitCode.Direct ? ((delegate*<object, nint, ulong>)b.Fn)(b.Target!, (nint)_s) : b.Del!((nint)_s);
+    }
+
+    /// <summary>An x64 exit to link (<see cref="L.LinkSite"/>): its number plus one, and the arena's generation it is from.</summary>
+    private int _linkSite, _linkArena;
+    /// <summary>The pc that exit goes to: what runs next may be something else (an interrupt's handler).</summary>
+    private ulong _linkPc;
+
+    /// <summary>Points x64 link site n of this arena generation at b's code (<see cref="NativeCode.Link"/>).</summary>
+    private void LinkSite(int n, Block b)
+    {
+        // Not under the worker's lock (held while it makes a region): only this thread empties the arena.
+        if (s_verify || _linkArena != _nc!.Generation || b.ArenaGen != _linkArena || b.Gen == Dead) return;
+        _nc.Link(n, b.Cell, b.Native);
     }
 
     /// <summary>Puts a block with native code in the jump cache native code reads.</summary>
     private void CacheX(Block b, int i)
     {
+        Unguard(b);
         if (s_verify) return;
         _xjump[4 * i + 1] = (ulong)b.Native;
         _xjump[4 * i + 2] = (ulong)b.Cell;
@@ -961,7 +1059,7 @@ internal sealed unsafe class BlockCpu
         if (!known)
         {
             ref byte count = ref _counts[(int)((pc * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))];
-            if (count < Threshold - 1)
+            if (count < _threshold - 1)
             {
                 count++;
                 return null;
@@ -1022,7 +1120,15 @@ internal sealed unsafe class BlockCpu
             _c.Translated++;
             _c.GuestInsns += code.Length;
             if (nb.More != null) foreach (var (_, c) in nb.More) _c.GuestInsns += c.Length;
-            if (!TryNative(nb) && RuntimeFeature.IsDynamicCodeSupported) Enqueue(nb);
+            if (_nc != null && s_async)
+            {
+                nb.ResetGen = _resetGen;
+                NativeEnqueue(nb);
+            }
+            else if (!TryNative(nb) && RuntimeFeature.IsDynamicCodeSupported)
+            {
+                Enqueue(nb);
+            }
         }
         if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
         ref var page = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, pc >> 12, out _);
@@ -1041,20 +1147,28 @@ internal sealed unsafe class BlockCpu
     {
         if (_nc == null) return false;
         (ulong Pc, Insn[] Code)[] blocks = [(b.Pc, b.Code!), .. b.More ?? []];
-        if (!NativeEmitter.Handles(blocks, out uint refused))
+        if (!(NativeCode.IsArm64 ? Arm64Emitter.Handles(blocks, out uint refused) : NativeEmitter.Handles(blocks, out refused)))
         {
             if (s_trace) Console.Error.WriteLine($"bbjit: not native {b.Pc:x}: {refused:x8}");
             return false;
         }
         long start = Stopwatch.GetTimestamp();
-        nint code = NativeEmitter.Emit(_nc, (long)_xjump, blocks);
-        _compileTicks += Stopwatch.GetElapsedTime(start).Ticks;
+        if (s_a64Dry && !NativeCode.IsArm64 && Arm64Emitter.Handles(blocks, out _)) Arm64Emitter.Emit(_nc, (long)_xjump, blocks, dry: true);
+        nint stale = 0;
+        nint code = NativeCode.IsArm64 ? Arm64Emitter.Emit(_nc, (long)_xjump, blocks, out stale) : NativeEmitter.Emit(_nc, (long)_xjump, blocks, out stale);
+        b.Stale = stale;
+        b.ArenaGen = _nc.Generation;
+        Interlocked.Add(ref _compileTicks, Stopwatch.GetElapsedTime(start).Ticks);
         if (code == 0) return false;
         b.Native = code;
         b.Code = null;
         b.More = null;
+        // Counted before it is ready: a dispatcher that sees it ready sees the count too, and so
+        // synchronizes (ISB) before it runs code it may have fetched before it was written.
+        Interlocked.Increment(ref _published);
+        // Last: the dispatcher runs the code once it sees it ready (volatile: the rest before).
         b.Ready = true;
-        _c.Native2++;
+        Interlocked.Increment(ref _c.Native2);
         return true;
     }
 
@@ -1214,7 +1328,7 @@ internal sealed unsafe class BlockCpu
                 if ((t & 3) != 0 || !seen.Add(t)) continue;
                 // A block with a translation of its own is linked to, not taken in again: regions
                 // that took every known successor translated the same code about five times over.
-                if (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < Threshold / 2) continue;
+                if (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < _threshold / 2) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
@@ -1297,7 +1411,8 @@ internal sealed unsafe class BlockCpu
                     _native[4 * i] = InvalidTag;
                     if (_nc != null) _xjump[4 * i] = InvalidTag;
                 }
-                dropped = true;
+                // Only native code links to native code; its entry guard stops links there.
+                if (b.Native != 0 && !Guard(b)) dropped = true;
             }
             if (dropped) Unlink("vpage");
         }
@@ -1321,7 +1436,7 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     private void Forget(Block b)
     {
-        Unlink("forget");
+        if (b.Native != 0 && !Guard(b)) Unlink("forget");
         int ji = JumpIndex(b.Pc);
         if (_jump[ji].Block == b) _jump[ji] = new JumpEntry { Tag = InvalidTag };
         ulong tag = b.Pc ^ _epoch;
@@ -1352,6 +1467,16 @@ internal sealed unsafe class BlockCpu
 
     private void Reset()
     {
+        // The native worker is not adding code meanwhile; what it has queued is dropped.
+        lock (_nlock)
+        {
+            _resetGen++;
+            ResetLocked();
+        }
+    }
+
+    private void ResetLocked()
+    {
         _c.Resets++;
         _byPc.Clear();
         _pages.Clear();
@@ -1376,6 +1501,80 @@ internal sealed unsafe class BlockCpu
     }
 
     // ---- compiling ------------------------------------------------------------------
+
+    /// <summary>
+    /// Native code is made on a thread of its own (CSLINUX_BBJIT_ASYNC=0: on the guest's, when the
+    /// block is translated): the guest runs the block on kwemu meanwhile, and the making and the
+    /// checking of the code (<see cref="CodeCheck"/>) stay off its path.
+    /// </summary>
+    private static readonly bool s_async = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ASYNC") != "0" && Environment.ProcessorCount > 1;
+
+    private readonly ConcurrentQueue<Block> _nqueue = new();
+    private readonly SemaphoreSlim _nsignal = new(0);
+    /// <summary>Held while the worker makes code, and by <see cref="Reset"/>.</summary>
+    private readonly object _nlock = new();
+    private Thread? _nworker;
+    private volatile bool _nstop;
+    /// <summary>The worker is about to wait or waits: only then does a new block signal it.</summary>
+    private int _nidle;
+    private int _resetGen;
+    /// <summary>Blocks the worker made code for, and how many of those this thread has synchronized with.</summary>
+    private int _published, _synced;
+
+    private void NativeEnqueue(Block b)
+    {
+        _nqueue.Enqueue(b);
+        if (_nworker == null)
+        {
+            _nworker = new Thread(NativeWork) { IsBackground = true, Name = "bbjit native" };
+            _nworker.Start();
+        }
+        // A release on every block contends with the worker for the semaphore's lock.
+        // The enqueue above is interlocked, so this read comes after it (the worker's side
+        // is the exchange below and its second look at the queue).
+        if (Volatile.Read(ref _nidle) != 0 && Interlocked.Exchange(ref _nidle, 0) != 0) _nsignal.Release();
+    }
+
+    private void NativeWork()
+    {
+        while (true)
+        {
+            if (_nqueue.IsEmpty)
+            {
+                Interlocked.Exchange(ref _nidle, 1);
+                // A block queued before the flag was seen set: look again before waiting. The
+                // timeout only bounds the cost of a missed signal, which the protocol rules out.
+                if (_nqueue.IsEmpty) _nsignal.Wait(100);
+                Interlocked.Exchange(ref _nidle, 0);
+            }
+            if (_nstop) return;
+            while (_nqueue.TryDequeue(out var b))
+            {
+                if (_nstop) return;
+                if (b.Gen == Dead || _machine.Exited || Interlocked.Exchange(ref b.Claimed, 1) != 0) continue;
+                bool made, live;
+                lock (_nlock)
+                {
+                    live = b.ResetGen == _resetGen && b.Gen != Dead;
+                    made = live && TryNative(b);
+                }
+                if (!made && live && RuntimeFeature.IsDynamicCodeSupported)
+                {
+                    Volatile.Write(ref b.Claimed, 0);
+                    Enqueue(b);
+                }
+            }
+        }
+    }
+
+    /// <summary>Stops the native worker (before the arena goes).</summary>
+    private void StopNative()
+    {
+        if (_nworker == null) return;
+        _nstop = true;
+        _nsignal.Release();
+        _nworker.Join();
+    }
 
     /// <summary>Threads of the pool that compile at once.</summary>
     private static readonly int s_workers = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
@@ -1534,6 +1733,9 @@ internal sealed unsafe class BlockCpu
     private long _watch;
     private static readonly bool s_trace2 = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "2";
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
+
+    /// <summary>Testing on x64: also translates every region to arm64 code and checks it (never runs it).</summary>
+    private static readonly bool s_a64Dry = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_A64DRY") == "1";
 
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Install checks that dynamic code runs.")]
     private static void Compile(Block b)

@@ -235,17 +235,80 @@ internal sealed class NativeEmitter
         return true;
     }
 
-    /// <summary>The region's code in the arena; 0 if the arena is full.</summary>
-    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    /// <summary>
+    /// The region's code in the arena; 0 if the arena is full or the check refuses it. Its entry starts with a
+    /// <see cref="GuardSize"/>-byte no-op that <see cref="NativeCode.Guard"/> turns into a jump to
+    /// stale, so that links to code that no longer holds stop at it.
+    /// </summary>
+    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks, out nint stale)
     {
         var e = new NativeEmitter(code, jump, blocks);
         e.EmitAll();
-        return code.Add(e._a, blocks[0].Pc);
+        stale = 0;
+        if (code.X64Check is { } v)
+        {
+            e._a.Resolve();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            // Code that fails never runs: kwemu runs the region instead.
+            if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump), "x64", blocks[0].Pc)) return 0;
+        }
+        nint at = code.Add(e._a, blocks[0].Pc, out nint cold);
+        if (at != 0) code.AddSites(e._a, at, cold, e._sites);
+        stale = at == 0 ? 0 : (nint)e._a.RunAt(e._a.Offset(e._stale), at, cold);
+        return at;
+    }
+
+    /// <summary>The no-op every region's code starts with (nopl 0(rax,rax)), as long as a jmp rel32.</summary>
+    public const int GuardSize = 5;
+    public static ReadOnlySpan<byte> GuardNop => [0x0f, 0x1f, 0x44, 0x00, 0x00];
+
+    private int _stale;
+
+    /// <summary>
+    /// Where a link to the region goes once it no longer holds (<see cref="NativeCode.Guard"/>):
+    /// on to the jump cache's code for the region's pc if that is other code, else out to the
+    /// dispatcher. Nothing of the region has run: no pool to store.
+    /// </summary>
+    private void EmitStale()
+    {
+        _a.LeaStart(R.R11);
+        _a.MovImm(R.Rax, _blocks[0].Pc);
+        _a.JmpTo(_code.StaleStub);
+    }
+
+    /// <summary>
+    /// The stub of <see cref="EmitStale"/>, shared: rax the pc, r11 the guarded code. The jump
+    /// cache's code for the pc if it holds and is other code, else out to the dispatcher.
+    /// </summary>
+    public static void EmitStaleStub(X64 a, long exit, long jump)
+    {
+        a.Mov(R.Rcx, R.Rax);
+        a.Shift(X64.Shr, R.Rcx, 2);
+        a.MovImm(R.Rdx, L.JumpHash);
+        a.Imul(R.Rcx, R.Rdx);
+        a.Shift(X64.Shr, R.Rcx, 64 - L.JumpBits);
+        a.Shift(X64.Shl, R.Rcx, 5, false);
+        a.MovImm(R.Rdx, (ulong)jump);
+        a.Alu(X64.Add, R.Rcx, R.Rdx);
+        a.Mov(R.Rdx, R.Rax);
+        a.Alu(X64.Xor, R.Rdx, S(L.Epoch));
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx));
+        a.JTo(CC.NE, exit);
+        a.Load(R.Rdx, new Mem(R.Rcx, 16));
+        a.Load(R.Rdx, new Mem(R.Rdx));
+        a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
+        a.JTo(CC.NE, exit);
+        a.Load(R.Rdx, new Mem(R.Rcx, 8));
+        // The guarded code itself (it holds again): the dispatcher, which lets links in again.
+        a.Alu(X64.Cmp, R.Rdx, R.R11);
+        a.JTo(CC.E, exit);
+        a.JmpReg(R.Rdx);
     }
 
     private void EmitAll()
     {
         var a = _a;
+        foreach (byte b in GuardNop) a.Byte(b);
         foreach (int g in _lent) a.Store(XMem(g), NativeCode.Map[g]);
         foreach (int g in _pooled) a.Load(_map[g], XMem(g));
         var before = WrittenBefore();
@@ -284,8 +347,13 @@ internal sealed class NativeEmitter
             }
             if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
         }
-        // Cold paths may add others.
+        // Cold paths may add others. They go apart from the hot code (NativeCode.Add), so that the
+        // code that runs packs into fewer cache lines and pages.
+        if (s_split) a.MarkCold();
         for (int i = 0; i < _cold.Count; i++) _cold[i]();
+        _stale = a.NewLabel();
+        a.Bind(_stale);
+        EmitStale();
     }
 
     // ---- operands ------------------------------------------------------------------
@@ -475,6 +543,50 @@ internal sealed class NativeEmitter
             if (!end || j != _bi + 1) a.Jmp(_starts[j]);
             return;
         }
+        if (!s_direct)
+        {
+            ExitSlot(pc);
+            return;
+        }
+        // A direct link (NativeCode.Link): the dispatcher points it at the code for pc.
+        {
+            StorePool();
+            Count(0);
+            int unlinked = a.NewLabel();
+            int mov = a.Length;
+            a.MovAbs(R.Rdx, (ulong)_code.ZeroCell);
+            a.Load(R.Rdx, new Mem(R.Rdx));
+            a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
+            a.J(CC.NE, unlinked);
+            int jmp = a.Length;
+            a.Jmp(unlinked);
+            int n = _code.SiteCount + _sites.Count;
+            _sites.Add((mov, jmp));
+            _cold.Add(() =>
+            {
+                a.Bind(unlinked);
+                Count(8);
+                a.MovImm(R.Rax, pc);
+                a.StoreImm(S(L.LinkSite), n + 1, 4);
+                a.JmpTo(_code.Exit);
+            });
+            return;
+        }
+    }
+
+    /// <summary>The link sites of the region's exits (offsets of their mov and jmp).</summary>
+    private readonly List<(int Mov, int Jmp)> _sites = [];
+
+    /// <summary>CSLINUX_BBJIT_SPLIT=0: a region's cold paths follow its hot code, not apart from it.</summary>
+    private static readonly bool s_split = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SPLIT") != "0";
+
+    /// <summary>CSLINUX_BBJIT_DIRECT=0: static exits link through {code, cell} slots, not directly.</summary>
+    private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DIRECT") != "0";
+
+    /// <summary>Continues at a static pc through a {code, cell} slot (CSLINUX_BBJIT_DIRECT=0).</summary>
+    private void ExitSlot(ulong pc)
+    {
+        var a = _a;
         int i = L.JumpIndex(pc);
         long slot = _code.NewSlot();
         if (slot == 0)
@@ -484,14 +596,17 @@ internal sealed class NativeEmitter
             Chain();
             return;
         }
-        // Linked: the code the slot holds, if made in this link generation; else through the jump
+        // Linked: the code the slot holds while the page it is in holds (its cell is this flush
+        // generation's: code that no longer holds is guarded at its entry); else through the jump
         // cache, which links it.
+        _code.ZeroCells(slot, 1);
         StorePool();
         Count(0);
         int unlinked = a.NewLabel();
         a.MovImm(R.Rcx, (ulong)slot);
-        a.Load(R.Rdx, S(L.LinkGen));
-        a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 8));
+        a.Load(R.Rdx, new Mem(R.Rcx, 8));
+        a.Load(R.Rdx, new Mem(R.Rdx));
+        a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
         a.J(CC.NE, unlinked);
         a.JmpMem(new Mem(R.Rcx));
         _cold.Add(() =>
@@ -557,15 +672,17 @@ internal sealed class NativeEmitter
         long slot = _code.NewSlot(3);
         if (slot != 0)
         {
-            // Two targets remembered, {code, link generation, pc} each; a third one replaces the older.
+            // Two targets remembered, {code, cell, pc} each; a third one replaces the older.
+            _code.ZeroCells(slot, 3);
             StorePool();
             Count(16);
             int second = a.NewLabel(), other = a.NewLabel();
             a.MovImm(R.Rcx, (ulong)slot);
             a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 16));
             a.J(CC.NE, second);
-            a.Load(R.Rdx, S(L.LinkGen));
-            a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 8));
+            a.Load(R.Rdx, new Mem(R.Rcx, 8));
+            a.Load(R.Rdx, new Mem(R.Rdx));
+            a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
             a.J(CC.NE, other);
             a.JmpMem(new Mem(R.Rcx));
             _cold.Add(() =>
@@ -573,8 +690,9 @@ internal sealed class NativeEmitter
                 a.Bind(second);
                 a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 40));
                 a.J(CC.NE, other);
-                a.Load(R.Rdx, S(L.LinkGen));
-                a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx, 32));
+                a.Load(R.Rdx, new Mem(R.Rcx, 32));
+                a.Load(R.Rdx, new Mem(R.Rdx));
+                a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
                 a.J(CC.NE, other);
                 a.JmpMem(new Mem(R.Rcx, 24));
                 a.Bind(other);
@@ -631,7 +749,7 @@ internal sealed class NativeEmitter
             }
         a.Load(R.Rdx, new Mem(e, 8));
         a.Store(new Mem(slot), R.Rdx);
-        a.Load(R.Rdx, S(L.LinkGen));
+        a.Load(R.Rdx, new Mem(e, 16));
         a.Store(new Mem(slot, 8), R.Rdx);
         if (dynamic) a.Store(new Mem(slot, 16), R.Rax);
         a.JmpMem(new Mem(slot));
@@ -1462,13 +1580,15 @@ internal sealed class NativeEmitter
 
     /// <summary>
     /// rdx = the host address of the access of bytes at the guest address in rax (kept), write or
-    /// read, through the TLB; or leaves the block for kwemu to run the instruction. Uses rcx.
-    /// Folded: rdx = what to add to rax instead (the access at [rdx + rax], one add fewer).
+    /// read, through the TLB; or leaves the block for kwemu to run the instruction. Uses rcx. The
+    /// host address is a guest page's plus the offset in the page, never the guest address plus
+    /// something (Spectre variant 1: a mispredicted look-up stays within a page of guest memory).
+    /// With a base register (bas), the page its accesses last found is tried first.
     /// </summary>
-    private void Access(int bytes, bool write, bool fold = false, int bas = -1, int exit = -1)
+    private void Access(int bytes, bool write, int bas = -1, int exit = -1)
     {
         var a = _a;
-        if (bas >= 0 && fold)
+        if (bas >= 0)
         {
             // The page the base register's accesses last found first (one compare: the access lies in
             // it), else through the TLB, which then gives it. sp's goes through the write TLB.
@@ -1481,6 +1601,7 @@ internal sealed class NativeEmitter
             a.AluImm(X64.Cmp, R.Rcx, 4096 - bytes);
             a.J(CC.A, other);
             a.Load(R.Rdx, S(va + 8));
+            Offset();
             a.Bind(done);
             _cold.Add(() =>
             {
@@ -1489,16 +1610,23 @@ internal sealed class NativeEmitter
                 // A read through sp's page on a page it may not write (copy-on-write after a fork,
                 // say): through the read TLB, the page left as it was.
                 int read = fill && !write ? a.NewLabel() : kwemu;
-                Access(bytes, fill, true, -1, read);
+                int got = a.NewLabel();
+                Access(bytes, fill, -1, read);
+                a.Bind(got);
+                // The line: the page's guest address and host address.
+                a.Mov(R.Rcx, R.Rax, false);
+                a.AluImm(X64.And, R.Rcx, 0xfff, false);
+                a.Alu(X64.Sub, R.Rdx, R.Rcx);
+                a.Store(S(va + 8), R.Rdx);
+                a.Alu(X64.Add, R.Rdx, R.Rcx);
                 a.Mov(R.Rcx, R.Rax);
                 a.AluImm(X64.And, R.Rcx, -4096);
                 a.Store(S(va), R.Rcx);
-                a.Store(S(va + 8), R.Rdx);
                 a.Jmp(done);
                 if (read != kwemu)
                 {
                     a.Bind(read);
-                    Access(bytes, false, true, -1, kwemu);
+                    Access(bytes, false, -1, kwemu);
                     a.Jmp(done);
                 }
             });
@@ -1516,7 +1644,7 @@ internal sealed class NativeEmitter
         a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb + h, R.Rcx));
         a.J(CC.NE, miss);
         a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
-        if (!fold) a.Alu(X64.Add, R.Rdx, R.Rax);
+        Offset();
         a.Bind(hit);
         if (exit < 0) exit = ExitHere();
         int info = bytes | (write ? 1 << 16 : 0);
@@ -1528,9 +1656,16 @@ internal sealed class NativeEmitter
             a.CallTo(_code.MissStub[write ? 1 : 0]);
             a.Test(R.Rdx, R.Rdx);
             a.J(CC.E, exit);
-            if (fold) a.Alu(X64.Sub, R.Rdx, R.Rax);
             a.Jmp(hit);
         });
+    }
+
+    /// <summary>rdx += the offset of the guest address in rax in its page (uses rcx).</summary>
+    private void Offset()
+    {
+        _a.Mov(R.Rcx, R.Rax, false);
+        _a.AluImm(X64.And, R.Rcx, 0xfff, false);
+        _a.Alu(X64.Add, R.Rdx, R.Rcx);
     }
 
     /// <summary>Whether the innermost loop pc is in leaves register r as it is or steps it.</summary>
@@ -1583,13 +1718,12 @@ internal sealed class NativeEmitter
                 }
                 break;
         }
-        // Not folded for SIMD: its write-back comes first.
         // sp's page everywhere, a base register's in the loops that leave it or step it.
         ulong pc = _pc0 + 4 * (ulong)_k;
         bool line = i.Mode != Mode.Literal && (i.Rn == 31 || InLoopSteady(pc, i.Rn));
-        Access(total, !i.Load, !i.Simd, line ? i.Rn : -1);
+        Access(total, !i.Load, line ? i.Rn : -1);
 
-        Mem At(int disp) => i.Simd ? new(R.Rdx, disp) : new(R.Rdx, disp, R.Rax, 1);
+        Mem At(int disp) => new(R.Rdx, disp);
         if (i.Simd)
         {
             // Write-back first: the data moves touch only V registers.

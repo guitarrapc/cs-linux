@@ -65,12 +65,29 @@ internal static class StateLayout
     /// equals the one the link was made in; anything that may end a jump cache entry moves it on.
     /// </summary>
     public const int LinkGen = 464;
+    /// <summary>
+    /// The arm64 code's stubs, called through these (a branch reaches 128 MiB, the arena is larger):
+    /// the exit, the TLB miss of a read and of a write, and the <see cref="SimdFp"/> call.
+    /// </summary>
+    public const int A64Exit = 472;
+    public const int A64Miss = 480;
+    public const int A64MissW = 488;
+    public const int A64Helper = 496;
+    /// <summary>
+    /// x64: set by an exit that is not linked yet to its link site's number plus one (a 32-bit word),
+    /// for the dispatcher to link it to the code it runs next (<see cref="NativeCode.Link"/>).
+    /// </summary>
+    public const int LinkSite = 504;
+    /// <summary>arm64: the stub a guarded region's entry leads to (<see cref="NativeCode.StaleStub"/>).</summary>
+    public const int A64Stale = 512;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
     /// by the virtual page number of an access's first byte and tagged with that of its last (an
-    /// access across two pages misses); page is the host address of the guest page less its
-    /// guest address, so that the host address of an access is the guest one plus it. A second way
+    /// access across two pages misses); page is the host address of the guest page, so that the
+    /// host address of an access is it plus the guest address's offset in the page. Never the guest
+    /// address plus something: a look-up mispredicted (Spectre variant 1) reaches no further than a
+    /// page past a guest page's host address. A second way
     /// follows, which the translated code looks at when the first misses.
     /// </summary>
     public const int Tlb = 1024;
