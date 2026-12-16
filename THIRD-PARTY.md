@@ -7,7 +7,7 @@ carries the same. cs-linux's own code is MIT licensed
 
 ## The kernel
 
-`LinuxWasm2Cs` 0.11.0, the NuGet package cs-linux references, is the Linux
+`LinuxWasm2Cs` 0.12.0, the NuGet package cs-linux references, is the Linux
 kernel and initramfs that [unkernel](https://github.com/pithings/unkernel)
 builds for WebAssembly, translated into C# by
 [wasm2cs](https://github.com/guitarrapc/wasm2cs). It is licensed
