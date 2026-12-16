@@ -41,6 +41,8 @@ internal enum Hop : byte
     Sha3,
     Sha2,
     Crc,
+    /// <summary>SHA512H, SHA512H2, SHA512SU0, SHA512SU1 and RAX1 (FEAT_SHA512, FEAT_SHA3).</summary>
+    Sha512,
 }
 
 /// <summary>
@@ -108,6 +110,7 @@ internal static unsafe class SimdFp
     private static Hop Group(uint w)
     {
         if ((w & 0x7fe0e000) == 0x1ac04000) return Hop.Crc;
+        if ((w & 0xffe0f000) == 0xce608000 || (w & 0xfffffc00) == 0xcec08000) return Hop.Sha512;
         if ((w & 0x0e000000) != 0x0e000000) return Hop.None;
         if ((w & 0x9f200400) == 0x0e200400 || (w & 0xdf200400) == 0x5e200400) return Hop.ThreeSame;
         if ((w & 0x9f3e0c00) == 0x0e200800 || (w & 0xdf3e0c00) == 0x5e200800) return Hop.TwoMisc;
@@ -145,7 +148,7 @@ internal static unsafe class SimdFp
     /// <summary>With c null, only whether it runs w (0) or not; else runs it.</summary>
     private static int Run(Hop g, uint w, Ctx* c)
     {
-        if (c != null && g is not (Hop.Crc or Hop.Aes or Hop.Sha3 or Hop.Sha2 or Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table))
+        if (c != null && g is not (Hop.Crc or Hop.Sha512 or Hop.Aes or Hop.Sha3 or Hop.Sha2 or Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table))
         {
             // Floating point other than round to nearest, no flush to zero, no default NaN: kwemu.
             if ((*(uint*)(c->V - 20) & 0x07c00000) != 0) return 1;
@@ -174,6 +177,7 @@ internal static unsafe class SimdFp
             Hop.FpFixed => FpFixed(w, c),
             Hop.Aes => Aes(w, c),
             Hop.Sha3 => Sha3(w, c),
+            Hop.Sha512 => Sha512(w, c),
             Hop.Sha2 => Sha2(w, c),
             Hop.Crc => Crc(w, c),
             _ => 1,
@@ -493,6 +497,10 @@ internal static unsafe class SimdFp
         return Arith(MathF.FusedMultiplyAdd((float)Dbl(n, 4), (float)Dbl(m, 4), (float)Dbl(add, 4)), 4);
     }
 
+    /// <summary>The least magnitudes that halve exactly (2^-1021, 2^-125).</summary>
+    private static readonly double s_halvable = Math.ScaleB(1.0, -1021);
+    private static readonly float s_halvableF = MathF.ScaleB(1f, -125);
+
     /// <summary>FRECPS (3 - 1 = 2) and FRSQRTS: (k - n * m) (halved for FRSQRTS), fused.</summary>
     private static ulong Step(ulong n, ulong m, int es, bool rsqrt)
     {
@@ -501,11 +509,19 @@ internal static unsafe class SimdFp
         if (IsInf(n, es) && IsZero(m, es) || IsZero(n, es) && IsInf(m, es)) return Raw(rsqrt ? 1.5 : 2.0, es);
         if (es == 8)
         {
-            double r = Math.FusedMultiplyAdd(Dbl(n, 8), Dbl(m, 8), rsqrt ? 3.0 : 2.0);
-            return Arith(rsqrt ? r / 2 : r, 8);
+            double a = Dbl(n, 8), b = Dbl(m, 8);
+            if (!rsqrt) return Arith(Math.FusedMultiplyAdd(a, b, 2.0), 8);
+            // (3 + a b) / 2 rounded once: halve an operand that halves exactly (a normal one), so
+            // that neither a second rounding nor an overflow before the halving changes the result.
+            if (Math.Abs(a) >= s_halvable) return Arith(Math.FusedMultiplyAdd(a * 0.5, b, 1.5), 8);
+            if (Math.Abs(b) >= s_halvable) return Arith(Math.FusedMultiplyAdd(a, b * 0.5, 1.5), 8);
+            return Arith(Math.FusedMultiplyAdd(a, b, 3.0) / 2, 8);
         }
-        float f = MathF.FusedMultiplyAdd((float)Dbl(n, 4), (float)Dbl(m, 4), rsqrt ? 3f : 2f);
-        return Arith(rsqrt ? f / 2 : f, 4);
+        float x = (float)Dbl(n, 4), y = (float)Dbl(m, 4);
+        if (!rsqrt) return Arith(MathF.FusedMultiplyAdd(x, y, 2f), 4);
+        if (MathF.Abs(x) >= s_halvableF) return Arith(MathF.FusedMultiplyAdd(x * 0.5f, y, 1.5f), 4);
+        if (MathF.Abs(y) >= s_halvableF) return Arith(MathF.FusedMultiplyAdd(x, y * 0.5f, 1.5f), 4);
+        return Arith(MathF.FusedMultiplyAdd(x, y, 3f) / 2, 4);
     }
 
     /// <summary>FCMEQ/FCMGE/FCMGT (0, 1, 2) and FACGE/FACGT (3, 4): all ones or zero.</summary>
@@ -1699,6 +1715,63 @@ internal static unsafe class SimdFp
             }
         }
         Buffer.MemoryCopy(r, Reg(c, d), 16, 16);
+        return 0;
+    }
+
+    private static ulong Ror64(ulong v, int n) => BitOperations.RotateRight(v, n);
+
+    /// <summary>The SHA-512 instructions (Arm ARM pseudocode); a 128-bit register as its low and high doublewords.</summary>
+    private static int Sha512(uint w, Ctx* c)
+    {
+        if (c == null) return 0;
+        int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
+        ulong* vd = (ulong*)Reg(c, d), vn = (ulong*)Reg(c, n), vm = (ulong*)Reg(c, m);
+        ulong w0 = vd[0], w1 = vd[1], x0 = vn[0], x1 = vn[1], y0 = vm[0], y1 = vm[1], r0, r1;
+        if ((w & 0xfffffc00) == 0xcec08000)
+        {
+            // SHA512SU0
+            static ulong s0(ulong v) => Ror64(v, 1) ^ Ror64(v, 8) ^ (v >> 7);
+            r0 = w0 + s0(w1);
+            r1 = w1 + s0(x0);
+        }
+        else
+        {
+            switch (Bits(w, 11, 10))
+            {
+                case 0:
+                {
+                    // SHA512H
+                    static ulong s1(ulong v) => Ror64(v, 14) ^ Ror64(v, 18) ^ Ror64(v, 41);
+                    r1 = ((y1 & x0) ^ (~y1 & x1)) + s1(y1) + w1;
+                    ulong t = r1 + y0;
+                    r0 = ((t & y1) ^ (~t & x0)) + s1(t) + w0;
+                    break;
+                }
+                case 1:
+                {
+                    // SHA512H2
+                    static ulong s0(ulong v) => Ror64(v, 28) ^ Ror64(v, 34) ^ Ror64(v, 39);
+                    r1 = ((x0 & y1) ^ (x0 & y0) ^ (y1 & y0)) + s0(y0) + w1;
+                    r0 = ((r1 & y0) ^ (r1 & y1) ^ (y1 & y0)) + s0(r1) + w0;
+                    break;
+                }
+                case 2:
+                {
+                    // SHA512SU1
+                    static ulong s1(ulong v) => Ror64(v, 19) ^ Ror64(v, 61) ^ (v >> 6);
+                    r1 = w1 + s1(x1) + y1;
+                    r0 = w0 + s1(x0) + y0;
+                    break;
+                }
+                default:
+                    // RAX1
+                    r0 = x0 ^ BitOperations.RotateLeft(y0, 1);
+                    r1 = x1 ^ BitOperations.RotateLeft(y1, 1);
+                    break;
+            }
+        }
+        vd[0] = r0;
+        vd[1] = r1;
         return 0;
     }
 

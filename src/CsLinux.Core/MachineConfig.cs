@@ -14,6 +14,54 @@ public sealed class Disk
     public Stream Stream { get; }
     public bool ReadOnly { get; }
     public long Size => Stream.Length;
+
+    /// <summary>
+    /// A persistent data disk (unkernel's <c>--data</c>): an ext4 file system labelled
+    /// <c>kwdata</c>, which the base system mounts at <c>/data</c>. A distribution booted with it
+    /// keeps its changes there (<c>/data/distros/&lt;name&gt;/</c>) instead of in memory, so what
+    /// apt or apk installed is there at the next boot. When <paramref name="path"/> does not
+    /// exist, it is made from the kernel's template (<c>KernelBundle.DataDisk</c>: 4 GiB, sparse,
+    /// so it takes only what the guest writes where the host's file system has sparse files).
+    /// </summary>
+    public static Disk Data(string path)
+    {
+        if (!File.Exists(path)) CreateData(path);
+        return new Disk(File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None));
+    }
+
+    private static void CreateData(string path)
+    {
+        // kwsparse, gzip-compressed: "KWSPARS1", u64 size, u32 block size, u32 count, the block
+        // indices (u64, ascending), then the blocks; every other block is zeros.
+        using var gz = new System.IO.Compression.GZipStream(new MemoryStream(LinuxWasm2Cs.KernelBundle.DataDisk), System.IO.Compression.CompressionMode.Decompress);
+        using var raw = new MemoryStream();
+        gz.CopyTo(raw);
+        var b = raw.GetBuffer().AsSpan(0, (int)raw.Length);
+        if (b.Length < 24 || !b[..8].SequenceEqual("KWSPARS1"u8)) throw new InvalidDataException("the kernel's data disk template is not a kwsparse image");
+        long size = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(b[8..]);
+        int block = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b[16..]);
+        int count = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b[20..]);
+        if (block <= 0 || count < 0 || b.Length != 24 + (long)count * (8 + block)) throw new InvalidDataException("the kernel's data disk template is truncated");
+        string tmp = path + $".{Environment.ProcessId}.new";
+        try
+        {
+            using (var file = File.OpenHandle(tmp, FileMode.CreateNew, FileAccess.ReadWrite))
+            {
+                RandomAccess.SetLength(file, size);
+                int data = 24 + count * 8;
+                for (int i = 0; i < count; i++)
+                {
+                    long index = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(b[(24 + i * 8)..]);
+                    RandomAccess.Write(file, b.Slice(data + i * block, block), index * block);
+                }
+            }
+            File.Move(tmp, path);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
 }
 
 /// <summary>

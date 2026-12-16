@@ -16,7 +16,7 @@ namespace CsLinux.Jit.Block;
 /// miss. A branch out goes through the native jump cache to the next region's code, or back to
 /// the dispatcher.
 /// </remarks>
-internal sealed class NativeEmitter
+internal sealed partial class NativeEmitter
 {
     private enum Flags : byte { Incoming, Mat, Sub, Add, Logic }
 
@@ -1486,7 +1486,7 @@ internal sealed class NativeEmitter
                 for (int k = 0; k < 64; k += 8) a.StoreImm(new Mem(R.Rdx, k), 0);
                 break;
             case Op.Simd when i.Sop == SimdOp.Helper:
-                Helper(i);
+                if (!SimdNative(i)) Helper(i);
                 break;
             case Op.Simd:
                 Simd(i, rd, rn, rm);
@@ -1882,7 +1882,7 @@ internal sealed class NativeEmitter
     {
         var a = _a;
         int bytes = 1 << i.Size;
-        int total = i.Pair ? 2 * bytes : bytes;
+        int total = i.Regs * bytes;
         // sp's page everywhere (and the frame pointer's, which mostly points into the stack too), a
         // base register's in the loops that leave it or step it.
         ulong pc = _pc0 + 4 * (ulong)_k;
@@ -1937,8 +1937,27 @@ internal sealed class NativeEmitter
             // Write-back first: the data moves touch only V registers.
             WriteBack(i);
             a.Load(R.Rcx, S(L.VRegs));
-            VAccess(i.Rt, 0, i);
-            if (i.Pair) VAccess(i.Rt2, bytes, i);
+            if (i.Selem != 0)
+            {
+                // Interleaved or single-lane: element by element.
+                foreach (var (_, voff, moff) in A64.StructMoves(i))
+                {
+                    if (i.Load)
+                    {
+                        a.Load(R.R11, new Mem(R.Rdx, moff), i.Esize);
+                        a.Store(new Mem(R.Rcx, voff), R.R11, i.Esize);
+                    }
+                    else
+                    {
+                        a.Load(R.R11, new Mem(R.Rcx, voff), i.Esize);
+                        a.Store(new Mem(R.Rdx, moff), R.R11, i.Esize);
+                    }
+                }
+                if (A64.ZeroUpper(i))
+                    for (int k = 0; k < i.Regs; k++) a.StoreImm(new Mem(R.Rcx, 16 * i.Reg(k) + 8), 0);
+                return;
+            }
+            for (int k = 0; k < i.Regs; k++) VAccess(i.Reg(k), k * bytes, i);
             return;
         }
         int size = Math.Min(bytes, 8);
@@ -1990,6 +2009,11 @@ internal sealed class NativeEmitter
     {
         if (i.Mode == Mode.Pre)
         {
+            St(i.Rn, R.Rax, true);
+        }
+        else if (i.PostRm)
+        {
+            _a.Alu(X64.Add, R.Rax, In(R.Rcx, i.Rm));
             St(i.Rn, R.Rax, true);
         }
         else if (i.Mode == Mode.Post)

@@ -235,6 +235,53 @@ public class X64VerifierTests
         Assert.Contains("undecoded", Check(a => { foreach (byte b in (byte[])[0xc4, 0xe2, 0xfb, 0xf7, 0xc8]) a.Byte(b); }));
     }
 
+    /// <summary>A vector op as NativeEmitter.SimdNative writes it: V registers through [VRegs], a constant through rax, a lane out to a guest register.</summary>
+    private static void SimdForm(X64 a, Action<X64>? extra = null)
+    {
+        a.Load(R.Rcx, new Mem(R.R15, L.VRegs));
+        a.Sse(0xf3, 0, new Mem(R.Rcx, 16), 0x6f);
+        a.Sse(0xf3, 1, new Mem(R.Rcx, 32), 0x6f);
+        a.MovImm(R.Rax, 0x0706050403020100);
+        a.MovqToXmm(2, R.Rax);
+        a.Sse(0x66, 2, 2, 0x6c);           // punpcklqdq
+        a.Sse(0x66, 0, 2, 0x38, 0x00);     // pshufb
+        a.Sse(0x66, 0, 1, 0xfc);           // paddb
+        a.Sse(0x66, 3, 3, 0xef);           // pxor (zero)
+        a.Sse(0x66, 0, 3, 0xf6);           // psadbw
+        a.Sse(0xf2, 0, 1, 0x59);           // mulsd
+        a.Sse(0xf3, 0, 1, 0x58);           // addss
+        a.Sse(0xf3, 0, 0, 0x7e);           // movq (clear the high half)
+        extra?.Invoke(a);
+        a.Sse(0xf3, 0, new Mem(R.Rcx, 48), 0x7f);
+        a.MovqFromXmm(NativeCode.Map[0], 0);
+    }
+
+    [Fact]
+    public void SimdFormsPass() => Assert.Null(Check(a => Body(a, a => SimdForm(a))));
+
+    [Theory]
+    [InlineData("secret into a V register")]
+    [InlineData("SSE operand in memory")]
+    [InlineData("SSE prefix")]
+    [InlineData("undecoded")]
+    [InlineData("F2 prefix")]
+    public void SimdOutsideItsFormsFails(string rule)
+    {
+        Action<X64> bad = rule switch
+        {
+            // A secret (a stub's address) through an XMM register, mixed into a lane stored back.
+            "secret into a V register" => a => { a.Load(R.Rdx, new Mem(R.R15, L.A64Exit)); a.MovqToXmm(4, R.Rdx); a.Sse(0x66, 0, 4, 0xfc); },
+            "SSE operand in memory" => a => a.Sse(0x66, 0, new Mem(R.Rcx, 16), 0x38, 0x00),
+            "SSE prefix" => a => a.Sse(0xf3, 0, 1, 0xfc),
+            "undecoded" => a => a.Sse(0x66, 0, 1, 0x51), // sqrtpd: not in the decoder's subset
+            "F2 prefix" => a => a.Sse(0xf2, 0, 1, 0xfc), // F2 on anything but the scalar arithmetic
+            _ => throw new ArgumentException(rule),
+        };
+        string? why = Check(a => Body(a, a => SimdForm(a, bad)));
+        Assert.NotNull(why);
+        Assert.Contains(rule, why);
+    }
+
     /// <summary>A guest call as NativeEmitter.CallOut writes it: returning to ret, out to the exit.</summary>
     private static void CallForm(X64 a, ulong ret = 0x400004, Action<X64>? setRet = null, int? cont = null)
     {

@@ -196,6 +196,14 @@ zip), one native binary (NativeAOT) in an archive with the licenses and notices 
 [Requirements](#requirements). `cslinux version` tells which it is.
 A nightly build of main (pre-release `nightly-YYYYMMDD`, the same
 archives) comes out each day main has changed.
+Every archive, `checksums.txt` and (for a tag) NuGet package of a release
+or nightly has a SLSA build-provenance attestation from
+`release.yml` on a GitHub-hosted runner:
+
+```sh
+gh attestation verify cslinux_v0.1.0_linux_amd64.tar.gz -R guitarrapc/cs-linux \
+  --signer-workflow guitarrapc/cs-linux/.github/workflows/release.yml
+```
 
 ```sh
 curl -fsSLO https://github.com/guitarrapc/cs-linux/releases/download/v0.1.0/cslinux_v0.1.0_linux_amd64.tar.gz
@@ -219,6 +227,7 @@ cslinux -p 8080:80 -c 'printf "HTTP/1.0 200 OK\r\n\r\nhello\n" | nc -l -p 80'
 cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
 cslinux --image alpine -c 'cat /etc/os-release'      # pulled from Docker Hub once, then cached
 cslinux --distro debian --allow '*'                   # Debian with apt (Alpine: --distro alpine, apk), downloaded once
+cslinux --distro debian --data debian.img --allow '*' # the same, with what you install kept in debian.img
 cslinux run -p 8080:80 nginx                          # docker-like: run, pull, save -o, images, rmi
 ```
 
@@ -240,6 +249,7 @@ or apt, would find no package manager or no network.
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
+| `--data <file>` | a persistent data disk, made on first use from the kernel's template (an empty ext4 file system labelled `kwdata`, 4 GiB, sparse): with `--distro`, the distribution's changes go there instead of to memory, so what apt or apk installed is there at the next boot with the same file. cslinux runs `sync` in the guest before it stops the machine |
 | `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `--jit`, `--jit=block` | compile the guest's hot code: `--jit` (or `--jit=region`) the region JIT, `--jit=block` the basic-block JIT; without it the guest CPU interprets |
@@ -332,11 +342,14 @@ without libva, Chromium decodes on the guest's CPU). A 720p VP9 clip
 showing about 0.3 frames per second; with `--gpu --gl --va` it plays at
 0.85x, showing about 11 frames per second on one CPU, and at real time
 showing about 23 with `--cpus 2` (same host as above; the viewer was headless Chromium, decoding
-and compositing in software). `--display-wait` holds the boot until the
+and compositing in software). Install them once on a data disk, and
+every later boot with it has them. `--display-wait` holds the boot until the
 page is open, so that cage and Chromium find the page's GL and decoder:
 
 ```sh
-cslinux --distro debian -m 3500 --cpus 2 --display=1280x720 --gpu --gl --va --sound --display-wait --jit -c '
+cslinux --distro debian --data gui.img --allow '*' --jit \
+  -c 'sudo apt-get update && sudo apt-get install -y --no-install-recommends cage chromium udev libva2 libva-drm2'
+cslinux --distro debian --data gui.img -m 3500 --cpus 2 --display=1280x720 --gpu --gl --va --sound --display-wait --jit -c '
   export XDG_RUNTIME_DIR=/tmp/xdg LIBSEAT_BACKEND=noop WLR_RENDERER=gles2 \
          WLR_NO_HARDWARE_CURSORS=1
   mkdir -p -m 700 $XDG_RUNTIME_DIR
