@@ -17,6 +17,10 @@ apt-get install -y --no-install-recommends cmake llvm lld clang build-essential 
 echo "apt-get install: $(( $(now) - t )) s"
 
 mkdir -p /w && mount /dev/wdb /w
+# The root is an overlay kept in memory: NuGet's package folder (several GB) and temporary files
+# go on the disk.
+mkdir -p /w/nuget /w/tmp
+export NUGET_PACKAGES=/w/nuget TMPDIR=/w/tmp
 cd /w
 if [ ! -d runtime ]; then
   step "git clone dotnet/runtime $ref"
