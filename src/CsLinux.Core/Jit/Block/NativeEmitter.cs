@@ -565,6 +565,26 @@ internal sealed class NativeEmitter
             StorePool();
             Count(0);
             int unlinked = a.NewLabel();
+            if (s_samePage && pc >> 12 == _blocks[0].Pc >> 12 && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12))
+            {
+                // Into the region's own page: no cell to check. The region runs only while that
+                // page's cell holds (every way into translated code checks it, and it changes only
+                // outside translated code), and Link points the jmp only at a block the dispatcher
+                // found holding for this mapping, so the target holds too, or its entry guard stops it.
+                int at = a.Length;
+                a.Jmp(unlinked);
+                int sn = _code.SiteCount + _sites.Count;
+                _sites.Add((-1, at));
+                _cold.Add(() =>
+                {
+                    a.Bind(unlinked);
+                    Count(8);
+                    a.MovImm(R.Rax, pc);
+                    a.StoreImm(S(L.LinkSite), sn + 1, 4);
+                    a.JmpTo(_code.Exit);
+                });
+                return;
+            }
             int mov = a.Length;
             a.MovAbs(R.Rdx, (ulong)_code.ZeroCell);
             a.Load(R.Rdx, new Mem(R.Rdx));
@@ -591,6 +611,11 @@ internal sealed class NativeEmitter
 
     /// <summary>CSLINUX_BBJIT_SPLIT=0: a region's cold paths follow its hot code, not apart from it.</summary>
     private static readonly bool s_split = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SPLIT") != "0";
+
+    /// <summary>CSLINUX_BBJIT_SAMEPAGE=0: links into the region's own page check the cell too.</summary>
+    internal static bool SamePage => s_samePage;
+
+    private static readonly bool s_samePage = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SAMEPAGE") != "0";
 
     /// <summary>CSLINUX_BBJIT_DIRECT=0: static exits link through {code, cell} slots, not directly.</summary>
     private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DIRECT") != "0";
@@ -989,6 +1014,10 @@ internal sealed class NativeEmitter
         switch (i.Op)
         {
             case Op.Nop:
+                // Stores stay in order and loads are not moved before loads or stores on x64: only a
+                // barrier that orders stores before later loads needs an instruction, and only when
+                // other CPUs share the memory.
+                if (_code.Smp && A64.Barrier(w) == 3) a.Mfence();
                 return false;
             case Op.AddSubImm:
             {
@@ -1437,7 +1466,12 @@ internal sealed class NativeEmitter
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
                 else if (i.Excl >= 3) Atomic(i);
-                else LoadStore(i);
+                else
+                {
+                    LoadStore(i);
+                    // STLR then LDAR must not pass each other (x64 lets a load pass an earlier store).
+                    if (i.Excl == 2 && !i.Load && _code.Smp) a.Mfence();
+                }
                 break;
             default:
                 throw new InvalidOperationException("native: instruction kwemu runs: " + w.ToString("x8"));

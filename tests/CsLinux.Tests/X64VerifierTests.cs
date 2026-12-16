@@ -120,6 +120,13 @@ public class X64VerifierTests
         }));
     }
 
+    [Fact]
+    public void BarriersForOtherCpusPass()
+    {
+        // NativeCode.Smp: DMB ISH and STLR (after the store) are an mfence.
+        Assert.Null(Check(a => Body(a, b => b.Mfence())));
+    }
+
     [Theory]
     [InlineData("writes the state register")]
     [InlineData("writes the budget register")]

@@ -233,7 +233,7 @@ or apt, would find no package manager or no network.
 | option | meaning |
 | --- | --- |
 | `-m <MiB>` | guest memory (default 256) |
-| `--cpus <n>` | guest CPUs (default 1, at most 16). More than one runs unkernel's SMP kernel, one instance per CPU on threads of its own; the guest CPU interprets there (see [Several CPUs](#several-cpus)) |
+| `--cpus <n>` | guest CPUs (default 1, at most 16). More than one runs unkernel's SMP kernel, one instance per CPU on threads of its own; `--jit=block` translates on every CPU (see [Several CPUs](#several-cpus)) |
 | `--trim <seconds>` | every `<seconds>`, give the host memory behind the guest's free pages back to the operating system (see [Giving memory back](#giving-memory-back)) |
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
@@ -509,18 +509,29 @@ and the guest's programs run at the same time. The other CPUs come up
 once boot first goes idle, so `nproc` may show 1 for a moment.
 
 ```csharp
-using var vm = new Machine(new MachineConfig { Cpus = 4 });
+using var vm = new Machine(new MachineConfig { Cpus = 4, Jit = GuestJit.BasicBlock });
 ```
 
-| NativeAOT, linux-x64, four busy shell loops | 1 CPU | 2 CPUs | 4 CPUs |
+| NativeAOT, linux-x64 (4-core VM), four busy shell loops of 300,000 | 1 CPU | 2 CPUs | 4 CPUs |
 | --- | ---: | ---: | ---: |
-| interpreter | 65.6 s | 33.3 s | 22.2 s |
+| interpreter | 129 s | 64 s | 32-38 s |
+| `--jit=block` | 11.1-12.0 s | 6.1-8.7 s | 3.6-3.9 s |
 
-The SMP kernel inlines its CPU's run loop into the kernel, where the
-BasicBlock JIT hooks the UP kernel's, so on several CPUs the guest's
-code is interpreted and `MachineConfig.Jit` does not apply: one CPU with
-`--jit=block` ran the same four loops in 5.3 s. A machine of several
-CPUs cannot be saved or restored yet.
+With `GuestJit.BasicBlock` every CPU translates the guest's code itself:
+its instance's kw_run and TLB hooks go to a block JIT of its own, with
+its own translations and code arena (the SMP kernel's build inlines
+kw_run; LinuxWasm2Cs moves it back out into a table slot). Exclusives
+and LSE atomics are host atomics, as on one CPU. On several CPUs the
+translated code also orders its memory accesses for the others: DMB and
+DSB (and STLR after its store) are an `mfence` on x64 where they order
+stores before loads, and DMB ISH, ISHLD or ISHST around them and LDAR
+and STLR on arm64. Code another CPU changed reaches a CPU at its next
+return to the dispatcher (an ISB is one, as is every interrupt): IC IVAU
+goes to kwemu, which drops the page's translations there, and the other
+CPUs drop theirs from a shared log. Blocks the native code generator
+refuses stay with kwemu there, not with the IL back end, whose exclusive
+store is not a host atomic. `GuestJit.Region` applies to one CPU only. A
+machine of several CPUs cannot be saved or restored yet.
 
 ## Giving memory back
 
@@ -744,6 +755,11 @@ osx-arm64, osx-x64, win-x64 and win-arm64 and runs the smoke test
 (`scripts/smoke-test.sh`) on each, on its own runner. Windows x64 is also
 tested by hand: the NativeAOT binary (`-r win-x64`, which needs the
 Visual Studio C++ build tools) and `dotnet test`.
+
+The x64 binaries (linux-x64, osx-x64, win-x64) are built for x86-64-v3:
+a processor with AVX2, BMI1/2 and FMA (Intel Haswell or AMD Excavator,
+2013, and later). Publish with `-p:IlcInstructionSet=x86-64-v2` for an
+older one.
 
 On Windows, as with go-linux:
 
