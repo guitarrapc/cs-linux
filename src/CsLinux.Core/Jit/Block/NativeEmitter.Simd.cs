@@ -98,7 +98,7 @@ internal sealed partial class NativeEmitter
         bool q = (w >> 30 & 1) != 0, u = (w >> 29 & 1) != 0;
         int size = (int)(w >> 22 & 3), es = 1 << size;
         int rd = (int)(w & 31), rn = (int)(w >> 5 & 31), rm = (int)(w >> 16 & 31);
-        if ((w & 0xff800000) == 0x1e000000) return ScalarFp(w, rd, rn, rm);
+        if ((w & 0x7f800000) == 0x1e000000) return FpCompareConvert(w, rd, rn, rm) || (w & 0x80000000) == 0 && ScalarFp(w, rd, rn, rm);
         if ((w & 0x9f200c00) == 0x0e200000) return ThreeDiff(w >> 12 & 15, u, q, size, rd, rn, rm);
         if ((w & 0x9f200400) == 0x0e200400) return ThreeSame(w >> 11 & 0x1f, u, q, size, rd, rn, rm);
         if ((w & 0x9f3e0c00) == 0x0e300800) return Across(w >> 12 & 0x1f, u, q, size, rd, rn);
@@ -883,5 +883,160 @@ internal sealed partial class NativeEmitter
             a.Jmp(done);
         });
         return true;
+    }
+
+    /// <summary>
+    /// FCMP and FCMPE, SCVTF (and UCVTF from a W register), FCVTZS, FJCVTZS, FABS and FNEG on
+    /// scalar singles and doubles as SSE. What the host gives no exact answer for goes to SimdFp
+    /// from a cold path: a NaN compared, a conversion out of range (the host's "integer
+    /// indefinite"), FJCVTZS of anything but an int32 exactly (or -0), and conversions that round
+    /// unless FPCR's rounding mode is the default.
+    /// </summary>
+    private bool FpCompareConvert(uint w, int rd, int rn, int rm)
+    {
+        uint type = w >> 22 & 3;
+        if (type > 1) return false;
+        bool dbl = type == 1, sf = (w & 0x80000000) != 0;
+        var a = _a;
+        int pre = dbl ? 0xf2 : 0xf3;
+        if ((w & 0xff20fc07) == 0x1e202000)
+        {
+            // FCMP, FCMPE (register or #0.0): NZCV less 1000, equal 0110, greater 0010; a NaN (unordered) to SimdFp.
+            var (slow, done) = Cold(w);
+            Begin();
+            LoadV(X0, rn);
+            if ((w & 8) != 0) P(X1, X1, 0xef);
+            else LoadV(X1, rm);
+            // ucomisd / ucomiss
+            a.SseWide(dbl ? 0x66 : 0, X0, X1, false, 0x2e);
+            a.J(CC.P, slow);
+            a.Set(CC.B, R.Rax);
+            a.Set(CC.E, R.Rdx);
+            a.Movzx8(R.Rax, R.Rax);
+            a.Movzx8(R.Rdx, R.Rdx);
+            // 2 * (3 * less + 2 * equal + 1), into bits 31-28.
+            a.Lea(R.Rax, new Mem(R.Rax, 0, R.Rax, 2), false);
+            a.Lea(R.Rax, new Mem(R.Rax, 1, R.Rdx, 2), false);
+            a.Shift(X64.Shl, R.Rax, 29, false);
+            a.Store(S(L.Nzcv), R.Rax, 4);
+            a.StoreImm(S(L.FlagKind), 0, 4);
+            a.Bind(done);
+            _fl = Flags.Mat;
+            _host = false;
+            return true;
+        }
+        if ((w & 0x7f3efc00) == 0x1e220000)
+        {
+            // SCVTF, UCVTF (general register to floating point). UCVTF from an X register: SimdFp.
+            bool u = (w & 0x10000) != 0;
+            if (u && sf) return false;
+            var (slow, done) = Cold(w);
+            Begin();
+            // Exact unless it rounds: a W register to a double never does.
+            if (sf || !dbl)
+            {
+                a.Load(R.Rax, new Mem(R.Rcx, -20), 4);
+                a.TestImm(R.Rax, 0x00c00000, false);
+                a.J(CC.NE, slow);
+            }
+            Ld(R.Rax, rn, false, sf);
+            if (!sf) a.Mov(R.Rax, R.Rax, false);
+            P(X0, X0, 0xef);
+            // UCVTF from W: the zero-extended value as 64 bits.
+            a.SseWide(pre, X0, (int)R.Rax, sf || u, 0x2a);
+            StoreV(rd, X0);
+            a.Bind(done);
+            return true;
+        }
+        if ((w & 0x7f3ffc00) == 0x1e380000)
+        {
+            // FCVTZS (to a general register, toward zero): out of range or a NaN (the host's
+            // 0x80..0) to SimdFp, which saturates.
+            var (slow, done) = Cold(w);
+            Begin();
+            LoadV(X0, rn);
+            a.SseWide(pre, (int)R.Rax, X0, sf, 0x2c);
+            if (sf)
+            {
+                a.MovImm(R.R11, 0x8000000000000000);
+                a.Alu(X64.Cmp, R.Rax, R.R11);
+            }
+            else
+            {
+                a.AluImm(X64.Cmp, R.Rax, int.MinValue, false);
+            }
+            a.J(CC.E, slow);
+            St(rd, R.Rax);
+            a.Bind(done);
+            return true;
+        }
+        if (SimdFp.IsFjcvtzs(w))
+        {
+            // FJCVTZS: an int32 exactly (not -0) gives it with Z; anything else to SimdFp.
+            var (slow, done) = Cold(w);
+            Begin();
+            LoadV(X0, rn);
+            a.SseWide(0xf2, (int)R.Rax, X0, false, 0x2c);
+            P(X1, X1, 0xef);
+            a.SseWide(0xf2, X1, (int)R.Rax, false, 0x2a);
+            a.SseWide(0x66, X1, X0, false, 0x2e);
+            a.J(CC.NE, slow);
+            a.J(CC.P, slow);
+            a.MovqFromXmm(R.R11, X0);
+            a.MovImm(R.Rdx, 0x8000000000000000);
+            a.Alu(X64.Cmp, R.R11, R.Rdx);
+            a.J(CC.E, slow);
+            St(rd, R.Rax);
+            a.StoreImm(S(L.Nzcv), 1 << 30, 4);
+            a.StoreImm(S(L.FlagKind), 0, 4);
+            a.Bind(done);
+            _fl = Flags.Mat;
+            _host = false;
+            return true;
+        }
+        if (!sf && (w & 0xff3e7c00) == 0x1e204000 && ((w >> 15) & 3) is 1 or 2)
+        {
+            // FABS, FNEG: the sign bit (no FPCR or NaN rules apply).
+            bool neg = (w & 0x10000) != 0;
+            Begin();
+            a.Load(R.Rax, Vr(rn), dbl ? 8 : 4);
+            if (dbl)
+            {
+                a.MovImm(R.R11, neg ? 0x8000000000000000 : 0x7fffffffffffffff);
+                a.Alu(neg ? X64.Xor : X64.And, R.Rax, R.R11);
+            }
+            else
+            {
+                a.AluImm(neg ? X64.Xor : X64.And, R.Rax, neg ? int.MinValue : int.MaxValue, false);
+            }
+            a.Store(Vr(rd), R.Rax);
+            a.StoreImm(Vr(rd, 8), 0);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The labels of an instruction's cold path to SimdFp (as <see cref="NativeEmitter.Helper"/>:
+    /// guest registers it reads stored, the one it writes loaded back) and of the code after it.
+    /// </summary>
+    private (int Slow, int Done) Cold(uint w)
+    {
+        var a = _a;
+        int slow = a.NewLabel(), done = a.NewLabel(), exit = ExitHere();
+        var i = A64.Decode(w);
+        _cold.Add(() =>
+        {
+            a.Bind(slow);
+            for (int r = 0; r < 31; r++)
+                if ((i.XRead >> r & 1) != 0 && Mapped(r)) a.Store(XMem(r), _map[r]);
+            a.MovImm(R.R11, (ulong)i.Hop << 32 | w);
+            a.CallTo(_code.HelperStub);
+            a.Test(R.Rax, R.Rax, false);
+            a.J(CC.NE, exit);
+            if (i.XWrite >= 0 && Mapped(i.XWrite)) a.Load(_map[i.XWrite], XMem(i.XWrite));
+            a.Jmp(done);
+        });
+        return (slow, done);
     }
 }

@@ -281,6 +281,31 @@ public class X64VerifierTests
     [Fact]
     public void SimdFormsPass() => Assert.Null(Check(a => Body(a, a => SimdForm(a))));
 
+    [Fact]
+    public void FpCompareAndConvertFormsPass() => Assert.Null(Check(a => Body(a, a => SimdForm(a, a =>
+    {
+        a.SseWide(0x66, 0, 1, false, 0x2e);                   // ucomisd
+        a.Set(CC.B, R.Rax);
+        a.Movzx8(R.Rax, R.Rax);
+        a.Lea(R.Rax, new Mem(R.Rax, 1, R.Rax, 2), false);
+        a.Shift(X64.Shl, R.Rax, 29, false);
+        a.SseWide(0xf2, (int)R.Rax, 0, true, 0x2c);           // cvttsd2si rax, xmm0
+        a.SseWide(0xf3, 1, (int)NativeCode.Map[1], true, 0x2a); // cvtsi2ss xmm1, a guest register
+        a.SseWide(0xf2, 0, (int)R.Rax, false, 0x2a);          // cvtsi2sd xmm0, eax
+    }))));
+
+    [Fact]
+    public void ASecretConvertedIntoAVRegisterFails()
+    {
+        string? why = Check(a => Body(a, a => SimdForm(a, a =>
+        {
+            a.Load(R.Rdx, new Mem(R.R15, L.A64Exit));
+            a.SseWide(0xf2, 0, (int)R.Rdx, true, 0x2a);
+        })));
+        Assert.NotNull(why);
+        Assert.Contains("secret", why);
+    }
+
     [Theory]
     [InlineData("secret into a V register")]
     [InlineData("SSE operand in memory")]

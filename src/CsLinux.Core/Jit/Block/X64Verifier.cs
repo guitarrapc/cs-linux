@@ -893,7 +893,7 @@ internal sealed class X64Verifier
         int size = Size(d);
         int op = d.Op;
         if (d.Lock && op is not (0x1b0 or 0x1b1)) return Fail("lock prefix");
-        if (d.F2 && !IsScalarFp(op)) return Fail("F2 prefix");
+        if (d.F2 && !IsScalarFp(op) && op is not (0x12a or 0x12c)) return Fail("F2 prefix");
         switch (op)
         {
             case 0x01 or 0x09 or 0x11 or 0x19 or 0x21 or 0x29 or 0x31 or 0x39:
@@ -1188,7 +1188,7 @@ internal sealed class X64Verifier
     /// <summary>addss/sd, mulss/sd, subss/sd, divss/sd (F3 or F2).</summary>
     private static bool IsScalarFp(int op) => op is 0x158 or 0x159 or 0x15c or 0x15e;
 
-    private static bool IsSseOp(int op) => IsScalarFp(op) || op is (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
+    private static bool IsSseOp(int op) => IsScalarFp(op) || op is 0x12a or 0x12c or 0x12e or (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
         or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or (>= 0x1e8 and <= 0x1ee) or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
         or 0x200 or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240) or 0x30f;
 
@@ -1200,6 +1200,29 @@ internal sealed class X64Verifier
     private bool Sse(in D d)
     {
         int x = d.Reg;
+        switch (d.Op)
+        {
+            case 0x12e:
+                // ucomisd (66) / ucomiss: flags from two XMM registers.
+                if (d.IsMem) return Fail("SSE operand in memory");
+                if (d.Lock || d.F2 || d.F3) return Fail("SSE prefix");
+                _fpub = XPub(x) && XPub(d.Rm);
+                return true;
+            case 0x12a:
+            {
+                // cvtsi2sd / cvtsi2ss xmm, r: a general register's value into the low element.
+                if (d.IsMem) return Fail("SSE operand in memory");
+                if (d.Lock || d.P66 || d.F2 == d.F3) return Fail("SSE prefix");
+                if (!Read(d.Rm, out var g)) return false;
+                SetXpub(x, XPub(x) && !IsSecret(g));
+                return true;
+            }
+            case 0x12c:
+                // cvttsd2si / cvttss2si r, xmm: the low element, to a general register.
+                if (d.IsMem) return Fail("SSE operand in memory");
+                if (d.Lock || d.P66 || d.F2 == d.F3) return Fail("SSE prefix");
+                return Write(d.Reg, XPub(d.Rm) ? Public : Secret, d.W ? 8 : 4);
+        }
         if (d.Op != 0x16f && d.Op != 0x17f && IsSseOp(d.Op) || d.Op == 0x16f && d.P66)
         {
             if (d.IsMem) return Fail("SSE operand in memory");
