@@ -114,7 +114,7 @@ internal static unsafe class SimdFp
     {
         if ((w & 0x7fe0e000) == 0x1ac04000) return Hop.Crc;
         if ((w & 0xffe0f000) == 0xce608000 || (w & 0xfffffc00) == 0xcec08000) return Hop.Sha512;
-        if ((w & 0xbfe0fc00) == 0x0e809400) return Hop.Dot;
+        if ((w & 0x9fe0fc00) == 0x0e809400) return Hop.Dot;
         if ((w & 0x0e000000) != 0x0e000000) return Hop.None;
         if ((w & 0x9f200400) == 0x0e200400 || (w & 0xdf200400) == 0x5e200400) return Hop.ThreeSame;
         if ((w & 0x9f3e0c00) == 0x0e200800 || (w & 0xdf3e0c00) == 0x5e200800) return Hop.TwoMisc;

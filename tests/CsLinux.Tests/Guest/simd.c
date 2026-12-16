@@ -203,8 +203,26 @@ __attribute__((noinline)) static void ldst(void){
     for (int k = 0; k < 96; k += 8) { u64 v; __builtin_memcpy(&v, p + k, 8); mixl(v, 13); }
   }
 }
+__attribute__((noinline)) static void newer(void){
+  // FJCVTZS (with its Z flag), SDOT/UDOT (vector) and LDAPR, as words.
+  static const double js[] = { 0.0, -0.0, 1.5, -1.5, 2147483647.0, 2147483648.0, -2147483648.0, -2147483649.0, 4294967296.5, 3e9, -3e9, 1e20, -1e20, 1e300, 5e-324,
+    __builtin_inf(), -__builtin_inf(), __builtin_nan("") };
+  for (int k = 0; k < (int)(sizeof js / sizeof js[0]) + 4; k++) {
+    double v = k < (int)(sizeof js / sizeof js[0]) ? js[k] : rd(); u64 r, f;
+    asm volatile("fmov d16, %d2\n .inst 0x1e7e0200\n mrs %1, nzcv\n mov %w0, w0" : "=r"(r), "=r"(f) : "w"(v) : "x0", "v16", "cc");
+    mixl(r, 1); mixl(f, 2);
+  }
+  uint8x16_t a = rv(), b = rv(), d = rv(), e = rv(), g = rv();
+  asm volatile("mov v1.16b, %3.16b\n mov v2.16b, %4.16b\n mov v0.16b, %0.16b\n mov v3.16b, %1.16b\n mov v4.16b, %2.16b\n"
+    ".inst 0x4e829420\n .inst 0x6e829423\n .inst 0x0e829424\n mov %0.16b, v0.16b\n mov %1.16b, v3.16b\n mov %2.16b, v4.16b"
+    : "+w"(d), "+w"(e), "+w"(g) : "w"(a), "w"(b) : "v0", "v1", "v2", "v3", "v4");
+  mixv(d); mixv(e); mixv(g);
+  u64 cell[2] = { rnd(), rnd() }, x, y;
+  asm volatile("mov x9, %2\n .inst 0xf8bfc12a\n .inst 0xb8bfc12b\n mov %0, x10\n mov %1, x11" : "=r"(x), "=r"(y) : "r"(cell) : "x9", "x10", "x11", "memory");
+  mixl(x, 3); mixl(y, 4);
+}
 void _start(void){
-  for (int i = 0; i < 400; i++) { fp(); vec(); vec2(); vec3(); ldst(); crypto(); }
+  for (int i = 0; i < 400; i++) { fp(); vec(); vec2(); vec3(); ldst(); newer(); crypto(); }
 #ifdef TRACE
   flush();
 #endif
