@@ -51,6 +51,22 @@ jobs:
       - name: Test
         run: dotnet test tests/CsLinux.Tests -c Release
 
+  # The samples build, and the playground runs C# and Go programs in its sandboxes.
+  samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Build
+        run: for p in samples/*/*.csproj; do dotnet build "$p" -c Release; done
+      - name: Playground smoke test
+        run: samples/Playground/smoke-test.sh
+
   # Windows: the native block JIT under NativeAOT (x64: Win64 calling convention; both: the section arena).
   windows:
     strategy:
