@@ -35,7 +35,14 @@ internal sealed class Arm64Emitter
         var map = new int[32];
         Array.Fill(map, -1);
         for (int g = 0; g <= 8; g++) map[g] = g;
-        for (int g = 19; g <= 26; g++) map[g] = g;
+        for (int g = 19; g <= 22; g++) map[g] = g;
+        // .NET's code names its temporaries x9-x11 and x16 more often than x23-x26 (the SDK's
+        // translated instructions: x11 827k, x9 757k, x10 427k, x16 336k against x23 213k, x24
+        // 190k, x25 160k, x26 129k), so they get those host registers.
+        map[9] = 23;
+        map[10] = 24;
+        map[11] = 25;
+        map[16] = 26;
         map[28] = 15;
         map[29] = 12;
         map[30] = 13;
