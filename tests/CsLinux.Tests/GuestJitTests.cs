@@ -115,6 +115,16 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void BasicBlocksRefuseAKernelWithoutItsSlots()
+    {
+        // The slots come from the kernel build (LinuxWasm2Cs.Kernel.KwRunSlot); a kernel whose
+        // functions are elsewhere must not quietly run interpreted.
+        using var m = new Machine(new MachineConfig());
+        var table = m.Kernel.__indirect_function_table;
+        Assert.Throws<InvalidOperationException>(() => CsLinux.Jit.Block.BlockCpu.Install(m, table, CsLinux.Jit.Block.BlockCpu.KwRunSlot - 1, null));
+    }
+
+    [Fact]
     public async Task ARestoredMachineCompilesAgain()
     {
         const string script = "awk 'BEGIN { s = 0; for (i = 0; i < 100000; i++) s = (s + i * i) % 2147483647; print s }'";
