@@ -82,10 +82,11 @@ internal sealed unsafe class NativeCode : IDisposable
     private static readonly bool s_win64 = OperatingSystem.IsWindows();
 
     /// <summary>
-    /// The arena's size. x64: 1 GB, so that `dotnet new` plus `dotnet build` (about 500 MB of code) fit
-    /// without a reset that throws away every translation; arm64 keeps 512 MB.
+    /// The arena's size: 1 GB, so that `dotnet new` plus `dotnet build` (about 500 MB of code) fit
+    /// without a reset that throws away every translation (arm64's 512 MB filled during the build).
+    /// On arm64 a link whose target is more than 128 MiB away stays at the chain (<see cref="FarLinks"/>).
     /// </summary>
-    private static readonly nuint ArenaSize = IsArm64 ? 512u << 20 : 1u << 30;
+    private static readonly nuint ArenaSize = 1u << 30;
     /// <summary>Windows: the arena is reserved whole and committed in steps of this many bytes as code fills it.</summary>
     private const int CommitStep = 16 << 20;
     /// <summary>The arena where code runs (read-execute) and where it is written (read-write).</summary>
@@ -399,6 +400,9 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Link sites written (traces).</summary>
     public long Links { get; private set; }
 
+    /// <summary>arm64 links whose target is out of a b's reach (128 MiB): they stay at the chain through the jump cache.</summary>
+    public long FarLinks { get; private set; }
+
     /// <summary>Points link site number n at code whose page's cell is cell (the code not running).</summary>
     public void Link(int n, ulong* cell, nint target)
     {
@@ -452,7 +456,11 @@ internal sealed unsafe class NativeCode : IDisposable
             // Into the region's own page: the b only, at the code or (out of reach) at the chain.
             uint* bp = (uint*)(_write + ((byte*)b - _arena));
             long r = (long)target - b;
-            if (r < -(1L << 27) || r >= 1L << 27) r = -mov - b;
+            if (r < -(1L << 27) || r >= 1L << 27)
+            {
+                r = -mov - b;
+                FarLinks++;
+            }
             uint word = 0x14000000u | (uint)(r >> 2) & 0x3ffffff;
             if (*bp == word) return;
             JitWritable(true);
@@ -468,6 +476,7 @@ internal sealed unsafe class NativeCode : IDisposable
         long rel = (long)target - b;
         bool reach = rel >= -(1L << 27) && rel < 1L << 27;
         uint bw = reach ? 0x14000000u | (uint)(rel >> 2) & 0x3ffffff : *w;
+        if (!reach) FarLinks++;
         ulong c = (ulong)cell;
         Span<uint> words = stackalloc uint[4];
         bool same = *w == bw;
