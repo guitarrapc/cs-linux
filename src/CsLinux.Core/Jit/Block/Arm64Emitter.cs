@@ -214,10 +214,13 @@ internal sealed class Arm64Emitter
             int nob = a.NewLabel();
             ulong pc0 = _pc0;
             int n = _n;
-            // The budget, without the flags (the guest's): negative is out.
+            // The budget, without the flags (the guest's): negative is out. TBNZ reaches 32 KiB:
+            // to a b to the cold path placed between blocks nearby (PlaceOuts).
             a.SubImm(Budget, Budget, n);
-            a.Lsr(T0, Budget, 63);
-            a.Cbnz(T0, nob);
+            int @out = a.NewLabel();
+            if (_outs.Count == 0) _outsFrom = a.Count;
+            a.Tbnz(Budget, 63, @out);
+            _outs.Add((@out, nob));
             _cold.Add(() =>
             {
                 a.Bind(nob);
@@ -230,6 +233,7 @@ internal sealed class Arm64Emitter
             bool ended = false;
             for (_k = 0; _k < _n; _k++) ended = Insn(_insns[_k]);
             if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
+            PlaceOuts(_bi == _blocks.Length - 1);
         }
         // Apart from the hot code where it reaches (NativeCode.Add): the code that runs packs into fewer lines and pages.
         if (s_split) a.MarkCold();
@@ -244,6 +248,31 @@ internal sealed class Arm64Emitter
         a.MovImm(Ip1, _blocks[0].Pc);
         a.Ldr(T1, S, L.A64Stale);
         a.Br(T1);
+    }
+
+    /// <summary>The budget checks' branches not placed yet: {the TBNZ's label, the cold path}.</summary>
+    private readonly List<(int Out, int Cold)> _outs = [];
+    private int _outsFrom;
+
+    /// <summary>
+    /// Places the budget checks' b's to their cold paths where the code does not go on past (or,
+    /// when the first check would soon be out of TBNZ's reach or this is the end, over a b).
+    /// </summary>
+    private void PlaceOuts(bool last)
+    {
+        var a = _a;
+        if (_outs.Count == 0) return;
+        bool closed = a.Closed;
+        if (!closed && !last && a.Count - _outsFrom < 4096) return;
+        int over = a.NewLabel();
+        if (!closed) a.B(over);
+        foreach (var (o, cold) in _outs)
+        {
+            a.Bind(o);
+            a.B(cold);
+        }
+        _outs.Clear();
+        if (!closed) a.Bind(over);
     }
 
     private ulong Pc => _pc0 + 4 * (ulong)_k;
