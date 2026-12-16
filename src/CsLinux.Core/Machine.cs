@@ -94,8 +94,8 @@ public sealed unsafe partial class Machine : IDisposable
             _va = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.VaPort);
         }
         _host = new Host(this, _config);
-        // The guest JIT hooks the UP kernel's CPU (its kw_run and its function table); the SMP
-        // kernel's CPUs interpret the guest's code.
+        // The region JIT hooks the UP kernel's CPU only; the block JIT hooks every CPU's instance
+        // (its kw_run and TLB hooks in the instance's function table).
         _jit = new Jit.JitHost(this, !smp && _config.Jit == GuestJit.Region);
         _tasks = new Tasks(this);
         if (smp)
@@ -116,7 +116,11 @@ public sealed unsafe partial class Machine : IDisposable
         }
         if (_memory.Grow(pages - imagePages) < 0)
             throw new OutOfMemoryException($"cannot give the guest {pages * PageSize} bytes of memory");
-        if (!smp && _config.Jit == GuestJit.BasicBlock) _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
+        if (_config.Jit == GuestJit.BasicBlock)
+        {
+            if (smp) _smp!.InstallBlocks(0);
+            else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
+        }
         if (snapshot != null) ApplySnapshot(snapshot);
     }
 
@@ -165,9 +169,9 @@ public sealed unsafe partial class Machine : IDisposable
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>
-    public GuestJitStats JitStats => _config.Jit == GuestJit.BasicBlock
-        ? _blocks?.Stats(true) ?? new GuestJitStats(false, 0, 0, 0, 0, 0, TimeSpan.Zero)
-        : _jit.Stats;
+    public GuestJitStats JitStats => _config.Jit != GuestJit.BasicBlock ? _jit.Stats
+        : _smp != null ? _smp.BlockStats()
+        : _blocks?.Stats(true) ?? new GuestJitStats(false, 0, 0, 0, 0, 0, TimeSpan.Zero);
     internal IReadOnlyList<Disk> Disks => _disks;
     internal VsockHost Vsock => _vsock;
     internal Tasks Tasks => _tasks;
@@ -324,6 +328,7 @@ public sealed unsafe partial class Machine : IDisposable
         if (_tasks.Join(TimeSpan.FromSeconds(5)) && (_smp?.Join(TimeSpan.FromSeconds(5)) ?? true))
         {
             _blocks?.Free();
+            _smp?.FreeBlocks();
             _memory.Dispose();
         }
     }

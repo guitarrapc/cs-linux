@@ -42,6 +42,26 @@ public sealed class SmpTests
     }
 
     [Fact]
+    public async Task EveryCpuRunsTranslatedCode()
+    {
+        // Guest/smp (from smp.c): four processes on a shared page count with exclusives and LSE
+        // atomics, pass messages with store-release and load-acquire, and one rewrites code
+        // (IC IVAU) that another runs: without the other CPUs' code changes the runner never sees
+        // the last version and the run times out.
+        var config = new MachineConfig { Cpus = 4, Jit = GuestJit.BasicBlock, ExecTimeout = Timeout };
+        config.Mounts.Add(new Mount(Path.Combine(AppContext.BaseDirectory, "Guest"), "/g", readOnly: true));
+        using var m = new Machine(config);
+        _ = m.RunAsync();
+        await WaitForCpusAsync(m, 4);
+        Assert.Equal("200000 200000 0 0\n200000 200000 0 0\n", await ShAsync(m, "/g/smp; /g/smp"));
+        Assert.Equal("4\n4\n4\n4\n", await ShAsync(m,
+            "for i in 1 2 3 4; do (i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo 4) & done; wait"));
+        var stats = m.JitStats;
+        Assert.True(stats.Enabled);
+        Assert.True(stats.NativeInstructions > stats.InterpretedInstructions, $"{stats}");
+    }
+
+    [Fact]
     public async Task ProcessesOnSeveralCpusShareMemoryAndFiles()
     {
         using var m = new Machine(new MachineConfig { Cpus = 2, ExecTimeout = Timeout });

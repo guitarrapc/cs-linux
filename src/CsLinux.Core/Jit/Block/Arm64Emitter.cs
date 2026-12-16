@@ -549,6 +549,8 @@ internal sealed class Arm64Emitter
         switch (i.Op)
         {
             case Op.Nop:
+                // With other CPUs on the memory, DMB and DSB order the host's accesses as the guest's.
+                if (_code.Smp && A64.Barrier(w) is int kind and > 0) a.Dmb(kind);
                 return false;
             case Op.AddSubImm:
             {
@@ -652,6 +654,15 @@ internal sealed class Arm64Emitter
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
                 else if (i.Excl >= 3) Atomic(i);
+                else if (i.Excl == 2 && _code.Smp)
+                {
+                    // LDAR and STLR as plain accesses between barriers: acquire (no later access
+                    // before the load), release (no earlier access after the store), and a store
+                    // release not passed by a later load acquire.
+                    if (!i.Load) a.Dmb(3);
+                    LoadStore(i);
+                    a.Dmb(i.Load ? 1 : 3);
+                }
                 else LoadStore(i);
                 return false;
             default:

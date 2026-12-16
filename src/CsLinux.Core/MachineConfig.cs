@@ -187,8 +187,9 @@ public sealed class MachineConfig
     /// <summary>
     /// The guest's CPUs, 1 to <see cref="Machine.MaxCpus"/>. More than one runs unkernel's SMP
     /// kernel, one instance of it per CPU on threads of its own, so the guest's programs run at the
-    /// same time. The SMP kernel's CPUs interpret the guest's code (<see cref="Jit"/> applies to one
-    /// CPU only), and such a machine cannot be saved or restored (<see cref="Machine.SnapshotAsync"/>).
+    /// same time. With <see cref="GuestJit.BasicBlock"/> each CPU translates the guest's code itself
+    /// (<see cref="GuestJit.Region"/> applies to one CPU only), and such a machine cannot be saved or
+    /// restored (<see cref="Machine.SnapshotAsync"/>).
     /// </summary>
     public int Cpus { get; set; } = 1;
 

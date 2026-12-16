@@ -327,6 +327,9 @@ internal sealed class Arm64
 
     public void Clrex() => Emit(0xd5033f5f);
 
+    /// <summary>DMB ISH (inner shareable) for kind 3 (all), 1 (loads: ISHLD) or 2 (stores: ISHST).</summary>
+    public void Dmb(int kind) => Emit(0xd50330bf | (uint)(8 | kind) << 8);
+
     // ---- system ------------------------------------------------------------------
 
     public void MrsNzcv(int rt) => Emit(0xd53b4200 | (uint)rt);

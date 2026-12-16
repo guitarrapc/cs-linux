@@ -989,6 +989,10 @@ internal sealed class NativeEmitter
         switch (i.Op)
         {
             case Op.Nop:
+                // Stores stay in order and loads are not moved before loads or stores on x64: only a
+                // barrier that orders stores before later loads needs an instruction, and only when
+                // other CPUs share the memory.
+                if (_code.Smp && A64.Barrier(w) == 3) a.Mfence();
                 return false;
             case Op.AddSubImm:
             {
@@ -1436,7 +1440,12 @@ internal sealed class NativeEmitter
             case Op.LoadStore:
                 if (i.Excl == 1) Exclusive(i);
                 else if (i.Excl >= 3) Atomic(i);
-                else LoadStore(i);
+                else
+                {
+                    LoadStore(i);
+                    // STLR then LDAR must not pass each other (x64 lets a load pass an earlier store).
+                    if (i.Excl == 2 && !i.Load && _code.Smp) a.Mfence();
+                }
                 break;
             default:
                 throw new InvalidOperationException("native: instruction kwemu runs: " + w.ToString("x8"));

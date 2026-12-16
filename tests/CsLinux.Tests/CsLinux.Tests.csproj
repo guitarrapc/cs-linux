@@ -12,6 +12,7 @@
   <ItemGroup>
     <None Include="Guest/atomics" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/simd" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/smp" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/CsLinux.Core/CsLinux.Core.csproj" />
