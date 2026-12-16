@@ -229,44 +229,35 @@ public sealed unsafe partial class Machine : IDisposable
     /// <summary>Queues a packet for the guest and raises the vsock interrupt; any thread may call it.</summary>
     private void DeliverVsock(byte[] pkt)
     {
-        // A replay's guest takes the recorded packets instead.
-        if (Replaying)
-        {
-            if (IsVsockRequest(pkt)) Interlocked.Increment(ref _hostRequests);
-            Interlocked.Add(ref _hostBytes, VsockPayload(pkt));
-            Volatile.Write(ref _hostSentAt, Environment.TickCount64);
-            WakeIdle();
-            return;
-        }
+        // A deterministic guest gets it at its next idle.
+        if (Hold(HostChannel.Vsock, pkt)) return;
+        ReleaseVsock(pkt);
+    }
+
+    private void ReleaseVsock(byte[] pkt)
+    {
         lock (_toGuest) _toGuest.Enqueue(pkt);
         RaiseIrqs(1 << IrqVsock);
     }
 
     internal byte[]? PeekVsockPacket()
     {
-        lock (_toGuest)
-        {
-            if (Replaying) return _replayed.TryPeek(out var r) ? r : null;
-            return _det != null && _vsockVisible == 0 ? null : _toGuest.TryPeek(out var p) ? p : null;
-        }
+        lock (_toGuest) return _toGuest.TryPeek(out var p) ? p : null;
     }
 
     internal byte[]? TakeVsockPacket()
     {
-        lock (_toGuest)
-        {
-            if (Replaying) return _replayed.TryDequeue(out var r) ? r : null;
-            if (_det != null)
-            {
-                if (_vsockVisible == 0) return null;
-                _vsockVisible--;
-            }
-            return _toGuest.TryDequeue(out var p) ? p : null;
-        }
+        lock (_toGuest) return _toGuest.TryDequeue(out var p) ? p : null;
     }
 
     /// <summary>Queues bytes for the guest's console input.</summary>
     public void Input(ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty || Hold(HostChannel.Stdin, data.ToArray())) return;
+        ReleaseInput(data);
+    }
+
+    private void ReleaseInput(ReadOnlySpan<byte> data)
     {
         lock (_inputLock)
         {

@@ -398,7 +398,7 @@ public sealed class MachineConfig
     /// Runs the guest on virtual time so that a run can be repeated: its clocks advance by
     /// <see cref="DeterministicClockStepNs"/> at each read instead of following the host's, an idle
     /// with a timer skips to the timer at once, <c>random_get</c> is a PRNG seeded with
-    /// <see cref="DeterministicSeed"/>, host interrupts (console input, vsock) reach the guest only
+    /// <see cref="DeterministicSeed"/>, host interrupts (vsock, network, console and display input) reach the guest only
     /// while it is idle, and the block JIT translates synchronously. With the same command and files,
     /// the guest then executes the same instructions in the same order on every run, which makes a
     /// failure that depends on timing repeatable. One CPU only. Sleeps take no host time, so a guest

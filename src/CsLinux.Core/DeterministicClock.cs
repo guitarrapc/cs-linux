@@ -25,7 +25,7 @@ internal sealed class DeterministicClock(ulong seed, ulong stepNs, DateTimeOffse
     /// <summary>Idles that waited for the host (no timer).</summary>
     public long HostWaits;
 
-    /// <summary>FNV-1a hash of every vsock packet the guest has sent: what it said so far.</summary>
+    /// <summary>FNV-1a hash of every vsock packet and network frame the guest has sent: what it said so far.</summary>
     public ulong SentHash { get; private set; } = 0xcbf29ce484222325;
 
     /// <summary>Adds a packet the guest sent to <see cref="SentHash"/>.</summary>
