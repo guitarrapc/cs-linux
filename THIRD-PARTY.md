@@ -39,13 +39,13 @@ the same build, and the initramfs they share:
 Its complete source, at the revisions built:
 
 - unkernel's release
-  [v0.3.0-261207-8a09fc1](https://github.com/pithings/unkernel/releases/tag/v0.3.0-261207-8a09fc1)
+  [v0.3.0-261208-e33fa0c](https://github.com/pithings/unkernel/releases/tag/v0.3.0-261208-e33fa0c)
   (commit
-  [8a09fc1](https://github.com/pithings/unkernel/tree/8a09fc177abc18a8b5b92dba0ddb2f1ee2a0ae2f)),
+  [e33fa0c](https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1)),
   whose assets `unkernel-up.wasm` (SHA-256
-  `74d63419e054458a1a7934b220f74afa78958db161644be58e8f6fed4da418e9`) and
+  `e0e3869c8a863001a3d6e109f4e42127c25a67064d7213d0402fd5321b7ac881`) and
   `unkernel-smp.wasm` (SHA-256
-  `5a7bdf1689c61ebce6d48ebcb56bc5c91b8a63f7035690cfb870ae89bb0ccd48`) are
+  `eb96c54d2a0bc77cf40681dd35ba35fab7f95b76a37b3678c8702f0ef27b05ea`) are
   the kernels translated. Its tree has the kernel's patches
   (`kernel/patches/linux`), unkernel's own code, and how the kernel and
   its initramfs are built (`kernel/build.sh`, `guest/base/pins.sh`).
@@ -56,7 +56,7 @@ Its complete source, at the revisions built:
   [c3ef5d10](https://gitlab.alpinelinux.org/alpine/aports/-/tree/c3ef5d10e6ef6528852c51f0564963e2f8c1be19/main/busybox),
   the package's build of `1.37.0-r31`.
 - The translation: [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs)
-  v0.8.0, which translates the assets with wasm2cs (replacing a few of
+  v0.10.0, which translates the assets with wasm2cs (replacing a few of
   the kernel's runtime helpers with C# bodies, `overrides/`) and
   publishes the package.
 

@@ -9,7 +9,7 @@ namespace CsLinux.Viewer;
 /// </summary>
 internal static class VirglAssets
 {
-    private const string Release = "v0.3.0-261207-8a09fc1";
+    private const string Release = "v0.3.0-261208-e33fa0c";
     private static readonly (string Name, string Sha256)[] s_files =
     [
         ("virgl.mjs", "ab244c6bbd34b22a36a3042b01acb92412d109ef7f6ca61c41abc1b2d8276115"),

@@ -12,7 +12,7 @@ public sealed unsafe partial class Machine : IDisposable
 {
     private const ulong PageSize = 65536;
     /// <summary>Pages of memory the kernel image declares (the UP kernel's; the SMP kernel's is <see cref="SmpKernelImagePages"/>).</summary>
-    private const ulong KernelImagePages = 174;
+    private const ulong KernelImagePages = LinuxWasm2Cs.KernelBundle.ImagePages;
 
     private readonly MachineConfig _config;
     private readonly LinearMemory _memory;
@@ -129,7 +129,7 @@ public sealed unsafe partial class Machine : IDisposable
     public const int MaxCpus = 16;
 
     /// <summary>Pages of memory the SMP kernel image declares.</summary>
-    private const ulong SmpKernelImagePages = 184;
+    private const ulong SmpKernelImagePages = LinuxWasm2Cs.KernelBundle.SmpImagePages;
 
     /// <summary>The CPUs of the SMP kernel; null for the UP kernel.</summary>
     private readonly SmpCpus? _smp;
