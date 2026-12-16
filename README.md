@@ -373,6 +373,14 @@ to this Chromium, whatever the network path (the host's Chrome with the
 guest's user agent is stopped too). Install `fonts-noto-cjk` for Chinese,
 Japanese and Korean text.
 
+YouTube's cut-off is a race with its attestation: the page's BotGuard
+script must hand the player a token within about the first minute of
+media, and in the guest it takes 20 to 45 s (0.2 s natively). Videos
+played to the end when it won. Two things help: `--jit=block` (the
+fastest for that script), and `--blink-settings=preferredColorScheme=1`
+for Chromium, without which YouTube reloads the page about 25 s in to
+switch to its dark theme and starts the script again.
+
 The page's counters are in its DevTools console as `cslinux.va.stats`
 and `cslinux.gpu.stats`.
 
