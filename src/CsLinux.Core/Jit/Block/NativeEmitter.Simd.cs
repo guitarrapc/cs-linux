@@ -984,22 +984,33 @@ internal sealed partial class NativeEmitter
         }
         if (SimdFp.IsFjcvtzs(w))
         {
-            // FJCVTZS: an int32 exactly (not -0) gives it with Z; anything else to SimdFp.
+            // FJCVTZS: the double truncated, modulo 2^32, Z when that is exact (an int32 exactly).
+            // A NaN, an infinity, -0 or a magnitude past 2^63 to SimdFp.
             var (slow, done) = Cold(w);
             Begin();
             LoadV(X0, rn);
-            a.SseWide(0xf2, (int)R.Rax, X0, false, 0x2c);
-            P(X1, X1, 0xef);
-            a.SseWide(0xf2, X1, (int)R.Rax, false, 0x2a);
-            a.SseWide(0x66, X1, X0, false, 0x2e);
-            a.J(CC.NE, slow);
-            a.J(CC.P, slow);
             a.MovqFromXmm(R.R11, X0);
             a.MovImm(R.Rdx, 0x8000000000000000);
             a.Alu(X64.Cmp, R.R11, R.Rdx);
             a.J(CC.E, slow);
+            a.SseWide(0xf2, (int)R.Rax, X0, true, 0x2c);
+            a.Alu(X64.Cmp, R.Rax, R.Rdx);
+            a.J(CC.E, slow);
+            // Exact: converted back, the same double (no NaN gets here); and within int32.
+            P(X1, X1, 0xef);
+            a.SseWide(0xf2, X1, (int)R.Rax, true, 0x2a);
+            a.SseWide(0x66, X1, X0, false, 0x2e);
+            a.Set(CC.E, R.Rdx);
+            a.Movsxd(R.R11, R.Rax);
+            a.Alu(X64.Cmp, R.R11, R.Rax);
+            a.Set(CC.E, R.R11);
+            a.Movzx8(R.Rdx, R.Rdx);
+            a.Movzx8(R.R11, R.R11);
+            a.Alu(X64.And, R.Rdx, R.R11, false);
+            a.Shift(X64.Shl, R.Rdx, 30, false);
+            a.Mov(R.Rax, R.Rax, false);
             St(rd, R.Rax);
-            a.StoreImm(S(L.Nzcv), 1 << 30, 4);
+            a.Store(S(L.Nzcv), R.Rdx, 4);
             a.StoreImm(S(L.FlagKind), 0, 4);
             a.Bind(done);
             _fl = Flags.Mat;
