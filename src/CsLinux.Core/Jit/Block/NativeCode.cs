@@ -247,12 +247,60 @@ internal sealed unsafe class NativeCode : IDisposable
 
     public void AddStaleStub(long jump)
     {
+        if (IsArm64)
+        {
+            AddArm64StaleStub(jump);
+            return;
+        }
         var a = Assembler;
         a.Reset();
         NativeEmitter.EmitStaleStub(a, Exit, jump);
         nint at = Add(a);
         StaleStub = at;
         _stubsEnd = _used;
+    }
+
+    /// <summary>
+    /// arm64: where a guarded region's entry leads (Arm64Emitter's tail: x17 the pc, x16 the
+    /// region's entry): the jump cache's code for the pc if it holds it and is not the guarded
+    /// region itself, else the exit. NZCV is the guest's: compares are EOR and CBZ.
+    /// </summary>
+    private void AddArm64StaleStub(long jump)
+    {
+        var a = Arm;
+        a.Reset();
+        int exit = a.NewLabel();
+        a.Lsr(9, 17, 2);
+        a.MovImm(10, L.JumpHash);
+        a.Mul(9, 9, 10);
+        a.Lsr(9, 9, 64 - L.JumpBits);
+        a.MovImm(10, (ulong)jump);
+        a.Add(9, 10, 9, 5);
+        a.Ldr(10, 28, L.Epoch);
+        a.Eor(10, 10, 17);
+        a.Ldr(11, 9, 0);
+        a.Eor(10, 10, 11);
+        a.Cbnz(10, exit);
+        a.Ldr(10, 9, 16);
+        a.Ldr(10, 10, 0);
+        a.Ldr(11, 28, L.Gen);
+        a.Eor(10, 10, 11);
+        a.Cbnz(10, exit);
+        a.Ldr(10, 9, 8);
+        a.Eor(11, 10, 16);
+        a.Cbz(11, exit);
+        a.Br(10);
+        a.Bind(exit);
+        a.Ldr(9, 28, L.A64Exit);
+        a.Br(9);
+        a.Resolve();
+        byte* at = _arena + _stubsEnd;
+        JitWritable(true);
+        a.CopyTo(_write + _stubsEnd);
+        JitWritable(false);
+        FlushCache(_write + _stubsEnd, at, a.Length);
+        StaleStub = (long)at;
+        _used = _stubsEnd = (_stubsEnd + a.Length + 63) & ~63;
     }
 
     /// <summary>A word that is always 0, which no flush generation is: the cell of links not made yet.</summary>
@@ -314,7 +362,7 @@ internal sealed unsafe class NativeCode : IDisposable
         Links++;
     }
 
-    /// <summary>Points the cells of x64 link slots made by <see cref="NewSlot"/> (n words of 16 bytes, {code, cell} or {code, cell, pc, code, cell, pc}) at the zero word.</summary>
+    /// <summary>Points the cells of link slots made by <see cref="NewSlot"/> (n words of 16 bytes, {code, cell} or {code, cell, pc, code, cell, pc}) at the zero word.</summary>
     public void ZeroCells(long slot, int n)
     {
         ulong* p = (ulong*)slot;
@@ -398,6 +446,8 @@ internal sealed unsafe class NativeCode : IDisposable
                 && code.Resolve((long)(_arena + _used), (long)(_arena + _windowCold)))
             {
                 byte* at = _arena + _used, c = _arena + _windowCold;
+                code.SetEntry((ulong)at);
+                code.Placed((long)at, (long)c);
                 JitWritable(true);
                 code.CopyTo(_write + _used, 0, split);
                 code.CopyTo(_write + _windowCold, split, len / 4 - split);
@@ -416,6 +466,8 @@ internal sealed unsafe class NativeCode : IDisposable
             if (place >= 0 && code.Resolve(0, 0))
             {
                 byte* at = _arena + place;
+                code.SetEntry((ulong)at);
+                code.Placed((long)at, 0);
                 JitWritable(true);
                 code.CopyTo(_write + place, 0, len / 4);
                 JitWritable(false);
@@ -619,13 +671,34 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Makes x64 code's entry no-op (<see cref="NativeEmitter.GuardNop"/>) a jump to stale.</summary>
     public void Guard(nint entry, nint stale)
     {
+        if (IsArm64)
+        {
+            // b stale (Arm64Emitter: in the region's window, in reach).
+            PutWord(entry, 0x14000000 | (uint)((stale - entry) / 4) & 0x3ffffff);
+            return;
+        }
         byte* w = _write + ((byte*)entry - _arena);
         *(int*)(w + 1) = (int)(stale - (entry + NativeEmitter.GuardSize));
         w[0] = 0xe9;
     }
 
     /// <summary>Gives x64 code's entry its no-op back.</summary>
-    public void Unguard(nint entry) => NativeEmitter.GuardNop.CopyTo(new Span<byte>(_write + ((byte*)entry - _arena), NativeEmitter.GuardSize));
+    public void Unguard(nint entry)
+    {
+        if (IsArm64) PutWord(entry, Arm64Emitter.GuardNop);
+        else NativeEmitter.GuardNop.CopyTo(new Span<byte>(_write + ((byte*)entry - _arena), NativeEmitter.GuardSize));
+    }
+
+    /// <summary>arm64: writes the word of code at at, made visible to this thread (and, by the flush, to the others).</summary>
+    private void PutWord(nint at, uint word)
+    {
+        byte* w = _write + ((byte*)at - _arena);
+        JitWritable(true);
+        *(uint*)w = word;
+        JitWritable(false);
+        FlushCache(w, (byte*)at, 4);
+        Synchronize();
+    }
 
     public bool Full => IsArm64
         ? _window + 2 * WindowSize > (int)ArenaSize - (1 << 20) || _slotsUsed > SlotCount - 4096

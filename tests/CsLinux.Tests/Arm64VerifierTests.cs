@@ -71,8 +71,9 @@ public class Arm64VerifierTests
         {
             int unlinked = a.NewLabel(), exit = a.NewLabel();
             a.MovImm(16, Slots + 32);
-            a.Ldr(9, 28, L.LinkGen);
             a.Ldr(10, 16, 8);
+            a.Ldr(10, 10, 0);
+            a.Ldr(9, 28, L.Gen);
             a.Eor(9, 9, 10);
             a.Cbnz(9, unlinked);
             a.Ldr(9, 16, 0);
@@ -97,7 +98,7 @@ public class Arm64VerifierTests
             a.Cbnz(9, exit);
             a.Ldr(9, 11, 8);
             a.Str(9, 16, 0);
-            a.Ldr(10, 28, L.LinkGen);
+            a.Ldr(10, 11, 16);
             a.Str(10, 16, 8);
             a.Br(9);
             a.Bind(exit);
@@ -133,6 +134,7 @@ public class Arm64VerifierTests
     [InlineData("secret into guest memory")]
     [InlineData("state store out of range")]
     [InlineData("link slot code not a code pointer")]
+    [InlineData("link slot cell not a cell")]
     [InlineData("branch out of the code")]
     public void BrokenCodeIsRefused(string rule)
     {
@@ -174,6 +176,7 @@ public class Arm64VerifierTests
             },
             "state store out of range" => a => a.Str(0, 28, L.A64Exit),
             "link slot code not a code pointer" => a => { a.MovImm(16, Slots); a.Str(0, 16, 0); },
+            "link slot cell not a cell" => a => { a.MovImm(16, Slots); a.Str(0, 16, 8); },
             "branch out of the code" => a => a.Emit(0x14000400), // b .+4096
             _ => throw new ArgumentException(rule),
         };

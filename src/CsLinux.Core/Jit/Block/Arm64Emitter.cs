@@ -151,8 +151,16 @@ internal sealed class Arm64Emitter
 
     /// <summary>The region's code in the arena; 0 if the arena is full, the checker refuses it (or a branch is out of reach).</summary>
     /// <remarks>dry: checks the code and returns 1 if it passes, without adding it (CSLINUX_BBJIT_A64DRY on x64).</remarks>
-    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks, bool dry = false)
+    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks, bool dry = false) => Emit(code, jump, blocks, out _, dry);
+
+    /// <summary>
+    /// As <see cref="Emit(NativeCode, long, ValueTuple{ulong, Insn[]}[], bool)"/>; stale: where
+    /// <see cref="NativeCode.Guard"/> points the region's entry no-op (<see cref="GuardNop"/>) at, so that
+    /// links to code that no longer holds stop there.
+    /// </summary>
+    public static nint Emit(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks, out nint stale, bool dry = false)
     {
+        stale = 0;
         var e = new Arm64Emitter(code, jump, blocks);
         e.EmitAll();
         if (!e._a.Resolve()) return 0;
@@ -162,12 +170,26 @@ internal sealed class Arm64Emitter
             // Code that fails never runs: kwemu runs the region instead.
             if (!CodeCheck.Done(start, v.Verify(e._a.Words, jump), "arm64", blocks[0].Pc)) return 0;
         }
-        return dry ? 1 : code.Add(e._a, blocks[0].Pc);
+        if (dry) return 1;
+        nint at = code.Add(e._a, blocks[0].Pc);
+        if (at != 0)
+        {
+            long s = e._a.RunAt(e._a.Offset(e._stale));
+            // A guard is a b: in reach within the region's window.
+            if (Math.Abs(s - at) < 1 << 27) stale = (nint)s;
+        }
+        return at;
     }
+
+    /// <summary>The no-op every region's code starts with, which a guard makes a b to its stale tail.</summary>
+    public const uint GuardNop = 0xd503201f;
+
+    private int _stale;
 
     private void EmitAll()
     {
         var a = _a;
+        a.Nop();
         for (_bi = 0; _bi < _blocks.Length; _bi++)
         {
             (_pc0, _insns) = _blocks[_bi];
@@ -200,6 +222,13 @@ internal sealed class Arm64Emitter
         for (int i = 0; i < _cold.Count; i++) _cold[i]();
         a.Bind(_toExit);
         a.Ldr(T1, S, L.A64Exit);
+        a.Br(T1);
+        // The guard's tail: the stale stub, with the pc and the region's own entry.
+        _stale = a.NewLabel();
+        a.Bind(_stale);
+        a.MovEntry(Ip0);
+        a.MovImm(Ip1, _blocks[0].Pc);
+        a.Ldr(T1, S, L.A64Stale);
         a.Br(T1);
     }
 
@@ -340,10 +369,14 @@ internal sealed class Arm64Emitter
             Chain(T2);
             return;
         }
+        // Linked: the code the slot holds while the page it is in holds (its cell is this flush
+        // generation's; code that no longer holds is guarded at its entry).
+        _code.ZeroCells(slot, 1);
         int unlinked = a.NewLabel();
         a.MovImm(Ip0, (ulong)slot);
-        a.Ldr(T0, S, L.LinkGen);
         a.Ldr(T1, Ip0, 8);
+        a.Ldr(T1, T1, 0);
+        a.Ldr(T0, S, L.Gen);
         a.Eor(T0, T0, T1);
         a.Cbnz(T0, unlinked);
         a.Ldr(T0, Ip0, 0);
@@ -394,7 +427,7 @@ internal sealed class Arm64Emitter
             }
         a.Ldr(T0, e, 8);
         a.Str(T0, slot, 0);
-        a.Ldr(T1, S, L.LinkGen);
+        a.Ldr(T1, e, 16);
         a.Str(T1, slot, 8);
         if (dynamic) a.Str(Ip1, slot, 16);
         a.Br(T0);
@@ -422,14 +455,16 @@ internal sealed class Arm64Emitter
             Chain(T2);
             return;
         }
-        // Two targets remembered, {code, link generation, pc} each; a third one replaces the older.
+        // Two targets remembered, {code, cell, pc} each; a third one replaces the older.
+        _code.ZeroCells(slot, 3);
         int second = a.NewLabel(), other = a.NewLabel();
         a.MovImm(Ip0, (ulong)slot);
         a.Ldr(T0, Ip0, 16);
         a.Eor(T0, T0, Ip1);
         a.Cbnz(T0, second);
-        a.Ldr(T0, S, L.LinkGen);
         a.Ldr(T1, Ip0, 8);
+        a.Ldr(T1, T1, 0);
+        a.Ldr(T0, S, L.Gen);
         a.Eor(T0, T0, T1);
         a.Cbnz(T0, other);
         a.Ldr(T0, Ip0, 0);
@@ -440,8 +475,9 @@ internal sealed class Arm64Emitter
             a.Ldr(T0, Ip0, 40);
             a.Eor(T0, T0, Ip1);
             a.Cbnz(T0, other);
-            a.Ldr(T0, S, L.LinkGen);
             a.Ldr(T1, Ip0, 32);
+            a.Ldr(T1, T1, 0);
+            a.Ldr(T0, S, L.Gen);
             a.Eor(T0, T0, T1);
             a.Cbnz(T0, other);
             a.Ldr(T0, Ip0, 24);
