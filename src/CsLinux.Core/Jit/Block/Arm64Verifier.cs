@@ -638,7 +638,7 @@ internal sealed class Arm64Verifier
     private bool SimdFp(uint w)
     {
         var i = A64.Decode(w);
-        if (i.Op != Op.Simd || i.Sop == SimdOp.None || i.Sop == SimdOp.Helper && (!Arm64Emitter.NativeSimd || i.Hop is Hop.Crc or Hop.Sha512 || CsLinux.Jit.Block.SimdFp.IsFjcvtzs(w)))
+        if (i.Op != Op.Simd || i.Sop == SimdOp.None || i.Sop == SimdOp.Helper && (!Arm64Emitter.NativeSimd || i.Hop == Hop.Crc || Arm64Emitter.HelperAlways(i)))
             return Fail("SIMD instruction not run natively");
         uint reads = Arm64Emitter.SimdShape(i, out bool rnX, out bool rdX, out bool flagsOnly, out _);
         if ((reads & ~_vpub) != 0) return Fail("reads a V register without guest data");
