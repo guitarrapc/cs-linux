@@ -834,6 +834,9 @@ contains it.
   carries the kernel's GPL-2.0 code: it has to be distributed on the
   GPL-2.0's terms, which include offering the complete corresponding
   source. Check with whoever advises you on licenses before you
-  distribute one.
+  distribute one. [THIRD-PARTY.md](THIRD-PARTY.md) names what the kernel
+  holds and where its complete source is, at the revisions built; the
+  `cslinux` archives of the releases and the NuGet packages carry it with
+  the license texts (`licenses/`).
 
 This section explains, it is not legal advice; the license texts decide.
