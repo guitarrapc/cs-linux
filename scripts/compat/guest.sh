@@ -8,7 +8,7 @@ fail() { echo "compat: FAILED: $*"; exit 1; }
 
 step "apt-get install"
 apt-get update >/dev/null 2>&1 || fail "apt-get update"
-apt-get install -y --no-install-recommends python3 libpython3.13-testsuite gcc libc6-dev make git >/dev/null 2>&1 \
+apt-get install -y --no-install-recommends python3 libpython3.13-testsuite gcc libc6-dev make git nodejs >/dev/null 2>&1 \
   || fail "apt-get install"
 
 # CPython: modules whose tests pass on Linux and in the guest (test_socket's UDPLITE tests don't:
@@ -35,5 +35,14 @@ cd /tmp && git -c advice.detachedHead=false clone -q --depth 1 --branch v5.5.0 h
 cd lua && { make -j2 >/tmp/lua-build.log 2>&1 || { tail -20 /tmp/lua-build.log; fail "lua build"; }; }
 cd testes && ../lua -e "_U=true" all.lua >/tmp/lua.log 2>&1 || { tail -30 /tmp/lua.log; fail "lua testes"; }
 grep "final OK" /tmp/lua.log || { tail -30 /tmp/lua.log; fail "lua testes"; }
+
+# Node.js: V8 writes machine code and rewrites it as it tiers up and deopts.
+step "node: V8's JIT"
+want="752938 4470.675377 2943846757 2630742425 2000000000000.5 3189019177 193015 130 613 176480 b7aee2960a26f6ab 100000"
+for i in 1 2; do
+  got=$(node "$dir/v8.js") || fail "node exited with $?"
+  [ "$got" = "$want" ] || fail "node printed: $got"
+done
+echo "$got"
 
 echo "compat: all passed"
