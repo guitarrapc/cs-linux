@@ -275,6 +275,9 @@ internal sealed unsafe class BlockCpu
         _s = (byte*)NativeMemory.AlignedAlloc(L.Size, 64);
         NativeMemory.Clear(_s, L.Size);
         _native = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
+        // Written now rather than on first use: a write to a page only read so far (the shared zero
+        // page) costs a TLB shootdown on every CPU the process ran on.
+        Array.Fill(_jump, new JumpEntry { Tag = InvalidTag });
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
         if (NativeCode.Supported)
         {
