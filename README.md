@@ -656,13 +656,24 @@ go through link slots, the jump cache and the runtime's stubs, that loads
 and stores reach only the state, the TLB, guest pages from the TLB
 (stores only through a write entry) and the V registers, that the
 platform, frame, link and stack registers (x18, x29, x30 and sp; rsp)
-are never named, and that no host address or other secret reaches a
+are never named (rsp but in the two forms below), and that no host address or other secret reaches a
 guest register, the flags or guest memory. Code that fails is never run
 (kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). An exit to
 another region is a direct jump that starts out pointing at its own
 unlinked path (on arm64, at its chain through the jump cache); the
 dispatcher points it, and the cell its check reads, at a region it has
-just found holding, and writes nothing else into code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead). The guest test programs (atomics, SIMD) run under
+just found holding, and writes nothing else into code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead).
+On x64 a guest call (BL, BLR) is also a host call, and a guest return
+(RET) to where the innermost one returns is the host's `ret`, which the
+CPU's return stack predicts (`CSLINUX_BBJIT_HOSTCALL=0`: jumps only): a
+call checks rsp against a limit the entry sets (64 calls deep), pushes the
+return pc (a constant) and calls out; a return compares its pc with the
+top frame's and returns only if they match, to the code after the call,
+which drops the pc and goes on at it. `X64Verifier` allows push, call to
+a label, ret and naming rsp only in exactly these forms, with no jump
+into them, and checks the code after a call as an entry: the host stack
+then only ever holds checked returns, above the entry's bottom frame,
+which returns to the exit; the exit drops them all. The guest test programs (atomics, SIMD) run under
 both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
 translations against kwemu while a workload runs. Without a JIT, no
 code is made from what the guest runs.

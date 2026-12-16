@@ -14,12 +14,13 @@ namespace CsLinux.Jit.Block;
 /// <item>Only the instructions the emitter's assembler writes decode (ALU, moves, shifts,
 /// multiplies and divides, bit and byte ops, setcc/cmov, lock cmpxchg, a few SSE2 moves and
 /// compares, jumps): no rip-relative access (a LEA of the code's start excepted), no push, pop,
-/// ret, call or jump through a register, no system instructions, nothing undecoded.</item>
+/// ret, call or jump through a register, no system instructions, nothing undecoded; but for
+/// the host stack's two forms (<see cref="Idiom"/>), a guest call's and a return's.</item>
 /// <item>Jumps to labels land on instruction starts in the code; jumps and calls to absolute
 /// addresses go only to the runtime's stubs (exit, stale, miss, helper, flags), the exit with the
 /// next pc in rax not a secret; an indirect jump only through a link slot's or a jump cache
 /// entry's code field.</item>
-/// <item>rsp is never named; r15 (the state) is never written, r14 (the budget) only by adding to or
+/// <item>rsp is never named outside those forms; r15 (the state) is never written, r14 (the budget) only by adding to or
 /// subtracting from itself.</item>
 /// <item>Memory is reached only through the state (stores to the guest registers, the flags'
 /// operands, TPIDR, NZCV, the exit reason, the exclusive monitor, the trace counters and the
@@ -152,6 +153,7 @@ internal sealed class X64Verifier
                     if (d.Target >= n || isStart[d.Target] == 0) return $"{d.At}: jump into no instruction";
                     isStart[d.Target] = 2;
                 }
+        if (CheckIdioms(insns, isStart) is { } bad) return bad;
         // Leaders: the first instruction, jump targets, and those after jumps; numbered in order,
         // each target's byte then holding 2 + its number.
         if (_leaderIndex.Length < ni) _leaderIndex = new int[Math.Max(ni, 2 * _leaderIndex.Length)];
@@ -182,12 +184,7 @@ internal sealed class X64Verifier
         }
         _reach.AsSpan(0, count).Clear();
         _queued.AsSpan(0, count).Clear();
-        // The entry: guest registers hold guest data, r14 the budget, r15 the state; the rest anything.
-        for (int r = 0; r < 16; r++) _r[r] = s_guest[r] ? Public : Secret;
-        _r[R14] = new V(K.Budget);
-        _r[R15] = new V(K.State);
-        _xpub = 0;
-        _fpub = false;
+        EntryState();
         _next = 0;
         Merge(0);
         for (int next = 0; ;)
@@ -210,10 +207,17 @@ internal sealed class X64Verifier
                     break;
                 }
                 ref readonly var d = ref insns[i];
-                if (!Step(d, code)) return $"{d.At}: {_why} ({Hex(code, d.At)})";
+                if (!(d.Idiom == Idiom.None ? Step(d, code) : StepIdiom(d))) return $"{d.At}: {_why} ({Hex(code, d.At)})";
                 if (d.Target >= 0)
                 {
                     Merge(isStart[d.Target] - 2);
+                    if (d.Idiom == Idiom.Call)
+                    {
+                        // What follows the call runs once a return comes to it, from code anywhere:
+                        // as at an entry.
+                        EntryState();
+                        Merge(leaderIndex[i + 1]);
+                    }
                     if (!d.Falls) break;
                 }
                 else if (d.Ends)
@@ -224,6 +228,95 @@ internal sealed class X64Verifier
             next = _next;
         }
         return null;
+    }
+
+    /// <summary>The state at an entry: guest registers hold guest data, r14 the budget, r15 the state; the rest anything.</summary>
+    private void EntryState()
+    {
+        for (int r = 0; r < 16; r++) _r[r] = s_guest[r] ? Public : Secret;
+        _r[R14] = new V(K.Budget);
+        _r[R15] = new V(K.State);
+        _xpub = 0;
+        _fpub = false;
+    }
+
+    /// <summary>
+    /// Marks the instructions of the forms that use the host stack (<see cref="Idiom"/>), or says
+    /// why one does not keep to them. With these the only ways rsp moves, a frame is pushed only
+    /// by a call (and only while rsp is above the limit the entry set), and the code after a call
+    /// is reached only by a return: the host stack holds, from the entry's bottom frame (whose
+    /// return goes to the exit) up, frames of a constant and a return to code after a checked
+    /// call. A return goes to one of those.
+    /// </summary>
+    private static string? CheckIdioms(Span<D> insns, Span<int> isStart)
+    {
+        // Jump targets are marked 2 in isStart here: none may land inside a form.
+        for (int i = 0; i < insns.Length; i++)
+        {
+            ref var d = ref insns[i];
+            if (d.Idiom != Idiom.None) continue;
+            if (d.Op == 0x3b && d.W && !d.P66 && !d.F3 && !d.Lock && d.IsMem && d.Index < 0 && !d.Rip)
+            {
+                if (d.Reg == Rsp && d.Base == R15 && d.Disp == L.HostLimit
+                    && Is(insns, i + 1, 0x186) && insns[i + 1].Target >= 0 && Inside(insns, isStart, i + 1)
+                    && Inside(insns, isStart, i + 2) && insns[i + 2].Target < 0 && !insns[i + 2].Ends
+                    && Is(insns, i + 3, 0x51) && Inside(insns, isStart, i + 3)
+                    && Is(insns, i + 4, 0xe8) && insns[i + 4].Target >= 0 && Inside(insns, isStart, i + 4)
+                    && Is(insns, i + 5, 0x8d) && IsPop(insns[i + 5]) && Inside(insns, isStart, i + 5))
+                {
+                    (d.Idiom, insns[i + 1].Idiom, insns[i + 2].Idiom, insns[i + 3].Idiom, insns[i + 4].Idiom, insns[i + 5].Idiom) =
+                        (Idiom.Limit, Idiom.DeepJump, Idiom.SetRet, Idiom.Push, Idiom.Call, Idiom.Pop);
+                    i += 5;
+                    continue;
+                }
+                if (d.Reg == Rax && d.Base == Rsp && d.Disp == 8
+                    && Is(insns, i + 1, 0x185) && insns[i + 1].Target >= 0 && Inside(insns, isStart, i + 1)
+                    && Is(insns, i + 2, 0xc3) && Inside(insns, isStart, i + 2))
+                {
+                    (d.Idiom, insns[i + 1].Idiom, insns[i + 2].Idiom) = (Idiom.RetCheck, Idiom.RetJump, Idiom.Ret);
+                    i += 2;
+                    continue;
+                }
+            }
+            if (d.Op is 0x51 or 0xc3 || d.Op == 0xe8 && d.Target >= 0) return $"{d.At}: host stack outside a call or return";
+        }
+        return null;
+
+        static bool Inside(Span<D> insns, Span<int> isStart, int i) => i < insns.Length && isStart[insns[i].At] != 2;
+        // No prefix (66 would make a push, call or return move rsp by 2).
+        static bool Is(Span<D> insns, int i, int op) => i < insns.Length && insns[i].Op == op && insns[i].Idiom == Idiom.None && !insns[i].P66 && !insns[i].F3 && !insns[i].Lock;
+        static bool IsPop(in D p) => p.W && p.Reg == Rsp && p.IsMem && p.Base == Rsp && p.Index < 0 && p.Disp == 8 && !p.Rip;
+    }
+
+    /// <summary>An instruction of a form that uses the host stack (<see cref="CheckIdioms"/>).</summary>
+    private bool StepIdiom(in D d)
+    {
+        switch (d.Idiom)
+        {
+            case Idiom.Limit:
+                // Host addresses compared: the flags secret (the jump on them is the form's).
+                _fpub = false;
+                return true;
+            case Idiom.DeepJump or Idiom.RetJump or Idiom.Call or Idiom.Pop:
+                return true;
+            case Idiom.SetRet:
+                // Whatever sets rcx, as it may anywhere; then the push wants a constant.
+                // (MovImm's forms: mov ecx/rcx, imm, or mov rcx, sign-extended imm32.)
+                return d.Op is >= 0xb8 and <= 0xbf && d.Reg == Rcx || d.Op == 0xc7 && !d.IsMem && d.Rm == Rcx && (d.Reg & 7) == 0
+                    ? Step(d, default)
+                    : Fail("not a return address set");
+            case Idiom.Push:
+                return _r[Rcx].Kind == K.Const && !IsSecret(_r[Rcx]) || Fail("pushes no constant");
+            case Idiom.RetCheck:
+                // The return pc against the frame's constant (or the bottom frame's).
+                if (IsSecret(_r[Rax])) return Fail("secret return pc");
+                _fpub = true;
+                return true;
+            case Idiom.Ret:
+                // A return to the bottom frame goes to the exit, with the pc in rax.
+                return !IsSecret(_r[Rax]) || Fail("secret return pc");
+        }
+        return Fail("idiom");
     }
 
     private static string Hex(ReadOnlySpan<byte> code, int at) => Convert.ToHexString(code.Slice(at, Math.Min(8, code.Length - at)));
@@ -327,7 +420,18 @@ internal sealed class X64Verifier
         public int Target;
         public long Abs;
         public bool Falls, Ends;
+        /// <summary>Its part in a guest call or return on the host stack (<see cref="Idiom"/>), else None.</summary>
+        public Idiom Idiom;
     }
+
+    /// <summary>
+    /// The instructions of the two forms that use the host stack (NativeEmitter.CallOut and a
+    /// return), which nothing else may: a call,
+    /// <c>cmp rsp, [r15+HostLimit]; jbe deep; (rcx = a constant); push rcx; call out; lea rsp, [rsp+8]</c>,
+    /// and a return, <c>cmp rax, [rsp+8]; jne other; ret</c>, none of whose instructions but the
+    /// first is a jump target.
+    /// </summary>
+    private enum Idiom : byte { None, Limit, DeepJump, SetRet, Push, Call, Pop, RetCheck, RetJump, Ret }
 
     private static bool Decode(ReadOnlySpan<byte> c, int at, ReadOnlySpan<(int At, long Target)> abs, ref int absAt, ref D d)
     {
@@ -395,6 +499,10 @@ internal sealed class X64Verifier
                 imm = d.W ? 8 : 4;
                 break;
             case 0x99 or 0xf5:
+                modrm = false;
+                break;
+            case 0x51 or 0xc3 when !d.Rex:
+                // push rcx, ret: only in the host stack's forms (CheckIdioms).
                 modrm = false;
                 break;
             case 0xe8 or 0xe9:
@@ -489,8 +597,9 @@ internal sealed class X64Verifier
             while (absAt < abs.Length && abs[absAt].At < immAt) absAt++;
             int k = absAt < abs.Length && abs[absAt].At == immAt ? absAt : -1;
             if (k >= 0) d.Abs = abs[k].Target;
-            else if (op == 0xe8) return false;
             else d.Target = p + (int)d.Imm;
+            // A call to a label (a guest call's, CheckIdioms): what follows is reached by a return only.
+            if (op == 0xe8 && k < 0) d.Falls = false;
             if (op == 0xe9)
             {
                 d.Falls = false;
@@ -498,6 +607,11 @@ internal sealed class X64Verifier
             }
         }
         if (op == 0xff && (d.Reg & 7) == 4) d.Ends = true;
+        if (op == 0xc3)
+        {
+            d.Falls = false;
+            d.Ends = true;
+        }
         return true;
     }
 
