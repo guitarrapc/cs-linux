@@ -26,7 +26,7 @@ namespace CsLinux;
 /// (wasm_stack_drop). Device imports are called on CPU 0 only.
 /// </para>
 /// </remarks>
-internal sealed unsafe class SmpCpus(Machine machine, Host host, int count)
+internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool resume)
 {
     private const int Enosys = -38;
 
@@ -50,12 +50,24 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count)
         return _irqWord;
     }
 
-    /// <summary>CPU 0's first task: the kernel's boot.</summary>
-    public void Boot() => _cpus[0].Kernel!._start();
+    /// <summary>
+    /// CPU 0's first task: the kernel's boot, or on a restored machine its resume (kw_resume), which
+    /// asks for every other CPU that was online at the snapshot (<see cref="StartCpu"/>).
+    /// </summary>
+    public void Boot()
+    {
+        if (resume) _cpus[0].Kernel!.kw_resume();
+        else _cpus[0].Kernel!._start();
+    }
 
     public long InitFlag => _initFlag;
 
-    /// <summary>wasm_cpu_start(cpu, idle): starts a secondary CPU, which enters the kernel with its idle task in a new instance.</summary>
+    /// <summary>
+    /// wasm_cpu_start(cpu, idle): starts a secondary CPU, which enters the kernel with its idle task
+    /// in a new instance: kw_secondary_entry to bring it up, or on a restored machine
+    /// kw_secondary_resume, which takes up the CPU the saved memory already has online (unkernel
+    /// parking.md, SMP).
+    /// </summary>
     public int StartCpu(int cpu, long idle)
     {
         if (cpu < 1 || cpu >= count || machine.Exited) return Enosys;
@@ -73,8 +85,9 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count)
             var k = c.Instantiate(machine.Memory);
             if (_shared != null) c.InstallBlocks(_shared);
             if (machine.Exited) throw StackDropped.Instance;
-            k.kw_secondary_entry(idle);
-            throw new InvalidOperationException($"CPU {cpu}: kw_secondary_entry returned");
+            if (resume) k.kw_secondary_resume(idle);
+            else k.kw_secondary_entry(idle);
+            throw new InvalidOperationException($"CPU {cpu}: the kernel's entry returned");
         });
         return 0;
     }
