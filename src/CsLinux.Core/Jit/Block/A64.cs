@@ -609,10 +609,22 @@ internal static class A64
         i.Op = Op.LoadStore;
     }
 
-    /// <summary>LDADD, LDCLR, LDEOR, LDSET and SWP (ARMv8.1 LSE, any size and ordering); the min/max forms and LDAPR stay with kwemu.</summary>
+    /// <summary>LDADD, LDCLR, LDEOR, LDSET and SWP (ARMv8.1 LSE, any size and ordering); the min/max forms stay with kwemu. LDAPR is taken as LDAR.</summary>
     private static void DecodeAtomic(ref Insn i)
     {
         uint w = i.W, o3 = Bits(w, 15, 15), opc = Bits(w, 14, 12);
+        if ((w & 0x3ffffc00) == 0x38bfc000)
+        {
+            // LDAPR (FEAT_LRCPC): as LDAR, whose ordering is the stronger.
+            i.Rt = (int)Bits(w, 4, 0);
+            i.Rn = (int)Bits(w, 9, 5);
+            i.Size = (int)Bits(w, 31, 30);
+            i.Load = true;
+            i.Mode = Mode.Offset;
+            i.Excl = 2;
+            i.Op = Op.LoadStore;
+            return;
+        }
         if (o3 == 0 && opc <= 3) i.Mode2 = (int)opc;
         else if (o3 == 1 && opc == 0) i.Mode2 = 8;
         else return;
