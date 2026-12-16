@@ -682,7 +682,7 @@ internal sealed unsafe class NativeCode : IDisposable
 
     /// <summary>
     /// A call out of translated code (by BLR through the state): the TLB miss (x17 the guest
-    /// address, x11 the page of its last byte, x9 the access's info; x16 the host address, or 0)
+    /// address, x11 the page of its last byte, x9 the access's info; x16 the page's host address and x10 the offset in it, x16 0 for kwemu)
     /// or the <see cref="SimdFp"/> helper (x9 group &lt;&lt; 32 | word; x16 0, or 1 for kwemu).
     /// The guest's registers and NZCV are kept (NZCV through the state, where the helper reads and
     /// writes it); x9-x11, x16 and x30 are not.
@@ -703,7 +703,6 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Cbnz(10, slow);
             a.Ldr(16, 16, L.Tlb + h + 8);
             a.Ubfx(10, 17, 0, 12);
-            a.Add(16, 16, 10);
             a.Ret();
         }
         a.Bind(slow);
@@ -729,6 +728,12 @@ internal sealed unsafe class NativeCode : IDisposable
         a.LdrW(10, S, L.Nzcv);
         a.MsrNzcv(10);
         for (int k = pairs.Length - 1; k >= 0; k--) a.LdpPost(pairs[k].Item1, pairs[k].Item2, 31, 16);
+        if (miss)
+        {
+            // The page and the offset apart, as the TLB has them (0 stays 0).
+            a.Ubfx(10, 16, 0, 12);
+            a.Sub(16, 16, 10);
+        }
         a.Ret();
     }
 

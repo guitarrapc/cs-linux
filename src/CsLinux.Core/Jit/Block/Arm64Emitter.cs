@@ -836,9 +836,10 @@ internal sealed class Arm64Emitter
     /// <summary>
     /// x16 = the host address of the access of bytes at the guest address in x17, through the TLB
     /// (the page's host address plus the offset in it); or leaves the block for kwemu to run the
-    /// instruction. Uses x9-x11.
+    /// instruction. Uses x9-x11. split: x16 the page's host address and x10 the offset in it, for
+    /// a load or store at [x16, x10] (one instruction fewer).
     /// </summary>
-    private void Access(int bytes, bool write)
+    private void Access(int bytes, bool write, bool split = false)
     {
         var a = _a;
         int h = write ? 16 : 0;
@@ -859,13 +860,15 @@ internal sealed class Arm64Emitter
         a.Cbnz(T1, miss);
         a.Ldr(Ip0, Ip0, L.Tlb + h + 8);
         a.Ubfx(T1, Ip1, 0, 12);
-        a.Add(Ip0, Ip0, T1);
+        // The miss stub returns the page and the offset apart, as a hit has them.
         a.Bind(hit);
+        if (!split) a.Add(Ip0, Ip0, T1);
         int exit = ExitHere();
         int info = bytes | (write ? 1 << 16 : 0);
         _cold.Add(() =>
         {
-            // The second way and the fill: a shared stub, x16 the host address or 0.
+            // The second way and the fill: a shared stub, x16 the page's host address (0: to
+            // kwemu) and x10 the offset.
             a.Bind(miss);
             a.MovImm(T0, (ulong)info);
             a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
@@ -914,7 +917,8 @@ internal sealed class Arm64Emitter
                 AddConst(i.Imm);
                 break;
         }
-        Access(i.Pair ? 2 * bytes : bytes, !i.Load);
+        bool split = !i.Pair;
+        Access(i.Pair ? 2 * bytes : bytes, !i.Load, split);
         if (i.Simd)
         {
             a.Ldr(T0, S, L.VRegs);
@@ -938,13 +942,13 @@ internal sealed class Arm64Emitter
             }
             else if (i.Load)
             {
-                a.LdSt(i.Size, 1, v, Ip0, 0, true);
+                a.LdStReg(i.Size, 1, v, Ip0, T1, true);
                 a.StrQ(v, T0, 16 * i.Rt);
             }
             else
             {
                 a.LdrQ(v, T0, 16 * i.Rt);
-                a.LdSt(i.Size, 0, v, Ip0, 0, true);
+                a.LdStReg(i.Size, 0, v, Ip0, T1, true);
             }
             WriteBack(i);
             return;
@@ -969,8 +973,13 @@ internal sealed class Arm64Emitter
         else if (i.Load)
         {
             int d = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2);
-            a.LdSt(i.Size, opc, d, Ip0, 0);
+            if (split) a.LdStReg(i.Size, opc, d, Ip0, T1);
+            else a.LdSt(i.Size, opc, d, Ip0, 0);
             if (d == T2) Wr(i.Rt, T2);
+        }
+        else if (split)
+        {
+            a.LdStReg(i.Size, 0, R(i.Rt, T2), Ip0, T1);
         }
         else
         {
