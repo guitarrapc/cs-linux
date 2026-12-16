@@ -53,6 +53,7 @@ jobs:
           CSLINUX_RUNTIME_CPUS: ${{ inputs.cpus || '4' }}
           CSLINUX_RUNTIME_TIMEOUT: "20000"
         run: |
+          set -o pipefail
           # The disk image on the runner's larger disk where there is one.
           dir=$RUNNER_TEMP
           if sudo mkdir -p /mnt/rt 2>/dev/null && sudo chown "$USER" /mnt/rt; then dir=/mnt/rt; fi
