@@ -411,7 +411,8 @@ internal sealed unsafe class NativeCode : IDisposable
                 return (nint)at;
             }
             // In one piece: in the hot part's room, else from the cold part's on.
-            int place = _used + len <= _window + WindowHot ? _used : _windowCold + len <= windowEnd ? _windowCold : -1;
+            bool inHot = _used + len <= _window + WindowHot;
+            int place = inHot ? _used : _windowCold + len <= windowEnd ? _windowCold : -1;
             if (place >= 0 && code.Resolve(0, 0))
             {
                 byte* at = _arena + place;
@@ -420,7 +421,7 @@ internal sealed unsafe class NativeCode : IDisposable
                 JitWritable(false);
                 FlushCache(_write + place, at, len);
                 if (s_dump != null) Dump(at, len, pc);
-                if (place == _used) _used = (_used + len + 15) & ~15;
+                if (inHot) _used = (_used + len + 15) & ~15;
                 else _windowCold = (_windowCold + len + 15) & ~15;
                 _a64Bytes += len;
                 return (nint)at;
