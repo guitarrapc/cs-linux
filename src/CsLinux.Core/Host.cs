@@ -337,7 +337,8 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     public int sched_yield(KernelModule m)
     {
         CheckExited();
-        Thread.Yield();
+        if (machine.DetSmp is { } smp) smp.Slice();
+        else Thread.Yield();
         if (machine.Det == null) machine.DeliverIrqs();
         return ErrnoSuccess;
     }

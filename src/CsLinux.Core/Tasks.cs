@@ -78,8 +78,15 @@ internal sealed class Tasks(Machine machine, int cpu = 0)
         return s;
     }
 
+    /// <summary>The CPU whose kernel code this thread runs, or -1 (not a kernel thread).</summary>
+    internal static int CurrentCpu => t_cpu - 1;
+
+    [ThreadStatic]
+    private static int t_cpu;
+
     private void Loop(KStack s)
     {
+        t_cpu = cpu + 1;
         s.Tid = Affinity.ThreadId();
         while (true)
         {

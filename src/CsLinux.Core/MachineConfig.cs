@@ -401,8 +401,8 @@ public sealed class MachineConfig
     /// <see cref="DeterministicSeed"/>, host interrupts (vsock, network, console and display input) reach the guest only
     /// while it is idle, and the block JIT translates synchronously. With the same command and files,
     /// the guest then executes the same instructions in the same order on every run, which makes a
-    /// failure that depends on timing repeatable. One CPU only. Sleeps take no host time, so a guest
-    /// that waits for a host event in a timed poll loop spins without waiting.
+    /// failure that depends on timing repeatable. With more than one CPU, the CPUs run one at a time
+    /// and pass the baton at points that depend only on the guest: kernel step slices, yields and waits.
     /// CSLINUX_DETERMINISTIC=1 turns it on as well.
     /// </summary>
     public bool Deterministic { get; set; }
