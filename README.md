@@ -729,8 +729,10 @@ rounds: this host's slow memory phases, described below.)
   rarely has to wake one, `CSLINUX_BBJIT_POLL=<µs>` sets it), a block the CPU keeps coming back to
   before it is made going to the front of their queue; IL blocks (those it refuses) are compiled on the
   thread pool, the busiest first. Until its native code is ready, a block
-  runs on a first tier in cslinux: the integer instructions, branches and
-  plain loads and stores, as the translator decodes them, on the native
+  runs on a first tier in cslinux: the integer instructions, branches,
+  loads and stores (general and SIMD&FP registers, LSE atomics), and the
+  AdvSIMD and floating point instructions the x64 code calls out for, as
+  the translator decodes them, on the native
   code's registers and TLB, with the guest CPU for any other instruction
   (an entry into the guest CPU costs about a microsecond on cold code;
   `CSLINUX_BBJIT_INTERP=0` leaves those blocks to the guest CPU, `only`
