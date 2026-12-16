@@ -129,4 +129,11 @@ grep -qE "same run as the recording|the same as the recording up to there" "$wor
 CSLINUX_BBJIT_INJECT=movz-dead run --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err" || true
 grep "cslinux: replay:" "$work/err"
 grep -q "differs from the recording" "$work/err" || fail "a replay with the injected bug did not differ"
+# Console input is recorded too: a replay without it prints the same console (boot log included,
+# its times being virtual).
+printf 'echo console $((6*7))\nhead -c 4 /dev/urandom | od -An -tx1\nexit\n' | "$bin" --jit=block --timeout 600 --record "$work/con" | grep -v "after [0-9.]*s\]" >"$work/con0"
+"$bin" --jit=block --timeout 600 --replay "$work/con" </dev/null 2>"$work/err" | grep -v "after [0-9.]*s\]" >"$work/con1"
+grep -q "console 42" "$work/con0" || fail "console input did not reach the guest"
+cmp -s "$work/con0" "$work/con1" || { diff "$work/con0" "$work/con1" | head; fail "the console replay printed something else"; }
+grep -qE "same run as the recording|the same as the recording up to there" "$work/err" || { cat "$work/err"; fail "the console replay differs"; }
 echo "jit safety: ok"

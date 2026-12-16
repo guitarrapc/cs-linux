@@ -255,12 +255,34 @@ public sealed unsafe class GuestDisplay
         Sync(dev);
     }
 
-    private void Push(int dev, int type, int code, int value) => _queue.Enqueue(((ushort)dev, (ushort)type, (ushort)code, value));
+    private void Push(int dev, int type, int code, int value)
+    {
+        // A deterministic guest gets its input at its next idle (Machine.Hold).
+        if (_machine.Det != null)
+        {
+            var e = new byte[12];
+            BinaryPrimitives.WriteUInt16LittleEndian(e, (ushort)dev);
+            BinaryPrimitives.WriteUInt16LittleEndian(e.AsSpan(2), (ushort)type);
+            BinaryPrimitives.WriteUInt16LittleEndian(e.AsSpan(4), (ushort)code);
+            BinaryPrimitives.WriteInt32LittleEndian(e.AsSpan(8), value);
+            _machine.Hold(Machine.HostChannel.Input, e);
+            return;
+        }
+        _queue.Enqueue(((ushort)dev, (ushort)type, (ushort)code, value));
+    }
+
+    /// <summary>Queues an input event that a deterministic run held for the guest's idle.</summary>
+    internal void Release(ReadOnlySpan<byte> e)
+    {
+        lock (_lock)
+            _queue.Enqueue((BinaryPrimitives.ReadUInt16LittleEndian(e), BinaryPrimitives.ReadUInt16LittleEndian(e[2..]), BinaryPrimitives.ReadUInt16LittleEndian(e[4..]), BinaryPrimitives.ReadInt32LittleEndian(e[8..])));
+        _machine.RaiseIrqs(1 << IrqInput);
+    }
 
     private void Sync(int dev)
     {
         Push(dev, EvSyn, SynReport, 0);
-        _machine.RaiseIrqs(1 << IrqInput);
+        if (_machine.Det == null) _machine.RaiseIrqs(1 << IrqInput);
     }
 
     // ------------------------------------------------------------------ the kernel's side

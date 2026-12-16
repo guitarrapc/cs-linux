@@ -158,7 +158,10 @@ internal sealed unsafe partial class Host
     public long wasm_driver_net_send(KernelModule m, long buf, long size)
     {
         if (machine.Net is { } net && size > 0 && InGuest((ulong)buf, (ulong)size))
+        {
+            machine.Det?.Sent(Bytes((ulong)buf, (ulong)size));
             net.Input(Bytes((ulong)buf, (ulong)size));
+        }
         return size;
     }
 

@@ -36,6 +36,17 @@ public sealed partial class Machine
     /// <summary>Queues frames for the guest and raises the interrupt when the queue was empty; any thread may call it.</summary>
     private void DeliverFrames(List<byte[]> frames)
     {
+        // A deterministic guest gets them at its next idle.
+        if (_det != null)
+        {
+            foreach (var f in frames) Hold(HostChannel.Net, f);
+            return;
+        }
+        ReleaseFrames(frames);
+    }
+
+    private void ReleaseFrames(List<byte[]> frames)
+    {
         bool wasEmpty;
         lock (_netToGuest)
         {

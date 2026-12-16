@@ -3,23 +3,28 @@ using System.Globalization;
 namespace CsLinux;
 
 // Deterministic runs (MachineConfig.Deterministic): the guest's time is virtual, its randomness is
-// seeded, and what the host gives it (interrupts, vsock packets) reaches it only at its idles. Which
-// idle takes which host event, and what the host sent, are left to the host's timing; a run can
-// record both, and a replay hands the recorded packets to the same idles (the host's own are
-// dropped), so the guest runs the same instructions in the same order again.
+// seeded, and what the host gives it (interrupts, vsock packets, network frames, console and
+// display input) reaches it only at its idles. Which idle takes which host event, and what the host
+// sent, are left to the host's timing; a run can record both, and a replay hands the recorded items
+// to the same idles (the host's own are dropped), so the guest runs the same instructions in the
+// same order again.
 public sealed unsafe partial class Machine
 {
     private const string RecordMagic = "cslinux-deterministic";
-    private int _vsockVisible;
     private long _idles;
     private StreamWriter? _record;
     private Replayed[]? _replay;
-    private readonly Queue<byte[]> _replayed = new();
     private string? _replayDiff;
     private int _replayAt;
     private long _hostRequests, _replayRequests, _hostBytes, _replayBytes, _hostSentAt;
-    private ulong? _replayEnd;
     private bool _replayWarned;
+    private ulong? _replayEnd;
+    private readonly List<(HostChannel Channel, byte[] Data)> _held = [];
+
+    /// <summary>What the host hands a deterministic guest, held until its idle.</summary>
+    internal enum HostChannel { Vsock, Net, Stdin, Input }
+
+    private sealed record Replayed(long Idle, int Bits, ulong Time, long Reads, ulong Sent, List<(HostChannel Channel, byte[] Data)> Items);
 
     /// <summary>A vsock connection request (virtio_vsock_hdr op 1 at byte 30).</summary>
     private static bool IsVsockRequest(byte[] pkt) => pkt.Length >= 32 && pkt[30] == 1 && pkt[31] == 0;
@@ -27,7 +32,13 @@ public sealed unsafe partial class Machine
     /// <summary>Stream bytes a vsock packet carries (an OP_RW's len at byte 24).</summary>
     private static long VsockPayload(byte[] pkt) => pkt.Length >= 32 && pkt[30] == 5 && pkt[31] == 0 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(pkt.AsSpan(24)) : 0;
 
-    private sealed record Replayed(long Idle, int Bits, ulong Time, long Reads, ulong Sent, List<byte[]> Packets);
+    /// <summary>Bytes of an item the host's progress is measured in (vsock stream bytes, network frames).</summary>
+    private static long HostProgress(HostChannel channel, byte[] data) => channel switch
+    {
+        HostChannel.Vsock => VsockPayload(data),
+        HostChannel.Net => data.Length,
+        _ => 0,
+    };
 
     private void StartDeterministic()
     {
@@ -61,13 +72,41 @@ public sealed unsafe partial class Machine
                 events.Add(new Replayed(long.Parse(f[1], CultureInfo.InvariantCulture), int.Parse(f[2], CultureInfo.InvariantCulture),
                     ulong.Parse(f[3], CultureInfo.InvariantCulture), long.Parse(f[4], CultureInfo.InvariantCulture), ulong.Parse(f[5], NumberStyles.HexNumber, CultureInfo.InvariantCulture), []));
             else if (f[0] == "end") _replayEnd = ulong.Parse(f[1], CultureInfo.InvariantCulture);
-            else if (f[0] == "vsock" && events.Count > 0) events[^1].Packets.Add(Convert.FromBase64String(f[1]));
+            else if (events.Count > 0 && f.Length == 2 && Enum.TryParse<HostChannel>(f[0], ignoreCase: true, out var ch))
+                events[^1].Items.Add((ch, Convert.FromBase64String(f[1])));
         }
         return [.. events];
     }
 
-    /// <summary>A replay hands the guest recorded packets: the host's are dropped.</summary>
-    private bool Replaying => _replay != null;
+    /// <summary>
+    /// In a deterministic run, keeps what the host gives the guest for the guest's next idle (or,
+    /// in a replay, drops it: the guest gets the recorded items) and returns true.
+    /// </summary>
+    internal bool Hold(HostChannel channel, byte[] data)
+    {
+        if (_det == null) return false;
+        if (_replay != null)
+        {
+            if (channel == HostChannel.Vsock && IsVsockRequest(data)) Interlocked.Increment(ref _hostRequests);
+            Interlocked.Add(ref _hostBytes, HostProgress(channel, data));
+            Volatile.Write(ref _hostSentAt, Environment.TickCount64);
+        }
+        else lock (_held) _held.Add((channel, data));
+        WakeIdle();
+        return true;
+    }
+
+    /// <summary>Hands the guest an item held for its idle, as the host would have at once.</summary>
+    private void Release(HostChannel channel, byte[] data)
+    {
+        switch (channel)
+        {
+            case HostChannel.Vsock: ReleaseVsock(data); break;
+            case HostChannel.Net: ReleaseFrames([data]); break;
+            case HostChannel.Stdin: ReleaseInput(data); break;
+            case HostChannel.Input: _display?.Release(data); break;
+        }
+    }
 
     /// <summary>
     /// The guest's idle (poll_oneoff with nothing ready) in a deterministic run: the host events of
@@ -83,44 +122,18 @@ public sealed unsafe partial class Machine
             {
                 var e = _replay[_replayAt++];
                 // The guest reached this idle at the same virtual time after as many clock reads as
-                // in the recording, or the runs went apart before it.
+                // in the recording, having sent the same, or the runs went apart before it.
                 if (_replayDiff == null && (e.Time != det.Now || e.Reads != det.Reads || e.Sent != det.SentHash))
                     _replayDiff = $"host event {_replayAt} (idle {idle}) came at time {det.Now} ns after {det.Reads} clock reads with sent-packet hash {det.SentHash:x16}, recorded {e.Time} ns after {e.Reads} with {e.Sent:x16}";
-                // The host must be as far as when the run was recorded before the guest answers what
-                // it sent: wait until it has asked for as many connections and sent as many bytes
-                // (it may split them in other packets), or for a while if it never does.
-                foreach (var p in e.Packets)
-                {
-                    if (IsVsockRequest(p)) _replayRequests++;
-                    _replayBytes += VsockPayload(p);
-                }
-                long since = Environment.TickCount64;
-                while (!Exited)
-                {
-                    long now = Environment.TickCount64;
-                    if (Interlocked.Read(ref _hostRequests) >= _replayRequests)
-                    {
-                        // The bytes can differ a little (a host path or id of another length): a
-                        // host that has sent nothing for a while is as far as it goes.
-                        if (Interlocked.Read(ref _hostBytes) >= _replayBytes || now - Math.Max(since, Volatile.Read(ref _hostSentAt)) > 300) break;
-                    }
-                    else if (now - since > 10_000)
-                    {
-                        if (!_replayWarned) Console.Error.WriteLine($"cslinux: replay: after 10 s the host has made {_hostRequests} vsock connections, the recording {_replayRequests} by host event {_replayAt}; going on");
-                        _replayWarned = true;
-                        break;
-                    }
-                    IdleWait(token, 1_000_000);
-                }
-                lock (_toGuest)
-                {
-                    foreach (var p in e.Packets) _replayed.Enqueue(p);
-                }
+                WaitForHost(token, e);
+                foreach (var (ch, data) in e.Items) Release(ch, data);
+                // Exactly the recorded interrupts: those the releases and the host raised are dropped.
+                Interlocked.Exchange(ref _pendingIrqs, 0);
                 *(int*)(_memory.Base + _irqWord) |= e.Bits;
                 return;
             }
             // No host event at this idle in the recording: the timer is reached, or (no timer, a
-            // wake with nothing raised) the kernel looks again; after the last event the host stops it.
+            // wake with nothing raised) the kernel looks again.
             if (waitNs >= 0) det.SkipTo(MonotonicNs + (ulong)waitNs);
             else if (_replayAt == _replay.Length) IdleWait(token, 10_000_000);
             // The recording ends where the host stopped the guest: so does the replay, as the host
@@ -128,43 +141,73 @@ public sealed unsafe partial class Machine
             if (_replayAt == _replay.Length && _replayEnd is { } end && det.Now >= end) Exit(new MachineExit(ExitKind.Stopped));
             return;
         }
-        if (Volatile.Read(ref _pendingIrqs) == 0)
+        bool any;
+        lock (_held) any = _held.Count > 0;
+        if (!any && Volatile.Read(ref _pendingIrqs) == 0)
         {
             if (waitNs < 0) det.HostWaits++;
             IdleWait(token, waitNs);
         }
-        int got = Interlocked.Exchange(ref _pendingIrqs, 0);
-        if (got != 0)
+        (HostChannel, byte[])[] items;
+        lock (_held)
         {
-            byte[][] shown;
-            bool more;
-            lock (_toGuest)
-            {
-                shown = [.. _toGuest.Skip(_vsockVisible)];
-                _vsockVisible += shown.Length;
-            }
-            lock (_toGuest)
+            items = [.. _held];
+            _held.Clear();
+        }
+        foreach (var (ch, data) in items) Release(ch, data);
+        int got = Interlocked.Exchange(ref _pendingIrqs, 0);
+        if (got != 0 || items.Length > 0)
+        {
+            lock (_held)
             {
                 if (_record != null)
                 {
                     _record.WriteLine(string.Create(CultureInfo.InvariantCulture, $"idle {idle} {got} {det.Now} {det.Reads} {det.SentHash:x16}"));
-                    foreach (var p in shown) _record.WriteLine("vsock " + Convert.ToBase64String(p));
+                    foreach (var (ch, data) in items) _record.WriteLine(ch.ToString().ToLowerInvariant() + " " + Convert.ToBase64String(data));
                 }
             }
-            lock (_toGuest) more = _toGuest.Count > _vsockVisible;
-            if (more) Interlocked.Or(ref _pendingIrqs, 1 << IrqVsock);
             *(int*)(_memory.Base + _irqWord) |= got;
             return;
         }
         if (waitNs >= 0) det.SkipTo(MonotonicNs + (ulong)waitNs);
     }
 
+    /// <summary>
+    /// Before the guest answers what the host sent in the recording, this host must be as far:
+    /// as many vsock connections asked for, and as many bytes sent (it may split them otherwise,
+    /// or send a few bytes less, as a path of another length) or quiet for a while.
+    /// </summary>
+    private void WaitForHost(int token, Replayed e)
+    {
+        foreach (var (ch, data) in e.Items)
+        {
+            if (ch == HostChannel.Vsock && IsVsockRequest(data)) _replayRequests++;
+            _replayBytes += HostProgress(ch, data);
+        }
+        long since = Environment.TickCount64;
+        while (!Exited)
+        {
+            long now = Environment.TickCount64;
+            if (Interlocked.Read(ref _hostRequests) >= _replayRequests)
+            {
+                if (Interlocked.Read(ref _hostBytes) >= _replayBytes || now - Math.Max(since, Volatile.Read(ref _hostSentAt)) > 300) return;
+            }
+            else if (now - since > 10_000)
+            {
+                if (!_replayWarned) Console.Error.WriteLine($"cslinux: replay: after 10 s the host has made {_hostRequests} vsock connections, the recording {_replayRequests} by host event {_replayAt}; going on");
+                _replayWarned = true;
+                return;
+            }
+            IdleWait(token, 1_000_000);
+        }
+    }
+
     private void EndDeterministic()
     {
         var det = _det!;
-        if (_record != null)
+        lock (_held)
         {
-            lock (_toGuest)
+            if (_record != null)
             {
                 _record.WriteLine(string.Create(CultureInfo.InvariantCulture, $"end {det.Now} {det.Reads}"));
                 _record.Dispose();

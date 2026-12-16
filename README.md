@@ -865,27 +865,30 @@ it keeps a record that reproduces the disagreement without the workload:
     an idle with a timer skips to the timer at once. The wall clock
     starts at 2026-01-01.
   - `random_get` is a seeded PRNG.
-  - Host interrupts and vsock packets reach the guest only at its idles.
+  - Host interrupts reach the guest only at its idles, and so do vsock
+    packets, network frames, console input and display input.
   - The block JIT translates synchronously.
 
   The kernel preempts user code by an instruction budget, so the guest
   then runs the same instructions in the same order as long as it gets
   the same host events at the same idles. `--record` writes which idle
-  took which events, with the packets' bytes. `--replay` hands the guest
-  those packets at those idles and drops the host's own, waiting until
-  the host has caught up (its connections and bytes) before each. At
+  took which events, with the bytes of each packet, frame and input.
+  `--replay` hands the guest those items at those idles and drops the
+  host's own, waiting until the host has caught up (its vsock
+  connections, and the bytes of its vsock streams and frames) before each. At
   each event the replay compares the virtual time, the count of clock
-  reads and a hash of every packet the guest has sent with the
+  reads and a hash of every packet and frame the guest has sent with the
   recording. It ends with `cslinux: replay: same run as the recording`
   or the first event where the two differ.
   
   A recording made with `--jit=block` replays the same with
   `--jit=none`. So a failure seen once under the block JIT can be rerun
   at will, interpreted to tell a translation bug from a guest bug, and
-  with shadow runs or a fix to see whether the run changes. Only vsock
-  traffic is recorded, which covers commands, mounts, `--put` and
-  programs. Network packets (`--allow`), console input and display
-  input are not. `--cpus` above 1 is refused.
+  with shadow runs or a fix to see whether the run changes. Recordings
+  cover commands, mounts, `--put`, programs, network traffic (`--allow`)
+  and console and display input. The host side runs again and must make
+  the same connections. `--cpus` above 1 is refused: the CPUs' threads
+  interleave as the host schedules them.
 - **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
   A guest program writes 1-12 random instructions (integer data
   processing and flags, AdvSIMD and FP of any encoding, loads, stores and
