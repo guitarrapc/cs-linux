@@ -233,6 +233,8 @@ or apt, would find no package manager or no network.
 | option | meaning |
 | --- | --- |
 | `-m <MiB>` | guest memory (default 256) |
+| `--cpus <n>` | guest CPUs (default 1, at most 16). More than one runs unkernel's SMP kernel, one instance per CPU on threads of its own; the guest CPU interprets there (see [Several CPUs](#several-cpus)) |
+| `--trim <seconds>` | every `<seconds>`, give the host memory behind the guest's free pages back to the operating system (see [Giving memory back](#giving-memory-back)) |
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
@@ -497,6 +499,46 @@ taken with; the memory size and whether the machine has a network
 device are the snapshot's. The config's mounts and host programs replace
 the snapshot's.
 
+## Several CPUs
+
+`MachineConfig.Cpus` (CLI `--cpus`) above 1 runs the SMP kernel of the
+same unkernel release (`LinuxWasm2Cs.KernelSmp`): one instance of the
+kernel per CPU, on threads of its own, all on one shared memory. The
+kernel's CPUs signal each other through that memory (wait and notify),
+and the guest's programs run at the same time. The other CPUs come up
+once boot first goes idle, so `nproc` may show 1 for a moment.
+
+```csharp
+using var vm = new Machine(new MachineConfig { Cpus = 4 });
+```
+
+| NativeAOT, linux-x64, four busy shell loops | 1 CPU | 2 CPUs | 4 CPUs |
+| --- | ---: | ---: | ---: |
+| interpreter | 65.6 s | 33.3 s | 22.2 s |
+
+The SMP kernel inlines its CPU's run loop into the kernel, where the
+BasicBlock JIT hooks the UP kernel's, so on several CPUs the guest's
+code is interpreted and `MachineConfig.Jit` does not apply: one CPU with
+`--jit=block` ran the same four loops in 5.3 s. A machine of several
+CPUs cannot be saved or restored yet.
+
+## Giving memory back
+
+The host process takes a page of the guest's memory when the guest first
+touches it, and keeps it after the guest frees it (a deleted file of a
+tmpfs, a program that ended). `vm.TrimMemoryAsync()` gives the memory
+behind the guest's free pages back to the operating system: the kernel
+brings its tasks to rest as for a snapshot, lists the pages its
+allocator holds free, and the host discards them (`madvise` on Linux);
+they read as zeros and take memory again when the guest next uses them.
+The guest is paused for a few milliseconds, and its file cache stays.
+`MachineConfig.TrimInterval` (CLI `--trim <seconds>`) trims
+periodically, and `vm.TrimStatistics` counts what was given back.
+
+```csharp
+var trim = await vm.TrimMemoryAsync(); // trim.FreeBytes, trim.DiscardedBytes
+```
+
 ## Speed
 
 Measured on x64 (4 cores):
@@ -616,11 +658,11 @@ and stores reach only the state, the TLB, guest pages from the TLB
 platform, frame, link and stack registers (x18, x29, x30 and sp; rsp)
 are never named, and that no host address or other secret reaches a
 guest register, the flags or guest memory. Code that fails is never run
-(kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). On x64 an exit to
+(kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). An exit to
 another region is a direct jump that starts out pointing at its own
-unlinked path; the dispatcher points it, and the cell its check reads,
-at a region it has just found holding, and writes nothing else into
-code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead). The guest test programs (atomics, SIMD) run under
+unlinked path (on arm64, at its chain through the jump cache); the
+dispatcher points it, and the cell its check reads, at a region it has
+just found holding, and writes nothing else into code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead). The guest test programs (atomics, SIMD) run under
 both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
 translations against kwemu while a workload runs. Without a JIT, no
 code is made from what the guest runs.

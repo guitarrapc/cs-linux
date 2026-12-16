@@ -303,7 +303,8 @@ internal sealed unsafe class BlockCpu
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
-        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links}");
+        if (s_trace && _nc != null && NativeCode.IsArm64) Console.Error.WriteLine($"bbjit: arm64 sites {_nc.SiteCount} linked {_nc.Links}");
+        else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
@@ -399,7 +400,7 @@ internal sealed unsafe class BlockCpu
             if ((++turns & 255) == 0 && _machine.Exited) throw StackDropped.Instance;
             if (s_trace && (++_watch & ((1 << 22) - 1)) == 0) Console.Error.WriteLine($"bbjit: watch pc {_pc:x} cold {_c.ColdCalls} kwemu {_c.KwemuCalls} calls {_c.Calls} exits {_c.ExitKwemu} native {_c.Native}");
             var b = Lookup(cpu, _pc);
-            // The exit that came here asked to be linked to the code for _pc (x64).
+            // The exit that came here asked to be linked to the code for _pc.
             int site = _linkPc == _pc ? _linkSite : 0;
             _linkSite = 0;
             if (b == null || !b.Ready)
@@ -948,12 +949,12 @@ internal sealed unsafe class BlockCpu
         return JitCode.Direct ? ((delegate*<object, nint, ulong>)b.Fn)(b.Target!, (nint)_s) : b.Del!((nint)_s);
     }
 
-    /// <summary>An x64 exit to link (<see cref="L.LinkSite"/>): its number plus one, and the arena's generation it is from.</summary>
+    /// <summary>An exit to link (<see cref="L.LinkSite"/>): its number plus one, and the arena's generation it is from.</summary>
     private int _linkSite, _linkArena;
     /// <summary>The pc that exit goes to: what runs next may be something else (an interrupt's handler).</summary>
     private ulong _linkPc;
 
-    /// <summary>Points x64 link site n of this arena generation at b's code (<see cref="NativeCode.Link"/>).</summary>
+    /// <summary>Points link site n of this arena generation at b's code (<see cref="NativeCode.Link"/>).</summary>
     private void LinkSite(int n, Block b)
     {
         // Not under the worker's lock (held while it makes a region): only this thread empties the arena.

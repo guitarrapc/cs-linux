@@ -88,11 +88,16 @@ internal sealed class Arm64Verifier
     private string? _why;
 
     /// <param name="slots">The link slots (<see cref="NativeCode.NewSlot"/>): their start and end.</param>
-    public Arm64Verifier(long slots, long slotsEnd)
+    /// <param name="zeroCell">The word unmade direct links read as their target's cell (NativeCode.ZeroCell; 0: none).</param>
+    public Arm64Verifier(long slots, long slotsEnd, long zeroCell = 0)
     {
         _slots = slots;
         _slotsEnd = slotsEnd;
+        _zeroCell = zeroCell;
     }
+
+    /// <summary>A direct link's cell as the code is checked (NativeCode.Link writes only a cell over it).</summary>
+    private readonly long _zeroCell;
 
     private long JumpEnd => _jump + (32L << L.JumpBits);
 
@@ -236,7 +241,7 @@ internal sealed class Arm64Verifier
     private bool IsSecret(V v) => v.Kind switch
     {
         K.Public or K.Bits or K.Budget => false,
-        K.Const => InSlots(v.A) || InJump(v.A),
+        K.Const => InSlots(v.A) || InJump(v.A) || _zeroCell != 0 && v.A == _zeroCell,
         _ => true,
     };
 
@@ -703,6 +708,8 @@ internal sealed class Arm64Verifier
             }
             case K.Cell:
                 return off == 0 && bytes == 8 || Fail("cell load");
+            case K.Const when _zeroCell != 0 && b.A == _zeroCell:
+                return off == 0 && bytes == 8 || Fail("cell load");
             case K.JumpEntry:
                 return JumpLoad(off, bytes, out v);
             case K.Const when InJump(b.A):
@@ -739,7 +746,9 @@ internal sealed class Arm64Verifier
             case K.State:
                 if (IsSecret(value)) return Fail("secret into the state");
                 if (off >= L.X && off + bytes <= L.X + 256) return true;
-                return off is L.Tpidr or L.Reason or L.ExAddr or L.ExVal && bytes <= 8 || Fail("state store out of range");
+                return off is L.Tpidr or L.Reason or L.ExAddr or L.ExVal && bytes <= 8
+                    || off == L.LinkSite && bytes == 4 && value.Kind == K.Const
+                    || Fail("state store out of range");
             case K.Host:
                 if (b.A == 0) return Fail("store through a read entry");
                 if (IsSecret(value)) return Fail("secret into guest memory");

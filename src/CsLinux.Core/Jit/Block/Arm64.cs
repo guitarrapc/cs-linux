@@ -52,6 +52,13 @@ internal sealed class Arm64
         for (int hw = 1; hw < 4; hw++) Emit(0xf2800000 | (uint)hw << 21 | (uint)rd); // movk rd, #0, lsl 16 * hw
     }
 
+    /// <summary>rd = v in four words always (movz, movk, movk, movk), which can be written over later.</summary>
+    public void MovFixed(int rd, ulong v)
+    {
+        Emit(0xd2800000 | ((uint)v & 0xffff) << 5 | (uint)rd);
+        for (int hw = 1; hw < 4; hw++) Emit(0xf2800000 | (uint)hw << 21 | ((uint)(v >> (16 * hw)) & 0xffff) << 5 | (uint)rd);
+    }
+
     /// <summary>Puts v in the <see cref="MovEntry"/>.</summary>
     public void SetEntry(ulong v)
     {
