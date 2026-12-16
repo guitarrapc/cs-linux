@@ -25,7 +25,8 @@ namespace CsLinux.Jit.Block;
 /// <item>Memory is reached only through the state (stores to the guest registers, the flags'
 /// operands, TPIDR, NZCV, the exit reason, the exclusive monitor, the trace counters and the
 /// base registers' page lines), a TLB entry (r15 plus a TLB set index), a guest page's host
-/// address from the TLB, a page line or the miss stub plus an offset of at most 12 bits plus a
+/// address from the TLB, a page line or the miss stub plus an offset of at most 12 bits (added, or
+/// as the index of the access) plus a
 /// displacement under 64 bytes (stores only through a write entry), the V register file, and link
 /// slots and jump cache entries (code fields only from code pointers, cell fields from cells).</item>
 /// <item>No secret (a host address, the host's flags after comparing one, what the host left in a
@@ -811,6 +812,14 @@ internal sealed class X64Verifier
         if (d.Index >= 0)
         {
             if (!Read(d.Index, out var x)) return false;
+            if (d.Scale == 1 && b.Kind == K.Page && x.Kind is K.Bits or K.Const && (x.Kind == K.Bits ? x.A : BitLength((ulong)x.A)) <= 12)
+            {
+                // A guest page's host address plus an offset of at most 12 bits: a host address
+                // in a guest page, as the add of the two would give.
+                b = new V(K.Host, b.A);
+                return true;
+            }
+            if (b.Kind == K.Page) return Fail("page plus more than an offset");
             if (b.Kind != K.State || x.Kind != K.Index || x.A > L.TlbBits || d.Scale != 1) return Fail("indexed access");
             tlb = true;
         }
@@ -924,9 +933,11 @@ internal sealed class X64Verifier
             case 0xe8:
                 if (d.Abs == _missR || d.Abs == _missW)
                 {
-                    // The second way and the fill: rax kept, rdx the host address (or 0).
-                    _r[Rcx] = _r[R11] = Secret;
-                    _r[Rdx] = new V(K.Host, d.Abs == _missW ? 1 : 0);
+                    // The second way and the fill: rax kept, rdx the page's host address (or 0),
+                    // rcx the offset in it.
+                    _r[R11] = Secret;
+                    _r[Rcx] = new V(K.Bits, 12);
+                    _r[Rdx] = new V(K.Page, d.Abs == _missW ? 1 : 0);
                 }
                 else if (d.Abs == _helper)
                 {

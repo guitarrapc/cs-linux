@@ -848,6 +848,7 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>
     /// A TLB miss: the second way, else the managed fill (the caller-saved host registers that hold
     /// guest ones saved around it). Shared by every access, so that translated code keeps only a call.
+    /// rdx the guest page's host address (0: none), rcx the offset in it, as a hit leaves them.
     /// </summary>
     private static void EmitMissStub(X64 a, bool write, long miss)
     {
@@ -858,7 +859,6 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Load(R.Rdx, new Mem(R.R15, L.Tlb2 + h + 8, R.Rcx));
         a.Mov(R.Rcx, R.Rax, false);
         a.AluImm(X64.And, R.Rcx, 0xfff, false);
-        a.Alu(X64.Add, R.Rdx, R.Rcx);
         a.Ret();
         a.Bind(slow);
         // Translated code runs with rsp 16-byte aligned: with the return address, six registers
@@ -884,6 +884,14 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Mov(R.Rdx, R.Rax);
         a.AluImm(X64.Add, R.Rsp, frame);
         foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
+        // The page and the offset in it apart, as the TLB's hits give them (0 stays 0).
+        var none = a.NewLabel();
+        a.Mov(R.Rcx, R.Rax, false);
+        a.AluImm(X64.And, R.Rcx, 0xfff, false);
+        a.Test(R.Rdx, R.Rdx);
+        a.J(CC.E, none);
+        a.Alu(X64.Sub, R.Rdx, R.Rcx);
+        a.Bind(none);
         a.Ret();
     }
 

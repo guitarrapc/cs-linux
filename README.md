@@ -606,7 +606,11 @@ rounds: this host's slow memory phases, described below.)
   run on the host's V registers where it has the features. With
   `CSLINUX_BBJIT_NATIVE=0` (and a runtime with dynamic code) it emits
   IL (`DynamicMethod`). Loads and stores go through a two-way software
-  TLB of the guest's page tables, checked inline. AdvSIMD, floating
+  TLB of the guest's page tables, checked inline; on x64, those through sp
+  or the frame pointer (x29) first try the page sp's last found, and a
+  base register's in a loop that leaves or steps it the page its last
+  found, with one compare. The x64 load or store then addresses the page
+  plus the offset in it (`[page + offset]`), without adding them first. AdvSIMD, floating
   point, AES, SHA-1/SHA-256 and CRC32 instructions the x64 code calls out
   for to a C# implementation on the same registers (FPCR other than the default
   goes to the guest CPU, and FPSR's exception flags are not kept). What

@@ -18,7 +18,7 @@ public class X64VerifierTests
         return new X64Verifier(Slots, SlotsEnd, ZeroCell).Verify(a.Code, a.Absolutes, s_stubs, Jump);
     }
 
-    /// <summary>rdx = the host address of the guest address in rax (the emitter's inline TLB lookup); to label miss on a miss.</summary>
+    /// <summary>rdx = the host address of the guest page of the address in rax, rcx the offset in it (the emitter's inline TLB lookup); to label miss on a miss.</summary>
     private static void Access(X64 a, int miss, bool write, int bytes = 8)
     {
         int h = write ? 16 : 0;
@@ -32,11 +32,10 @@ public class X64VerifierTests
         a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
         a.Mov(R.Rcx, R.Rax, false);
         a.AluImm(X64.And, R.Rcx, 0xfff, false);
-        a.Alu(X64.Add, R.Rdx, R.Rcx);
     }
 
-    /// <summary>Guest x0 (rbx... the host register of guest x0) = [x1 + 8]; [x1] = x2; out to the exit.</summary>
-    private static void Body(X64 a, Action<X64>? extra = null)
+    /// <summary>Guest x0 (rbx... the host register of guest x0) = [x1 + 8]; [x1] = x2; out to the exit. fold: the page and offset added first.</summary>
+    private static void Body(X64 a, Action<X64>? extra = null, bool fold = false)
     {
         R x0 = NativeCode.Map[0], x1 = NativeCode.Map[1], x2 = NativeCode.Map[2];
         int miss = a.NewLabel(), miss2 = a.NewLabel(), hit = a.NewLabel(), hit2 = a.NewLabel(), done = a.NewLabel();
@@ -45,11 +44,13 @@ public class X64VerifierTests
         a.Lea(R.Rax, new Mem(x1, 8));
         Access(a, miss, false);
         a.Bind(hit);
-        a.Load(x0, new Mem(R.Rdx));
+        if (fold) a.Alu(X64.Add, R.Rdx, R.Rcx);
+        a.Load(x0, fold ? new Mem(R.Rdx) : new Mem(R.Rdx, 0, R.Rcx));
         a.Mov(R.Rax, x1);
         Access(a, miss2, true);
         a.Bind(hit2);
-        a.Store(new Mem(R.Rdx), x2);
+        if (fold) a.Alu(X64.Add, R.Rdx, R.Rcx);
+        a.Store(fold ? new Mem(R.Rdx) : new Mem(R.Rdx, 0, R.Rcx), x2);
         extra?.Invoke(a);
         a.Bind(done);
         a.MovImm(R.Rax, 0x400000);
@@ -72,6 +73,7 @@ public class X64VerifierTests
     public void EmitterShapedCodePasses()
     {
         Assert.Null(Check(a => Body(a)));
+        Assert.Null(Check(a => Body(a, fold: true)));
         // A link slot and the jump cache.
         Assert.Null(Check(a =>
         {
@@ -142,6 +144,7 @@ public class X64VerifierTests
     [InlineData("link slot code not a code pointer")]
     [InlineData("call to an address not a stub")]
     [InlineData("indexed access")]
+    [InlineData("page plus more than an offset")]
     [InlineData("load through a Const base")]
     [InlineData("secret into the state")]
     public void BrokenCodeIsRefused(string rule)
@@ -159,7 +162,7 @@ public class X64VerifierTests
                 int miss = a.NewLabel();
                 a.Mov(R.Rax, x1);
                 Access(a, miss, false);
-                a.Store(new Mem(R.Rdx), x0);
+                a.Store(new Mem(R.Rdx, 0, R.Rcx), x0);
                 a.Bind(miss);
             },
             "guest memory displacement" => a =>
@@ -167,7 +170,7 @@ public class X64VerifierTests
                 int miss = a.NewLabel();
                 a.Mov(R.Rax, x1);
                 Access(a, miss, false);
-                a.Load(x0, new Mem(R.Rdx, 64));
+                a.Load(x0, new Mem(R.Rdx, 64, R.Rcx));
                 a.Bind(miss);
             },
             "rip-relative access" => a => { a.Byte(0x48); a.Byte(0x8b); a.Byte(0x05); a.Byte(0); a.Byte(0); a.Byte(0); a.Byte(0); },
@@ -179,13 +182,22 @@ public class X64VerifierTests
                 int miss = a.NewLabel();
                 a.Mov(R.Rax, x1);
                 Access(a, miss, true);
-                a.Store(new Mem(R.Rdx), R.R15);
+                a.Store(new Mem(R.Rdx, 0, R.Rcx), R.R15);
                 a.Bind(miss);
             },
             "state store out of range" => a => a.Store(new Mem(R.R15, L.VRegs), x0),
             "link slot code not a code pointer" => a => { a.MovImm(R.Rcx, Slots); a.Store(new Mem(R.Rcx), x0); },
             "call to an address not a stub" => a => a.CallTo(0x7000_0600),
             "indexed access" => a => a.Load(x0, new Mem(R.R15, L.Tlb, x1)),
+            // A page plus more than its offset: the guest address, not the offset in the page.
+            "page plus more than an offset" => a =>
+            {
+                int miss = a.NewLabel();
+                a.Mov(R.Rax, x1);
+                Access(a, miss, false);
+                a.Load(x0, new Mem(R.Rdx, 0, R.Rax));
+                a.Bind(miss);
+            },
             // A link's cell other than the zero word, and a link site number not a constant.
             "load through a Const base" => a => { a.MovAbs(R.Rdx, ZeroCell + 8); a.Load(R.Rdx, new Mem(R.Rdx)); },
             "secret into the state" => a => { a.Load(R.Rcx, new Mem(R.R15, L.A64Exit)); a.Store(new Mem(R.R15, L.LinkSite), R.Rcx, 4); },

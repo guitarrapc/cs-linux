@@ -1454,6 +1454,7 @@ internal sealed class NativeEmitter
                 Ld(R.Rax, i.Rt);
                 a.AluImm(X64.And, R.Rax, ~63);
                 Access(64, true);
+                Fold();
                 for (int k = 0; k < 64; k += 8) a.StoreImm(new Mem(R.Rdx, k), 0);
                 break;
             case Op.Simd when i.Sop == SimdOp.Helper:
@@ -1689,11 +1690,12 @@ internal sealed class NativeEmitter
     // ---- memory --------------------------------------------------------------------
 
     /// <summary>
-    /// rdx = the host address of the access of bytes at the guest address in rax (kept), write or
-    /// read, through the TLB; or leaves the block for kwemu to run the instruction. Uses rcx. The
-    /// host address is a guest page's plus the offset in the page, never the guest address plus
-    /// something (Spectre variant 1: a mispredicted look-up stays within a page of guest memory).
-    /// With a base register (bas), the page its accesses last found is tried first.
+    /// rdx = the host address of the guest page of the access of bytes at the guest address in rax
+    /// (kept), write or read, through the TLB, and rcx the offset in the page (the access is at
+    /// [rdx + rcx]; <see cref="Fold"/> adds them); or leaves the block for kwemu to run the
+    /// instruction. The host address is a guest page's plus the offset in the page, never the
+    /// guest address plus something (Spectre variant 1: a mispredicted look-up stays within a page
+    /// of guest memory). With a base register (bas), the page its accesses last found is tried first.
     /// </summary>
     private void Access(int bytes, bool write, int bas = -1, int exit = -1)
     {
@@ -1701,9 +1703,11 @@ internal sealed class NativeEmitter
         if (bas >= 0)
         {
             // The page the base register's accesses last found first (one compare: the access lies in
-            // it), else through the TLB, which then gives it. sp's goes through the write TLB.
-            int va = bas == 31 ? L.StackVa : L.Pages + 16 * (bas + (write ? 32 : 0));
-            bool fill = write || bas == 31;
+            // it), else through the TLB, which then gives it. sp's goes through the write TLB, and
+            // the frame pointer shares it (its accesses are mostly to sp's page).
+            bool stack = bas is 31 or 29;
+            int va = stack ? L.StackVa : L.Pages + 16 * (bas + (write ? 32 : 0));
+            bool fill = write || stack;
             int other = a.NewLabel(), done = a.NewLabel(), kwemu = ExitHere();
             Count(40);
             a.Mov(R.Rcx, R.Rax);
@@ -1714,7 +1718,6 @@ internal sealed class NativeEmitter
             // rcx is the offset in the page by now; masked all the same, for a mispredicted
             // compare (Spectre variant 1).
             a.AluImm(X64.And, R.Rcx, 0xfff, false);
-            a.Alu(X64.Add, R.Rdx, R.Rcx);
             a.Bind(done);
             _cold.Add(() =>
             {
@@ -1727,14 +1730,11 @@ internal sealed class NativeEmitter
                 Access(bytes, fill, -1, read);
                 a.Bind(got);
                 // The line: the page's guest address and host address.
-                a.Mov(R.Rcx, R.Rax, false);
-                a.AluImm(X64.And, R.Rcx, 0xfff, false);
-                a.Alu(X64.Sub, R.Rdx, R.Rcx);
                 a.Store(S(va + 8), R.Rdx);
-                a.Alu(X64.Add, R.Rdx, R.Rcx);
                 a.Mov(R.Rcx, R.Rax);
                 a.AluImm(X64.And, R.Rcx, -4096);
                 a.Store(S(va), R.Rcx);
+                Offset();
                 a.Jmp(done);
                 if (read != kwemu)
                 {
@@ -1773,13 +1773,15 @@ internal sealed class NativeEmitter
         });
     }
 
-    /// <summary>rdx += the offset of the guest address in rax in its page (uses rcx).</summary>
+    /// <summary>rcx = the offset of the guest address in rax in its page.</summary>
     private void Offset()
     {
         _a.Mov(R.Rcx, R.Rax, false);
         _a.AluImm(X64.And, R.Rcx, 0xfff, false);
-        _a.Alu(X64.Add, R.Rdx, R.Rcx);
     }
+
+    /// <summary>rdx = the host address of the access (<see cref="Access"/>'s page plus offset), for what needs rcx.</summary>
+    private void Fold() => _a.Alu(X64.Add, R.Rdx, R.Rcx);
 
     /// <summary>Whether the innermost loop pc is in leaves register r as it is or steps it.</summary>
     private bool InLoopSteady(ulong pc, int r)
@@ -1831,14 +1833,18 @@ internal sealed class NativeEmitter
                 }
                 break;
         }
-        // sp's page everywhere, a base register's in the loops that leave it or step it.
+        // sp's page everywhere (and the frame pointer's, which mostly points into the stack too), a
+        // base register's in the loops that leave it or step it.
         ulong pc = _pc0 + 4 * (ulong)_k;
-        bool line = i.Mode != Mode.Literal && (i.Rn == 31 || InLoopSteady(pc, i.Rn));
+        bool line = i.Mode != Mode.Literal && (i.Rn is 31 or 29 || InLoopSteady(pc, i.Rn));
         Access(total, !i.Load, line ? i.Rn : -1);
 
-        Mem At(int disp) => new(R.Rdx, disp);
+        // The page in rdx, the offset in it in rcx (Access): rcx is read by each access, so loads
+        // put into it last and stores take their values through r11.
+        Mem At(int disp) => new(R.Rdx, disp, R.Rcx);
         if (i.Simd)
         {
+            Fold();
             // Write-back first: the data moves touch only V registers.
             WriteBack(i);
             a.Load(R.Rcx, S(L.VRegs));
@@ -1853,14 +1859,15 @@ internal sealed class NativeEmitter
             if (i.Pair)
             {
                 // The base is in rax by now (a pair may load its base register, without write-back).
+                // The second first: the first may be rcx.
                 var d1 = Dest(i.Rt);
                 if (d1 == R.Rax) d1 = R.Rcx;
                 var d2 = Dest(i.Rt2);
                 if (d2 == R.Rax) d2 = R.R11;
-                a.Load(d1, At(0), size, signed);
-                if (i.Sext == 32 && size < 4) a.Mov(d1, d1, false);
                 a.Load(d2, At(bytes), size, signed);
                 if (i.Sext == 32 && size < 4) a.Mov(d2, d2, false);
+                a.Load(d1, At(0), size, signed);
+                if (i.Sext == 32 && size < 4) a.Mov(d1, d1, false);
                 if (d2 == R.R11) St(i.Rt2, R.R11);
                 if (d1 == R.Rcx) St(i.Rt, R.Rcx);
             }
@@ -1887,7 +1894,7 @@ internal sealed class NativeEmitter
             _a.StoreImm(m, 0, size);
             return;
         }
-        _a.Store(m, In(R.Rcx, rt), size);
+        _a.Store(m, In(R.R11, rt), size);
     }
 
     private void WriteBack(Insn i)
@@ -1950,6 +1957,7 @@ internal sealed class NativeEmitter
         if (i.Load)
         {
             Access(bytes, false);
+            Fold();
             a.Load(R.Rcx, new Mem(R.Rdx), bytes);
             a.Store(S(L.ExAddr), R.Rax);
             a.Store(S(L.ExVal), R.Rcx);
@@ -1959,6 +1967,7 @@ internal sealed class NativeEmitter
         a.Alu(X64.Cmp, R.Rax, S(L.ExAddr));
         a.J(CC.NE, ExitHere());
         Access(bytes, true);
+        Fold();
         Ld(R.R11, i.Rt);
         a.Load(R.Rax, S(L.ExVal));
         a.LockCmpxchg(new Mem(R.Rdx), R.R11, bytes);
@@ -1984,6 +1993,7 @@ internal sealed class NativeEmitter
             a.J(CC.NE, ExitHere());
         }
         Access(bytes, true);
+        Fold();
         var m = new Mem(R.Rdx);
         if (i.Excl == 3)
         {
