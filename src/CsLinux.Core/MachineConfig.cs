@@ -395,6 +395,44 @@ public sealed class MachineConfig
     public long JitWarmup { get; set; }
 
     /// <summary>
+    /// Runs the guest on virtual time so that a run can be repeated: its clocks advance by
+    /// <see cref="DeterministicClockStepNs"/> at each read instead of following the host's, an idle
+    /// with a timer skips to the timer at once, <c>random_get</c> is a PRNG seeded with
+    /// <see cref="DeterministicSeed"/>, host interrupts (console input, vsock) reach the guest only
+    /// while it is idle, and the block JIT translates synchronously. With the same command and files,
+    /// the guest then executes the same instructions in the same order on every run, which makes a
+    /// failure that depends on timing repeatable. One CPU only. Sleeps take no host time, so a guest
+    /// that waits for a host event in a timed poll loop spins without waiting.
+    /// CSLINUX_DETERMINISTIC=1 turns it on as well.
+    /// </summary>
+    public bool Deterministic { get; set; }
+
+    /// <summary>With <see cref="Deterministic"/>: the seed of the guest's random numbers (CSLINUX_DETERMINISTIC_SEED).</summary>
+    public ulong DeterministicSeed { get; set; }
+
+    /// <summary>With <see cref="Deterministic"/>: nanoseconds each clock read advances the guest's time (default 1000).</summary>
+    public ulong DeterministicClockStepNs { get; set; } = 1000;
+
+    /// <summary>
+    /// With <see cref="Deterministic"/>: the guest's wall clock when it boots (default 2026-01-01T00:00:00Z).
+    /// </summary>
+    public DateTimeOffset DeterministicEpoch { get; set; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    /// <summary>
+    /// With <see cref="Deterministic"/>: a file to write which of the guest's idles took which host
+    /// events (CSLINUX_DETERMINISTIC_RECORD), for <see cref="DeterministicReplay"/>.
+    /// </summary>
+    public string? DeterministicRecord { get; set; }
+
+    /// <summary>
+    /// With <see cref="Deterministic"/>: a file that <see cref="DeterministicRecord"/> wrote
+    /// (CSLINUX_DETERMINISTIC_REPLAY). Each host event waits for the idle that took it in the
+    /// recorded run, so the same command, files and cslinux build run the same instructions again.
+    /// At the end the run says on stderr whether it matched the recording.
+    /// </summary>
+    public string? DeterministicReplay { get; set; }
+
+    /// <summary>
     /// Gives the guest a display (<c>/dev/fb0</c>) of this size and evdev input devices (a
     /// keyboard, a mouse and a tablet), as unkernel's <c>--display</c> does; the host shows and
     /// drives them through <see cref="Machine.Display"/>. Null (the default): no display.

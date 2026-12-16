@@ -1711,7 +1711,8 @@ internal sealed unsafe partial class BlockCpu
     /// block is translated): the guest runs the block on kwemu meanwhile, and the making and the
     /// checking of the code (<see cref="CodeCheck"/>) stay off its path.
     /// </summary>
-    private static readonly bool s_async = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ASYNC") != "0" && Environment.ProcessorCount > 1 && !s_deterministic;
+    private static readonly bool s_asyncEnv = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ASYNC") != "0" && Environment.ProcessorCount > 1;
+    private static bool s_async => s_asyncEnv && !s_deterministic;
 
     private readonly ConcurrentQueue<Block> _nqueue = new(), _nhot = new();
     private readonly SemaphoreSlim _nsignal = new(0);

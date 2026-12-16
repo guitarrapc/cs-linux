@@ -1020,7 +1020,7 @@ internal static unsafe class SimdFp
             _ => false,
         };
         if (!ok) return 1;
-        if (opc == 0x0e && size == 3 && !System.Runtime.Intrinsics.X86.Pclmulqdq.IsSupported) return 1;
+        if (opc == 0x0e && size == 3 && !System.Runtime.Intrinsics.X86.Pclmulqdq.IsSupported && !System.Runtime.Intrinsics.Arm.Aes.IsSupported) return 1;
         if (c == null) return 0;
         byte* a = Reg(c, n), b = Reg(c, m), dd = Reg(c, d);
         byte* res = stackalloc byte[16];
@@ -1030,7 +1030,9 @@ internal static unsafe class SimdFp
         {
             var x = System.Runtime.Intrinsics.Vector128.Create(Get(a, q ? 1 : 0, 8), 0);
             var y = System.Runtime.Intrinsics.Vector128.Create(Get(b, q ? 1 : 0, 8), 0);
-            var p = System.Runtime.Intrinsics.X86.Pclmulqdq.CarrylessMultiply(x, y, 0);
+            var p = System.Runtime.Intrinsics.X86.Pclmulqdq.IsSupported
+                ? System.Runtime.Intrinsics.X86.Pclmulqdq.CarrylessMultiply(x, y, 0)
+                : System.Runtime.Intrinsics.Arm.Aes.PolynomialMultiplyWideningLower(System.Runtime.Intrinsics.Vector128.GetLower(x), System.Runtime.Intrinsics.Vector128.GetLower(y));
             *(System.Runtime.Intrinsics.Vector128<ulong>*)res = p;
             Put(c, d, res, 16);
             return 0;
@@ -1649,12 +1651,25 @@ internal static unsafe class SimdFp
     {
         uint opc = Bits(w, 16, 12);
         if (opc is < 4 or > 7 || Bits(w, 23, 22) != 0) return 1;
-        if (!System.Runtime.Intrinsics.X86.Aes.IsSupported) return 1;
+        // On an arm64 host these run natively (Arm64Emitter.NativeSimd); this is the helper's path.
+        bool x86 = System.Runtime.Intrinsics.X86.Aes.IsSupported;
+        if (!x86 && !System.Runtime.Intrinsics.Arm.Aes.IsSupported) return 1;
         if (c == null) return 0;
         int d = (int)(w & 31), n = (int)Bits(w, 9, 5);
         var pd = (System.Runtime.Intrinsics.Vector128<byte>*)Reg(c, d);
         var vn = *(System.Runtime.Intrinsics.Vector128<byte>*)Reg(c, n);
         var zero = System.Runtime.Intrinsics.Vector128<byte>.Zero;
+        if (!x86)
+        {
+            *pd = opc switch
+            {
+                4 => System.Runtime.Intrinsics.Arm.Aes.Encrypt(*pd, vn),
+                5 => System.Runtime.Intrinsics.Arm.Aes.Decrypt(*pd, vn),
+                6 => System.Runtime.Intrinsics.Arm.Aes.MixColumns(vn),
+                _ => System.Runtime.Intrinsics.Arm.Aes.InverseMixColumns(vn),
+            };
+            return 0;
+        }
         *pd = opc switch
         {
             4 => System.Runtime.Intrinsics.X86.Aes.EncryptLast(*pd ^ vn, zero),

@@ -56,7 +56,7 @@ internal sealed unsafe partial class BlockCpu
     /// threshold (no workers, no IL on the pool), so that the same guest run translates the same code at
     /// the same instruction, and a sampled shadow run checks the same entry.
     /// </summary>
-    internal static readonly bool s_deterministic = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DETERMINISTIC") == "1";
+    internal static bool s_deterministic = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DETERMINISTIC") == "1";
 
     private static readonly string s_onDivergence = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ON_DIVERGENCE") switch
     {
