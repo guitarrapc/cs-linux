@@ -1642,7 +1642,7 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     private bool Verify(Block b, ulong cpu, ulong regs, ref ulong left)
     {
-        var x0 = new ReadOnlySpan<byte>(_s, 256).ToArray();
+        var x0 = new ReadOnlySpan<byte>(_s + L.X, 256).ToArray();
         BlockOps.LoadFlags((nint)_s);
         uint nzcv0 = *(uint*)(_s + L.Nzcv);
         ulong tpidr0 = *(ulong*)(_s + L.Tpidr), pc0 = _pc;
@@ -1654,13 +1654,13 @@ internal sealed unsafe class BlockCpu
         int reason = Reason;
         Reason = 0;
         ulong ran = (ulong)(lim - Budget);
-        var xt = new ReadOnlySpan<byte>(_s, 256).ToArray();
+        var xt = new ReadOnlySpan<byte>(_s + L.X, 256).ToArray();
         BlockOps.LoadFlags((nint)_s);
         uint nzcvt = *(uint*)(_s + L.Nzcv) & 0xf0000000;
         ulong tpidrt = *(ulong*)(_s + L.Tpidr);
         var vt = new ReadOnlySpan<byte>(_base + regs + RegsV, 512).ToArray();
         // Back to where the block started, and kwemu runs as many instructions.
-        x0.CopyTo(new Span<byte>(_s, 256));
+        x0.CopyTo(new Span<byte>(_s + L.X, 256));
         *(uint*)(_s + L.Nzcv) = nzcv0;
         *(int*)(_s + L.FlagKind) = 0;
         *(ulong*)(_s + L.Tpidr) = tpidr0;

@@ -11,27 +11,47 @@ namespace CsLinux.Jit.Block;
 /// </summary>
 internal static class StateLayout
 {
+    // The fields x64 code reads most come first, then the guest registers, so that the most of
+    // them are in a byte's displacement from the state register (128 bytes): 4 bytes of code an
+    // access instead of 7.
+
+    /// <summary>The flush generation: a jump cache entry runs while its page's cell holds it.</summary>
+    public const int Gen = 0;
+    /// <summary>
+    /// What set the flags, when <see cref="Nzcv"/> does not hold them yet (a 32-bit word): 0 for
+    /// NZCV, else <see cref="BlockOps.FlagKind"/>: a subtraction or addition of FlagA and FlagB,
+    /// or a logical result in FlagA, of 64 or 32 bits.
+    /// </summary>
+    public const int FlagKind = 8;
+    public const int FlagA = 16;
+    public const int FlagB = 24;
+    /// <summary>
+    /// The native code's stack page: the guest address of a page its write TLB entry held (~0: none)
+    /// and that entry's page, for sp-based accesses (dropped with every TLB entry).
+    /// </summary>
+    public const int StackVa = 32;
+    public const int StackPage = 40;
     /// <summary>x0-x30, then sp: the layout of struct kw_regs's first 32 words.</summary>
-    public const int X = 0;
+    public const int X = 48;
     /// <summary>NZCV in bits 31-28 (a 32-bit word).</summary>
-    public const int Nzcv = 256;
-    public const int Tpidr = 264;
+    public const int Nzcv = X + 256;
+    public const int Tpidr = Nzcv + 8;
     /// <summary>Instructions left: a block charges its own on entry and returns if they do not fit.</summary>
-    public const int Budget = 272;
+    public const int Budget = Tpidr + 8;
     /// <summary>Why the block returned (<see cref="Exit"/>; 0 for a branch), a 32-bit word.</summary>
-    public const int Reason = 280;
+    public const int Reason = Budget + 8;
     /// <summary>The host address of the interrupt word.</summary>
-    public const int Irq = 288;
+    public const int Irq = Reason + 8;
     /// <summary>The host address of struct kw_regs's V registers.</summary>
-    public const int VRegs = 296;
+    public const int VRegs = Irq + 8;
     /// <summary>A GC handle of the <see cref="BlockCpu"/>, for <see cref="BlockCpu.Miss"/>.</summary>
-    public const int Self = 304;
+    public const int Self = VRegs + 8;
     /// <summary>A zero word: the interrupt word when the CPU has none.</summary>
-    public const int Zero = 312;
+    public const int Zero = Self + 8;
     /// <summary>The host address of the jump cache: {tag, entry point} pairs, the tag the guest pc XOR <see cref="Epoch"/>.</summary>
-    public const int Jump = 320;
+    public const int Jump = Zero + 8;
     /// <summary>The jump cache's epoch, in bits 48-63: a new one empties it.</summary>
-    public const int Epoch = 328;
+    public const int Epoch = Jump + 8;
     public const int JumpBits = 18;
 
     /// <summary>The jump cache's hash multiplier (Fibonacci hashing: nearby and page-aliased pcs spread).</summary>
@@ -39,47 +59,31 @@ internal static class StateLayout
 
     /// <summary>The jump cache entry of pc: the top bits of (pc / 4) * <see cref="JumpHash"/>.</summary>
     public static int JumpIndex(ulong pc) => (int)((pc >> 2) * JumpHash >> (64 - JumpBits));
-    /// <summary>
-    /// What set the flags, when <see cref="Nzcv"/> does not hold them yet (a 32-bit word): 0 for
-    /// NZCV, else <see cref="BlockOps.FlagKind"/>: a subtraction or addition of FlagA and FlagB,
-    /// or a logical result in FlagA, of 64 or 32 bits.
-    /// </summary>
-    public const int FlagKind = 336;
-    public const int FlagA = 344;
-    public const int FlagB = 352;
     /// <summary>The exclusive monitor of translated code: the address its last load-exclusive read (~0: none), and the value.</summary>
-    public const int ExAddr = 360;
-    public const int ExVal = 368;
-    /// <summary>The flush generation: a jump cache entry runs while its page's cell holds it.</summary>
-    public const int Gen = 376;
+    public const int ExAddr = Epoch + 8;
+    public const int ExVal = ExAddr + 8;
     /// <summary>Counters for traces: methods entered, loops inside one.</summary>
-    public const int Entries = 384;
-    /// <summary>
-    /// The native code's stack page: the guest address of a page its write TLB entry held (~0: none)
-    /// and that entry's page, for sp-based accesses (dropped with every TLB entry).
-    /// </summary>
-    public const int StackVa = 448;
-    public const int StackPage = 456;
+    public const int Entries = ExVal + 8;
     /// <summary>
     /// The link generation: a native exit's link (<see cref="NativeCode.NewSlot"/>) holds while it
     /// equals the one the link was made in; anything that may end a jump cache entry moves it on.
     /// </summary>
-    public const int LinkGen = 464;
+    public const int LinkGen = Entries + 64;
     /// <summary>
     /// The arm64 code's stubs, called through these (a branch reaches 128 MiB, the arena is larger):
     /// the exit, the TLB miss of a read and of a write, and the <see cref="SimdFp"/> call.
     /// </summary>
-    public const int A64Exit = 472;
-    public const int A64Miss = 480;
-    public const int A64MissW = 488;
-    public const int A64Helper = 496;
+    public const int A64Exit = LinkGen + 8;
+    public const int A64Miss = A64Exit + 8;
+    public const int A64MissW = A64Miss + 8;
+    public const int A64Helper = A64MissW + 8;
     /// <summary>
     /// x64: set by an exit that is not linked yet to its link site's number plus one (a 32-bit word),
     /// for the dispatcher to link it to the code it runs next (<see cref="NativeCode.Link"/>).
     /// </summary>
-    public const int LinkSite = 504;
+    public const int LinkSite = A64Helper + 8;
     /// <summary>arm64: the stub a guarded region's entry leads to (<see cref="NativeCode.StaleStub"/>).</summary>
-    public const int A64Stale = 512;
+    public const int A64Stale = LinkSite + 8;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed

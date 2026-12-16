@@ -580,7 +580,7 @@ internal sealed class X64Verifier
         {
             case K.State:
                 if (off < 0 || off + size > L.Size) return Fail("state load out of range");
-                if (off + size <= 256 || off >= L.Entries && off + size <= L.Entries + 64) return true;
+                if (off >= L.X && off + size <= L.X + 256 || off >= L.Entries && off + size <= L.Entries + 64) return true;
                 if (off >= L.Pages)
                 {
                     long line = (off - L.Pages) / 16;
@@ -660,7 +660,7 @@ internal sealed class X64Verifier
                     return value.Kind == K.Page && value.A >= w && size == 8 || Fail("page line not a page");
                 }
                 if (IsSecret(value)) return Fail("secret into the state");
-                if (off + size <= 256 || off >= L.Entries && off + size <= L.Entries + 64) return true;
+                if (off >= L.X && off + size <= L.X + 256 || off >= L.Entries && off + size <= L.Entries + 64) return true;
                 return off is L.Nzcv or L.Tpidr or L.Reason or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal
                     || off == L.LinkSite && size == 4 && value.Kind == K.Const || Fail("state store out of range");
             case K.Host:

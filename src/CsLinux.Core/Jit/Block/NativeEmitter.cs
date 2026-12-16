@@ -1284,6 +1284,13 @@ internal sealed class NativeEmitter
                     ExitNext(Pc + 4, end: true);
                     return true;
                 }
+                if (_k == _n - 1)
+                {
+                    // Both ways leave the flags in the state: stored once, before the jump (a store
+                    // leaves the host's).
+                    Spill(_fl, _fl64);
+                    _fl = Flags.Incoming;
+                }
                 a.J(X64.Not(taken), notTaken);
                 if (_k < _n - 1)
                 {
@@ -1601,7 +1608,10 @@ internal sealed class NativeEmitter
             a.AluImm(X64.Cmp, R.Rcx, 4096 - bytes);
             a.J(CC.A, other);
             a.Load(R.Rdx, S(va + 8));
-            Offset();
+            // rcx is the offset in the page by now; masked all the same, for a mispredicted
+            // compare (Spectre variant 1).
+            a.AluImm(X64.And, R.Rcx, 0xfff, false);
+            a.Alu(X64.Add, R.Rdx, R.Rcx);
             a.Bind(done);
             _cold.Add(() =>
             {
