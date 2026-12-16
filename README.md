@@ -610,7 +610,9 @@ rounds: this host's slow memory phases, described below.)
   or the frame pointer (x29) first try the page sp's last found, and a
   base register's in a loop that leaves or steps it the page its last
   found, with one compare. The x64 load or store then addresses the page
-  plus the offset in it (`[page + offset]`), without adding them first. AdvSIMD, floating
+  plus the offset in it (`[page + offset]`), without adding them first,
+  and the TLB's set comes from one BMI2 `rorx` where the host has it
+  (`CSLINUX_BBJIT_BMI2=0`: not). AdvSIMD, floating
   point, AES, SHA-1/SHA-256 and CRC32 instructions the x64 code calls out
   for to a C# implementation on the same registers (FPCR other than the default
   goes to the guest CPU, and FPSR's exception flags are not kept). What

@@ -406,6 +406,19 @@ internal sealed class X64
         Byte(0x99);
     }
 
+    /// <summary>rorx dst, src, imm (BMI2: rotate right into another register, the flags kept).</summary>
+    public void Rorx(R dst, R src, int imm, bool w = true)
+    {
+        int d = (int)dst, s = (int)src;
+        // VEX.LZ.F2.0F3A.W1 F0 /r ib: the R, X and B bits inverted, map 0F3A; W, no vvvv, L0, pp F2.
+        Byte(0xc4);
+        Byte((d >= 8 ? 0 : 0x80) | 0x40 | (s >= 8 ? 0 : 0x20) | 0x03);
+        Byte((w ? 0x80 : 0) | 0x78 | 0x03);
+        Byte(0xf0);
+        ModRR(d, s);
+        Byte(imm);
+    }
+
     public void Shift(int op, R r, int imm, bool w = true)
     {
         RexRR(w, 0, (int)r);

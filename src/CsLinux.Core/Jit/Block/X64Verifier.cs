@@ -13,7 +13,7 @@ namespace CsLinux.Jit.Block;
 /// <list type="bullet">
 /// <item>Only the instructions the emitter's assembler writes decode (ALU, moves, shifts,
 /// multiplies and divides, bit and byte ops, setcc/cmov, lock cmpxchg, a few SSE2 moves and
-/// compares, jumps): no rip-relative access (a LEA of the code's start excepted), no push, pop,
+/// compares, BMI2's rorx between registers, jumps): no rip-relative access (a LEA of the code's start excepted), no push, pop,
 /// ret, call or jump through a register, no system instructions, nothing undecoded; but for
 /// the host stack's two forms (<see cref="Idiom"/>), a guest call's and a return's.</item>
 /// <item>Jumps to labels land on instruction starts in the code; jumps and calls to absolute
@@ -451,6 +451,23 @@ internal sealed class X64Verifier
             else break;
         }
         if (p >= n) return false;
+        if (c[p] == 0xc4)
+        {
+            // VEX: only rorx r, r, imm8 (VEX.LZ.F2.0F3A.W0/W1 F0 /r ib, register form).
+            if (d.P66 || d.F3 || d.Lock || p + 6 > n) return false;
+            int b1 = c[p + 1], b2 = c[p + 2];
+            if ((b1 & 0x1f) != 3 || (b1 & 0x40) == 0 || (b2 & 0x7f) != 0x7b || c[p + 3] != 0xf0) return false;
+            int m = c[p + 4];
+            if (m >> 6 != 3) return false;
+            d.Op = 0x3f0;
+            d.W = (b2 & 0x80) != 0;
+            d.ModRM = true;
+            d.Reg = (m >> 3 & 7) | ((b1 & 0x80) == 0 ? 8 : 0);
+            d.Rm = (m & 7) | ((b1 & 0x20) == 0 ? 8 : 0);
+            d.Imm = c[p + 5];
+            d.Len = p + 6 - at;
+            return true;
+        }
         int rex = 0;
         if ((c[p] & 0xf0) == 0x40)
         {
@@ -923,6 +940,12 @@ internal sealed class X64Verifier
                 return Write(Rdx, Generic(_r[Rax], Public), size);
             case 0xf5:
                 return true; // cmc: the flags stay what they were made from
+            case 0x3f0:
+            {
+                // rorx: the bits of src rotated, the flags kept.
+                if (!Read(d.Rm, out var src)) return false;
+                return Write(d.Reg, IsSecret(src) ? Secret : Public, size);
+            }
             case 0x1ae:
                 return !d.IsMem && !d.Rex && d.Reg == 6 && d.Rm == 0 || Fail("0f ae other than mfence");
             case 0xe9 or (>= 0x180 and <= 0x18f):
