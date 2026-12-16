@@ -98,6 +98,7 @@ internal sealed partial class NativeEmitter
         bool q = (w >> 30 & 1) != 0, u = (w >> 29 & 1) != 0;
         int size = (int)(w >> 22 & 3), es = 1 << size;
         int rd = (int)(w & 31), rn = (int)(w >> 5 & 31), rm = (int)(w >> 16 & 31);
+        if ((w & 0xff800000) == 0x1e000000) return ScalarFp(w, rd, rn, rm);
         if ((w & 0x9f200c00) == 0x0e200000) return ThreeDiff(w >> 12 & 15, u, q, size, rd, rn, rm);
         if ((w & 0x9f200400) == 0x0e200400) return ThreeSame(w >> 11 & 0x1f, u, q, size, rd, rn, rm);
         if ((w & 0x9f3e0c00) == 0x0e300800) return Across(w >> 12 & 0x1f, u, q, size, rd, rn);
@@ -808,6 +809,79 @@ internal sealed partial class NativeEmitter
             P(X0, X1, 0xfc);
         }
         End(X0, rd, q);
+        return true;
+    }
+
+    /// <summary>
+    /// Scalar single and double FMOV (register, immediate) and FADD, FSUB, FMUL, FDIV as SSE. The
+    /// arithmetic runs only with FPCR's default modes (round to nearest, no flush to zero, no default
+    /// NaN, as SimdFp) and keeps only a result that is not a NaN: the host's NaN rules differ from
+    /// the guest's (which NaN operand, the default NaN's sign), so SimdFp makes those.
+    /// </summary>
+    private bool ScalarFp(uint w, int rd, int rn, int rm)
+    {
+        uint type = w >> 22 & 3;
+        if (type > 1) return false;
+        int es = type == 0 ? 4 : 8;
+        var a = _a;
+        if ((w & 0xff201fe0) == 0x1e201000)
+        {
+            // FMOV (immediate)
+            Begin();
+            a.MovImm(R.Rax, SimdFp.ExpandImm(w >> 13 & 0xff, es));
+            a.Store(Vr(rd), R.Rax);
+            a.StoreImm(Vr(rd, 8), 0);
+            return true;
+        }
+        if ((w & 0xff3ffc00) == 0x1e204000)
+        {
+            // FMOV (register)
+            Begin();
+            a.Load(R.Rax, Vr(rn), es);
+            a.Store(Vr(rd), R.Rax);
+            a.StoreImm(Vr(rd, 8), 0);
+            return true;
+        }
+        if ((w & 0xff200c00) != 0x1e200800) return false;
+        uint op = w >> 12 & 15;
+        if (op > 3) return false;
+        byte opcode = op switch { 0 => 0x59, 1 => 0x5e, 2 => 0x58, _ => 0x5c }; // mul, div, add, sub
+        int slow = a.NewLabel(), done = a.NewLabel(), exit = ExitHere();
+        Begin();
+        a.Load(R.Rax, new Mem(R.Rcx, -20), 4);
+        a.TestImm(R.Rax, 0x07c00000, false);
+        a.J(CC.NE, slow);
+        LoadV(X0, rn);
+        LoadV(X1, rm);
+        a.Sse(es == 8 ? 0xf2 : 0xf3, X0, X1, opcode);
+        a.MovqFromXmm(R.Rax, X0);
+        // A NaN: its magnitude (shifted past the sign) above infinity's.
+        if (es == 8)
+        {
+            a.Lea(R.R11, new Mem(R.Rax, 0, R.Rax, 1));
+            a.MovImm(R.Rdx, 0xffe0000000000000);
+            a.Alu(X64.Cmp, R.R11, R.Rdx);
+        }
+        else
+        {
+            a.Mov(R.Rax, R.Rax, false);
+            a.Lea(R.R11, new Mem(R.Rax, 0, R.Rax, 1));
+            a.AluImm(X64.Cmp, R.R11, unchecked((int)0xff000000), false);
+        }
+        a.J(CC.A, slow);
+        a.Store(Vr(rd), R.Rax);
+        a.StoreImm(Vr(rd, 8), 0);
+        a.Bind(done);
+        var i = A64.Decode(w);
+        _cold.Add(() =>
+        {
+            a.Bind(slow);
+            a.MovImm(R.R11, (ulong)i.Hop << 32 | w);
+            a.CallTo(_code.HelperStub);
+            a.Test(R.Rax, R.Rax, false);
+            a.J(CC.NE, exit);
+            a.Jmp(done);
+        });
         return true;
     }
 }

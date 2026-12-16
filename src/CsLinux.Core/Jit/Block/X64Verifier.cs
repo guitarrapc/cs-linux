@@ -410,7 +410,7 @@ internal sealed class X64Verifier
         public int At, Len;
         /// <summary>The opcode: one byte, 0x100 | the byte after 0f, 0x200 | the byte after 0f 38.</summary>
         public int Op;
-        public bool W, P66, F3, Lock, Rex;
+        public bool W, P66, F3, F2, Lock, Rex;
         public bool ModRM, IsMem, Rip;
         /// <summary>ModRM's reg (with REX.R), or the register of an opcode+register form.</summary>
         public int Reg;
@@ -448,6 +448,7 @@ internal sealed class X64Verifier
             byte b = c[p];
             if (b == 0x66) d.P66 = true;
             else if (b == 0xf3) d.F3 = true;
+            else if (b == 0xf2) d.F2 = true;
             else if (b == 0xf0) d.Lock = true;
             else break;
         }
@@ -455,7 +456,7 @@ internal sealed class X64Verifier
         if (c[p] == 0xc4)
         {
             // VEX: only rorx r, r, imm8 (VEX.LZ.F2.0F3A.W0/W1 F0 /r ib, register form).
-            if (d.P66 || d.F3 || d.Lock || p + 6 > n) return false;
+            if (d.P66 || d.F3 || d.F2 || d.Lock || p + 6 > n) return false;
             int b1 = c[p + 1], b2 = c[p + 2];
             if ((b1 & 0x1f) != 3 || (b1 & 0x40) == 0 || (b2 & 0x7f) != 0x7b || c[p + 3] != 0xf0) return false;
             int m = c[p + 4];
@@ -875,6 +876,7 @@ internal sealed class X64Verifier
         int size = Size(d);
         int op = d.Op;
         if (d.Lock && op is not (0x1b0 or 0x1b1)) return Fail("lock prefix");
+        if (d.F2 && !IsScalarFp(op)) return Fail("F2 prefix");
         switch (op)
         {
             case 0x01 or 0x09 or 0x11 or 0x19 or 0x21 or 0x29 or 0x31 or 0x39:
@@ -1163,7 +1165,10 @@ internal sealed class X64Verifier
     /// prefix): unpacks, shuffles, shifts by an immediate, compares, min/max, adds and subtracts,
     /// logic, psadbw, pshufb, pmovzx/sx, palignr; and movq between XMM and general registers.
     /// </summary>
-    private static bool IsSseOp(int op) => op is (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
+    /// <summary>addss/sd, mulss/sd, subss/sd, divss/sd (F3 or F2).</summary>
+    private static bool IsScalarFp(int op) => op is 0x158 or 0x159 or 0x15c or 0x15e;
+
+    private static bool IsSseOp(int op) => IsScalarFp(op) || op is (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
         or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or (>= 0x1e8 and <= 0x1ee) or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
         or 0x200 or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240) or 0x30f;
 
@@ -1178,7 +1183,14 @@ internal sealed class X64Verifier
         if (d.Op != 0x16f && d.Op != 0x17f && IsSseOp(d.Op) || d.Op == 0x16f && d.P66)
         {
             if (d.IsMem) return Fail("SSE operand in memory");
-            if (d.Lock || d.F3 && d.Op != 0x17e || !d.P66 && !(d.F3 && d.Op == 0x17e)) return Fail("SSE prefix");
+            if (IsScalarFp(d.Op))
+            {
+                // Floating point on the low element: guest data with guest data.
+                if (d.Lock || d.P66 || d.F2 == d.F3) return Fail("SSE prefix");
+                SetXpub(x, XPub(x) && XPub(d.Rm));
+                return true;
+            }
+            if (d.Lock || d.F2 || d.F3 && d.Op != 0x17e || !d.P66 && !(d.F3 && d.Op == 0x17e)) return Fail("SSE prefix");
             switch (d.Op)
             {
                 case 0x16e:
