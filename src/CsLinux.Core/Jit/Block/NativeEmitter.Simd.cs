@@ -44,6 +44,22 @@ internal sealed partial class NativeEmitter
     /// <summary>movq x, x: the upper 64 bits zeroed.</summary>
     private void Low64(int x) => _a.Sse(0xf3, x, x, 0x7e);
 
+    /// <summary>
+    /// FPSR.QC (SimdFp keeps it) set if the saturated result in sat differs from the exact one in
+    /// exact (both of element size es; q: all 16 bytes, else the low 8). exact is clobbered.
+    /// </summary>
+    private void Qc(int sat, int exact, bool q)
+    {
+        var a = _a;
+        P(exact, sat, 0x74); // pcmpeqb: equal bytes
+        a.Sse(0x66, (int)R.Rax, exact, 0xd7); // pmovmskb eax
+        a.AluImm(X64.Xor, R.Rax, q ? 0xffff : 0xff, false); // the bytes that differ (and the high ones off)
+        if (!q) a.AluImm(X64.And, R.Rax, 0xff, false);
+        a.Neg(R.Rax, false); // any: bits 16-31 set
+        a.AluImm(X64.And, R.Rax, 1 << 27, false);
+        a.Alu(X64.Or, new Mem(R.Rcx, -16), R.Rax, false);
+    }
+
     /// <summary>x = {lo, hi} through rax (and xmm5 when hi differs).</summary>
     private void Const(int x, ulong lo, ulong hi)
     {
@@ -82,6 +98,7 @@ internal sealed partial class NativeEmitter
         bool q = (w >> 30 & 1) != 0, u = (w >> 29 & 1) != 0;
         int size = (int)(w >> 22 & 3), es = 1 << size;
         int rd = (int)(w & 31), rn = (int)(w >> 5 & 31), rm = (int)(w >> 16 & 31);
+        if ((w & 0x9f200c00) == 0x0e200000) return ThreeDiff(w >> 12 & 15, u, q, size, rd, rn, rm);
         if ((w & 0x9f200400) == 0x0e200400) return ThreeSame(w >> 11 & 0x1f, u, q, size, rd, rn, rm);
         if ((w & 0x9f3e0c00) == 0x0e300800) return Across(w >> 12 & 0x1f, u, q, size, rd, rn);
         if ((w & 0xbf208c00) == 0x0e000000) return Table((int)(w >> 13 & 3) + 1, (w >> 12 & 1) != 0, q, rd, rn, rm);
@@ -199,13 +216,35 @@ internal sealed partial class NativeEmitter
                 End(X2, rd, q);
                 return true;
             }
+            case 0x13 when !u && size is 1 or 2: // MUL
+            case 0x12 when size is 1 or 2: // MLA, MLS
+                Begin();
+                LoadV(X0, rn);
+                LoadV(X1, rm);
+                if (size == 1) P(X0, X1, 0xd5); // pmullw
+                else P(X0, X1, 0x38, 0x40); // pmulld
+                if (op == 0x12)
+                {
+                    LoadV(X1, rd);
+                    P(X1, X0, (byte)((u ? 0xf8 : 0xfc) + size));
+                    End(X1, rd, q);
+                }
+                else
+                {
+                    End(X0, rd, q);
+                }
+                return true;
             case 0x01 or 0x05 when size <= 1: // SQADD, UQADD, SQSUB, UQSUB (bytes and halfwords)
             {
                 Begin();
                 LoadV(X0, rn);
                 LoadV(X1, rm);
                 byte o = op == 0x01 ? (byte)(u ? 0xdc : 0xec) : (byte)(u ? 0xd8 : 0xe8);
+                P(X2, X0, 0x6f);
                 P(X0, X1, (byte)(o + size));
+                // The wrapping result: equal to the saturated one unless it saturated.
+                P(X2, X1, (byte)((op == 0x01 ? 0xfc : 0xf8) + size));
+                Qc(X0, X2, q);
                 End(X0, rd, q);
                 return true;
             }
@@ -241,7 +280,8 @@ internal sealed partial class NativeEmitter
 
     private bool Across(uint op, bool u, bool q, int size, int rd, int rn)
     {
-        // ADDV only: the sum of the elements, to element 0 of Vd (the rest zero).
+        if (op is 0x0a or 0x1a) return MaxMinV(op == 0x0a, u, q, size, rd, rn);
+        // ADDV: the sum of the elements, to element 0 of Vd (the rest zero).
         if (op != 0x1b || u || size == 3 || size == 2 && !q) return false;
         Begin();
         LoadV(X0, rn);
@@ -283,6 +323,59 @@ internal sealed partial class NativeEmitter
         else a.Mov(R.Rax, R.Rax, false);
         a.Store(Vr(rd), R.Rax);
         a.StoreImm(Vr(rd, 8), 0);
+        return true;
+    }
+
+    /// <summary>SMAXV, UMAXV, SMINV, UMINV: halves folded.</summary>
+    private bool MaxMinV(bool max, bool u, bool q, int size, int rd, int rn)
+    {
+        if (size == 3 || size == 2 && !q) return false;
+        Begin();
+        LoadV(X0, rn);
+        for (int by = q ? 8 : 4; by >= 1 << size; by >>= 1)
+        {
+            P(X1, X0, 0x6f);
+            PImm(3, X1, by, 0x73); // psrldq
+            MaxMin(X0, X1, size, u, max);
+        }
+        ScalarOut(X0, 1 << size, rd);
+        return true;
+    }
+
+    /// <summary>Element 0 of x (es bytes) to Vd, the rest zeroed.</summary>
+    private void ScalarOut(int x, int es, int rd)
+    {
+        var a = _a;
+        a.MovqFromXmm(R.Rax, x);
+        if (es == 1) a.Movzx8(R.Rax, R.Rax);
+        else if (es == 2) a.Movzx16(R.Rax, R.Rax);
+        else if (es == 4) a.Mov(R.Rax, R.Rax, false);
+        a.Store(Vr(rd), R.Rax);
+        a.StoreImm(Vr(rd, 8), 0);
+    }
+
+    /// <summary>x = the elements of size es (1, 2 or 4) of its low half widened (pmovzx or pmovsx).</summary>
+    private void Widen(int x, int es, bool signed) =>
+        P(x, x, 0x38, (byte)((signed ? 0x20 : 0x30) + (es == 1 ? 0 : es == 2 ? 3 : 5)));
+
+    /// <summary>The three-different forms: UADDL/SADDL, UADDW/SADDW, USUBL/SSUBL, USUBW/SSUBW (and their "2").</summary>
+    private bool ThreeDiff(uint op, bool u, bool q, int size, int rd, int rn, int rm)
+    {
+        if (op > 3 || size == 3) return false;
+        int es = 1 << size;
+        bool wide = (op & 1) != 0, sub = (op & 2) != 0;
+        Begin();
+        LoadV(X0, rn);
+        LoadV(X1, rm);
+        if (q)
+        {
+            PImm(3, X1, 8, 0x73);
+            if (!wide) PImm(3, X0, 8, 0x73);
+        }
+        Widen(X1, es, !u);
+        if (!wide) Widen(X0, es, !u);
+        P(X0, X1, (byte)(size == 2 ? (sub ? 0xfb : 0xd4) : (sub ? 0xf8 : 0xfc) + size + 1));
+        StoreV(rd, X0);
         return true;
     }
 
@@ -343,6 +436,24 @@ internal sealed partial class NativeEmitter
                     P(X0, X1, hi);
                 }
                 End(X0, rd, q);
+                return true;
+            }
+            case 2 or 6: // TRN1, TRN2
+            {
+                int es = 1 << size;
+                Begin();
+                LoadV(X0, rn);
+                LoadV(X1, rm);
+                // TRN1: n's even elements, m's even ones moved up one; TRN2: n's odd ones moved down, m's odd ones.
+                if (op == 2) PImm(7, X1, es, 0x73); // pslldq
+                else PImm(3, X0, es, 0x73); // psrldq
+                Span<byte> m = stackalloc byte[16];
+                for (int k = 0; k < 16; k++) m[k] = (k / es & 1) != 0 ? (byte)0xff : (byte)0;
+                Const(X2, BitConverter.ToUInt64(m), BitConverter.ToUInt64(m[8..])); // the odd elements
+                P(X1, X2, 0xdb); // pand
+                P(X2, X0, 0xdf); // pandn: n where even
+                P(X2, X1, 0xeb);
+                End(X2, rd, q);
                 return true;
             }
             case 1 or 5: // UZP1, UZP2
@@ -486,6 +597,48 @@ internal sealed partial class NativeEmitter
                 P(X0, X1, (byte)(size == 3 ? 0xfb : 0xf8 + size));
                 End(X0, rd, q);
                 return true;
+            case 0x05 when u && size == 0: // NOT (MVN)
+                Begin();
+                LoadV(X0, rn);
+                Not(X0);
+                End(X0, rd, q);
+                return true;
+            case 0x12 when u && size <= 1: // SQXTUN, SQXTUN2
+            case 0x14 when size <= 1: // SQXTN, UQXTN (and 2)
+            {
+                // Words to bytes or doublewords to words, saturated by the pack; QC if a value changed.
+                bool unsignedIn = op == 0x14 && u, unsignedOut = op == 0x12 || u;
+                int es = 1 << size; // of the result
+                Begin();
+                LoadV(X0, rn);
+                P(X3, X0, 0x6f);
+                if (unsignedIn)
+                {
+                    // UQXTN: the unsigned minimum first (the packs read signed values).
+                    if (size == 0) Const(X1, 0x00ff00ff00ff00ff, 0x00ff00ff00ff00ff);
+                    else Const(X1, 0x0000ffff0000ffff, 0x0000ffff0000ffff);
+                    MaxMin(X0, X1, size + 1, unsigned: true, max: false);
+                }
+                if (size == 0) P(X0, X0, unsignedOut ? (byte)0x67 : (byte)0x63); // packuswb, packsswb
+                else if (unsignedOut) P(X0, X0, 0x38, 0x2b); // packusdw
+                else P(X0, X0, 0x6b); // packssdw
+                // Widened back: equal to the source unless saturated.
+                P(X1, X0, 0x6f);
+                Widen(X1, es, signed: !unsignedOut);
+                Qc(X1, X3, true);
+                if (q)
+                {
+                    LoadV(X1, rd);
+                    P(X1, X0, 0x6c);
+                    StoreV(rd, X1);
+                }
+                else
+                {
+                    Low64(X0);
+                    StoreV(rd, X0);
+                }
+                return true;
+            }
             case 0x12 when !u && size < 3: // XTN, XTN2
             {
                 Begin();
@@ -518,8 +671,51 @@ internal sealed partial class NativeEmitter
         int log = 31 - System.Numerics.BitOperations.LeadingZeroCount((uint)immh);
         int esize = 8 << log, imm7 = immh << 3 | immb;
         uint op = w >> 11 & 0x1f;
+        if (op is 0x00 or 0x02 && log == 0 || op == 0x0a && !u && log == 0) return ShiftBytes(op, u, q, imm7, rd, rn);
         switch (op)
         {
+            case 0x10 when !u && log < 3: // SHRN, SHRN2
+            {
+                int shift = 2 * esize - imm7, es = 1 << log;
+                Begin();
+                LoadV(X0, rn);
+                PImm(2, X0, shift, (byte)(0x71 + log)); // psrlw/d/q of the source elements
+                Span<byte> m = stackalloc byte[16];
+                for (int k = 0; k < 16; k++) m[k] = k < 8 ? (byte)(k / es * 2 * es + k % es) : (byte)0x80;
+                Const(X1, BitConverter.ToUInt64(m), BitConverter.ToUInt64(m[8..]));
+                P(X0, X1, 0x38, 0x00);
+                if (q)
+                {
+                    LoadV(X1, rd);
+                    P(X1, X0, 0x6c);
+                    StoreV(rd, X1);
+                }
+                else
+                {
+                    StoreV(rd, X0);
+                }
+                return true;
+            }
+            case 0x02 when log >= 1 && (u || log < 3): // SSRA, USRA
+            {
+                if (log == 3 && !q) return false;
+                int shift = 2 * esize - imm7;
+                Begin();
+                LoadV(X0, rn);
+                if (shift == esize)
+                {
+                    if (u) P(X0, X0, 0xef);
+                    else PImm(4, X0, esize - 1, (byte)(0x70 + log));
+                }
+                else
+                {
+                    PImm(u ? 2 : 4, X0, shift, (byte)(0x70 + log));
+                }
+                LoadV(X1, rd);
+                P(X0, X1, (byte)(log == 3 ? 0xd4 : 0xfc + log));
+                End(X0, rd, q);
+                return true;
+            }
             case 0x14 when log < 3: // SSHLL, USHLL (2: the upper half)
             {
                 int shift = imm7 - esize;
@@ -562,5 +758,56 @@ internal sealed partial class NativeEmitter
             }
         }
         return false;
+    }
+
+    /// <summary>USHR, SSHR, USRA, SSRA and SHL of bytes: word shifts masked, or (signed) through words.</summary>
+    private bool ShiftBytes(uint op, bool u, bool q, int imm7, int rd, int rn)
+    {
+        Begin();
+        LoadV(X0, rn);
+        if (op == 0x0a)
+        {
+            int shift = imm7 - 8;
+            if (shift != 0)
+            {
+                PImm(6, X0, shift, 0x71); // psllw
+                Bytes(X1, (byte)(0xff << shift));
+                P(X0, X1, 0xdb);
+            }
+            End(X0, rd, q);
+            return true;
+        }
+        int right = 16 - imm7; // 1..8
+        if (u)
+        {
+            if (right == 8)
+            {
+                P(X0, X0, 0xef);
+            }
+            else
+            {
+                PImm(2, X0, right, 0x71); // psrlw
+                Bytes(X1, (byte)(0xff >> right));
+                P(X0, X1, 0xdb);
+            }
+        }
+        else
+        {
+            // Each byte to the high byte of a word, shifted arithmetically by 8 more, packed back.
+            int by = Math.Min(right, 7) + 8;
+            P(X1, X0, 0x6f);
+            P(X0, X0, 0x60); // punpcklbw
+            P(X1, X1, 0x68); // punpckhbw
+            PImm(4, X0, by, 0x71); // psraw
+            PImm(4, X1, by, 0x71);
+            P(X0, X1, 0x63); // packsswb
+        }
+        if (op == 0x02)
+        {
+            LoadV(X1, rd);
+            P(X0, X1, 0xfc);
+        }
+        End(X0, rd, q);
+        return true;
     }
 }

@@ -753,8 +753,8 @@ internal sealed class X64Verifier
             case K.Host:
                 return off >= 0 && off + size <= 64 || Fail("guest memory displacement");
             case K.VRegs:
-                // FPCR is the word 20 bytes before (SimdFp).
-                return off >= 0 && off + size <= 512 || off == -20 && size == 4 || Fail("V register file load out of range");
+                // FPCR and FPSR are the words 20 and 16 bytes before (SimdFp).
+                return off >= 0 && off + size <= 512 || off is -20 or -16 && size == 4 || Fail("V register file load out of range");
             case K.Cell:
                 return off == 0 && size == 8 || Fail("cell load");
             case K.Const when b.A == _zeroCell && _zeroCell != 0:
@@ -814,7 +814,8 @@ internal sealed class X64Verifier
                 return off >= 0 && off + size <= 64 || Fail("guest memory displacement");
             case K.VRegs:
                 if (IsSecret(value)) return Fail("secret into a V register");
-                return off >= 0 && off + size <= 512 || Fail("V register file store out of range");
+                // FPSR (QC) too.
+                return off >= 0 && off + size <= 512 || off == -16 && size == 4 || Fail("V register file store out of range");
             case K.Const when b.A >= _slots && b.A < _slotsEnd:
                 if ((b.A & 15) != 0 || off < 0 || off + size > 48 || b.A + off + size > _slotsEnd || size != 8) return Fail("link slot store");
                 return (off % 24) switch
@@ -1160,8 +1161,8 @@ internal sealed class X64Verifier
     /// logic, psadbw, pshufb, pmovzx/sx, palignr; and movq between XMM and general registers.
     /// </summary>
     private static bool IsSseOp(int op) => op is (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
-        or 0x1d4 or (>= 0x1d8 and <= 0x1df) or (>= 0x1e8 and <= 0x1ee) or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
-        or 0x200 or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x235 or 0x237 or (>= 0x238 and <= 0x23f) or 0x30f;
+        or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or (>= 0x1e8 and <= 0x1ee) or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
+        or 0x200 or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240) or 0x30f;
 
     private void SetXpub(int x, bool pub) => _xpub = (_xpub & ~(1u << x)) | (pub ? 1u << x : 0);
 
@@ -1182,6 +1183,9 @@ internal sealed class X64Verifier
                     if (!Read(d.Rm, out var g)) return false;
                     SetXpub(x, !IsSecret(g));
                     return true;
+                case 0x1d7:
+                    // pmovmskb r32, xmm: the byte signs, to a general register.
+                    return Write(d.Reg, XPub(d.Rm) ? Public : Secret, 4);
                 case 0x17e when d.P66:
                     // movd/movq r, xmm.
                     return Write(d.Rm, XPub(x) ? Public : Secret, d.W ? 8 : 4);
