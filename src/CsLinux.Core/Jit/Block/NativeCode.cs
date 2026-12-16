@@ -342,6 +342,11 @@ internal sealed unsafe class NativeCode : IDisposable
     // and Link writes only the cell of a block the dispatcher has just found holding and that
     // block's entry, so the link stands where a {code, cell} slot did: while the target's page
     // holds, and up to the target's entry guard once it no longer does. Nothing else writes code.
+    //
+    // An exit into the region's own page is the jmp alone (its site has no mov): the region runs
+    // only while that page's cell holds, since every way into translated code checks the cell of
+    // the code it enters and cells change only while no translated code runs, so the target the
+    // dispatcher found holding when it linked holds as long as the region does (or is guarded).
 
     private readonly List<(long Mov, long Jmp)> _sites = [];
 
@@ -352,14 +357,15 @@ internal sealed unsafe class NativeCode : IDisposable
     public void AddSites(X64 code, nint at, nint cold, List<(int Mov, int Jmp)> sites)
     {
         lock (_sites)
-            foreach (var (mov, jmp) in sites) _sites.Add((code.RunAt(mov, at, cold), code.RunAt(jmp, at, cold)));
+            foreach (var (mov, jmp) in sites) _sites.Add((mov < 0 ? 0 : code.RunAt(mov, at, cold), code.RunAt(jmp, at, cold)));
     }
 
     /// <summary>Records an arm64 region's link sites (words of their mov and b), once it is placed.</summary>
     public void AddSites(Arm64 code, List<(int Mov, int B)> sites)
     {
         lock (_sites)
-            foreach (var (mov, b) in sites) _sites.Add((code.RunAt(mov), code.RunAt(b)));
+            // A link into the region's own page: no mov; the chain's address, negated, in its place.
+            foreach (var (mov, b) in sites) _sites.Add((mov < 0 ? -code.RunAt(code.Offset(-1 - mov)) : code.RunAt(mov), code.RunAt(b)));
     }
 
     /// <summary>Link sites written (traces).</summary>
@@ -382,6 +388,15 @@ internal sealed unsafe class NativeCode : IDisposable
         }
         long rel = (long)target - (jmp + 5);
         if (rel != (int)rel) return;
+        if (mov == 0)
+        {
+            // Into the region's own page (no cell).
+            int* d0 = (int*)(_write + ((byte*)jmp - _arena) + 1);
+            if (*d0 == (int)rel) return;
+            *d0 = (int)rel;
+            Links++;
+            return;
+        }
         ulong* imm = (ulong*)(_write + ((byte*)mov - _arena) + 2);
         int* disp = (int*)(_write + ((byte*)jmp - _arena) + 1);
         // Linked again after its page's cell moved on (the same values): code left as it is.
@@ -402,6 +417,22 @@ internal sealed unsafe class NativeCode : IDisposable
     // stays at the chain, which finds the same code while its cell holds).
     private void LinkArm64(long mov, long b, ulong* cell, nint target)
     {
+        if (mov < 0)
+        {
+            // Into the region's own page: the b only, at the code or (out of reach) at the chain.
+            uint* bp = (uint*)(_write + ((byte*)b - _arena));
+            long r = (long)target - b;
+            if (r < -(1L << 27) || r >= 1L << 27) r = -mov - b;
+            uint word = 0x14000000u | (uint)(r >> 2) & 0x3ffffff;
+            if (*bp == word) return;
+            JitWritable(true);
+            *bp = word;
+            JitWritable(false);
+            FlushCache((byte*)bp, (byte*)b, 4);
+            Synchronize();
+            Links++;
+            return;
+        }
         uint* m = (uint*)(_write + ((byte*)mov - _arena));
         uint* w = (uint*)(_write + ((byte*)b - _arena));
         long rel = (long)target - b;
