@@ -621,9 +621,10 @@ rounds: this host's slow memory phases, described below.)
   it does not translate (SIMD loads and stores of structures, system
   instructions, faults and system calls) runs on the guest CPU. Native
   code is made and checked on a thread of its own while the guest CPU
-  runs the block (`CSLINUX_BBJIT_ASYNC=0`: on the guest's thread); IL
-  blocks are compiled on the thread pool,
-  the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
+  runs the block (`CSLINUX_BBJIT_ASYNC=0`: on the guest's thread), a
+  block the CPU keeps coming back to before it is made going to the front
+  of that thread's queue; IL blocks (those it refuses) are compiled on the
+  thread pool, the busiest first, and `CSLINUX_BBJIT_VERIFY=1` runs each store-free
   block both ways and compares (`CSLINUX_BBJIT_VERIFY=regions`: each
   store-free region, with the blocks it takes in).
   `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the
