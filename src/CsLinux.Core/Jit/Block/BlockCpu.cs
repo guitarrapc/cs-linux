@@ -1751,14 +1751,51 @@ internal sealed unsafe partial class BlockCpu
         // A release on every block contends with the workers for the semaphore's lock: only for
         // an idle one. The enqueue above is interlocked, so this read comes after it (a worker's
         // side is the increment below and its second look at the queue).
-        if (Volatile.Read(ref _nidle) > 0) _nsignal.Release();
+        if (Volatile.Read(ref _npolling) == 0 && Volatile.Read(ref _nidle) > 0) _nsignal.Release();
+    }
+
+    /// <summary>
+    /// How long a worker with nothing to do looks at the queues before it sleeps
+    /// (CSLINUX_BBJIT_POLL, microseconds; 0 sleeps at once): 500 µs with more than one worker,
+    /// else none. Blocks come in bursts; waking a sleeping worker is a futex call on the guest's
+    /// thread (about 6% of its time in an SDK `dotnet new`, which polling made 11% faster), and
+    /// with a spare host CPU a polling one takes the block without it.
+    /// </summary>
+    private long PollTicks => (int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_POLL"), out int us) && us >= 0
+        ? us : _nworkers!.Length > 1 ? 500 : 0) * Stopwatch.Frequency / 1_000_000;
+
+    /// <summary>Workers polling the queues: while one is, a new block needs no signal (it looks again after it stops).</summary>
+    private int _npolling;
+
+    /// <summary>Whether a block came into a queue within ticks (<see cref="PollTicks"/>).</summary>
+    private bool Poll(long ticks)
+    {
+        if (ticks == 0) return false;
+        Interlocked.Increment(ref _npolling);
+        long end = Stopwatch.GetTimestamp() + ticks;
+        bool got = false;
+        while (!_nstop)
+        {
+            if (!_nqueue.IsEmpty || !_nhot.IsEmpty)
+            {
+                got = true;
+                break;
+            }
+            if (Stopwatch.GetTimestamp() > end) break;
+            Thread.SpinWait(8);
+        }
+        // A block queued while the count was up was not signaled: the second look below (or the
+        // caller's dequeue) finds it.
+        Interlocked.Decrement(ref _npolling);
+        return got;
     }
 
     private void NativeWork()
     {
+        long poll = PollTicks;
         while (true)
         {
-            if (_nqueue.IsEmpty && _nhot.IsEmpty)
+            if (_nqueue.IsEmpty && _nhot.IsEmpty && !Poll(poll))
             {
                 Interlocked.Increment(ref _nidle);
                 // A block queued before the count was seen: look again before waiting. The
