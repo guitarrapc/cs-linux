@@ -40,10 +40,12 @@ const string Usage = """
                               alpine (apk) or debian (apt), downloaded once from unkernel's release
                               and cached, or an image file (erofs or ext4 labelled kwroot). Without
                               it the root is the base system (BusyBox, no package manager)
-          --jit[=region|block]
-                              compile the guest's code to .NET code: region (the default) compiles
-                              hot regions through the guest CPU's JIT, block translates each basic
-                              block; without it the guest CPU interprets
+          --jit[=block|region|none]
+                              how the guest's code runs: block (the default) translates each hot
+                              basic block to machine code, where this host can run code it writes
+                              (else the guest CPU interprets); region (also plain --jit) compiles
+                              hot regions through the guest CPU's JIT to .NET code; none: the
+                              guest CPU interprets everything
           --display[=<w>x<h>] give the guest a display (/dev/fb0, default 1024x768) with an evdev
                               keyboard, mouse and tablet, shown by a web page that cslinux serves
           --sound             give the guest a sound card (ALSA hw:0,0, playback), played by the
@@ -158,7 +160,7 @@ if (args.Length > 0 && args[0] == "dockerd")
 }
 bool runMode = args.Length > 0 && args[0] == "run";
 
-var config = new MachineConfig();
+var config = new MachineConfig { Jit = GuestJit.BasicBlock };
 string[]? program = null;
 var env = new List<string>();
 string? workdir = null, user = null, entrypoint = null;
@@ -193,6 +195,7 @@ try
             case "--distro": config.Image = DistroImage.Open(DistroPath(Next())); break;
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
+            case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
             case "-v" or "--volume": config.Mounts.Add(ParseVolume(Next())); break;
             case "-c" or "--command": program = ["sh", "-c", Next()]; break;
             case "-e" or "--env": env.Add(Next()); break;

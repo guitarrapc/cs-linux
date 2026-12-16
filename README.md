@@ -252,7 +252,7 @@ or apt, would find no package manager or no network.
 | `--data <file>` | a persistent data disk, made on first use from the kernel's template (an empty ext4 file system labelled `kwdata`, 4 GiB, sparse): with `--distro`, the distribution's changes go there instead of to memory, so what apt or apk installed is there at the next boot with the same file. cslinux runs `sync` in the guest before it stops the machine |
 | `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
-| `--jit`, `--jit=block` | compile the guest's hot code: `--jit` (or `--jit=region`) the region JIT, `--jit=block` the basic-block JIT; without it the guest CPU interprets |
+| `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
 | `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
 | `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
@@ -299,7 +299,7 @@ time, and GL programs wait while no page is open (`glxgears` is in Debian's
 `mesa-utils`):
 
 ```sh
-cslinux --distro debian -m 2048 --display --gl --jit \
+cslinux --distro debian -m 2048 --display --gl \
   -c 'sudo X :0 & sleep 5; DISPLAY=:0 GALLIUM_DRIVER=virpipe glxgears'
 ```
 
@@ -315,7 +315,7 @@ image uses fbdev for X by default; for modesetting, point X at a
 configuration directory with a `Driver "modesetting"` device:
 
 ```sh
-cslinux --distro debian -m 2048 --display --gpu --gl --jit \
+cslinux --distro debian -m 2048 --display --gpu --gl \
   -c 'mkdir /tmp/x; printf "Section \"Device\"\n Identifier \"g\"\n Driver \"modesetting\"\nEndSection\n" > /tmp/x/ms.conf;
       cp /etc/X11/xorg.conf.d/20-kw-input.conf /tmp/x; sudo X :0 -configdir /tmp/x & sleep 5; DISPLAY=:0 glxgears'
 ```
@@ -324,11 +324,11 @@ With `--va`, programs that decode with VA-API (ffmpeg's and mpv's
 `vaapi` hwaccel) hand each picture to the page, whose WebCodecs decoder
 (in hardware where the browser has one) sends it back. A 360p VP9 clip
 of 600 frames took 36.7 s to decode in software in the guest and 7.3 s
-through `--va` (cloud x64 host, `--jit`, headless Chromium's software
+through `--va` (cloud x64 host, `--jit=block`, headless Chromium's software
 decoder; `ffmpeg` and `vainfo` installed from Debian):
 
 ```sh
-cslinux --distro debian -m 2048 --display --va --jit \
+cslinux --distro debian -m 2048 --display --va \
   -c 'vainfo --display drm; ffmpeg -hwaccel vaapi -i clip.webm -f null -'
 ```
 
@@ -347,9 +347,9 @@ every later boot with it has them. `--display-wait` holds the boot until the
 page is open, so that cage and Chromium find the page's GL and decoder:
 
 ```sh
-cslinux --distro debian --data gui.img --allow '*' --jit \
+cslinux --distro debian --data gui.img --allow '*' \
   -c 'sudo apt-get update && sudo apt-get install -y --no-install-recommends cage chromium udev libva2 libva-drm2'
-cslinux --distro debian --data gui.img -m 3500 --cpus 2 --display=1280x720 --gpu --gl --va --sound --display-wait --jit -c '
+cslinux --distro debian --data gui.img -m 3500 --cpus 2 --display=1280x720 --gpu --gl --va --sound --display-wait -c '
   export XDG_RUNTIME_DIR=/tmp/xdg LIBSEAT_BACKEND=noop WLR_RENDERER=gles2 \
          WLR_NO_HARDWARE_CURSORS=1
   mkdir -p -m 700 $XDG_RUNTIME_DIR
