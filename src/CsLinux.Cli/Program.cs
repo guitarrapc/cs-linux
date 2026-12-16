@@ -160,7 +160,7 @@ if (args.Length > 0 && args[0] == "dockerd")
 }
 bool runMode = args.Length > 0 && args[0] == "run";
 
-var config = new MachineConfig { Jit = GuestJit.BasicBlock };
+var config = new MachineConfig { Jit = GuestJit.BasicBlock, JitWarmup = 30_000_000 };
 string[]? program = null;
 var env = new List<string>();
 string? workdir = null, user = null, entrypoint = null;

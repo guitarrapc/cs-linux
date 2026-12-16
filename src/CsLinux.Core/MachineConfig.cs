@@ -255,6 +255,13 @@ public sealed class MachineConfig
     public GuestJit Jit { get; set; }
 
     /// <summary>
+    /// With <see cref="GuestJit.BasicBlock"/>: guest instructions each CPU leaves to the interpreter
+    /// before it translates anything (default 0). A short command is over before translating its
+    /// code would pay for itself; the cslinux CLI uses 30 million. CSLINUX_BBJIT_WARMUP overrides it.
+    /// </summary>
+    public long JitWarmup { get; set; }
+
+    /// <summary>
     /// Gives the guest a display (<c>/dev/fb0</c>) of this size and evdev input devices (a
     /// keyboard, a mouse and a tablet), as unkernel's <c>--display</c> does; the host shows and
     /// drives them through <see cref="Machine.Display"/>. Null (the default): no display.

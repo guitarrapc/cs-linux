@@ -68,6 +68,13 @@ internal sealed unsafe class BlockCpu
     /// </summary>
     public const int NativeThreshold = 4;
 
+    /// <summary>CSLINUX_BBJIT_WARMUP: replaces <see cref="MachineConfig.JitWarmup"/> (-1: not set).</summary>
+    private static readonly long s_warmup =
+        long.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_WARMUP"), out long w) && w >= 0 ? w : -1;
+
+    /// <summary>Guest instructions left to kwemu before this CPU translates (<see cref="MachineConfig.JitWarmup"/>).</summary>
+    private long _warmup;
+
     private static readonly int s_nativeThreshold =
         int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_THRESHOLD"), out int t) && t is >= 1 and <= 255 ? t : NativeThreshold;
 
@@ -265,6 +272,7 @@ internal sealed unsafe class BlockCpu
     private BlockCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange, SharedCode? shared)
     {
         _machine = machine;
+        _warmup = s_warmup >= 0 ? s_warmup : Math.Max(0, machine.Config.JitWarmup);
         _shared = shared;
         _base = machine.Memory.Base;
         _size = machine.Memory.Size;
@@ -275,6 +283,9 @@ internal sealed unsafe class BlockCpu
         _s = (byte*)NativeMemory.AlignedAlloc(L.Size, 64);
         NativeMemory.Clear(_s, L.Size);
         _native = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
+        // Written now rather than on first use: a write to a page only read so far (the shared zero
+        // page) costs a TLB shootdown on every CPU the process ran on.
+        Array.Fill(_jump, new JumpEntry { Tag = InvalidTag });
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
         if (NativeCode.Supported)
         {
@@ -443,6 +454,14 @@ internal sealed unsafe class BlockCpu
         *(nint*)(_s + L.VRegs) = (nint)(_base + regs + RegsV);
         LoadRegs(regs);
         _linkSite = 0;
+        if (_warmup > 0)
+        {
+            // The first instructions of a machine (its boot, a short command) run on kwemu alone.
+            ulong before = left;
+            bool more = KwemuRun(cpu, regs, ref left, (int)Math.Min(Math.Min(left, (ulong)_warmup), int.MaxValue), out uint wev);
+            _warmup -= (long)(before - left);
+            if (!more) return wev;
+        }
         int turns = 0;
         while (true)
         {
