@@ -363,6 +363,14 @@ cslinux --distro debian --data gui.img -m 3500 --cpus 2 --display=1280x720 --gpu
 Chromium plays sound through ALSA (it finds no PulseAudio), so with
 `--sound` the page plays it once you click the picture.
 
+On an Apple M4 Mac mini (viewer in the host's Chrome, `--cpus 4`), 60 fps
+VP9 from a web server played at about 59 frames per second at 720p and
+1080p. YouTube played (480p AV1, about 27 frames per second) but stopped
+signed-out sessions at 1:00 of the video: its servers stop sending media
+to this Chromium, whatever the network path (the host's Chrome with the
+guest's user agent is stopped too). Install `fonts-noto-cjk` for Chinese,
+Japanese and Korean text.
+
 The page's counters are in its DevTools console as `cslinux.va.stats`
 and `cslinux.gpu.stats`.
 
