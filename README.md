@@ -671,7 +671,7 @@ go through link slots, the jump cache and the runtime's stubs, that loads
 and stores reach only the state, the TLB, guest pages from the TLB
 (stores only through a write entry) and the V registers, that the
 platform, frame, link and stack registers (x18, x29, x30 and sp; rsp)
-are never named (rsp but in the two forms below), and that no host address or other secret reaches a
+are never named (but in the call forms below), and that no host address or other secret reaches a
 guest register, the flags or guest memory. Code that fails is never run
 (kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). An exit to
 another region is a direct jump that starts out pointing at its own
@@ -688,7 +688,15 @@ which drops the pc and goes on at it. `X64Verifier` allows push, call to
 a label, ret and naming rsp only in exactly these forms, with no jump
 into them, and checks the code after a call as an entry: the host stack
 then only ever holds checked returns, above the entry's bottom frame,
-which returns to the exit; the exit drops them all. The guest test programs (atomics, SIMD) run under
+which returns to the exit; the exit drops them all. arm64 does the same
+with BL and RET: the BL goes to a `stp x9, x30, [sp, #-16]!` that pushes
+the frame {return pc, host return}, the word after the BL pops it, and a
+return loads the top frame's pc, compares it and, if it matches, loads
+x30 from the frame and returns. `Arm64Verifier` allows sp and x30 only in
+these words: a BL only to a frame push and with the pop right after it,
+the push and the pop nowhere else and never as a branch target, a RET only
+right after the load of the frame's x30, and the return pc pushed a
+constant. The guest test programs (atomics, SIMD) run under
 both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
 translations against kwemu while a workload runs. Without a JIT, no
 code is made from what the guest runs.

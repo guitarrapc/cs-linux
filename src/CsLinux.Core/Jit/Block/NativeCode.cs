@@ -606,6 +606,18 @@ internal sealed unsafe class NativeCode : IDisposable
         for (int r = 8; r < 16; r += 2) a.StpPre(r, r + 1, 31, -16, true);
         a.Mov(S, 0);
         a.Mov(16, 1);
+        // The bottom frame of guest calls (Arm64Emitter.CallOut): a return pc no guest return
+        // matches, and a host return that leaves.
+        int body = a.NewLabel(), bottom = a.NewLabel();
+        a.MovImm(9, ulong.MaxValue);
+        a.Bl(body);
+        a.B(bottom);
+        a.Bind(body);
+        a.StpPre(9, 30, 31, -16);
+        a.AddImm(10, 31, 0);
+        a.Str(10, S, L.HostSp);
+        a.SubImm(10, 10, 16 * CallDepth);
+        a.Str(10, S, L.HostLimit);
         for (int g = 0; g < 32; g++)
             if (Arm64Emitter.Map[g] >= 0) a.Ldr(Arm64Emitter.Map[g], S, L.X + 8 * g);
         a.Ldr(B, S, L.Budget);
@@ -613,6 +625,10 @@ internal sealed unsafe class NativeCode : IDisposable
         a.MsrNzcv(9);
         a.Br(16);
         int exit = a.Count;
+        a.Bind(bottom);
+        // The frames of guest calls dropped.
+        a.Ldr(10, S, L.HostSp);
+        a.AddImm(31, 10, 16);
         a.Str(B, S, L.Budget);
         a.MrsNzcv(9);
         a.StrW(9, S, L.Nzcv);
