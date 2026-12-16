@@ -174,6 +174,7 @@ internal sealed class Arm64Emitter
         nint at = code.Add(e._a, blocks[0].Pc);
         if (at != 0)
         {
+            code.AddSites(e._a, e._sites);
             long s = e._a.RunAt(e._a.Offset(e._stale));
             // A guard is a b: in reach within the region's window.
             if (Math.Abs(s - at) < 1 << 27) stale = (nint)s;
@@ -185,6 +186,12 @@ internal sealed class Arm64Emitter
     public const uint GuardNop = 0xd503201f;
 
     private int _stale;
+
+    /// <summary>The direct link sites of the region's exits (words of their mov and b).</summary>
+    private readonly List<(int Mov, int B)> _sites = [];
+
+    /// <summary>CSLINUX_BBJIT_DIRECT=0: static exits link through {code, cell} slots, not directly.</summary>
+    private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DIRECT") != "0";
 
     private void EmitAll()
     {
@@ -361,6 +368,36 @@ internal sealed class Arm64Emitter
             return;
         }
         int i = L.JumpIndex(pc);
+        if (s_direct)
+        {
+            // A direct link (NativeCode.Link): the dispatcher puts the cell of the code for pc in
+            // the mov and points the b at that code (or leaves it at the chain through the jump
+            // cache, if the code is out of the b's reach).
+            int toLink = a.NewLabel(), chain = a.NewLabel();
+            int mov = a.Count;
+            a.MovFixed(Ip0, (ulong)_code.ZeroCell);
+            a.Ldr(T1, Ip0, 0);
+            a.Ldr(T0, S, L.Gen);
+            a.Eor(T0, T0, T1);
+            a.Cbnz(T0, toLink);
+            int b = a.Count;
+            a.B(chain);
+            int n = _code.SiteCount + _sites.Count;
+            _sites.Add((mov, b));
+            _cold.Add(() =>
+            {
+                a.Bind(toLink);
+                a.MovImm(Ip1, pc);
+                a.MovImm(T0, (ulong)n + 1);
+                a.StrW(T0, S, L.LinkSite);
+                a.B(_toExit);
+                a.Bind(chain);
+                a.MovImm(Ip1, pc);
+                a.MovImm(T2, (ulong)(_jump + 32L * i));
+                Chain(T2);
+            });
+            return;
+        }
         long slot = _code.NewSlot();
         if (slot == 0)
         {

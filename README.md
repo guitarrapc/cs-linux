@@ -616,11 +616,11 @@ and stores reach only the state, the TLB, guest pages from the TLB
 platform, frame, link and stack registers (x18, x29, x30 and sp; rsp)
 are never named, and that no host address or other secret reaches a
 guest register, the flags or guest memory. Code that fails is never run
-(kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). On x64 an exit to
+(kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). An exit to
 another region is a direct jump that starts out pointing at its own
-unlinked path; the dispatcher points it, and the cell its check reads,
-at a region it has just found holding, and writes nothing else into
-code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead). The guest test programs (atomics, SIMD) run under
+unlinked path (on arm64, at its chain through the jump cache); the
+dispatcher points it, and the cell its check reads, at a region it has
+just found holding, and writes nothing else into code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead). The guest test programs (atomics, SIMD) run under
 both the translator and the interpreter in the tests and must agree. `CSLINUX_BBJIT_VERIFY` checks
 translations against kwemu while a workload runs. Without a JIT, no
 code is made from what the guest runs.

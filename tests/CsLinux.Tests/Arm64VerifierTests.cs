@@ -7,7 +7,7 @@ namespace CsLinux.Tests;
 /// <summary>The arm64 machine code checker: code the emitter makes passes, code breaking a rule does not.</summary>
 public class Arm64VerifierTests
 {
-    private const long Slots = 0x10000000, SlotsEnd = 0x10100000, Jump = 0x30000000;
+    private const long Slots = 0x10000000, SlotsEnd = 0x10100000, Jump = 0x30000000, ZeroCell = 0x20000000;
 
     /// <summary>Why the checker refuses the code (null: it passes).</summary>
     private static string? Check(Action<Arm64> emit)
@@ -15,7 +15,7 @@ public class Arm64VerifierTests
         var a = new Arm64();
         emit(a);
         Assert.True(a.Resolve());
-        return new Arm64Verifier(Slots, SlotsEnd).Verify(a.Words, Jump);
+        return new Arm64Verifier(Slots, SlotsEnd, ZeroCell).Verify(a.Words, Jump);
     }
 
     /// <summary>x16 = the host address of the guest address in x17 (the emitter's inline TLB lookup); to out on a miss.</summary>
@@ -116,6 +116,38 @@ public class Arm64VerifierTests
             a.MovImm(17, 0x400000);
             Exit(a);
         }));
+    }
+
+    /// <summary>A direct link (NativeCode.Link writes a cell and a b over the zero word and the b to the chain).</summary>
+    private static void DirectLink(Arm64 a, long cell, int site)
+    {
+        int toLink = a.NewLabel(), chain = a.NewLabel();
+        a.MovFixed(16, (ulong)cell);
+        a.Ldr(10, 16, 0);
+        a.Ldr(9, 28, L.Gen);
+        a.Eor(9, 9, 10);
+        a.Cbnz(9, toLink);
+        a.B(chain);
+        a.Bind(toLink);
+        a.MovImm(17, 0x400000);
+        a.MovImm(9, (ulong)site);
+        a.StrW(9, 28, L.LinkSite);
+        Exit(a);
+        a.Bind(chain);
+        a.MovImm(17, 0x400000);
+        Exit(a);
+    }
+
+    [Fact]
+    public void DirectLinkPasses()
+    {
+        Assert.Null(Check(a => DirectLink(a, ZeroCell, 1)));
+        // Only the zero word reads as a cell; the link site number is a constant.
+        Assert.NotNull(Check(a => DirectLink(a, ZeroCell + 8, 1)));
+        Assert.NotNull(Check(a => { a.Ldr(9, 28, 0); a.StrW(9, 28, L.LinkSite); a.MovImm(17, 0x400000); Exit(a); }));
+        var w = new Arm64();
+        w.MovFixed(16, 0x1234_5678_9abc_def0);
+        Assert.Equal(new uint[] { 0xd29bde10, 0xf2b35790, 0xf2cacf10, 0xf2e24690 }, w.Words.ToArray());
     }
 
     [Theory]

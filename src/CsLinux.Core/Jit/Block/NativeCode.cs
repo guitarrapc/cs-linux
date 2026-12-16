@@ -338,10 +338,17 @@ internal sealed unsafe class NativeCode : IDisposable
             foreach (var (mov, jmp) in sites) _sites.Add((code.RunAt(mov, at, cold), code.RunAt(jmp, at, cold)));
     }
 
+    /// <summary>Records an arm64 region's link sites (words of their mov and b), once it is placed.</summary>
+    public void AddSites(Arm64 code, List<(int Mov, int B)> sites)
+    {
+        lock (_sites)
+            foreach (var (mov, b) in sites) _sites.Add((code.RunAt(mov), code.RunAt(b)));
+    }
+
     /// <summary>Link sites written (traces).</summary>
     public long Links { get; private set; }
 
-    /// <summary>Points link site number n at code whose page's cell is cell (x64; the code not running).</summary>
+    /// <summary>Points link site number n at code whose page's cell is cell (the code not running).</summary>
     public void Link(int n, ulong* cell, nint target)
     {
         long mov, jmp;
@@ -351,6 +358,11 @@ internal sealed unsafe class NativeCode : IDisposable
             if ((uint)n >= (uint)_sites.Count) return;
             (mov, jmp) = _sites[n];
         }
+        if (IsArm64)
+        {
+            LinkArm64(mov, jmp, cell, target);
+            return;
+        }
         long rel = (long)target - (jmp + 5);
         if (rel != (int)rel) return;
         ulong* imm = (ulong*)(_write + ((byte*)mov - _arena) + 2);
@@ -359,6 +371,40 @@ internal sealed unsafe class NativeCode : IDisposable
         if (*imm == (ulong)cell && *disp == (int)rel) return;
         *imm = (ulong)cell;
         *disp = (int)rel;
+        Links++;
+    }
+
+    // An arm64 exit to a static pc outside its region is
+    //
+    //     movz/movk x16, cell  ; four words: the target page's cell (at first the zero word)
+    //     ldr x10, [x16] ; ldr x9, [x28, Gen] ; eor x9, x9, x10
+    //     cbnz x9, unlinked    ; unlinked: x17 = pc, [x28, LinkSite] = number + 1, out
+    //     b chain              ; chain: through the jump cache
+    //
+    // and Link puts the cell in the mov and points the b at the code, if it reaches (else the b
+    // stays at the chain, which finds the same code while its cell holds).
+    private void LinkArm64(long mov, long b, ulong* cell, nint target)
+    {
+        uint* m = (uint*)(_write + ((byte*)mov - _arena));
+        uint* w = (uint*)(_write + ((byte*)b - _arena));
+        long rel = (long)target - b;
+        bool reach = rel >= -(1L << 27) && rel < 1L << 27;
+        uint bw = reach ? 0x14000000u | (uint)(rel >> 2) & 0x3ffffff : *w;
+        ulong c = (ulong)cell;
+        Span<uint> words = stackalloc uint[4];
+        bool same = *w == bw;
+        for (int hw = 0; hw < 4; hw++)
+        {
+            words[hw] = m[hw] & ~(0xffffu << 5) | ((uint)(c >> (16 * hw)) & 0xffff) << 5;
+            same &= words[hw] == m[hw];
+        }
+        if (same) return;
+        JitWritable(true);
+        for (int hw = 0; hw < 4; hw++) m[hw] = words[hw];
+        *w = bw;
+        JitWritable(false);
+        FlushCache((byte*)m, (byte*)mov, (int)(b + 4 - mov));
+        Synchronize();
         Links++;
     }
 
@@ -376,7 +422,7 @@ internal sealed unsafe class NativeCode : IDisposable
     public Arm64 Arm { get; } = new();
 
     /// <summary>The checker of arm64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
-    public Arm64Verifier? Verifier => CodeCheck.Enabled ? _verifier ??= new Arm64Verifier((long)_slots, (long)(_slots + 2 * SlotCount)) : null;
+    public Arm64Verifier? Verifier => CodeCheck.Enabled ? _verifier ??= new Arm64Verifier((long)_slots, (long)(_slots + 2 * SlotCount), (long)_zeroCell) : null;
 
     /// <summary>The checker of x64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
     public X64Verifier? X64Check => CodeCheck.Enabled ? _x64Check ??= new X64Verifier((long)_slots, (long)(_slots + 2 * SlotCount), (long)_zeroCell) : null;
