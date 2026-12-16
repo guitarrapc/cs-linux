@@ -18,8 +18,9 @@ namespace CsLinux.Jit.Block;
 /// the host stack's two forms (<see cref="Idiom"/>), a guest call's and a return's.</item>
 /// <item>Jumps to labels land on instruction starts in the code; jumps and calls to absolute
 /// addresses go only to the runtime's stubs (exit, stale, miss, helper, flags), the exit with the
-/// next pc in rax not a secret; an indirect jump only through a link slot's or a jump cache
-/// entry's code field.</item>
+/// next pc in rax not a secret, the miss stub with the address in rax and the tag in rdx not
+/// secrets (it finds the TLB set from rax itself); an indirect jump only through a link slot's or
+/// a jump cache entry's code field.</item>
 /// <item>rsp is never named outside those forms; r15 (the state) is never written, r14 (the budget) only by adding to or
 /// subtracting from itself.</item>
 /// <item>Memory is reached only through the state (stores to the guest registers, the flags'
@@ -967,6 +968,8 @@ internal sealed class X64Verifier
             case 0xe8:
                 if (d.Abs == _missR || d.Abs == _missW)
                 {
+                    // The stub takes its set from rax and compares rdx with a tag: both public.
+                    if (IsSecret(_r[Rax]) || IsSecret(_r[Rdx])) return Fail("miss stub with a secret address");
                     // The second way and the fill: rax kept, rdx the page's host address (or 0),
                     // rcx the offset in it.
                     _r[R11] = Secret;

@@ -926,12 +926,19 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>
     /// A TLB miss: the second way, else the managed fill (the caller-saved host registers that hold
     /// guest ones saved around it). Shared by every access, so that translated code keeps only a call.
-    /// rdx the guest page's host address (0: none), rcx the offset in it, as a hit leaves them.
+    /// Takes rax the guest address and rdx the tag the first way compared (the page of the access's
+    /// last byte); gives rdx the guest page's host address (0: none), rcx the offset in it, as a hit
+    /// leaves them.
     /// </summary>
     private static void EmitMissStub(X64 a, bool write, long miss)
     {
         int h = write ? 16 : 0;
         var slow = a.NewLabel();
+        // The set from the address, not from what the caller left in rcx: the stub's accesses
+        // stay in the TLB whatever code calls it (as arm64's does).
+        a.Mov(R.Rcx, R.Rax);
+        a.Shift(X64.Shr, R.Rcx, 12 - 5);
+        a.AluImm(X64.And, R.Rcx, (L.TlbSets - 1) << 5, false);
         a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb2 + h, R.Rcx));
         a.J(CC.NE, slow);
         a.Load(R.Rdx, new Mem(R.R15, L.Tlb2 + h + 8, R.Rcx));
