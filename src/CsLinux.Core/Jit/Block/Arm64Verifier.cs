@@ -680,7 +680,7 @@ internal sealed class Arm64Verifier
         {
             case K.State:
                 if (off < 0 || off + bytes > L.Tlb) return Fail("state load out of range");
-                if (off + bytes <= 256 || off == L.Reason && bytes == 4) return true;
+                if (off >= L.X && off + bytes <= L.X + 256 || off == L.Reason && bytes == 4) return true;
                 if (bytes != 8) v = Secret;
                 else v = off switch
                 {
@@ -745,7 +745,7 @@ internal sealed class Arm64Verifier
         {
             case K.State:
                 if (IsSecret(value)) return Fail("secret into the state");
-                if (off >= 0 && off + bytes <= 256) return true;
+                if (off >= L.X && off + bytes <= L.X + 256) return true;
                 return off is L.Tpidr or L.Reason or L.ExAddr or L.ExVal && bytes <= 8
                     || off == L.LinkSite && bytes == 4 && value.Kind == K.Const
                     || Fail("state store out of range");

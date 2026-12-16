@@ -395,6 +395,18 @@ internal sealed class NativeEmitter
         else _a.Store(XMem(r), src);
     }
 
+    /// <summary>Guest register r = a constant: straight into its host register, else through scratch.</summary>
+    private void StConst(int r, ulong v, R scratch)
+    {
+        if (Mapped(r) && r != 31)
+        {
+            _a.MovImm(_map[r], v);
+            return;
+        }
+        _a.MovImm(scratch, v);
+        St(r, scratch);
+    }
+
     /// <summary>The host register guest register r lives in (31: sp if sp); Rsp if none (memory, or zero).</summary>
     private R HostOf(int r, bool sp = false) => (r == 31 && !sp) || !Mapped(r) ? R.Rsp : _map[r];
 
@@ -1237,11 +1249,7 @@ internal sealed class NativeEmitter
                 break;
             }
             case Op.B:
-                if (Bits(w, 31, 31) == 1)
-                {
-                    a.MovImm(R.Rax, Pc + 4);
-                    St(30, R.Rax);
-                }
+                if (Bits(w, 31, 31) == 1) StConst(30, Pc + 4, R.Rax);
                 ExitNext(Pc + (ulong)i.Off, end: true);
                 return true;
             case Op.BCond:
@@ -1284,6 +1292,13 @@ internal sealed class NativeEmitter
                     ExitNext(Pc + 4, end: true);
                     return true;
                 }
+                if (_k == _n - 1)
+                {
+                    // Both ways leave the flags in the state: stored once, before the jump (a store
+                    // leaves the host's).
+                    Spill(_fl, _fl64);
+                    _fl = Flags.Incoming;
+                }
                 a.J(X64.Not(taken), notTaken);
                 if (_k < _n - 1)
                 {
@@ -1302,11 +1317,7 @@ internal sealed class NativeEmitter
             }
             case Op.BR:
                 Ld(R.Rax, i.Rn);
-                if (Bits(w, 24, 21) == 1)
-                {
-                    a.MovImm(R.Rcx, Pc + 4);
-                    St(30, R.Rcx);
-                }
+                if (Bits(w, 24, 21) == 1) StConst(30, Pc + 4, R.Rcx);
                 ExitDynamic();
                 return true;
             case Op.Svc:
@@ -1601,7 +1612,10 @@ internal sealed class NativeEmitter
             a.AluImm(X64.Cmp, R.Rcx, 4096 - bytes);
             a.J(CC.A, other);
             a.Load(R.Rdx, S(va + 8));
-            Offset();
+            // rcx is the offset in the page by now; masked all the same, for a mispredicted
+            // compare (Spectre variant 1).
+            a.AluImm(X64.And, R.Rcx, 0xfff, false);
+            a.Alu(X64.Add, R.Rdx, R.Rcx);
             a.Bind(done);
             _cold.Add(() =>
             {
