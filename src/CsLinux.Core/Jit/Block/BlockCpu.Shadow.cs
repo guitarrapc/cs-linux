@@ -26,8 +26,8 @@ namespace CsLinux.Jit.Block;
 /// goes wrong again is found by itself, not as part of a chain.
 /// </para>
 /// <para>
-/// CSLINUX_BBJIT_ON_DIVERGENCE: <c>quarantine</c> (default), <c>report</c> (keep the translation)
-/// or <c>abort</c> (stop the process at once, with the bundle written). CSLINUX_BBJIT_BUNDLE_DIR: where
+/// CSLINUX_BBJIT_ON_DIVERGENCE: <c>quarantine</c> (default), <c>report</c> (keep the translation),
+/// <c>disable</c> (no more translation on this CPU) or <c>abort</c> (stop the process at once, with the bundle written). CSLINUX_BBJIT_BUNDLE_DIR: where
 /// bundles go (default: the temp directory's cslinux-bbjit).
 /// </para>
 /// <para>
@@ -62,6 +62,7 @@ internal sealed unsafe partial class BlockCpu
     {
         "abort" => "abort",
         "report" => "report",
+        "disable" => "disable",
         _ => "quarantine",
     };
 
@@ -72,6 +73,9 @@ internal sealed unsafe partial class BlockCpu
     private static readonly bool s_inject = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_INJECT") == "movz-dead";
 
     private const uint InjectWord = 0xd29bd5a0;
+
+    /// <summary>CSLINUX_BBJIT_INJECT=crash: the dispatcher calls a fault in the arena before running a translation of MOVZ Xd, #0xdead (tests <see cref="JitCrash"/>).</summary>
+    private static readonly bool s_injectCrash = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_INJECT") == "crash";
 
     /// <summary>The pages a shadow run may touch before it stops (the access goes to kwemu).</summary>
     private const int MaxSnaps = 64;
@@ -90,6 +94,9 @@ internal sealed unsafe partial class BlockCpu
     private readonly int _sampleEvery = SampleEvery(s_verifyEnv);
     private int _sampleTick;
     private long _bisectLeft;
+
+    /// <summary>A divergence turned translation off (CSLINUX_BBJIT_ON_DIVERGENCE=disable).</summary>
+    private bool _disabled;
 
     /// <summary>Start pcs whose translations diverged: kwemu runs them.</summary>
     private HashSet<ulong>? _quarantine;
@@ -352,6 +359,12 @@ internal sealed unsafe partial class BlockCpu
             case "abort":
                 Console.Error.Flush();
                 Environment.FailFast($"bbjit: translated code diverged from kwemu at {b.Pc:x} (CSLINUX_BBJIT_ON_DIVERGENCE=abort)");
+                break;
+            case "disable":
+                // No more translations on this CPU: kwemu runs everything from here on.
+                _disabled = true;
+                Console.Error.WriteLine("bbjit: translation off for the rest of this run (CSLINUX_BBJIT_ON_DIVERGENCE=disable)");
+                Reset();
                 break;
             case "quarantine":
                 (_quarantine ??= []).Add(b.Pc);

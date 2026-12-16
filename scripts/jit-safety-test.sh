@@ -7,6 +7,7 @@
 #   - shadow runs of correct code find nothing (no false alarms) on the guest test programs and a
 #     shell workload, checking every region and sampled;
 #   - the in-guest fuzzer (scripts/jit-fuzz.sh) agrees with kwemu and finds the injected bug;
+#   - a fault in translated code is reported and stops the process; other faults reach the runtime;
 #   - deterministic mode translates the same blocks in two runs of the same program.
 # usage: scripts/jit-safety-test.sh <cslinux binary>
 set -euo pipefail
@@ -47,6 +48,11 @@ if CSLINUX_BBJIT_INJECT=movz-dead CSLINUX_BBJIT_VERIFY=regions CSLINUX_BBJIT_ON_
   fail "ON_DIVERGENCE=abort did not stop the process"
 fi
 ls "$work"/a/divergence-*.json >/dev/null || fail "no bundle before the abort"
+
+# 4b. ON_DIVERGENCE=disable: the rest of the run on kwemu, the guest's result right.
+got=$(CSLINUX_BBJIT_INJECT=movz-dead CSLINUX_BBJIT_VERIFY=sample:5 CSLINUX_BBJIT_ON_DIVERGENCE=disable CSLINUX_BBJIT_BUNDLE_DIR="$work/d" run -c '/g/inject; /g/inject' 2>"$work/err" | tail -1)
+grep -q "translation off" "$work/err" || fail "ON_DIVERGENCE=disable did not turn translation off"
+[ "$got" = "$want" ] || fail "after ON_DIVERGENCE=disable the guest still ran the wrong translation: $got"
 
 # 5. The bundle as a guest program: the same everywhere without the bug, a divergence with it.
 if command -v clang >/dev/null && command -v ld.lld >/dev/null; then
@@ -89,7 +95,21 @@ a=$("$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" -c "/g/fuzz 2 300" | g
 b=$(CSLINUX_BBJIT_DETERMINISTIC=1 run -c "/g/fuzz 2 300" | grep -o "hash=.*")
 [ "$a" = "$b" ] || fail "fuzz hash: interpreter $a, block JIT $b"
 
-# 8. Deterministic mode: two runs of one program translate the same.
+# 8. A fault in translated code (CSLINUX_BBJIT_INJECT=crash calls an undefined instruction in the
+# arena): reported (regions, registers) and written to a crash file, then the process stops. Faults
+# elsewhere still reach the runtime's handler (a NullReferenceException is caught).
+if [ "$(uname -s)" = Linux ]; then
+  if CSLINUX_BBJIT_INJECT=crash CSLINUX_BBJIT_BUNDLE_DIR="$work/c" run -c /g/inject >/dev/null 2>"$work/err"; then
+    fail "a fault in translated code did not stop the process"
+  fi
+  grep -q "in translated code at arena+" "$work/err" || { cat "$work/err"; fail "no crash report"; }
+  ls "$work"/c/crash-*.txt >/dev/null || fail "no crash file"
+  head -3 "$work/err"
+  CSLINUX_BBJIT_INJECT=nre run -c 'echo ok' >"$work/out" 2>"$work/err" || { cat "$work/err"; fail "a runtime fault broke with the crash handler in place"; }
+  grep -q "inject nre: caught" "$work/err" || { cat "$work/err"; fail "NullReferenceException not caught with the crash handler in place"; }
+fi
+
+# 9. Deterministic mode: two runs of one program translate the same.
 for k in 1 2; do
   CSLINUX_BBJIT_DETERMINISTIC=1 CSLINUX_BBJIT_TRACE=1 run -c /g/flags >/dev/null 2>"$work/det$k"
   grep -oE "translated [0-9]+" "$work/det$k" | tail -1 >"$work/t$k"
