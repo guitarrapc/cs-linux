@@ -188,7 +188,7 @@ internal sealed class Arm64Emitter
     private int _stale;
 
     /// <summary>The direct link sites of the region's exits (words of their mov and b).</summary>
-    private readonly List<(int Mov, int B)> _sites = [];
+    private readonly List<(int Mov, int B, int N)> _sites = [];
 
     /// <summary>CSLINUX_BBJIT_DIRECT=0: static exits link through {code, cell} slots, not directly.</summary>
     private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DIRECT") != "0";
@@ -375,8 +375,8 @@ internal sealed class Arm64Emitter
             int toLink = a.NewLabel(), chain = a.NewLabel();
             int b = a.Count;
             a.B(toLink);
-            int n = _code.SiteCount + _sites.Count;
-            _sites.Add((-1 - chain, b));
+            int n = _code.ReserveSite();
+            _sites.Add((-1 - chain, b, n));
             _cold.Add(() =>
             {
                 a.Bind(toLink);
@@ -405,8 +405,8 @@ internal sealed class Arm64Emitter
             a.Cbnz(T0, toLink);
             int b = a.Count;
             a.B(chain);
-            int n = _code.SiteCount + _sites.Count;
-            _sites.Add((mov, b));
+            int n = _code.ReserveSite();
+            _sites.Add((mov, b, n));
             _cold.Add(() =>
             {
                 a.Bind(toLink);
@@ -715,6 +715,12 @@ internal sealed class Arm64Emitter
                 {
                     case 1: a.Ldr(d, S, L.Tpidr); break;
                     case 2: a.MrsNzcv(d); break;
+                    case 4:
+                        // FPCR: the word 20 bytes before the V registers (SimdFp).
+                        a.Ldr(T1, S, L.VRegs);
+                        a.SubImm(T1, T1, 20);
+                        a.LdrW(d, T1, 0);
+                        break;
                     default: a.MovImm(d, i.Const); break;
                 }
                 if (d == T0) Wr(i.Rt, T0);
@@ -836,9 +842,20 @@ internal sealed class Arm64Emitter
     /// <summary>
     /// x16 = the host address of the access of bytes at the guest address in x17, through the TLB
     /// (the page's host address plus the offset in it); or leaves the block for kwemu to run the
-    /// instruction. Uses x9-x11.
+    /// instruction. Uses x9-x11. split: x16 the page's host address and x10 the offset in it, for
+    /// a load or store at [x16, x10] (one instruction fewer).
     /// </summary>
-    private void Access(int bytes, bool write)
+    private void Access(int bytes, bool write, bool split = false)
+    {
+        Tlb(bytes, write, ExitHere());
+        if (!split) _a.Add(Ip0, Ip0, T1);
+    }
+
+    /// <summary>
+    /// x16 = the page's host address and x10 the offset in it, through the TLB (write: the write
+    /// entries), or to exit for kwemu. Uses x9-x11.
+    /// </summary>
+    private void Tlb(int bytes, bool write, int exit)
     {
         var a = _a;
         int h = write ? 16 : 0;
@@ -846,27 +863,28 @@ internal sealed class Arm64Emitter
         a.Ubfx(Ip0, Ip1, 12, L.TlbBits);
         a.Add(Ip0, S, Ip0, 5);
         a.Ldr(T1, Ip0, L.Tlb + h);
+        // The tag against the page of the access's last byte.
         if (bytes > 1)
         {
             a.AddImm(T2, Ip1, bytes - 1);
-            a.Lsr(T2, T2, 12);
+            a.EorLsr(T1, T1, T2, 12);
         }
         else
         {
-            a.Lsr(T2, Ip1, 12);
+            a.EorLsr(T1, T1, Ip1, 12);
         }
-        a.Eor(T1, T1, T2);
         a.Cbnz(T1, miss);
         a.Ldr(Ip0, Ip0, L.Tlb + h + 8);
         a.Ubfx(T1, Ip1, 0, 12);
-        a.Add(Ip0, Ip0, T1);
+        // The miss stub returns the page and the offset apart, as a hit has them.
         a.Bind(hit);
-        int exit = ExitHere();
         int info = bytes | (write ? 1 << 16 : 0);
         _cold.Add(() =>
         {
-            // The second way and the fill: a shared stub, x16 the host address or 0.
+            // The second way and the fill: a shared stub (x11 the page of the last byte), x16
+            // the page's host address (0: to kwemu) and x10 the offset.
             a.Bind(miss);
+            a.Lsr(T2, bytes > 1 ? T2 : Ip1, 12);
             a.MovImm(T0, (ulong)info);
             a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
             a.Blr(T1);
@@ -914,7 +932,8 @@ internal sealed class Arm64Emitter
                 AddConst(i.Imm);
                 break;
         }
-        Access(i.Pair ? 2 * bytes : bytes, !i.Load);
+        bool split = !i.Pair;
+        Access(i.Pair ? 2 * bytes : bytes, !i.Load, split);
         if (i.Simd)
         {
             a.Ldr(T0, S, L.VRegs);
@@ -938,13 +957,13 @@ internal sealed class Arm64Emitter
             }
             else if (i.Load)
             {
-                a.LdSt(i.Size, 1, v, Ip0, 0, true);
+                a.LdStReg(i.Size, 1, v, Ip0, T1, true);
                 a.StrQ(v, T0, 16 * i.Rt);
             }
             else
             {
                 a.LdrQ(v, T0, 16 * i.Rt);
-                a.LdSt(i.Size, 0, v, Ip0, 0, true);
+                a.LdStReg(i.Size, 0, v, Ip0, T1, true);
             }
             WriteBack(i);
             return;
@@ -969,8 +988,13 @@ internal sealed class Arm64Emitter
         else if (i.Load)
         {
             int d = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2);
-            a.LdSt(i.Size, opc, d, Ip0, 0);
+            if (split) a.LdStReg(i.Size, opc, d, Ip0, T1);
+            else a.LdSt(i.Size, opc, d, Ip0, 0);
             if (d == T2) Wr(i.Rt, T2);
+        }
+        else if (split)
+        {
+            a.LdStReg(i.Size, 0, R(i.Rt, T2), Ip0, T1);
         }
         else
         {

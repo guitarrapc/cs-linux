@@ -63,6 +63,48 @@ public class Arm64VerifierTests
     }
 
     [Fact]
+    public void PagePlusOffsetPasses()
+    {
+        // The emitter's split access: the page in x16, the offset in x10, the miss stub returning
+        // them apart; then a load and a store at [x16, x10].
+        Assert.Null(Check(a =>
+        {
+            for (int w = 0; w < 2; w++)
+            {
+                int miss = a.NewLabel(), hit = a.NewLabel(), exit = a.NewLabel();
+                int h = w * 16;
+                a.Mov(17, 1);
+                a.Ubfx(16, 17, 12, L.TlbBits);
+                a.Add(16, 28, 16, 5);
+                a.Ldr(10, 16, L.Tlb + h);
+                a.Lsr(11, 17, 12);
+                a.Eor(10, 10, 11);
+                a.Cbnz(10, miss);
+                a.Ldr(16, 16, L.Tlb + h + 8);
+                a.Ubfx(10, 17, 0, 12);
+                a.Bind(hit);
+                if (w == 0) a.LdStReg(3, 1, 0, 16, 10);
+                else a.LdStReg(2, 0, 2, 16, 10);
+                a.LdStReg(4, 1, 3, 16, 10, true);
+                int done = a.NewLabel();
+                a.B(done);
+                a.Bind(miss);
+                a.MovImm(9, 8);
+                a.Ldr(10, 28, w == 0 ? L.A64Miss : L.A64MissW);
+                a.Blr(10);
+                a.Cbz(16, exit);
+                a.B(hit);
+                a.Bind(exit);
+                a.MovImm(17, 0x400000);
+                Exit(a);
+                a.Bind(done);
+            }
+            a.MovImm(17, 0x400000);
+            Exit(a);
+        }));
+    }
+
+    [Fact]
     public void BarriersForOtherCpusPass()
     {
         // NativeCode.Smp: DMB and DSB, and LDAR and STLR between barriers, are DMB ISH, ISHLD, ISHST.
@@ -273,6 +315,7 @@ public class Arm64VerifierTests
     [InlineData("link slot code not a code pointer")]
     [InlineData("link slot cell not a cell")]
     [InlineData("branch out of the code")]
+    [InlineData("register offset not a page plus an offset")]
     public void BrokenCodeIsRefused(string rule)
     {
         Action<Arm64> bad = rule switch
@@ -315,6 +358,15 @@ public class Arm64VerifierTests
             "link slot code not a code pointer" => a => { a.MovImm(16, Slots); a.Str(0, 16, 0); },
             "link slot cell not a cell" => a => { a.MovImm(16, Slots); a.Str(0, 16, 8); },
             "branch out of the code" => a => a.Emit(0x14000400), // b .+4096
+            "register offset not a page plus an offset" => a =>
+            {
+                // A host address (the page plus the offset already) indexed again.
+                int miss = a.NewLabel();
+                a.Mov(17, 1);
+                Access(a, miss, false);
+                a.LdStReg(3, 1, 3, 16, 10);
+                a.Bind(miss);
+            },
             _ => throw new ArgumentException(rule),
         };
         string? why = Check(a => Body(a, bad));

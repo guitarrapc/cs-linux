@@ -744,7 +744,8 @@ internal sealed class X64Verifier
             case K.Host:
                 return off >= 0 && off + size <= 64 || Fail("guest memory displacement");
             case K.VRegs:
-                return off >= 0 && off + size <= 512 || Fail("V register file load out of range");
+                // FPCR is the word 20 bytes before (SimdFp).
+                return off >= 0 && off + size <= 512 || off == -20 && size == 4 || Fail("V register file load out of range");
             case K.Cell:
                 return off == 0 && size == 8 || Fail("cell load");
             case K.Const when b.A == _zeroCell && _zeroCell != 0:

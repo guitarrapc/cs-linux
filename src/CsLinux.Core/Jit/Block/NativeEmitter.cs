@@ -572,8 +572,8 @@ internal sealed class NativeEmitter
                 // found holding for this mapping, so the target holds too, or its entry guard stops it.
                 int at = a.Length;
                 a.Jmp(unlinked);
-                int sn = _code.SiteCount + _sites.Count;
-                _sites.Add((-1, at));
+                int sn = _code.ReserveSite();
+                _sites.Add((-1, at, sn));
                 _cold.Add(() =>
                 {
                     a.Bind(unlinked);
@@ -591,8 +591,8 @@ internal sealed class NativeEmitter
             a.J(CC.NE, unlinked);
             int jmp = a.Length;
             a.Jmp(unlinked);
-            int n = _code.SiteCount + _sites.Count;
-            _sites.Add((mov, jmp));
+            int n = _code.ReserveSite();
+            _sites.Add((mov, jmp, n));
             _cold.Add(() =>
             {
                 a.Bind(unlinked);
@@ -606,7 +606,7 @@ internal sealed class NativeEmitter
     }
 
     /// <summary>The link sites of the region's exits (offsets of their mov and jmp).</summary>
-    private readonly List<(int Mov, int Jmp)> _sites = [];
+    private readonly List<(int Mov, int Jmp, int N)> _sites = [];
 
     /// <summary>CSLINUX_BBJIT_SPLIT=0: a region's cold paths follow its hot code, not apart from it.</summary>
     private static readonly bool s_split = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SPLIT") != "0";
@@ -1454,6 +1454,11 @@ internal sealed class NativeEmitter
                     case 2:
                         Materialize();
                         a.Load(R.Rax, S(L.Nzcv), 4);
+                        break;
+                    case 4:
+                        // FPCR: the word before the V registers' file's FPSR (SimdFp).
+                        a.Load(R.Rax, S(L.VRegs));
+                        a.Load(R.Rax, new Mem(R.Rax, -20), 4);
                         break;
                     default:
                         a.MovImm(R.Rax, i.Const);

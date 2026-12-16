@@ -429,7 +429,9 @@ internal sealed class Arm64Verifier
             // The stubs keep the guest's registers (and x17, NZCV); they may leave anything in x9-x11
             // and the V registers; x16 is the result.
             _r[9] = _r[10] = _r[11] = Secret;
-            _r[16] = t.A == L.A64Helper ? Public : new V(K.Host, t.A == L.A64MissW ? 1 : 0);
+            // The miss stubs: the page's host address (0: to kwemu) and the offset in it.
+            if (t.A == L.A64Helper) _r[16] = Public;
+            else (_r[16], _r[10]) = (new V(K.Page, t.A == L.A64MissW ? 1 : 0), new V(K.Bits, 12));
             _vpub = 0;
             return true;
         }
@@ -680,6 +682,45 @@ internal sealed class Arm64Verifier
                 return false;
             }
             return Store(b, off, bytes, value);
+        }
+        if ((w & 0x3b20fc00) == 0x38206800)
+        {
+            // Register offset, LSL 0: only a guest page's host address plus the offset in it.
+            int size = (int)(w >> 30), rm = (int)(w >> 16 & 31);
+            bool simd = (w >> 26 & 1) != 0;
+            uint opc = w >> 22 & 3;
+            int bytes;
+            bool load;
+            if (simd)
+            {
+                if (opc >= 2 && size != 0) return Fail("SIMD load/store size");
+                bytes = opc >= 2 ? 16 : 1 << size;
+                load = (opc & 1) != 0;
+            }
+            else
+            {
+                if (size == 3 && opc >= 2 || size == 2 && opc == 3) return Fail("prefetch or bad load");
+                bytes = 1 << size;
+                load = opc != 0;
+            }
+            if (!Read(rn, true, out var p) || !Read(rm, false, out var o)) return false;
+            if (p.Kind != K.Page || o.Kind != K.Bits || o.A > 12) return Fail("register offset not a page plus an offset");
+            var b = new V(K.Host, p.A);
+            if (load)
+            {
+                if (!Load(b, 0, bytes, out var v)) return false;
+                if (simd)
+                {
+                    if (IsSecret(v)) return Fail("secret into a V register");
+                    _vpub |= 1u << rt;
+                    return true;
+                }
+                return Write(rt, false, v);
+            }
+            V value;
+            if (simd) value = (_vpub >> rt & 1) != 0 ? Public : Secret;
+            else if (!Read(rt, false, out value)) return false;
+            return Store(b, 0, bytes, value);
         }
         if ((w & 0xffc00000) == 0xa9000000 || (w & 0xffc00000) == 0xa9400000)
         {
