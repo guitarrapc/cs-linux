@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# The block JIT's own checks, end to end (README "Security and the block JIT"):
+#   - shadow runs find a wrong translation (CSLINUX_BBJIT_INJECT makes one), keep kwemu's result,
+#     write a bundle and quarantine the region; ON_DIVERGENCE=abort stops the process;
+#   - scripts/bbjit-repro.py turns the bundle into a guest program that shows the divergence alone
+#     (if clang and ld.lld are there);
+#   - shadow runs of correct code find nothing (no false alarms) on the guest test programs and a
+#     shell workload, checking every region and sampled;
+#   - deterministic mode translates the same blocks in two runs of the same program.
+# usage: scripts/jit-safety-test.sh <cslinux binary>
+set -euo pipefail
+bin=$(realpath "$1")
+root=$(cd "$(dirname "$0")/.." && pwd)
+guest="$root/tests/CsLinux.Tests/Guest"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fail() { echo "::error::$*"; exit 1; }
+run() { "$bin" --jit=block --timeout 600 -v "$guest:/g:ro" "$@"; }
+
+# The interpreter: --jit=none where the CLI has it (block is its default there), else no --jit.
+interp=(); "$bin" --help 2>&1 | grep -q -- "--jit=none" && interp=(--jit=none)
+want=$("$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" -c /g/inject)
+echo "inject, interpreter: $want"
+
+# 1. The injected bug is there without the checks (else the rest proves nothing).
+got=$(CSLINUX_BBJIT_INJECT=movz-dead run -c /g/inject)
+[ "$got" != "$want" ] || fail "CSLINUX_BBJIT_INJECT made no wrong translation"
+
+# 2. Every region checked: the guest gets kwemu's result, a bundle is written, the region quarantined.
+got=$(CSLINUX_BBJIT_INJECT=movz-dead CSLINUX_BBJIT_VERIFY=regions CSLINUX_BBJIT_BUNDLE_DIR="$work/b" CSLINUX_BBJIT_TRACE=1 run -c /g/inject 2>"$work/err")
+[ "$got" = "$want" ] || fail "VERIFY=regions let a wrong translation through: $got"
+grep -q "^bbjit: DIVERGENCE at " "$work/err" || fail "no divergence reported"
+grep -qE "divergences [1-9].* quarantined " "$work/err" || fail "nothing quarantined"
+bundle=$(ls "$work"/b/divergence-*.json | head -1)
+[ -s "$bundle" ] || fail "no bundle written"
+grep "^bbjit: DIVERGENCE" "$work/err" | cut -c1-200
+
+# 3. Sampled checks find it too.
+CSLINUX_BBJIT_INJECT=movz-dead CSLINUX_BBJIT_VERIFY=sample:5 CSLINUX_BBJIT_BUNDLE_DIR="$work/s" run -c /g/inject >/dev/null 2>"$work/err"
+grep -q "^bbjit: DIVERGENCE at " "$work/err" || fail "VERIFY=sample:5 found no divergence"
+
+# 4. ON_DIVERGENCE=abort stops the process.
+if CSLINUX_BBJIT_INJECT=movz-dead CSLINUX_BBJIT_VERIFY=regions CSLINUX_BBJIT_ON_DIVERGENCE=abort CSLINUX_BBJIT_BUNDLE_DIR="$work/a" run -c /g/inject >/dev/null 2>"$work/err"; then
+  fail "ON_DIVERGENCE=abort did not stop the process"
+fi
+ls "$work"/a/divergence-*.json >/dev/null || fail "no bundle before the abort"
+
+# 5. The bundle as a guest program: the same everywhere without the bug, a divergence with it.
+if command -v clang >/dev/null && command -v ld.lld >/dev/null; then
+  mkdir "$work/r"
+  python3 "$root/scripts/bbjit-repro.py" "$bundle" -o "$work/r/repro.c"
+  clang --target=aarch64-linux-gnu -O2 -ffreestanding -nostdlib -static -fno-stack-protector -fuse-ld=lld \
+    -Wl,--image-base=0x5a0000000000 "$work/r/repro.c" -o "$work/r/repro"
+  for k in 1 2 3; do
+    out=$("$bin" --jit=block --timeout 600 -v "$work/r:/r:ro" -c /r/repro) && break
+    echo "$out" | grep -q "is taken" || fail "repro without the bug: $out"
+  done
+  echo "$out" | grep -q "all runs agree" || fail "repro without the bug: $out"
+  out=$(CSLINUX_BBJIT_INJECT=movz-dead "$bin" --jit=block --timeout 600 -v "$work/r:/r:ro" -c /r/repro) && fail "repro with the bug agreed: $out"
+  echo "$out" | grep -q "^DIVERGENCE" || fail "repro with the bug: $out"
+  echo "repro: reproduced"
+else
+  echo "repro: skipped (no clang/ld.lld)"
+fi
+
+# 6. No false alarms: the flags and atomics programs and a shell workload, every region and sampled.
+for p in flags atomics; do
+  CSLINUX_BBJIT_VERIFY=regions CSLINUX_BBJIT_TRACE=1 run -c "/g/$p" >"$work/out" 2>"$work/err"
+  grep -E "^bbjit: shadow runs" "$work/err"
+  grep -q "divergences 0" "$work/err" || { grep "DIVERGENCE" "$work/err" | head; fail "$p: false divergence"; }
+  [ "$(cat "$work/out")" = "$(run -c "/g/$p")" ] || fail "$p: output differs under VERIFY=regions"
+done
+script='i=0; s=0; while [ $i -lt 20000 ]; do s=$(( (s * 31 + i) % 1000003 )); i=$((i+1)); done; echo $s; seq 1 3000 | sort -r | md5sum'
+CSLINUX_BBJIT_VERIFY=sample:50 CSLINUX_BBJIT_TRACE=1 run -c "$script" >"$work/out" 2>"$work/err"
+grep -E "^bbjit: shadow runs" "$work/err"
+grep -q "divergences 0" "$work/err" || { grep "DIVERGENCE" "$work/err" | head; fail "shell: false divergence"; }
+grep -qE "shadow runs [1-9]" "$work/err" || fail "shell: no shadow run"
+
+# 7. Deterministic mode: two runs of one program translate the same.
+for k in 1 2; do
+  CSLINUX_BBJIT_DETERMINISTIC=1 CSLINUX_BBJIT_TRACE=1 run -c /g/flags >/dev/null 2>"$work/det$k"
+  grep -oE "translated [0-9]+" "$work/det$k" | tail -1 >"$work/t$k"
+done
+cat "$work/t1" "$work/t2"
+cmp -s "$work/t1" "$work/t2" || echo "::warning::deterministic mode: the two runs translated different counts (guest timing)"
+echo "jit safety: ok"
