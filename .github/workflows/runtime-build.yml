@@ -1,0 +1,63 @@
+name: runtime-build
+
+# A milestone check: build dotnet/runtime inside cs-linux (scripts/runtime-build.sh), a Debian guest
+# (linux/arm64) under --jit=block with the repository's own Linux build. By hand, with the subsets
+# to build (clr.native+libs.native by default; clr+libs is the managed build too, hours); a pull
+# request that changes these files builds libs.native only, to check the plumbing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "dotnet/runtime branch or tag"
+        default: main
+      subsets:
+        description: "build.sh -subset"
+        default: clr.native+libs.native
+      cpus:
+        description: "guest CPUs"
+        default: "4"
+      runner:
+        description: "runner label"
+        default: ubuntu-latest
+  pull_request:
+    paths:
+      - "scripts/runtime-build.sh"
+      - "scripts/runtime-build/**"
+      - ".github/workflows/runtime-build.yml"
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Publish (NativeAOT)
+        run: dotnet publish src/CsLinux.Cli -c Release -r ${{ runner.arch == 'ARM64' && 'linux-arm64' || 'linux-x64' }} -o out-aot
+      - name: Build dotnet/runtime in the guest
+        env:
+          REF: ${{ inputs.ref || 'main' }}
+          SUBSETS: ${{ inputs.subsets || 'libs.native' }}
+          CSLINUX_RUNTIME_CPUS: ${{ inputs.cpus || '4' }}
+          CSLINUX_RUNTIME_TIMEOUT: "20000"
+        run: |
+          # The disk image on the runner's larger disk where there is one.
+          dir=$RUNNER_TEMP
+          if sudo mkdir -p /mnt/rt 2>/dev/null && sudo chown "$USER" /mnt/rt; then dir=/mnt/rt; fi
+          df -h "$dir"
+          start=$(date +%s)
+          scripts/runtime-build.sh out-aot/cslinux "$dir/runtime.img" "$REF" "$SUBSETS" | tee build.txt
+          echo "### dotnet/runtime $REF: $SUBSETS in $(( $(date +%s) - start )) s (guest CPUs: $CSLINUX_RUNTIME_CPUS)" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^(apt-get install|git clone|build.sh):" build.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
