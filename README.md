@@ -676,7 +676,8 @@ emulator's dispatch functions are very large, and the .NET JIT compiles
 methods over its size limits without optimization.
 
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
-default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64 and on Linux, Windows and macOS arm64, where it
+default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64 and on Linux, Windows and macOS arm64 (on macOS where
+threads can switch MAP_JIT memory between writable and executable, which macOS virtual machines cannot), where it
 writes machine code itself; blocks it cannot write stay with the guest
 CPU. The Region JIT and the IL path need dynamic code and are off there.
 

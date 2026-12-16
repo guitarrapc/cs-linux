@@ -54,10 +54,27 @@ internal sealed unsafe class NativeCode : IDisposable
     /// On macOS only under NativeAOT: CoreCLR keeps its own JIT code in MAP_JIT memory too, so the
     /// arena's write toggle (pthread_jit_write_protect_np) takes the execute right from the very
     /// managed code that made the call, which faults on return. CoreCLR runs the IL back end there.
+    /// And only where threads can switch MAP_JIT memory between writable and executable
+    /// (<see cref="MacJitWriteProtectSupported"/>): macOS virtual machines, such as CI's runners,
+    /// say they cannot, and there the arena would be writable and executable at once; the guest
+    /// CPU interprets instead (go-linux's BasicBlockJIT keeps mprotect there).
     /// </summary>
-    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled
+    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled && MacJitWriteProtectSupported
             : (OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt)
         && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
+
+    /// <summary>
+    /// macOS: this machine's threads can switch MAP_JIT memory between writable and executable
+    /// (pthread_jit_write_protect_supported_np). Asked once.
+    /// </summary>
+    private static bool MacJitWriteProtectSupported => s_macJitWriteProtect.Value;
+
+    private static readonly Lazy<bool> s_macJitWriteProtect = new(() =>
+    {
+        if (!OperatingSystem.IsMacOS()) return false;
+        try { return PthreadJitWriteProtectSupported() != 0; }
+        catch (EntryPointNotFoundException) { return false; }
+    });
 
     /// <summary>The host is arm64: the code is <see cref="Arm64Emitter"/>'s.</summary>
     public static bool IsArm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
@@ -1159,6 +1176,9 @@ internal sealed unsafe class NativeCode : IDisposable
 
     [DllImport("libSystem.dylib", EntryPoint = "pthread_jit_write_protect_np")]
     private static extern void PthreadJitWriteProtect(int enabled);
+
+    [DllImport("libSystem.dylib", EntryPoint = "pthread_jit_write_protect_supported_np")]
+    private static extern int PthreadJitWriteProtectSupported();
 
     [DllImport("libSystem.dylib", EntryPoint = "sys_icache_invalidate")]
     private static extern void SysIcacheInvalidate(nint start, nuint length);
