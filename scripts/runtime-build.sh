@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Builds dotnet/runtime inside cs-linux: a Debian guest (linux/arm64) with the repository's Linux
+# build requirements from apt, the sources and the build output on an ext4 disk image of the host.
+#   scripts/runtime-build.sh <cslinux> <disk image> [<git ref> [<subsets> [build.sh arguments...]]]
+# ref defaults to main, subsets to clr.native+libs.native (build.sh -subset). The image is made
+# (sparse, 60 GB) if it is missing; an existing one is reused, so a second run continues the build.
+# CSLINUX_RUNTIME_PROXY / CSLINUX_RUNTIME_CA: a proxy and a CA bundle for the guest, as in
+# scripts/compat-test.sh. CSLINUX_RUNTIME_CPUS (default 4) and CSLINUX_RUNTIME_TIMEOUT (seconds).
+set -euo pipefail
+bin="${1:?usage: runtime-build.sh <cslinux> <disk image> [ref [subsets [args...]]]}"
+img="${2:?usage: runtime-build.sh <cslinux> <disk image> [ref [subsets [args...]]]}"
+ref="${3:-main}"
+subsets="${4:-clr.native+libs.native}"
+shift $(( $# < 4 ? $# : 4 ))
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp "$here/runtime-build/guest.sh" "$work/"
+if [ -n "${CSLINUX_RUNTIME_CA:-}" ]; then cp "$CSLINUX_RUNTIME_CA" "$work/ca.crt"; fi
+if [ ! -e "$img" ]; then
+  truncate -s 60G "$img"
+  mkfs.ext4 -q -F "$img"
+fi
+net=(--allow '*')
+if [ -n "${CSLINUX_RUNTIME_PROXY:-}" ]; then net+=(--proxy "$CSLINUX_RUNTIME_PROXY"); fi
+"$bin" --distro debian -u root -m 4000 --cpus "${CSLINUX_RUNTIME_CPUS:-4}" --disk "$img" "${net[@]}" \
+  --timeout "${CSLINUX_RUNTIME_TIMEOUT:-20000}" --put "$work:/root" \
+  -- sh "/root/$(basename "$work")/guest.sh" "$ref" "$subsets" -c Release "$@"
