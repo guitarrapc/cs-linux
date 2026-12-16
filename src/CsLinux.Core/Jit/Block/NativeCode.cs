@@ -116,6 +116,9 @@ internal sealed unsafe class NativeCode : IDisposable
     /// </summary>
     public long HelperStub { get; }
 
+    /// <summary>The code orders its memory accesses for other CPUs on the same memory (an SMP machine's): DMB, DSB, LDAR and STLR.</summary>
+    public bool Smp { get; init; }
+
     public NativeCode(long miss, long helper)
     {
         if (s_win64)

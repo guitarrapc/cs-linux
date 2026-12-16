@@ -417,6 +417,9 @@ internal sealed class X64Verifier
                 modrm = true;
                 imm = 1;
                 break;
+            case 0x1ae:
+                modrm = true;
+                break;
             default:
                 return false;
         }
@@ -797,6 +800,8 @@ internal sealed class X64Verifier
                 return Write(Rdx, Generic(_r[Rax], Public), size);
             case 0xf5:
                 return true; // cmc: the flags stay what they were made from
+            case 0x1ae:
+                return !d.IsMem && !d.Rex && d.Reg == 6 && d.Rm == 0 || Fail("0f ae other than mfence");
             case 0xe9 or (>= 0x180 and <= 0x18f):
                 if (d.Target >= 0) return true;
                 if (d.Abs == _exit) return !IsSecret(_r[Rax]) || Fail("exit with a secret pc");

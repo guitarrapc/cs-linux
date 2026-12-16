@@ -21,7 +21,7 @@ const string Usage = """
     options:
       -m, --memory <MiB>      guest memory (default: 256)
           --cpus <n>          guest CPUs (default 1, at most 16); more than one runs the SMP kernel,
-                              one instance per CPU on threads of its own (the guest CPU interprets)
+                              one instance per CPU on threads of its own (--jit=block on each)
           --trim <seconds>    every <seconds>, give the host memory behind the guest's free pages
                               back to the operating system (pauses the guest a few milliseconds)
           --cmdline <text>    kernel command line (default: the kernel's own)

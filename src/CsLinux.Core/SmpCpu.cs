@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CsLinux.Jit.Block;
 using Wasm2Cs.Runtime;
 using KernelSmp = LinuxWasm2Cs.KernelSmp;
 
@@ -30,6 +31,8 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count)
     private const int Enosys = -38;
 
     private readonly SmpCpu[] _cpus = new SmpCpu[count];
+    /// <summary>The block JIT's code changes between CPUs; null without the block JIT.</summary>
+    private SharedCode? _shared;
     private long _initFlag;
     private uint _irqWord;
     /// <summary>Host events for CPU 0's idle (console input, a stop): counted, so that one that comes before CPU 0 waits is seen.</summary>
@@ -68,6 +71,7 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count)
             if (*(int*)(machine.Memory.Base + (ulong)_initFlag) != 2)
                 throw new InvalidOperationException($"CPU {cpu}: the kernel's data-segment flag is not 2: a new instance would initialise the memory again");
             var k = c.Instantiate(machine.Memory);
+            if (_shared != null) c.InstallBlocks(_shared);
             if (machine.Exited) throw StackDropped.Instance;
             k.kw_secondary_entry(idle);
             throw new InvalidOperationException($"CPU {cpu}: kw_secondary_entry returned");
@@ -94,6 +98,40 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count)
     {
         Interlocked.Increment(ref _events);
         if (_irqWord != 0) Atomics.Notify(machine.Memory, machine.Memory.Base + _irqWord, uint.MaxValue);
+    }
+
+    /// <summary>
+    /// Puts the block JIT in CPU <paramref name="cpu"/>'s instance (0, once the memory has its size),
+    /// and in each CPU started from now on.
+    /// </summary>
+    public void InstallBlocks(int cpu)
+    {
+        _shared ??= new SharedCode();
+        _cpus[cpu].InstallBlocks(_shared);
+    }
+
+    /// <summary>The block JIT's work on every CPU, added up.</summary>
+    public GuestJitStats BlockStats()
+    {
+        var all = new GuestJitStats(false, 0, 0, 0, 0, 0, TimeSpan.Zero);
+        foreach (var c in Started())
+        {
+            if (c.Blocks is not { } b) continue;
+            var s = b.Stats(true);
+            all = new GuestJitStats(true, all.Compiled + s.Compiled, all.Live + s.Live, all.Freed + s.Freed, all.Refused + s.Refused, 0, all.CompileTime + s.CompileTime)
+            {
+                GuestInstructions = all.GuestInstructions + s.GuestInstructions,
+                NativeInstructions = all.NativeInstructions + s.NativeInstructions,
+                InterpretedInstructions = all.InterpretedInstructions + s.InterpretedInstructions,
+            };
+        }
+        return all;
+    }
+
+    /// <summary>Gives back every CPU's block JIT memory, once no CPU runs (<see cref="Join"/>).</summary>
+    public void FreeBlocks()
+    {
+        foreach (var c in Started()) c.FreeBlocks();
     }
 
     private IEnumerable<SmpCpu> Started()
@@ -145,6 +183,17 @@ internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, i
     public int Number => number;
     public Tasks Tasks => tasks;
     public KernelSmp? Kernel { get; private set; }
+    /// <summary>The block JIT in this CPU's instance (<see cref="GuestJit.BasicBlock"/>), or null.</summary>
+    public BlockCpu? Blocks { get; private set; }
+
+    public void InstallBlocks(SharedCode shared) =>
+        Blocks = BlockCpu.Install(machine, Kernel!.__indirect_function_table, (int)KernelSmp.KwRunSlot, shared);
+
+    public void FreeBlocks()
+    {
+        Blocks?.Free();
+        Blocks = null;
+    }
 
     public KernelSmp Instantiate(LinearMemory memory)
     {
@@ -171,7 +220,7 @@ internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, i
 
     public int wasm_cpu_count(KernelSmp m) => cpus.Count;
 
-    // The guest JIT hooks the UP kernel only: kwemu interprets on every CPU here.
+    // kwemu's own JIT tier (the region JIT's hooks) stays off here: the block JIT, when on, takes kw_run.
     public int kw_host_jit_caps(KernelSmp m) => 0;
 
     public void kw_host_jit_free(KernelSmp m, int slot)
