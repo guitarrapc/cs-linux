@@ -12,6 +12,7 @@
   <ItemGroup>
     <None Include="Guest/atomics" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/simd" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/simd2" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/flags" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/tbi" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/fjcvtzs" CopyToOutputDirectory="PreserveNewest" />

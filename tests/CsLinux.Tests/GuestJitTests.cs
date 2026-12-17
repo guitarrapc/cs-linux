@@ -92,6 +92,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [Theory]
     [InlineData("atomics", "d8b5607f129ce689\n")]
     [InlineData("simd", "d6f3ff2a3b3b4b06\n")]
+    [InlineData("simd2", "0a8a83ca864961b2\n")]
     [InlineData("flags", "7858387c4284adea\n")]
     [InlineData("tbi", "tbi ok 6000\n")]
     [InlineData("fjcvtzs", "80898e86cb7e8627\n")]
