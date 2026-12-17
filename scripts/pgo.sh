@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates src/CsLinux.Cli/pgo/cslinux.mibc, the profile the NativeAOT compiler (ILC) uses for
 # the cslinux binary (static PGO): it runs scripts/pgo/workload.sh in a guest of a JIT build of
-# the CLI, once with --jit=block and once with --jit=none, records the runtime's instrumented
+# the CLI with --jit=block, with --jit=none and with --jit=block --cpus 2, records the runtime's instrumented
 # tier with dotnet-trace, and turns the traces into one MIBC file with dotnet-pgo.
 #   scripts/pgo.sh [<cache dir>]
 # The cache dir (default ~/.cache/cslinux-pgo) keeps dotnet-pgo, which is not published as a
@@ -78,10 +78,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The commands without their comments, which -c '...' below would not survive.
 script=$(grep -v '^#' "$here/pgo/workload.sh")
-run() { # <name> <jit mode> <workload argument>
+run() { # <name> <jit mode> <workload argument> [<cslinux options>]
   cat > "$work/$1.sh" <<EOF
 #!/bin/sh
-exec dotnet "$jit/cslinux.dll" --jit=$2 -c 'set -- $3
+exec dotnet "$jit/cslinux.dll" --jit=$2 ${4:-} -c 'set -- $3
 $script'
 EOF
   chmod +x "$work/$1.sh"
@@ -98,10 +98,12 @@ EOF
 exclude=(--exclude-methods 'kw_run')
 run block block 1
 run none none 3
+# The kernel of --cpus N is another translation of the kernel (KernelSmp), with methods of its own.
+run smp block 3 "--cpus 2"
 
 out="$root/src/CsLinux.Cli/pgo"
 mkdir -p "$out"
-dotnet "$pgo" merge -i "$work/block.mibc" -i "$work/none.mibc" -o "$out/cslinux.mibc" >&2
+dotnet "$pgo" merge -i "$work/block.mibc" -i "$work/none.mibc" -i "$work/smp.mibc" -o "$out/cslinux.mibc" >&2
 kernel=$(sed -n 's/.*Include="LinuxWasm2Cs" Version="\([^"]*\)".*/\1/p' "$root"/src/*/*.csproj | head -1)
 printf 'LinuxWasm2Cs %s\n.NET runtime %s\n' "$kernel" "$runtime" > "$out/cslinux.mibc.txt"
 echo "wrote $out/cslinux.mibc ($(stat -c %s "$out/cslinux.mibc") bytes) for LinuxWasm2Cs $kernel"

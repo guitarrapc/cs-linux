@@ -7,7 +7,8 @@ the translated kernel of the LinuxWasm2Cs package and the CPU engine.
 
 [`scripts/pgo.sh`](../../../scripts/pgo.sh) makes it. It builds the CLI for the JIT, runs the
 shell commands of [`scripts/pgo/workload.sh`](../../../scripts/pgo/workload.sh) in a guest with
-`--jit=block` and with `--jit=none`, records the runtime's instrumented code with
+`--jit=block`, with `--jit=none` and with `--jit=block --cpus 2` (the kernel of `--cpus N`
+is a translation of its own), records the runtime's instrumented code with
 `dotnet-trace`, and turns the traces into one file with `dotnet-pgo` (which is built from
 dotnet/runtime's sources at the tag of the installed runtime, as it is not published as a
 package). `cslinux.mibc.txt` names the LinuxWasm2Cs package and the .NET runtime it was made
@@ -36,3 +37,6 @@ runs, two or three rounds, against the same build without the profile):
 | `sha256sum` of 4 MB | `--jit=none` | -11 to -16% |
 | shell loop, 20,000 iterations | `--jit=none` | within ±5% (noise of the build) |
 | `gzip`, `awk`, `sort` (not in the profile) | both | within ±15% (noise), no steady change |
+
+With `--cpus 2` the profile of the SMP kernel made 4000 × `/bin/true` 8-12% faster, small
+files 8-14% and `find /` 1-6% (two rounds; the pipe varied too much between runs to tell).
