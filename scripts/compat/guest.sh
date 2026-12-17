@@ -7,9 +7,9 @@ step() { echo "compat: $*"; }
 fail() { echo "compat: FAILED: $*"; exit 1; }
 
 step "apt-get install"
-apt-get update >/dev/null 2>&1 || fail "apt-get update"
-apt-get install -y --no-install-recommends python3 libpython3.13-testsuite gcc libc6-dev make git nodejs rustc cargo >/dev/null 2>&1 \
-  || fail "apt-get install"
+apt-get update > /tmp/apt.log 2>&1 || { tail -30 /tmp/apt.log; fail "apt-get update"; }
+apt-get install -y --no-install-recommends python3 libpython3.13-testsuite gcc libc6-dev make git nodejs rustc cargo > /tmp/apt.log 2>&1 \
+  || { tail -30 /tmp/apt.log; fail "apt-get install"; }
 
 # CPython: modules whose tests pass on Linux and in the guest (test_socket's UDPLITE tests don't:
 # the kernel has no UDP-Lite).
