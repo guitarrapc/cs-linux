@@ -26,7 +26,8 @@ foreach (var kv in d) sum += kv.Value ^ kv.Key;
 var s = string.Join(",", Enumerable.Range(0, 2000).Select(i => (i * 7919 % 10007).ToString()));
 System.Console.WriteLine($"{sum} {s.Length} {s.GetHashCode() != 0}");
 EOF
-for i in 1 2 3; do t dotnet build --no-incremental -v q -nologo >/dev/null; done
+dotnet_build() { dotnet build --no-incremental -v q -nologo > /tmp/build.log 2>&1 || { tail -40 /tmp/build.log; return 1; }; }
+for i in 1 2 3; do t dotnet_build; done
 t dotnet run --no-build
 echo "compat-dotnet: done"'
 
