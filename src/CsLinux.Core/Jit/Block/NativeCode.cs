@@ -10,7 +10,7 @@ namespace CsLinux.Jit.Block;
 /// flags in the state.
 /// </summary>
 /// <remarks>
-/// Translated code runs with the state in r15, the instruction budget in r14, the guest registers
+/// Translated code runs with the state in r15 (the instruction budget in it), the guest registers
 /// of <see cref="Map"/> in host registers and the others in the state, and rax, rcx, rdx and r11
 /// free; a region keeps the guest registers it uses most in those of <see cref="Pool"/> (if any)
 /// while it runs (loaded on entry, stored on every way out). The entry stub
@@ -20,15 +20,16 @@ namespace CsLinux.Jit.Block;
 /// </remarks>
 internal sealed unsafe class NativeCode : IDisposable
 {
-    private static readonly R[] s_hosts = [R.R12, R.R10, R.Rbx, R.Rbp, R.R13, R.Rsi, R.Rdi, R.R8, R.R9];
+    private static readonly R[] s_hosts = [R.R12, R.R10, R.Rbx, R.Rbp, R.R13, R.Rsi, R.Rdi, R.R8, R.R9, R.R14];
 
     /// <summary>
     /// The guest registers kept in a host register everywhere (sp, the link register, the first
-    /// argument/result registers, the first callee-saved ones and the frame pointer): code passes
+    /// argument/result registers, the first callee-saved ones, the frame pointer, and x8, which
+    /// .NET's code names most): code passes
     /// them across regions so often that storing and reloading pooled ones at each handoff cost more
     /// than a pool gave. A loop borrows the host register of one it names little instead.
     /// </summary>
-    private static readonly int[] s_fixed = [31, 30, 0, 1, 2, 3, 19, 20, 29];
+    private static readonly int[] s_fixed = [31, 30, 0, 1, 2, 3, 19, 20, 29, 8];
 
     /// <summary>The host register of each guest register (31: sp) kept in one everywhere, else none (Rsp).</summary>
     public static readonly R[] Map = MakeMap();
@@ -37,9 +38,6 @@ internal sealed unsafe class NativeCode : IDisposable
     public static readonly R[] Pool = MakePool();
 
     private static R[] MakePool() => s_hosts[s_fixed.Length..];
-
-    /// <summary>The instruction budget while translated code runs (the state's from the entry stub, to it in the exit stub).</summary>
-    public const R Budget = R.R14;
 
     private static R[] MakeMap()
     {
@@ -254,13 +252,11 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Store(new Mem(R.R15, L.HostLimit), R.Rax);
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Load(Map[g], new Mem(R.R15, L.X + 8 * g));
-        a.Load(Budget, new Mem(R.R15, L.Budget));
         a.JmpReg(R.R11);
         int exit = a.Length;
         a.Bind(bottom);
         a.Load(R.Rsp, new Mem(R.R15, L.HostSp));
         a.AluImm(X64.Add, R.Rsp, 16);
-        a.Store(new Mem(R.R15, L.Budget), Budget);
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Store(new Mem(R.R15, L.X + 8 * g), Map[g]);
         a.AluImm(X64.Add, R.Rsp, 8);
