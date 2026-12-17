@@ -47,7 +47,7 @@ public class X64VerifierTests
         R x0 = NativeCode.Map[0], x1 = NativeCode.Map[1], x2 = NativeCode.Map[2];
         int miss = a.NewLabel(), miss2 = a.NewLabel(), hit = a.NewLabel(), hit2 = a.NewLabel(), done = a.NewLabel();
         foreach (byte b in NativeEmitter.GuardNop) a.Byte(b);
-        a.AluImm(X64.Sub, R.R14, 3);
+        a.AluImm(X64.Sub, new Mem(R.R15, L.Budget), 3);
         a.Lea(R.Rax, new Mem(x1, 8));
         Access(a, miss, false, bmi2: bmi2);
         a.Bind(hit);
@@ -180,7 +180,6 @@ public class X64VerifierTests
 
     [Theory]
     [InlineData("writes the state register")]
-    [InlineData("writes the budget register")]
     [InlineData("load through a Public base")]
     [InlineData("jump through a register")]
     [InlineData("secret into a guest register")]
@@ -205,7 +204,6 @@ public class X64VerifierTests
         Action<X64> bad = rule switch
         {
             "writes the state register" => a => a.AluImm(X64.Add, R.R15, 8),
-            "writes the budget register" => a => a.Mov(R.R14, x0),
             "load through a Public base" => a => a.Load(R.Rax, new Mem(x0)),
             "jump through a register" => a => a.JmpReg(x0),
             "secret into a guest register" => a => a.Load(x0, new Mem(R.R15, L.A64Exit)),

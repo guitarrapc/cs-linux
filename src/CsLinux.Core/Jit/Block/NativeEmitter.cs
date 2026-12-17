@@ -69,7 +69,7 @@ internal sealed partial class NativeEmitter
             case ColdKind.Budget:
                 // Out of budget at a block's start (L1), its n (N) instructions given back.
                 a.Bind(c.L1);
-                a.AluImm(X64.Add, NativeCode.Budget, c.N);
+                a.AluImm(X64.Add, S(L.Budget), c.N);
                 a.StoreImm(S(L.Reason), Exit.Budget, 4);
                 a.MovImm(R.Rax, c.P);
                 Leave(c.M);
@@ -110,8 +110,8 @@ internal sealed partial class NativeEmitter
                 // A block's shared exit to kwemu (L1): the instruction's index in eax; the block's n
                 // (N) and pc (P), the flags' state (L2, Flag) and the registers written (M).
                 a.Bind(c.L1);
-                a.AluImm(X64.Add, NativeCode.Budget, c.N);
-                a.Alu(X64.Sub, NativeCode.Budget, R.Rax);
+                a.AluImm(X64.Add, S(L.Budget), c.N);
+                a.Alu(X64.Sub, S(L.Budget), R.Rax);
                 Spill((Flags)c.L2, c.Flag);
                 a.StoreImm(S(L.Reason), Exit.Kwemu, 4);
                 a.Shift(X64.Shl, R.Rax, 2);
@@ -496,7 +496,7 @@ internal sealed partial class NativeEmitter
             int nob = a.NewLabel();
             ulong pc0 = _pc0;
             int n = _n;
-            a.AluImm(X64.Sub, NativeCode.Budget, n);
+            a.AluImm(X64.Sub, S(L.Budget), n);
             a.J(CC.L, nob);
             _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: n, P: pc0, M: m0));
             bool ended = false;
@@ -920,7 +920,17 @@ internal sealed partial class NativeEmitter
     }
 
     /// <summary>Continues at the pc in rax: a return into the region, else through the jump cache (or out, for an SVC).</summary>
-    private void ExitDynamic(bool chain = true, bool ret = false)
+    /// <summary>TBI: the top byte of a branch target (rax) is not part of it (A64.Untag). Uses rcx.</summary>
+    private void Untag()
+    {
+        var a = _a;
+        a.Mov(R.Rcx, R.Rax);
+        a.Shift(X64.Shl, R.Rcx, 8);
+        a.Shift(X64.Sar, R.Rcx, 8);
+        a.Alu(X64.And, R.Rax, R.Rcx);
+    }
+
+    private void ExitDynamic(bool chain = true, bool ret = false, bool untag = false)
     {
         var a = _a;
         Spill(_fl, _fl64);
@@ -948,6 +958,7 @@ internal sealed partial class NativeEmitter
             a.Bind(other);
             if (pool) Prologue();
         }
+        if (untag) Untag();
         long slot = _code.NewSlot(3);
         if (slot != 0)
         {
@@ -1685,7 +1696,7 @@ internal sealed partial class NativeEmitter
                 {
                     // In an exclusive sequence (Translate): taken, it leaves the block here.
                     var (fl, fl64, host) = (_fl, _fl64, _host);
-                    a.AluImm(X64.Add, NativeCode.Budget, _n - _k - 1);
+                    a.AluImm(X64.Add, S(L.Budget), _n - _k - 1);
                     ExitNext(Pc + (ulong)i.Off);
                     a.Bind(notTaken);
                     (_fl, _fl64, _host) = (fl, fl64, false);
@@ -1698,17 +1709,20 @@ internal sealed partial class NativeEmitter
             }
             case Op.BR:
                 Ld(R.Rax, i.Rn);
-                // TBI: the top byte of a branch target is not part of it (A64.Untag).
-                a.Mov(R.Rcx, R.Rax);
-                a.Shift(X64.Shl, R.Rcx, 8);
-                a.Shift(X64.Sar, R.Rcx, 8);
-                a.Alu(X64.And, R.Rax, R.Rcx);
+                if (Bits(w, 24, 21) == 2)
+                {
+                    // A return: the target as it is first, against the pcs the region and the host's
+                    // stack keep (a pc has no tag, so one equal to it has none to take off).
+                    ExitDynamic(ret: true, untag: true);
+                    return true;
+                }
+                Untag();
                 if (Bits(w, 24, 21) == 1)
                 {
                     StConst(30, Pc + 4, R.Rcx);
                     if (CallOut(Pc + 4, () => ExitDynamic())) return true;
                 }
-                ExitDynamic(ret: Bits(w, 24, 21) == 2);
+                ExitDynamic();
                 return true;
             case Op.Svc:
                 a.StoreImm(S(L.Reason), Exit.Syscall, 4);
@@ -2300,7 +2314,7 @@ internal sealed partial class NativeEmitter
             a.Bind(alone);
             Plain(i);
             WriteBack(i);
-            a.AluImm(X64.Add, NativeCode.Budget, left);
+            a.AluImm(X64.Add, S(L.Budget), left);
             ExitNext(next);
             (_fl, _fl64, _wmask, _cur) = (fl1, fl641, wmask1, cur1);
         });

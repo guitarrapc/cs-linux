@@ -21,9 +21,8 @@ namespace CsLinux.Jit.Block;
 /// next pc in rax not a secret, the miss stub with the address in rax and the tag in rdx not
 /// secrets (it finds the TLB set from rax itself); an indirect jump only through a link slot's or
 /// a jump cache entry's code field.</item>
-/// <item>rsp is never named outside those forms; r15 (the state) is never written, r14 (the budget) only by adding to or
-/// subtracting from itself.</item>
-/// <item>Memory is reached only through the state (stores to the guest registers, the flags'
+/// <item>rsp is never named outside those forms; r15 (the state) is never written.</item>
+/// <item>Memory is reached only through the state (stores to the guest registers, the budget, the flags'
 /// operands, TPIDR, NZCV, the exit reason, the exclusive monitor, the trace counters and the
 /// base registers' page lines), a TLB entry (r15 plus a TLB set index), a guest page's host
 /// address from the TLB, a page line or the miss stub plus an offset of at most 12 bits (added, or
@@ -48,7 +47,6 @@ internal sealed class X64Verifier
         Bits,
         /// <summary>Public, x &lt;&lt; 5 with x less than 2^A (a TLB set or jump cache index).</summary>
         Index,
-        Budget,
         State,
         /// <summary>A guest page's host address (or one at most a page from it); A 1 if writable.</summary>
         Page,
@@ -74,7 +72,7 @@ internal sealed class X64Verifier
 
     private static readonly V Secret = new(K.Secret), Public = new(K.Public);
 
-    private const int Rax = 0, Rcx = 1, Rdx = 2, Rsp = 4, R11 = 11, R14 = 14, R15 = 15;
+    private const int Rax = 0, Rcx = 1, Rdx = 2, Rsp = 4, R11 = 11, R15 = 15;
 
     /// <summary>The registers whose kinds change (the scratch ones); the guest's are always guest data.</summary>
     private static readonly int[] Tracked = [Rax, Rcx, Rdx, R11];
@@ -251,11 +249,10 @@ internal sealed class X64Verifier
         return null;
     }
 
-    /// <summary>The state at an entry: guest registers hold guest data, r14 the budget, r15 the state; the rest anything.</summary>
+    /// <summary>The state at an entry: guest registers hold guest data, r15 the state; the rest anything.</summary>
     private void EntryState()
     {
         for (int r = 0; r < 16; r++) _r[r] = s_guest[r] ? Public : Secret;
-        _r[R14] = new V(K.Budget);
         _r[R15] = new V(K.State);
         _xpub = 0;
         _fpub = false;
@@ -392,7 +389,7 @@ internal sealed class X64Verifier
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IsSecret(V v) => v.Kind switch
     {
-        K.Public or K.Bits or K.Index or K.Budget => false,
+        K.Public or K.Bits or K.Index => false,
         K.Const => v.A >= _slots && v.A < _slotsEnd || InJump(v.A) || v.A == _zeroCell && _zeroCell != 0,
         _ => true,
     };
@@ -697,7 +694,6 @@ internal sealed class X64Verifier
             var old = _r[r];
             v = IsSecret(v) ? Secret : !IsSecret(old) ? Public : size == 1 ? new V(K.LowByte) : Secret;
         }
-        if (r == R14 && v.Kind != K.Budget) return Fail("writes the budget register");
         if (s_guest[r])
         {
             if (IsSecret(v)) return Fail("secret into a guest register");
@@ -831,7 +827,7 @@ internal sealed class X64Verifier
                 }
                 if (IsSecret(value)) return Fail("secret into the state");
                 if (off >= L.X && off + size <= L.X + 256 || off >= L.Entries && off + size <= L.Entries + 64) return true;
-                return off is L.Nzcv or L.Tpidr or L.Reason or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal
+                return off is L.Nzcv or L.Tpidr or L.Budget or L.Reason or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal
                     || off == L.LinkSite && size == 4 && value.Kind == K.Const || Fail("state store out of range");
             case K.Host:
                 if (b.A == 0) return Fail("store through a read entry");
@@ -1127,11 +1123,9 @@ internal sealed class X64Verifier
                 else if (dst.Kind == K.Page && src.Kind == K.Bits && src.A <= 12) r = new V(K.Host, dst.A);
                 else if (dst.Kind == K.Const && dst.A == _jump && src.Kind == K.Index && src.A <= L.JumpBits
                     || src.Kind == K.Const && src.A == _jump && dst.Kind == K.Index && dst.A <= L.JumpBits) r = new V(K.JumpEntry);
-                else if (dst.Kind == K.Budget && !IsSecret(src) && size == 8) r = dst;
                 break;
             case 5:
                 if (dst.Kind == K.Host && src.Kind == K.Bits && src.A <= 12) r = new V(K.Page, dst.A);
-                else if (dst.Kind == K.Budget && !IsSecret(src) && size == 8) r = dst;
                 else if (dst.Kind == K.Const && src.Kind == K.Const) r = new V(K.Const, dst.A - src.A);
                 break;
             case 4:
