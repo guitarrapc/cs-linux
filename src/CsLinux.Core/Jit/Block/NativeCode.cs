@@ -430,6 +430,9 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Link sites written (traces).</summary>
     public long Links { get; private set; }
 
+    /// <summary>x64 shared-arena link sites left unlinked: their rel32 does not lie in one aligned 8 bytes (traces).</summary>
+    public long UnalignedLinks { get; private set; }
+
     /// <summary>arm64 links whose target is out of a b's reach (128 MiB): they stay at the chain through the jump cache.</summary>
     public long FarLinks { get; private set; }
 
@@ -459,7 +462,18 @@ internal sealed unsafe class NativeCode : IDisposable
             // Into the region's own page (no cell).
             int* d0 = (int*)(_write + ((byte*)jmp - _arena) + op);
             if (*d0 == (int)rel) return;
-            *d0 = (int)rel;
+            if (Shared)
+            {
+                // Other CPUs may be running this code: the rel32 in one store, or no link (the
+                // site stays at its exit) where it does not lie in one aligned 8 bytes.
+                int r32 = (int)rel;
+                if (!PatchAtomic((byte*)d0, [(byte)r32, (byte)(r32 >> 8), (byte)(r32 >> 16), (byte)(r32 >> 24)]))
+                {
+                    UnalignedLinks++;
+                    return;
+                }
+            }
+            else *d0 = (int)rel;
             Links++;
             return;
         }
@@ -980,16 +994,42 @@ internal sealed unsafe class NativeCode : IDisposable
             PutWord(entry, 0x14000000 | (uint)((stale - entry) / 4) & 0x3ffffff);
             return;
         }
-        byte* w = _write + ((byte*)entry - _arena);
-        *(int*)(w + 1) = (int)(stale - (entry + NativeEmitter.GuardSize));
-        w[0] = 0xe9;
+        int rel = (int)(stale - (entry + NativeEmitter.GuardSize));
+        Span<byte> jmp = [0xe9, (byte)rel, (byte)(rel >> 8), (byte)(rel >> 16), (byte)(rel >> 24)];
+        // In one store: another CPU may be running the code (a shared arena), and one that saw
+        // part of the jmp would run what the bytes make of the rest.
+        PatchAtomic(_write + ((byte*)entry - _arena), jmp);
+    }
+
+    /// <summary>
+    /// x64: writes bytes at w (the writable view) in one aligned 8-byte store, so that a CPU
+    /// running the code (a shared arena's) fetches all of them or none; false where they do not
+    /// lie in one aligned 8 bytes (nothing written). Code entries are 16-byte aligned, and the
+    /// emitter aligns a shared arena's link sites' rel32 to 4 bytes.
+    /// </summary>
+    private static bool PatchAtomic(byte* w, ReadOnlySpan<byte> bytes)
+    {
+        int off = (int)((nint)w & 7);
+        if (off + bytes.Length > 8) return false;
+        long* q = (long*)(w - off);
+        while (true)
+        {
+            long old = Volatile.Read(ref *q), now = old;
+            for (int k = 0; k < bytes.Length; k++)
+            {
+                int sh = 8 * (off + k);
+                now = now & ~(0xffL << sh) | (long)bytes[k] << sh;
+            }
+            // Compare-exchange: other threads patch other bytes of the same 8 (a site next to an entry).
+            if (old == now || Interlocked.CompareExchange(ref *q, now, old) == old) return true;
+        }
     }
 
     /// <summary>Gives x64 code's entry its no-op back.</summary>
     public void Unguard(nint entry)
     {
         if (IsArm64) PutWord(entry, Arm64Emitter.GuardNop);
-        else NativeEmitter.GuardNop.CopyTo(new Span<byte>(_write + ((byte*)entry - _arena), NativeEmitter.GuardSize));
+        else PatchAtomic(_write + ((byte*)entry - _arena), NativeEmitter.GuardNop);
     }
 
     /// <summary>arm64: writes the word of code at at, made visible to this thread (and, by the flush, to the others).</summary>

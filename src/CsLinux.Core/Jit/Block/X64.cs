@@ -344,6 +344,10 @@ internal sealed class X64
         }
     }
 
+    /// <summary>The bytes <see cref="MovImm"/> takes for a register below r8.</summary>
+    public static int MovImmLength(ulong imm) =>
+        imm == 0 ? 2 : imm <= uint.MaxValue ? 5 : (long)imm >= int.MinValue && (long)imm < 0 ? 7 : 10;
+
     /// <summary>mov dst, imm without touching the flags (no xor for 0).</summary>
     public void MovImmKeepFlags(R dst, ulong imm)
     {
@@ -545,6 +549,12 @@ internal sealed class X64
     public void JmpMem(Mem m) => RM(false, 0xff, 4, m);
 
     public void CallReg(R r) => RR(false, 0xff, (R)2, r);
+
+    /// <summary>One-byte no-ops until the rel32 of an instruction of opLength bytes before it, starting here, is 4-byte aligned.</summary>
+    public void AlignRel32(int opLength)
+    {
+        while ((Length + opLength) % 4 != 0) Byte(0x90);
+    }
 
     /// <summary>A call to label (rel32).</summary>
     public void Call(int label)
