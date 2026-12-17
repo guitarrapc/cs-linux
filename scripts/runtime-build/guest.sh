@@ -69,7 +69,11 @@ for s in $parts; do
   [ "$code" = 0 ] || break
 done
 kill "$mon" 2>/dev/null || true
-if [ "$code" != 0 ]; then dmesg 2>/dev/null | grep -i -E "killed process|out of memory" | tail -5 || true; fi
+if [ "$code" != 0 ]; then
+  dmesg 2>/dev/null | grep -i -E "killed process|out of memory|segfault|traps:|unhandled" | tail -10 || true
+  # Crashed processes (MSBuild nodes, the compiler server, ILLink) leave no "error" line.
+  grep -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/build.log | head -20 || true
+fi
 if [ "$code" != 0 ]; then
   # The first errors with what led to them (NuGet's retries name the URL), without stack frames.
   grep -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/build.log | grep -v -E "^[0-9]+: +at " | head -60 || true
