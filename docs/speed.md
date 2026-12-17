@@ -1,0 +1,392 @@
+# Speed and the JITs
+
+The README's [Speed](../README.md#speed) in full: the interpreter, the two JITs, how the block JIT is kept safe and checked, and the benchmarks.
+
+## The interpreter
+
+The guest's processor is emulated. Measured inside the guest, without
+the guest JIT:
+
+| | shell loop, 20,000 iterations | `dd 8M \| sha256sum` |
+| --- | --- | --- |
+| cslinux, published (ReadyToRun) | 2.2 s | 1.0 s |
+| cslinux, NativeAOT | 2.3 s | 1.0 s |
+| cslinux, `dotnet run` (JIT) | 3.5 s | 1.8 s |
+| go-linux (wasm2go, same kernel) | 2.5 s | 1.3 s |
+
+Use `dotnet publish` (NativeAOT, or ReadyToRun) rather than `dotnet run`: the
+emulator's dispatch functions are very large, and the .NET JIT compiles
+methods over its size limits without optimization.
+
+The NativeAOT binary is compiled with a profile of the CLI running shell
+commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
+process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`
+publishes without it.
+
+## The JITs
+
+`MachineConfig.Jit` compiles the guest's code. Both JITs are off by
+default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64 and on Linux, Windows and macOS arm64 (on macOS where
+threads can switch MAP_JIT memory between writable and executable, which macOS virtual machines cannot), where it
+writes machine code itself; blocks it cannot write stay with the guest
+CPU. The Region JIT and the IL path need dynamic code and are off there.
+
+| NativeAOT, linux-x64 | interpreter | `--jit=block` |
+| --- | ---: | ---: |
+| shell loop, 100,000 iterations | 12.5 s | 0.87 s (14.5×) |
+| `/proc/uptime` read, 20,000 times | 3.35 s | 0.27 s (12.6×) |
+| `seq 100000 \| sort -r` | 5.24 s | 0.78 s (6.7×) |
+| `dd 16M \| sha256sum` | 2.34 s | 0.119 s (19.8×) |
+| `dd 32M` to a file, `cat`, `rm` | 10.3 ms | 9.7 ms (1.06×) |
+| `/bin/true` 300 times | 121 ms | 85 ms (1.43×) |
+
+(`bench/CsLinux.Bench` published with `-p:PublishAot=true
+-p:PublishReadyToRun=false`, medians of three interleaved rounds as
+below. Spawning with the block JIT took 68, 85 and 99 ms in the three
+rounds: this host's slow memory phases, described below.)
+
+- `GuestJit.BasicBlock` (`--jit=block`) takes over the guest CPU's
+  `kw_run` (wasm2cs's `--table-calls` routes the kernel's calls to it)
+  and translates each basic block of the guest's code that has run 16
+  times, with the hot blocks on its page that it branches or returns to
+  (up to 32 blocks, 512 instructions). On Linux and Windows x64 it emits x64
+  machine code straight into an executable arena, with sp, x30, x0-x3,
+  x19, x20 and x29 kept in host registers and flags taken from the
+  host's. On arm64 hosts it emits arm64 machine code: the guest's own
+  instructions with their registers renamed (x0-x8, x19-x26, x28-x30 and
+  sp kept in host registers, NZCV in the host's), SIMD and floating point
+  run on the host's V registers where it has the features. With
+  `CSLINUX_BBJIT_NATIVE=0` (and a runtime with dynamic code) it emits
+  IL (`DynamicMethod`). Loads and stores go through a two-way software
+  TLB of the guest's page tables, checked inline; on x64, those through sp
+  or the frame pointer (x29) first try the page sp's last found, and a
+  base register's in a loop that leaves or steps it the page its last
+  found, with one compare. The x64 load or store then addresses the page
+  plus the offset in it (`[page + offset]`), without adding them first,
+  and the TLB's set comes from one BMI2 `rorx` where the host has it
+  (`CSLINUX_BBJIT_BMI2=0`: not). AdvSIMD, floating
+  point, AES, SHA-1/SHA-256 and CRC32 instructions the x64 code calls out
+  for to a C# implementation on the same registers (FPCR other than the default
+  goes to the guest CPU, and FPSR's exception flags are not kept). What
+  it does not translate (SIMD loads and stores of structures, system
+  instructions, faults and system calls) runs on the guest CPU. Native
+  code is made and checked on threads of their own while the guest CPU
+  runs the block (three per guest CPU with four or more host CPUs on x64,
+  two with one guest CPU on arm64, else one; `CSLINUX_BBJIT_WORKERS=<n>`
+  sets the count, `CSLINUX_BBJIT_ASYNC=0` makes it on the guest's thread;
+  with more than one and one guest CPU, an idle worker polls the queue
+  for 500 µs before it sleeps, so the guest's thread
+  rarely has to wake one, `CSLINUX_BBJIT_POLL=<µs>` sets it), a block the CPU keeps coming back to
+  before it is made going to the front of their queue; IL blocks (those it refuses) are compiled on the
+  thread pool, the busiest first. Until its native code is ready, a block
+  runs on a first tier in cslinux: the integer instructions, branches,
+  loads and stores (general and SIMD&FP registers, LSE atomics), and the
+  AdvSIMD and floating point instructions the x64 code calls out for, as
+  the translator decodes them, on the native
+  code's registers and TLB, with the guest CPU for any other instruction
+  (an entry into the guest CPU costs about a microsecond on cold code;
+  `CSLINUX_BBJIT_INTERP=0` leaves those blocks to the guest CPU, `only`
+  translates nothing, which tests use). `CSLINUX_BBJIT_VERIFY` checks
+  translations against the guest CPU while a workload runs (shadow runs,
+  below).
+  `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the
+  guest CPU, by word and count, when the process exits. Machine
+  code is checked before it runs (below; `CSLINUX_BBJIT_CHECK=0`
+  turns the check off), and `CSLINUX_BBJIT_A64DRY=1` on x64 also
+  translates every region to arm64 code and checks it, without running
+  it, to test the arm64 back end on an x64 machine.
+  On x64 with `--cpus` 2 or more the guest CPUs share one code arena
+  (`CSLINUX_BBJIT_ARENA=cpu` gives each CPU its own, as on arm64): a CPU
+  runs the code another made for the same instructions of the same page
+  once it reaches them, instead of making its own. The code finds the
+  CPU's jump cache and link slots at fixed offsets past its state, links
+  across pages through those slots, and is guarded only when its page
+  changes. A full arena is replaced by a new one (each CPU moves over at
+  its next reset; `CSLINUX_BBJIT_ARENA_MB` sets the size, 64-1024). On
+  `--cpus 4`: node runs that land on a CPU that has not run node yet take
+  0.55-0.75 s instead of 0.9-1.1 s, and SDK `dotnet new` / `build` took
+  22.1 / 25.9 s instead of 25.6 / 29.0 s. One guest CPU pinned with
+  `taskset` is about 3% slower (cross-page links go through the slots).
+- `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
+  block has run 2^17 instructions, the guest CPU translates it with the
+  hot blocks it branches to into a small integer-only WebAssembly
+  module, which the host compiles to IL and puts straight into the
+  kernel's function table. A 32-bit guest address plus the memory's
+  4 GiB guard cannot leave the reservation, so most accesses need no
+  check. Floating-point, SIMD and system instructions call kwemu's own
+  functions through the kernel's table, and an exit to another compiled
+  region jumps straight to it (a .NET tail call; `CSLINUX_JIT_CHAIN=0`
+  turns both off, as go-linux offers them: caps 1). kwemu also counts
+  these chained exits towards growing a region, so a region along them
+  is compiled again and again for longer: `sha256sum` right after the
+  shell loop takes about 5% longer (254 → 268 ms; run alone, no change),
+  while the loop, `/proc/uptime` and sort take 10–15% less. Regions too big for .NET to optimize are refused and
+  interpreted. `Machine.JitStats` counts what it did. Each region .NET
+  compiles would hold back its recompiling of the kernel's hot methods
+  (it waits for 100 ms without a new method), so the CLI and the bench
+  set `System.Runtime.TieredCompilation.CallCountingDelayMs` to 0.
+
+## Security and the block JIT
+
+Both JITs are off by default because they bear on security: they run
+code that the guest chose, compiled by the host. What keeps a guest
+inside its machine is not the JITs' correctness alone: translated code
+reaches guest memory only through the software TLB, filled from the
+guest's page tables with kwemu's permission checks, and the guest's
+memory lies in a reservation with guard pages on both sides, so that an
+access a bug lets through faults there instead of reaching the host's
+memory. The native code's arena is W^X: the same memory is mapped twice,
+read-write where code is copied in and read-execute where it runs (a
+memfd on Linux, a section on Windows), so no page is both writable and
+executable. Every host address translated code forms is a guest page's
+host address plus the offset within the page, never the guest address
+plus something, so a mispredicted TLB look-up (Spectre variant 1) reaches
+no further than a page past guest memory. Every translation is also
+checked on its machine code before it is copied in, as go-linux's
+BasicBlockJIT does (`Arm64Verifier`, `X64Verifier`): each decodes the
+words or bytes itself and runs a dataflow that gives each register a
+kind (guest data, the state, a TLB entry, a guest page's host address,
+the V register file, a link slot, a code pointer, or secret), and proves
+that only known instructions appear, that branches stay in the code or
+go through link slots, the jump cache and the runtime's stubs, that loads
+and stores reach only the state, the TLB, guest pages from the TLB
+(stores only through a write entry) and the V registers, that the
+platform, frame, link and stack registers (x18, x29, x30 and sp; rsp)
+are never named (but in the call forms below), and that no host address or other secret reaches a
+guest register, the flags or guest memory. Code that fails is never run
+(kwemu runs the region; `CSLINUX_BBJIT_TRACE=1` prints why). An exit to
+another region is a direct jump that starts out pointing at its own
+unlinked path (on arm64, at its chain through the jump cache); the
+dispatcher points it, and the cell its check reads, at a region it has
+just found holding, and writes nothing else into code (`CSLINUX_BBJIT_DIRECT=0`: through link slots instead).
+On x64 a guest call (BL, BLR) is also a host call, and a guest return
+(RET) to where the innermost one returns is the host's `ret`, which the
+CPU's return stack predicts (`CSLINUX_BBJIT_HOSTCALL=0`: jumps only): a
+call checks rsp against a limit the entry sets (64 calls deep), pushes the
+return pc (a constant) and calls out; a return compares its pc with the
+top frame's and returns only if they match, to the code after the call,
+which drops the pc and goes on at it. A region that keeps guest registers
+in host ones across a loop stores them before the call and the return
+check and takes them up again after, as an entry does
+(`CSLINUX_BBJIT_POOLCALL=0`: such regions only jump). `X64Verifier` allows push, call to
+a label, ret and naming rsp only in exactly these forms, with no jump
+into them, and checks the code after a call as an entry: the host stack
+then only ever holds checked returns, above the entry's bottom frame,
+which returns to the exit; the exit drops them all. arm64 does the same
+with BL and RET: the BL goes to a `stp x9, x30, [sp, #-16]!` that pushes
+the frame {return pc, host return}, the word after the BL pops it, and a
+return loads the top frame's pc, compares it and, if it matches, loads
+x30 from the frame and returns. `Arm64Verifier` allows sp and x30 only in
+these words: a BL only to a frame push and with the pop right after it,
+the push and the pop nowhere else and never as a branch target, a RET only
+right after the load of the frame's x30, and the return pc pushed a
+constant. The guest test programs (atomics, SIMD) run under
+both the translator and the interpreter in the tests and must agree. Without a JIT, no
+code is made from what the guest runs.
+
+## Checking translations against kwemu
+
+The verifier keeps the host safe from translated code; it does not prove
+that a translation computes what the guest instruction does. A wrong
+translation makes the guest compute something else, quietly, and timing
+decides which runs go through it (code is translated on worker threads
+while kwemu runs the block). So the block JIT can check itself against
+kwemu, the reference, while a workload runs, and when the two disagree
+it keeps a record that reproduces the disagreement without the workload:
+
+- **Shadow runs** (`CSLINUX_BBJIT_VERIFY`). A shadow run runs a
+  translation from the current state, puts the registers and every word
+  of memory it changed back, has kwemu run as many instructions, and
+  compares registers, NZCV, FPCR, FPSR.QC, the V registers, the pc it
+  left at and every page it touched. The guest keeps kwemu's result, so a
+  wrong translation never reaches it in a checked run. The pages are
+  found through the TLB, which is emptied first, so that each page's
+  first access misses and is copied before it is made (64 pages at most;
+  the run then leaves for kwemu). `1` checks every block alone, `regions`
+  every region, alone (no links: each comes back to the dispatcher);
+  both are for debugging (about 100 times slower). `sample` (or
+  `sample:N`) checks each translation's first run and one dispatcher
+  entry in N (997) with links on, for normal runs (a few percent). After a
+  divergence in sample mode every region is checked alone for 200,000
+  entries, so that one that goes wrong again is found by itself rather
+  than in a chain. On an SMP machine other CPUs write memory meanwhile,
+  so only regions that write no memory are checked there.
+- **On a divergence** cslinux prints the region, its words and what
+  differs, and writes a bundle (JSON: the region's words at their
+  addresses, its input registers, every page it touched as it was before,
+  both results, the version, host and `CSLINUX_*` settings) to
+  `CSLINUX_BBJIT_BUNDLE_DIR` (default `$TMPDIR/cslinux-bbjit`).
+  `CSLINUX_BBJIT_ON_DIVERGENCE` says what then: `quarantine` (default:
+  that start never runs translated again and every translation is
+  dropped), `report`, or `abort` (the process stops at once, for CI and
+  for a run that must not go on).
+- **A repro from the bundle.** `scripts/bbjit-repro.py bundle.json -o
+  repro.c` writes a guest program (no libc) that maps the bundle's pages
+  at their addresses, puts the region's words in place (the rest of their
+  pages UDF, SVC as BRK) and runs the region from the same registers 64
+  times through signal frames. The first runs go through kwemu and the
+  later ones through the translation, so `cslinux --jit=block -v
+  .:/r -c /r/repro` prints `DIVERGENCE` and what differs if the bug is
+  still there, and `all runs agree` once it is fixed; it runs under
+  qemu-aarch64 and on arm64 Linux as well. The program is the regression
+  test.
+- **Deterministic mode** (`CSLINUX_BBJIT_DETERMINISTIC=1`) makes code on
+  the guest's thread when a block reaches the threshold (no worker
+  threads, no IL on the thread pool), so that a run translates at the
+  same instruction every time and a sampled check picks the same runs.
+  `--deterministic` turns it on with the rest of a deterministic run.
+- **Record and replay** (`--deterministic`, `--record <file>`,
+  `--replay <file>`; `MachineConfig.Deterministic`,
+  `DeterministicRecord` and `DeterministicReplay` in the library). A
+  deterministic run takes nothing from the host's timing:
+  - The guest's clocks are virtual. They advance 1 µs at each read, and
+    an idle with a timer skips to the timer at once. The wall clock
+    starts at 2026-01-01.
+  - `random_get` is a seeded PRNG.
+  - Host interrupts reach the guest only at its idles, and so do vsock
+    packets, network frames, console input and display input.
+  - The block JIT translates synchronously.
+
+  The kernel preempts user code by an instruction budget, so the guest
+  then runs the same instructions in the same order as long as it gets
+  the same host events at the same idles. `--record` writes which idle
+  took which events, with the bytes of each packet, frame and input.
+  `--replay` hands the guest those items at those idles and drops the
+  host's own, waiting until the host has caught up (its vsock
+  connections, and the bytes of its vsock streams and frames) before each. At
+  each event the replay compares the virtual time, the count of clock
+  reads and a hash of every packet and frame the guest has sent with the
+  recording. It ends with `cslinux: replay: same run as the recording`
+  or the first event where the two differ.
+  
+  A recording made with `--jit=block` replays the same with
+  `--jit=none`. So a failure seen once under the block JIT can be rerun
+  at will, interpreted to tell a translation bug from a guest bug, and
+  with shadow runs or a fix to see whether the run changes. Recordings
+  cover commands, mounts, `--put`, programs, network traffic (`--allow`)
+  and console and display input. The host side runs again and must make
+  the same connections.
+
+  With `--cpus` above 1, one CPU runs at a time. The baton passes to the
+  next ready CPU after each slice of 65,536 kernel steps, at a
+  `sched_yield`, and when a CPU waits. The kernel's `memory.atomic.wait`
+  and notify go to this scheduler (wasm2cs's `IThreadScheduler` and
+  `StepBudget.SliceEnd`), so the CPUs interleave the same way on every
+  run. When every CPU waits, the machine takes the host's events or
+  skips to the earliest timeout. An SMP recording replays the same under
+  the JIT mode it was recorded with. Native code takes no kernel steps,
+  so `--jit=none` passes the baton at other points.
+- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
+  A guest program writes 1-12 random instructions (integer data
+  processing and flags, AdvSIMD and FP of any encoding, loads, stores and
+  LSE atomics on a buffer) and a RET into an executable page, and runs
+  them 12 times from the same random registers, V registers, NZCV, FPCR
+  and buffer: the first runs on kwemu, the later ones translated, and
+  every run must match the first. A seed reproduces a failure exactly
+  (`/g/fuzz <seed> <cases>`), and a failing case prints its words and
+  inputs. CI runs four seeds on every change and the compat workflow 40
+  new seeds a day on x64 and arm64. Its first run found that on x64 a
+  condition that always holds (CSEL ..., NV) clobbered lazy flags kept in
+  the host's, which a later FCCMP read.
+- `scripts/jit-safety-test.sh` (CI, x64 and arm64) tests all of this
+  end to end: `CSLINUX_BBJIT_INJECT=movz-dead` makes the translator get
+  one instruction wrong (`tests/CsLinux.Tests/Guest/inject.c` runs it);
+  shadow runs must catch it, keep the guest right, write a bundle and
+  quarantine it, `abort` must stop, and the bundle's repro must show the
+  divergence with the bug and agree without it. Every region of the flags
+  and atomics programs and a shell workload, sampled, must show no
+  divergence.
+
+## When translated code faults
+
+If something goes wrong with `--jit=block`, run it again with
+`CSLINUX_BBJIT_VERIFY=sample` (or `regions` if it is small) and attach
+the bundle; `--jit=none` runs everything on kwemu.
+
+When translated code itself faults (Linux x64 and arm64), a signal handler
+in front of the runtime's own one reports it and stops the process. A few
+instructions of machine code in a page of their own send a fault whose pc
+is outside every arena on to the runtime's handler (a
+NullReferenceException still works). A fault in an arena is a bug in the
+block JIT, never the guest's doing. It prints the arena offset, the last
+16 regions the dispatcher entered, the guest registers and the host's,
+writes the same to `crash-<pid>.txt` in the bundle directory, and lets the
+signal end the process: a hard stop rather than a guess at a state to go
+on from (`CSLINUX_BBJIT_CRASH=0`: no handler). Both views of the arena
+lie between 64 KiB of no-access guard pages on Linux, so code that runs
+off either end, or a write past it, faults there.
+`CSLINUX_BBJIT_ON_DIVERGENCE=disable` turns translation off for the rest
+of a run after one divergence.
+
+## Threat model of the block JIT
+
+- **What the guest controls**: all of its own code and data, including
+  code written to defeat the translator (self-modifying code, code that
+  races the translator, every encoding of every instruction).
+- **What must hold**: the guest reaches nothing of the host process but
+  its own memory and the devices cslinux gives it. Other machines in the
+  same process (the Docker API, the library) stay apart. A wrong
+  translation must at worst give the guest a wrong result, never host
+  access.
+- **What enforces it**, in order: guest memory is reached only through
+  the software TLB, which is filled from the guest's page tables with
+  kwemu's permission checks. Guest memory is a reservation with guard
+  pages. Host addresses are page plus offset (Spectre v1). The arena is
+  W^X, with two views (memfd on Linux, a section on Windows, MAP_JIT per
+  thread on macOS) and guard pages on Linux. The verifier proves, on the
+  machine code itself, which instructions, memory accesses and branch
+  targets occur and that no secret flows to the guest; code it refuses
+  never runs. Faults in the arena stop the process.
+- **What is checked rather than proven**: that translations compute what
+  kwemu computes. Shadow runs, the fuzzer, the guest test programs and the
+  compat suites check this, and bundles and the repro make any
+  disagreement reproducible.
+- **What is left**: a bug in the verifier itself could let host-reaching
+  code run. There is no second wall inside the process (no separate JIT
+  process, no seccomp filter). For guests you do not trust, run cslinux
+  under the operating system's own sandbox (a container, seccomp,
+  AppArmor), or use `--jit=none`, which makes no code from what the guest
+  runs. Windows and macOS have no crash handler and no arena guard pages
+  yet. Where the host forbids executable memory (SELinux `execmem`,
+  `vm.memfd_noexec`, Windows ACG, a hardened-runtime macOS app without
+  the allow-jit entitlement), cslinux falls back to the interpreter.
+
+## Benchmarks
+
+`bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
+and over in one machine, as Go's `b.Loop()` does: each until its runs
+stop getting faster (.NET recompiles the kernel's hot methods for many
+seconds), then the median of its next runs, with their 10th and 90th
+percentiles (`CSLINUX_BENCH_TRACE=1` prints every run, with what .NET
+and the guest JIT compiled and ran during it). On x64 (4 cores, kernel
+package 0.4.0, the IL path), medians of three interleaved rounds:
+
+| | interpreter | `--jit` (region) | `--jit=block` | go-linux (arm64): RegionJIT / BasicBlockJIT |
+| --- | ---: | ---: | ---: | ---: |
+| shell loop, 100,000 iterations | 12.3 s | 4.11 s (3.0×) | 0.86 s (14.3×) | 2.1× / 12.8× |
+| `/proc/uptime` read, 20,000 times | 3.33 s | 1.27 s (2.6×) | 0.26 s (12.9×) | |
+| `seq 100000 \| sort -r` | 5.09 s | 1.93 s (2.6×) | 0.73 s (7.0×) | 1.7× / 4.1× |
+| `dd 16M \| sha256sum` | 2.31 s | 0.28 s (8.1×) | 0.117 s (19.8×) | 6× / 12× |
+| `dd 32M` to a file, `cat`, `rm` | 11.7 ms | 11.4 ms (1.03×) | 10.7 ms (1.09×) | — / 1.1× |
+| `/bin/true` 300 times | 117 ms | 162 ms (0.72×) | 59.9 ms (1.95×) | — / 1.4× |
+
+The long workloads repeat within 2 to 5% from round to round; the short
+ones do not (block JIT spawning: 59.0, 59.9 and 92.5 ms). This machine
+is a shared VM whose memory latency changes about twofold for tens of
+seconds at a time (a pointer chase over 4 MiB: 25 or 55 ns an access),
+and compiled guest code, which waits on memory more than the
+interpreter, slows down with it: in the slow phases the block JIT runs
+the same native instructions per run (11.5 million for 300 spawns) and
+takes 1.5× as long, while the interpreter stays within a few percent.
+The region JIT spawns processes more slowly than the interpreter: in a
+short-lived process most entries into compiled code run one block and
+leave, often at a system call, and the region JIT's mode of kwemu costs
+about 17 ms of the 300 spawns even when no compiled code runs.
+Spawning is mostly kernel work: the thread of an ended kernel task runs
+the next new one (starting a thread took about 230 µs before it ran),
+a task switch wakes its target on the CPU it leaves (another, idle CPU
+took about 35 µs), and the TLB flush the kernel makes for each page it
+maps skips pages without translations. go-linux's figures are from its
+README; its JITs run only on arm64.
+
+[Back to the README](../README.md)

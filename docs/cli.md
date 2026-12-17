@@ -1,0 +1,110 @@
+# The cslinux command
+
+The README's [From the command line](../README.md#from-the-command-line) in full: how to get `cslinux`, what it runs, and every option.
+
+## Installing
+
+`cslinux` runs a machine, a command or an image. Each
+[release](https://github.com/guitarrapc/cs-linux/releases) has it built
+for Linux and macOS on amd64 and arm64 (and Windows, experimental, as a
+zip), one native binary (NativeAOT) in an archive with the licenses and notices of what it carries
+([THIRD-PARTY.md](../THIRD-PARTY.md)); or build it as in
+[Requirements](../README.md#requirements). `cslinux version` tells which it is.
+A nightly build of main (pre-release `nightly-YYYYMMDD`, the same
+archives) comes out each day main has changed.
+Every archive, `checksums.txt` and (for a tag) NuGet package of a release
+or nightly has a SLSA build-provenance attestation from
+`release.yml` on a GitHub-hosted runner:
+
+```sh
+gh attestation verify cslinux_v0.1.0_linux_amd64.tar.gz -R guitarrapc/cs-linux \
+  --signer-workflow guitarrapc/cs-linux/.github/workflows/release.yml
+```
+
+```sh
+curl -fsSLO https://github.com/guitarrapc/cs-linux/releases/download/v0.1.0/cslinux_v0.1.0_linux_amd64.tar.gz
+tar xzf cslinux_v0.1.0_linux_amd64.tar.gz && cd cslinux_v0.1.0_linux_amd64 && ./cslinux version
+```
+
+It is also a .NET tool on nuget.org, `CsLinux.Cli`: the same native
+binary, one package for each system, so the tool needs no .NET runtime
+to run.
+
+```sh
+dotnet tool install -g CsLinux.Cli
+cslinux version
+```
+
+## Running
+
+```sh
+cslinux                                               # interactive busybox shell; exit or Ctrl-D powers off, Ctrl-] stops the machine
+cslinux -c 'uname -a'                                 # run a command, then power off
+cslinux -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
+cslinux -p 8080:80 -c 'printf "HTTP/1.0 200 OK\r\n\r\nhello\n" | nc -l -p 80'
+cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
+cslinux --image alpine -c 'cat /etc/os-release'      # pulled from Docker Hub once, then cached
+cslinux --distro debian --allow '*'                   # Debian with apt (Alpine: --distro alpine, apk), downloaded once
+cslinux --distro debian --data debian.img --allow '*' # the same, with what you install kept in debian.img
+cslinux --image postgres:17-alpine -m 512 -e POSTGRES_PASSWORD=pw -v pgdata:/var/lib/postgresql/data -p 5432:5432
+cslinux run -p 8080:80 nginx                          # docker-like: run, pull, save -o, images, rmi
+```
+
+The machine has no network unless `--allow` names what it may reach,
+and a published port is on 127.0.0.1 unless the flag names another
+address. Without `--distro` or `--image` the root is the base system,
+BusyBox with no package manager; `--distro alpine` and `--distro debian`
+boot unkernel's Alpine (apk) and Debian (apt) images instead, downloaded
+from the unkernel release the kernel comes from on first use, checked
+against pinned digests and cached (`CSLINUX_CACHE` moves the cache).
+cslinux says so on stderr when its console, or a command that calls apk
+or apt, would find no package manager or no network.
+
+## Options
+
+| option | meaning |
+| --- | --- |
+| `-m <MiB>` | guest memory (default 256) |
+| `--cpus <n>` | guest CPUs (default 1, at most 16). More than one runs unkernel's SMP kernel, one instance per CPU on threads of its own; `--jit=block` translates on every CPU (see [Several CPUs](cpus-and-memory.md#several-cpus)) |
+| `--trim <seconds>` | every `<seconds>`, give the host memory behind the guest's free pages back to the operating system (see [Giving memory back](cpus-and-memory.md#giving-memory-back)) |
+| `--cmdline <text>` | kernel command line (default from the kernel bundle) |
+| `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
+| `--disk <file>` / `--disk-ro <file>` | attach a block device |
+| `--data <file>` | a persistent data disk, made on first use from the kernel's template (an empty ext4 file system labelled `kwdata`, 4 GiB, sparse): with `--distro`, the distribution's changes go there instead of to memory, so what apt or apk installed is there at the next boot with the same file. cslinux runs `sync` in the guest before it stops the machine |
+| `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
+| `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
+| `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 30 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
+| `--deterministic`, `--record <file>`, `--replay <file>` | run on virtual time with seeded randomness, host events only at the guest's idles, one CPU at a time; `--record` also writes which idle took each host event, and `--replay` repeats that run instruction for instruction (see [Record and replay](speed.md#checking-translations-against-kwemu)) |
+| `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
+| `--display=window` | the same page, but each Wayland app of the guest gets a window of its own there instead of one screen: the guest starts wland's relay (`kw.wayland=1`; unkernel's Debian image), whose apps' buffers the page reads in place (kwshm), and with `--gpu --gl` GL apps draw on the page's GPU (see below) |
+| `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
+| `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
+| `--gl` | offload the guest's GL to the display page's WebGL2: with `--gpu` the virtio-gpu has virgl 3D, so Mesa's `virgl` driver (X's modesetting with glamor, Wayland compositors, GL programs) renders there; without it, programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`, unkernel's vtest path) do. Either way they render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
+| `--va` | decode the guest's video in the display page's WebCodecs `VideoDecoder` (VA-API: VP9, H.264, AV1; the base's `kw_drv_video.so`, which libva loads for the virtio-gpu device); implies `--gpu` (needs `--display`) |
+| `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
+| `--display-wait` | boot only once a page shows the display: GL (`--gl`) and video decoding (`--va`) are the page's, so a program that starts with the machine (a compositor, a browser) without a page falls back to the CPU for good |
+| `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
+| `-- <program> [args...]` | run a program in the guest the same way |
+| `-e KEY=VALUE` / `-w <dir>` / `-u <user>` | environment, working directory and user of the command |
+| `-t, --tty` | run the command on a terminal (pty) of the guest |
+| `-v, --volume <host>:<guest>[:ro]` | mount a host directory at a guest path, read-only with `:ro` (repeatable); a name that is no directory (`pgdata:/var/lib/postgresql/data`), or a file (`<file>.img:<guest>`), is a volume (see [Volumes](volumes.md)) |
+| `--put <host>:<dir>` / `--get <path>:<host>` | copy a host file or directory into the guest before the command, or out of it afterwards |
+| `-p, --publish [<ip>:]<host port>:<guest port>[/udp]` | carry TCP connections, or with `/udp` datagrams, to a host port (127.0.0.1 unless `<ip>` is given) to a guest port (repeatable) |
+| `--allow <host>[:<port>]` | let the guest reach a host: a name, `*.suffix`, an address, a prefix or `*` (repeatable; default: no network) |
+| `--deny <host>[:<port>]` | block a host whatever `--allow` says (repeatable) |
+| `--allow-private-ip` | let the `--allow` rules cover private and loopback addresses too |
+| `--proxy <url>` | make the guest's TCP connections through an HTTP proxy (CONNECT), which resolves the names too: for a host that reaches the internet only through one (`--proxy "$HTTPS_PROXY"`); UDP is refused |
+| `--console` | with a command, also show the guest's console (boot log) on stderr |
+| `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
+
+`--display`, `--sound`, `--gpu`, `--gl`, `--va` and `--display=window` are described in [display.md](display.md).
+
+## `cslinux run` and the image cache
+
+`cslinux run [options] IMAGE [ARG...]` takes the options above plus
+`--entrypoint` and `-i`, with 512 MiB by default; Ctrl-C sends the
+image's stop signal, and SIGKILL 10 s later. `cslinux pull IMAGE...`,
+`cslinux save -o FILE IMAGE`, `cslinux images` and `cslinux rmi IMAGE...`
+work on the image cache.
+
+[Back to the README](../README.md)

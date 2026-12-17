@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The block JIT's own checks, end to end (README "Security and the block JIT"):
+# The block JIT's own checks, end to end (docs/speed.md, "Security and the block JIT"):
 #   - shadow runs find a wrong translation (CSLINUX_BBJIT_INJECT makes one), keep kwemu's result,
 #     write a bundle and quarantine the region; ON_DIVERGENCE=abort stops the process;
 #   - scripts/bbjit-repro.py turns the bundle into a guest program that shows the divergence alone
