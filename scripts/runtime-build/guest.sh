@@ -58,10 +58,14 @@ for s in $parts; do
   step "build.sh -subset $s $*"
   t=$(now)
   set +e
-  ./build.sh -subset "$s" "$@" >> /w/build.log 2>&1
+  # Managed parts: at most 3 MSBuild nodes (4 were killed for memory in libs.oob) and no nodes
+  # that outlive the part.
+  case $s in *.native) m="" ;; *) m="/m:3" ;; esac
+  ./build.sh -subset "$s" "$@" /nr:false $m >> /w/build.log 2>&1
   code=$?
   set -e
   echo "build.sh -subset $s: $(( $(now) - t )) s, exit $code, lowest MemAvailable $(cat /w/memlow 2>/dev/null) MB"
+  pkill -f "MSBuild.dll|VBCSCompiler" 2>/dev/null || true
   [ "$code" = 0 ] || break
 done
 kill "$mon" 2>/dev/null || true
