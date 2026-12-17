@@ -777,8 +777,8 @@ rounds: this host's slow memory phases, described below.)
   turns the check off), and `CSLINUX_BBJIT_A64DRY=1` on x64 also
   translates every region to arm64 code and checks it, without running
   it, to test the arm64 back end on an x64 machine.
-  On x64 with `--cpus` 2 or more the guest CPUs share one code arena
-  (`CSLINUX_BBJIT_ARENA=cpu` gives each CPU its own, as on arm64): a CPU
+  With `--cpus` 2 or more the guest CPUs share one code arena
+  (`CSLINUX_BBJIT_ARENA=cpu` gives each CPU its own): a CPU
   runs the code another made for the same instructions of the same page
   once it reaches them, instead of making its own. The code finds the
   CPU's jump cache and link slots at fixed offsets past its state, links
@@ -789,6 +789,9 @@ rounds: this host's slow memory phases, described below.)
   0.55-0.75 s instead of 0.9-1.1 s, and SDK `dotnet new` / `build` took
   22.1 / 25.9 s instead of 25.6 / 29.0 s. One guest CPU pinned with
   `taskset` is about 3% slower (cross-page links go through the slots).
+  On an arm64 Mac mini (`--cpus 4`) a CPU that has not run node yet took
+  0.38-0.41 s instead of 0.77-0.80 s, and SDK new + build took 16.6 s
+  instead of 26.2 s.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly
