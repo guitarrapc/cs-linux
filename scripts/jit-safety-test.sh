@@ -87,7 +87,8 @@ grep -q "divergences 0" "$work/err" || { grep "DIVERGENCE" "$work/err" | head; f
 grep -qE "shadow runs [1-9]" "$work/err" || fail "shell: no shadow run"
 
 # 7. The fuzzer: seeds 1-3 and 11 (which found CSNEG ..., NV clobbering lazy host flags) agree
-# run by run; it finds the injected bug; its hash (of kwemu's results) is the interpreter's.
+# run by run; it finds the injected bug; its hash (of kwemu's results) is the interpreter's, also
+# with the first tier alone (CSLINUX_BBJIT_INTERP=only: nothing translated).
 "$root/scripts/jit-fuzz.sh" "$bin" 1 3 1000 || fail "fuzz found a translation that differs from kwemu"
 "$root/scripts/jit-fuzz.sh" "$bin" 11 1 3000 || fail "fuzz seed 11 (regression)"
 out=$(CSLINUX_BBJIT_INJECT=movz-dead CSLINUX_BBJIT_DETERMINISTIC=1 run -c "/g/fuzz 1 300" || true)
@@ -95,6 +96,8 @@ echo "$out" | grep -qE "mismatches=[1-9]" || fail "fuzz did not find the injecte
 a=$("$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" -c "/g/fuzz 2 300" | grep -o "hash=.*")
 b=$(CSLINUX_BBJIT_DETERMINISTIC=1 run -c "/g/fuzz 2 300" | grep -o "hash=.*")
 [ "$a" = "$b" ] || fail "fuzz hash: interpreter $a, block JIT $b"
+c=$(CSLINUX_BBJIT_INTERP=only run -c "/g/fuzz 2 300" | grep -o "hash=.*")
+[ "$a" = "$c" ] || fail "fuzz hash: interpreter $a, first tier alone $c"
 
 # 8. A fault in translated code (CSLINUX_BBJIT_INJECT=crash calls an undefined instruction in the
 # arena): reported (regions, registers) and written to a crash file, then the process stops. Faults

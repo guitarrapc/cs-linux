@@ -237,6 +237,19 @@ internal sealed class X64
         ModRR(x, (int)r);
     }
 
+    /// <summary>
+    /// An SSE instruction between registers where one is a general register (cvtsi2sd xmm, r;
+    /// cvttsd2si r, xmm): prefix, REX.W if wide, 0F op, ModRM reg, rm.
+    /// </summary>
+    public void SseWide(int prefix, int reg, int rm, bool wide, byte opcode)
+    {
+        if (prefix != 0) Byte(prefix);
+        RexRR(wide, reg, rm);
+        Byte(0x0f);
+        Byte(opcode);
+        ModRR(reg, rm);
+    }
+
     /// <summary>An SSE instruction xmm(reg), xmm(rm).</summary>
     public void Sse(int prefix, int reg, int rm, params ReadOnlySpan<byte> opcode)
     {

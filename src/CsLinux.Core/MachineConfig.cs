@@ -266,13 +266,16 @@ public enum GuestJit
     Region,
 
     /// <summary>
-    /// The host translates each basic block of the guest's code (straight-line code up to a
-    /// branch) to IL once it has started four times, in place of kwemu's interpreter (go-linux's
-    /// BasicBlockJIT); .NET compiles it off the guest's thread. Its loads and stores go through a
-    /// TLB of its own, filled from the guest's page tables with the guest CPU's permission checks;
-    /// what it does not translate (floating point, SIMD arithmetic, atomics) the guest CPU
-    /// interprets, an instruction or a block at a time. Needs a runtime that can generate code:
-    /// under Native AOT the guest CPU interprets.
+    /// The host translates the guest's code in place of kwemu's interpreter (go-linux's
+    /// BasicBlockJIT): a basic block that has started 4 times (16 for IL), with the hot blocks on its page
+    /// that it branches or returns to (up to 32 blocks, 512 instructions). On Linux and Windows x64
+    /// and on Linux, Windows and macOS arm64 it writes machine code itself, off the guest's
+    /// thread, and checks it before it runs (on macOS only under Native AOT, and only where
+    /// threads can switch MAP_JIT memory between writable and executable); elsewhere it emits IL,
+    /// which needs a runtime that can generate code (under Native AOT there the guest CPU
+    /// interprets). Its loads and stores go through a TLB of its own, filled from the guest's page
+    /// tables with the guest CPU's permission checks; what it does not translate (system
+    /// instructions, faults and system calls, SIMD loads and stores of structures) the guest CPU interprets.
     /// </summary>
     BasicBlock,
 }

@@ -87,13 +87,13 @@ Console.Write(res.Stdout);                           // "Linux aarch64\nhello\n"
 
 // A machine on an OCI image, running its own program, with its
 // port published to the host.
-using var image = await OciImage.PullAsync("redis:7-alpine");
-using var redis = new Machine(new MachineConfig { Image = image });
-_ = redis.RunAsync();
-await using var server = await redis.StartProcessAsync(redis.EntrypointCommand());
-await redis.WaitForAsync("tcp", "127.0.0.1:6379");
-await using var port = redis.Publish("tcp", new IPEndPoint(IPAddress.Loopback, 0), "127.0.0.1:6379");
-Console.WriteLine($"redis at {port.LocalEndPoint}");
+using var image = await OciImage.PullAsync("nginx:alpine");
+using var web = new Machine(new MachineConfig { Image = image });
+_ = web.RunAsync();
+await using var server = await web.StartProcessAsync(web.EntrypointCommand());
+await web.WaitForAsync("tcp", "127.0.0.1:80");
+await using var port = web.Publish("tcp", new IPEndPoint(IPAddress.Loopback, 0), "127.0.0.1:80");
+Console.WriteLine($"nginx at http://{port.LocalEndPoint}/");
 ```
 
 ## OCI images
@@ -676,7 +676,8 @@ emulator's dispatch functions are very large, and the .NET JIT compiles
 methods over its size limits without optimization.
 
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
-default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64 and on Linux, Windows and macOS arm64, where it
+default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64 and on Linux, Windows and macOS arm64 (on macOS where
+threads can switch MAP_JIT memory between writable and executable, which macOS virtual machines cannot), where it
 writes machine code itself; blocks it cannot write stay with the guest
 CPU. The Region JIT and the IL path need dynamic code and are off there.
 
@@ -720,11 +721,22 @@ rounds: this host's slow memory phases, described below.)
   it does not translate (SIMD loads and stores of structures, system
   instructions, faults and system calls) runs on the guest CPU. Native
   code is made and checked on threads of their own while the guest CPU
-  runs the block (two with four or more host CPUs and one guest CPU, else
-  one; `CSLINUX_BBJIT_WORKERS=<n>` sets the count, `CSLINUX_BBJIT_ASYNC=0`
-  makes it on the guest's thread), a block the CPU keeps coming back to
+  runs the block (three per guest CPU with four or more host CPUs on x64,
+  two with one guest CPU on arm64, else one; `CSLINUX_BBJIT_WORKERS=<n>`
+  sets the count, `CSLINUX_BBJIT_ASYNC=0` makes it on the guest's thread;
+  with more than one and one guest CPU, an idle worker polls the queue
+  for 500 µs before it sleeps, so the guest's thread
+  rarely has to wake one, `CSLINUX_BBJIT_POLL=<µs>` sets it), a block the CPU keeps coming back to
   before it is made going to the front of their queue; IL blocks (those it refuses) are compiled on the
-  thread pool, the busiest first. `CSLINUX_BBJIT_VERIFY` checks
+  thread pool, the busiest first. Until its native code is ready, a block
+  runs on a first tier in cslinux: the integer instructions, branches,
+  loads and stores (general and SIMD&FP registers, LSE atomics), and the
+  AdvSIMD and floating point instructions the x64 code calls out for, as
+  the translator decodes them, on the native
+  code's registers and TLB, with the guest CPU for any other instruction
+  (an entry into the guest CPU costs about a microsecond on cold code;
+  `CSLINUX_BBJIT_INTERP=0` leaves those blocks to the guest CPU, `only`
+  translates nothing, which tests use). `CSLINUX_BBJIT_VERIFY` checks
   translations against the guest CPU while a workload runs (shadow runs,
   below).
   `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the

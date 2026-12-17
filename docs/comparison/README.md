@@ -16,7 +16,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 
 | Project | Version |
 | --- | --- |
-| goccy/go-linux | 5ae4ccd (2026-12-13), linuxwasm2go v0.2.0 |
+| goccy/go-linux | 3d98a3e (2026-12-14), linuxwasm2go v0.2.0 |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
 | mayuki/Rulidot | 8f0b9aa (2026-12-14) |
 | cs-linux | this repository as it is (the kernel: the LinuxWasm2Cs package it references) |
