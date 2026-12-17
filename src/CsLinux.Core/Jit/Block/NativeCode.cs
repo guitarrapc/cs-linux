@@ -103,7 +103,8 @@ internal sealed unsafe class NativeCode : IDisposable
     /// without a reset that throws away every translation (arm64's 512 MB filled during the build).
     /// On arm64 a link whose target is more than 128 MiB away stays at the chain (<see cref="FarLinks"/>).
     /// </summary>
-    private static readonly nuint ArenaSize = 1u << 30;
+    /// <summary>The arena's bytes: 1 GiB (CSLINUX_BBJIT_ARENA_MB sets another, at least 64, for tests of a full one).</summary>
+    private static readonly nuint ArenaSize = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ARENA_MB"), out int mb) && mb is >= 64 and <= 1024 ? (nuint)mb << 20 : 1u << 30;
     /// <summary>Windows: the arena is reserved whole and committed in steps of this many bytes as code fills it.</summary>
     private const int CommitStep = 16 << 20;
     /// <summary>The arena where code runs (read-execute) and where it is written (read-write).</summary>
@@ -120,7 +121,7 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
     private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
     private int _slotsUsed;
-    private const int SlotCount = 1 << 22;
+    public const int SlotCount = 1 << 22;
 
     /// <summary>Entry: ulong (nint state, nint code).</summary>
     public nint Entry { get; }
@@ -147,7 +148,7 @@ internal sealed unsafe class NativeCode : IDisposable
     public bool Smp { get; init; }
 
     /// <summary>
-    /// The arena of every CPU of an SMP guest (CSLINUX_BBJIT_ARENA=shared, x64): its code names no
+    /// The arena of every CPU of an SMP guest (x64; CSLINUX_BBJIT_ARENA=cpu turns it off): its code names no
     /// CPU's tables, it reaches each one's jump cache through the state (<see cref="L.XJump"/>), links
     /// only within a page and has no dynamic link slots.
     /// </summary>
@@ -547,18 +548,26 @@ internal sealed unsafe class NativeCode : IDisposable
     public long SlotsBase => (long)_slots;
 
     /// <summary>
-    /// A shared arena's link slots for one more CPU (its code reaches them through <see cref="L.Slots"/>):
-    /// as many as the arena's, none linked yet.
+    /// Makes the link slots at c (<see cref="L.SlotBytes"/>, a CPU's: its code reaches them at
+    /// <see cref="L.Slots"/>) this arena's for that CPU: as many as the arena's, none linked yet.
     /// </summary>
-    public ulong* CpuSlots()
+    public void CpuSlots(ulong* c)
     {
-        var c = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
         lock (_addLock)
         {
-            for (int i = 0; i < _slotsUsed; i++) c[2 * i + 1] = (ulong)_zeroCell;
+            for (int i = 0; i < _slotsUsed; i++) (c[2 * i], c[2 * i + 1]) = (0, (ulong)_zeroCell);
             _cpuSlots.Add((nint)c);
         }
-        return c;
+    }
+
+    /// <summary>Stops writing the CPU's link slots at c (it moves to another arena); how many this arena used.</summary>
+    public int DropCpuSlots(ulong* c)
+    {
+        lock (_addLock)
+        {
+            _cpuSlots.Remove((nint)c);
+            return _slotsUsed;
+        }
     }
 
     private static readonly string? s_dump = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DUMP");
@@ -946,7 +955,9 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     /// <summary>How many times the arena was emptied: code from an earlier one is gone.</summary>
-    public int Generation { get; private set; }
+    public int Generation { get; private set; } = Interlocked.Increment(ref s_arenas) << 20;
+
+    private static int s_arenas;
 
     /// <summary>Makes x64 code's entry no-op (<see cref="NativeEmitter.GuardNop"/>) a jump to stale.</summary>
     public void Guard(nint entry, nint stale)

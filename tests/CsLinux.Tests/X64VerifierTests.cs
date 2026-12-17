@@ -135,14 +135,13 @@ public class X64VerifierTests
     }
 
     /// <summary>
-    /// A shared arena's exits (NativeCode.Shared): this CPU's jump cache and link slots from the
-    /// state, a slot linked from the jump cache entry, then through it.
+    /// A shared arena's exits (NativeCode.RelForm): this CPU's link slot and jump cache entry
+    /// past the state, a slot linked from the jump cache entry, then through it.
     /// </summary>
-    private static void SharedArenaExit(X64 a, long slotOffset = 64, long entryOffset = 32 * 5)
+    private static void SharedArenaExit(X64 a, int slotOffset = 64, int entryOffset = 32 * 5)
     {
         int unlinked = a.NewLabel();
-        a.MovImm(R.Rcx, (ulong)slotOffset);
-        a.Alu(X64.Add, R.Rcx, new Mem(R.R15, L.Slots));
+        a.Lea(R.Rcx, new Mem(R.R15, L.Slots + slotOffset));
         a.Load(R.Rdx, new Mem(R.Rcx, 8));
         a.Load(R.Rdx, new Mem(R.Rdx));
         a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Gen));
@@ -150,8 +149,7 @@ public class X64VerifierTests
         a.JmpMem(new Mem(R.Rcx));
         a.Bind(unlinked);
         a.MovImm(R.Rax, 0x400100);
-        a.MovImm(R.R11, (ulong)entryOffset);
-        a.Alu(X64.Add, R.R11, new Mem(R.R15, L.XJump));
+        a.Lea(R.R11, new Mem(R.R15, L.XJump + entryOffset));
         a.Load(R.Rdx, new Mem(R.R11, 8));
         a.Store(new Mem(R.Rcx), R.Rdx);
         a.Load(R.Rdx, new Mem(R.R11, 16));
@@ -163,10 +161,10 @@ public class X64VerifierTests
     public void SharedArenaFormsPass() => Assert.Null(Check(a => Body(a, a => SharedArenaExit(a))));
 
     [Theory]
-    [InlineData(65, 32, "load through a Secret base")]
-    [InlineData(64, 33, "load through a Secret base")]
-    [InlineData(SlotsEnd - Slots, 32, "load through a Secret base")]
-    public void SharedArenaOutsideItsFormsFails(long slotOffset, long entryOffset, string rule)
+    [InlineData(65, 32, "lea of the CPU's tables")]
+    [InlineData(64, 33, "lea of the CPU's tables")]
+    [InlineData(L.SlotBytes, 32, "lea of the CPU's tables")]
+    public void SharedArenaOutsideItsFormsFails(int slotOffset, int entryOffset, string rule)
     {
         string? why = Check(a => Body(a, a => SharedArenaExit(a, slotOffset, entryOffset)));
         Assert.NotNull(why);

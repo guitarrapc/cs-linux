@@ -60,10 +60,6 @@ internal sealed class X64Verifier
         CodePtr,
         /// <summary>A secret whose low byte is public (after setcc into it).</summary>
         LowByte,
-        /// <summary>A shared arena's: this CPU's jump cache (<see cref="L.XJump"/>).</summary>
-        XJumpBase,
-        /// <summary>A shared arena's: this CPU's link slots (<see cref="L.Slots"/>).</summary>
-        SlotsBase,
         /// <summary>A link slot in this CPU's slots: A its byte offset in them.</summary>
         SlotPtr,
     }
@@ -770,11 +766,6 @@ internal sealed class X64Verifier
                     v = new V(K.VRegs);
                     return true;
                 }
-                if (off is L.XJump or L.Slots && size == 8)
-                {
-                    v = new V(off == L.XJump ? K.XJumpBase : K.SlotsBase);
-                    return true;
-                }
                 if (off is L.Nzcv or L.Tpidr or L.Budget or L.Reason or L.Epoch or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal or L.Gen or L.LinkGen or L.StackVa)
                     return true;
                 if (off >= L.Tlb) return Fail("TLB load without a set index");
@@ -800,7 +791,7 @@ internal sealed class X64Verifier
                 v = (off % 24) switch { 0 => new V(K.CodePtr), 8 => new V(K.Cell), _ => Public };
                 return true;
             case K.SlotPtr:
-                if (off < 0 || off + size > 48 || b.A + off + size > _slotsEnd - _slots || size != 8) return Fail("link slot load");
+                if (off < 0 || off + size > 48 || b.A + off + size > L.SlotBytes || size != 8) return Fail("link slot load");
                 v = (off % 24) switch { 0 => new V(K.CodePtr), 8 => new V(K.Cell), _ => Public };
                 return true;
             default:
@@ -852,8 +843,8 @@ internal sealed class X64Verifier
                 return off >= 0 && off + size <= 512 || off == -16 && size == 4 || Fail("V register file store out of range");
             case K.Const when b.A >= _slots && b.A < _slotsEnd:
             case K.SlotPtr:
-                long sa = b.Kind == K.SlotPtr ? _slots + b.A : b.A;
-                if ((sa & 15) != 0 || off < 0 || off + size > 48 || sa + off + size > _slotsEnd || size != 8) return Fail("link slot store");
+                bool own = b.Kind == K.SlotPtr;
+                if ((b.A & 15) != 0 || off < 0 || off + size > 48 || (own ? b.A + off + size > L.SlotBytes : b.A + off + size > _slotsEnd) || size != 8) return Fail("link slot store");
                 return (off % 24) switch
                 {
                     0 => value.Kind == K.CodePtr || Fail("link slot code not a code pointer"),
@@ -967,6 +958,18 @@ internal sealed class X64Verifier
                 if (!Read(d.Base, out var b)) return false;
                 var x = new V(K.Const, 0);
                 if (d.Index >= 0 && !Read(d.Index, out x)) return false;
+                if (b.Kind == K.State && d.Disp >= L.XJump)
+                {
+                    // This CPU's jump cache and link slots, past the state (NativeCode.Shared).
+                    long o = d.Disp;
+                    if (size != 8 || d.Scale != 1) return Fail("lea of the CPU's tables");
+                    if (o < L.Slots && (o - L.XJump) % 32 == 0
+                        && (d.Index < 0 && o < L.Slots || x.Kind == K.Index && x.A <= L.JumpBits && o == L.XJump))
+                        return Write(d.Reg, new V(K.JumpEntry), size);
+                    if (d.Index < 0 && o >= L.Slots && (o - L.Slots) % 16 == 0 && o - L.Slots + 48 <= L.SlotBytes)
+                        return Write(d.Reg, new V(K.SlotPtr, o - L.Slots), size);
+                    return Fail("lea of the CPU's tables");
+                }
                 V r = b.Kind == K.Const && x.Kind == K.Const ? new V(K.Const, b.A + x.A * d.Scale + d.Disp) : Generic(b, x);
                 return Write(d.Reg, r, size);
             }
@@ -1125,10 +1128,6 @@ internal sealed class X64Verifier
                 else if (dst.Kind == K.Const && dst.A == _jump && src.Kind == K.Index && src.A <= L.JumpBits
                     || src.Kind == K.Const && src.A == _jump && dst.Kind == K.Index && dst.A <= L.JumpBits) r = new V(K.JumpEntry);
                 else if (dst.Kind == K.Budget && !IsSecret(src) && size == 8) r = dst;
-                else if (src.Kind == K.XJumpBase && size == 8 && (dst.Kind == K.Index && dst.A <= L.JumpBits
-                    || dst.Kind == K.Const && dst.A >= 0 && dst.A % 32 == 0 && dst.A < 32L << L.JumpBits)) r = new V(K.JumpEntry);
-                else if (src.Kind == K.SlotsBase && size == 8 && dst.Kind == K.Const && dst.A >= 0 && dst.A % 16 == 0 && dst.A + 48 <= _slotsEnd - _slots)
-                    r = new V(K.SlotPtr, dst.A);
                 break;
             case 5:
                 if (dst.Kind == K.Host && src.Kind == K.Bits && src.A <= 12) r = new V(K.Page, dst.A);
