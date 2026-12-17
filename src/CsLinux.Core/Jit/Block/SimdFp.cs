@@ -327,6 +327,18 @@ internal static unsafe class SimdFp
             return 0;
         }
         int bits = 8 * es;
+        if (opc == 8 && es == 1)
+        {
+            // SSHL/USHL .8B/.16B (glibc's string functions): bytes straight, no 128-bit arithmetic.
+            for (int k = 0; k < lanes; k++)
+            {
+                int sh = (sbyte)b2[k];
+                int r = sh >= 0 ? (sh >= 8 ? 0 : a2[k] << sh) : u ? (sh <= -8 ? 0 : a2[k] >> -sh) : (sbyte)a2[k] >> Math.Min(-sh, 7);
+                res[k] = (byte)r;
+            }
+            Put(c, d, res, bytes);
+            return 0;
+        }
         for (int k = 0; k < lanes; k++)
         {
             ulong x = Get(a2, k, es), y = Get(b2, k, es), z = Get(d2, k, es);
