@@ -566,6 +566,16 @@ internal sealed unsafe class NativeCode : IDisposable
         }
     }
 
+    /// <summary>
+    /// Unlinks the CPU's link slots at c (its <see cref="BlockCpu"/> reset: the cells they name may
+    /// be given to other pages, and code is guarded in a shared arena only when its page changes).
+    /// </summary>
+    public void UnlinkCpuSlots(ulong* c)
+    {
+        lock (_addLock)
+            for (int i = 0; i < _slotsUsed; i++) (c[2 * i], c[2 * i + 1]) = (0, (ulong)_zeroCell);
+    }
+
     /// <summary>Stops writing the CPU's link slots at c (it moves to another arena); how many this arena used.</summary>
     public int DropCpuSlots(ulong* c)
     {
