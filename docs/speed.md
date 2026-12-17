@@ -395,6 +395,11 @@ the next new one (starting a thread took about 230 µs before it ran),
 a task switch wakes its target on the CPU it leaves (another, idle CPU
 took about 35 µs), and the TLB flush the kernel makes for each page it
 maps skips pages without translations. go-linux's figures are from its
-README; its JITs run only on arm64.
+README; its JITs run only on arm64. Measured side by side with cs-linux
+on the same machines, go-linux's BasicBlockJIT among them, in
+[comparison/speed.md](comparison/speed.md#2026-12-17-githubs-runners-with-go-linuxs-basicblockjit):
+on GitHub's arm64 runner cs-linux's `--jit=block` took 1.3 to 2 times
+less than go-linux's BasicBlockJIT on these kinds of workloads, and 3.5
+to 7.4 times less on the .NET SDK's `new`, `build` and `run`.
 
 [Back to the README](../README.md)

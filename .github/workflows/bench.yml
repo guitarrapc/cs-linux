@@ -45,14 +45,23 @@ jobs:
       - name: go-linux
         run: |
           git clone --depth 1 https://github.com/goccy/go-linux "$RUNNER_TEMP/go-linux"
+          # Its CLI has no JIT flag: the patch reads GOLINUX_JIT. Its JITs run on arm64 hosts only.
+          if [ "$(uname -m)" = aarch64 ] && git -C "$RUNNER_TEMP/go-linux" apply "$PWD/scripts/bench/golinux-jit.patch"; then
+            echo "GOLINUX_JIT=1" >> "$GITHUB_ENV"
+          elif [ "$(uname -m)" = aarch64 ]; then
+            echo "::warning::scripts/bench/golinux-jit.patch did not apply; compared without go-linux's JIT"
+          fi
           (cd "$RUNNER_TEMP/go-linux" && go build -o "$RUNNER_TEMP/golinux" ./cmd/golinux)
           echo "go-linux $(git -C "$RUNNER_TEMP/go-linux" rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
       - name: Rulidot
         run: |
           git clone --depth 1 https://github.com/mayuki/Rulidot "$RUNNER_TEMP/Rulidot"
           # Its main branch may not build at any one time: then the table goes without it.
-          if dotnet build "$RUNNER_TEMP/Rulidot/src/Rulidot.Cli" -c Release -o "$RUNNER_TEMP/rulidot"; then
-            echo "RULIDOT=$RUNNER_TEMP/rulidot/Rulidot.Cli" >> "$GITHUB_ENV"
+          # Without -o: its projects' outputs clash in one directory (Rulidot.Cli then misses Rulidot.dll).
+          if dotnet build "$RUNNER_TEMP/Rulidot/src/Rulidot.Cli" -c Release &&
+             cli=$(find "$RUNNER_TEMP/Rulidot/src/Rulidot.Cli/bin/Release" -name Rulidot.Cli -type f -perm -u+x | head -1) &&
+             [ -n "$cli" ]; then
+            echo "RULIDOT=$cli" >> "$GITHUB_ENV"
             echo "Rulidot $(git -C "$RUNNER_TEMP/Rulidot" rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
           else
             echo "::warning::Rulidot $(git -C "$RUNNER_TEMP/Rulidot" rev-parse --short HEAD) did not build; compared without it"

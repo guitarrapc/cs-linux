@@ -7,7 +7,12 @@
 #     scripts/bench/compare.sh [-n RUNS] [--dotnet]
 #
 # Each time is a whole command: boot, the workload and the stop (the "boot"
-# row is a command that does nothing). cs-linux and go-linux run the
+# row is a command that does nothing). The columns take turns: each round
+# runs every column once. "cs-linux" is its interpreter (--jit=none; the
+# CLI's default is --jit=block). With GOLINUX_JIT=1, go-linux also runs with
+# its BasicBlockJIT: its CLI has no JIT flag, so GOLINUX must be built with
+# scripts/bench/golinux-jit.patch (GOLINUX_JIT=block in its environment), and
+# its JITs run only on arm64 Linux and macOS hosts. cs-linux and go-linux run the
 # workloads in the alpine image (from public.ecr.aws: Docker Hub limits
 # anonymous pulls, and go-linux asks the registry on every run); Rulidot in its own Alpine image (its default
 # distro). --dotnet adds the .NET SDK rows (mcr.microsoft.com/dotnet/sdk,
@@ -47,10 +52,12 @@ LABEL_gzip='`seq 1000000 \| gzip \| gunzip`'
 # appended as one argument.
 COLS=()
 if [ -n "${CSLINUX:-}" ]; then
-  COLS+=("cs-linux|$CSLINUX --image $IMAGE -m $MEM -c")
+  COLS+=("cs-linux|$CSLINUX --jit=none --image $IMAGE -m $MEM -c")
   COLS+=("cs-linux --jit=block|$CSLINUX --jit=block --image $IMAGE -m $MEM -c")
 fi
 [ -n "${GOLINUX:-}" ] && COLS+=("go-linux|$GOLINUX run -m $MEM $IMAGE sh -c")
+[ -n "${GOLINUX:-}" ] && [ "${GOLINUX_JIT:-}" = 1 ] &&
+  COLS+=("go-linux BasicBlockJIT|env GOLINUX_JIT=block $GOLINUX run -m $MEM $IMAGE sh -c")
 [ -n "${RULIDOT:-}" ] && COLS+=("Rulidot|$RULIDOT --mem $MEM --no-net --exec")
 COLS+=("host|sh -c")
 
@@ -58,24 +65,20 @@ now() { date +%s.%N; }
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
-# best PREFIX CMD: the fastest of RUNS runs (FAIL if one fails).
-best() {
-  local prefix="$1" cmd="$2" min="" s e t
-  for _ in $(seq "$RUNS"); do
+# once PREFIX CMD: the time of one run (FAIL if it fails).
+once() {
+  local prefix="$1" cmd="$2" s e
+  s=$(now)
+  # One retry: go-linux asks the registry on every run, which may refuse.
+  if ! $prefix "$cmd" >/dev/null 2>"$err"; then
     s=$(now)
-    # One retry: go-linux asks the registry on every run, which may refuse.
     if ! $prefix "$cmd" >/dev/null 2>"$err"; then
-      s=$(now)
-      if ! $prefix "$cmd" >/dev/null 2>"$err"; then
-        echo "${prefix%% *}: $(tail -1 "$err")" >&2
-        echo "FAIL"; return
-      fi
+      echo "$prefix: $(tail -1 "$err")" >&2
+      echo "FAIL"; return
     fi
-    e=$(now)
-    t=$(awk "BEGIN { printf \"%.2f\", $e - $s }")
-    if [ -z "$min" ] || awk "BEGIN { exit !($t < $min) }"; then min=$t; fi
-  done
-  echo "$min"
+  fi
+  e=$(now)
+  awk "BEGIN { printf \"%.2f\", $e - $s }"
 }
 
 # Warm-up: images pulled and converted, kernels compiled, caches filled.
@@ -87,10 +90,20 @@ header="| |"; rule="| --- |"
 for col in "${COLS[@]}"; do header+=" ${col%%|*} |"; rule+=" --- |"; done
 echo "$header"
 echo "$rule"
+# Each row: RUNS rounds, every column once a round; the fastest run of each
+# (FAIL if every run failed: go-linux's registry requests may be refused).
 for w in "${ORDER[@]}"; do
+  MIN=()
+  for _ in $(seq "$RUNS"); do
+    for c in "${!COLS[@]}"; do
+      t=$(once "${COLS[$c]#*|}" "${WORK[$w]}")
+      [ "$t" = FAIL ] && continue
+      if [ -z "${MIN[$c]:-}" ] || awk "BEGIN { exit !($t < ${MIN[$c]}) }"; then MIN[$c]=$t; fi
+    done
+  done
   label="LABEL_$w"
   row="| ${!label} |"
-  for col in "${COLS[@]}"; do row+=" $(best "${col#*|}" "${WORK[$w]}") |"; done
+  for c in "${!COLS[@]}"; do row+=" ${MIN[$c]:-FAIL} |"; done
   echo "$row"
 done
 
@@ -103,10 +116,12 @@ t dotnet --version && t dotnet new console -o app && cd app && t dotnet build &&
   declare -A RES
   DCOLS=()
   if [ -n "${CSLINUX:-}" ]; then
-    DCOLS+=("cs-linux|$CSLINUX --image $SDK -m 2048 -c")
+    DCOLS+=("cs-linux|$CSLINUX --jit=none --image $SDK -m 2048 -c")
     DCOLS+=("cs-linux --jit=block|$CSLINUX --jit=block --image $SDK -m 2048 -c")
   fi
   [ -n "${GOLINUX:-}" ] && DCOLS+=("go-linux|$GOLINUX run -m 2048 $SDK sh -c")
+  [ -n "${GOLINUX:-}" ] && [ "${GOLINUX_JIT:-}" = 1 ] &&
+    DCOLS+=("go-linux BasicBlockJIT|env GOLINUX_JIT=block $GOLINUX run -m 2048 $SDK sh -c")
   command -v dotnet >/dev/null && DCOLS+=("host|bash -c")
   echo
   header="| |"; rule="| --- |"
@@ -156,13 +171,15 @@ t dotnet new web -o app && cd app && t dotnet build && echo run && exec dotnet r
   wnames=('`dotnet new web`' '`dotnet build` (web)' '`dotnet run` to the first response' 'a later request')
   WCOLS=()
   if [ -n "${CSLINUX:-}" ]; then
-    WCOLS+=("cs-linux|8080|$CSLINUX --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
+    WCOLS+=("cs-linux|8080|$CSLINUX --jit=none --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
     WCOLS+=("cs-linux --jit=block|8080|$CSLINUX --jit=block --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
     # Roslyn compiles on several threads: the SMP kernel, one guest CPU per host core (at most 4).
     cpus=$(nproc); [ "$cpus" -gt 4 ] && cpus=4
     [ "$cpus" -gt 1 ] && WCOLS+=("cs-linux --jit=block --cpus $cpus|8080|$CSLINUX --jit=block --cpus $cpus --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
   fi
   [ -n "${GOLINUX:-}" ] && WCOLS+=("go-linux|8080|$GOLINUX run -m 2048 -p $WEB_PORT:8080 $SDK sh -c")
+  [ -n "${GOLINUX:-}" ] && [ "${GOLINUX_JIT:-}" = 1 ] &&
+    WCOLS+=("go-linux BasicBlockJIT|8080|env GOLINUX_JIT=block $GOLINUX run -m 2048 -p $WEB_PORT:8080 $SDK sh -c")
   command -v dotnet >/dev/null && WCOLS+=("host|$WEB_PORT|bash -c")
   echo
   header="| |"; rule="| --- |"
