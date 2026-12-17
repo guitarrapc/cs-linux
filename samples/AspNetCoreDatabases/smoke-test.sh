@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the sample twice on a fresh data directory and checks that it serves, that the notes
-# come from PostgreSQL and then from the Redis cache, and that both servers' data outlive a
-# restart. Usage: samples/RedisPostgres/smoke-test.sh [port]
+# come from PostgreSQL and then from the Valkey cache, and that both servers' data outlive a
+# restart. Usage: samples/AspNetCoreDatabases/smoke-test.sh [port]
 set -euo pipefail
 cd "$(dirname "$0")"
 port=${1:-5080}
@@ -14,7 +14,7 @@ dotnet build -c Release -v q -nologo >/dev/null
 
 start() {
   local t0=$SECONDS
-  dotnet bin/Release/net11.0/RedisPostgres.dll --urls "$url" --Guests:DataDirectory="$data" >>"$log" 2>&1 &
+  dotnet bin/Release/net11.0/AspNetCoreDatabases.dll --urls "$url" --Guests:DataDirectory="$data" >>"$log" 2>&1 &
   pid=$!
   until curl -sf "$url/api/guests" >/dev/null; do
     kill -0 $pid 2>/dev/null || { cat "$log"; echo "the app exited" >&2; exit 1; }
@@ -27,7 +27,7 @@ start() {
 stop() {
   kill -TERM $pid
   wait $pid || true
-  grep -q 'redis: stopped' "$log" && grep -q 'postgres: stopped' "$log" || { cat "$log"; echo "a guest did not stop cleanly" >&2; exit 1; }
+  grep -q 'valkey: stopped' "$log" && grep -q 'postgres: stopped' "$log" || { cat "$log"; echo "a guest did not stop cleanly" >&2; exit 1; }
 }
 
 expect() { # what, got, want
@@ -38,7 +38,7 @@ expect() { # what, got, want
 start
 curl -sf -o /dev/null -d text=first "$url/notes"
 expect "notes from postgres" "$(curl -sf "$url/api/notes")" '"source":"postgres","notes":[{"id":1,"text":"first"'
-expect "notes from redis" "$(curl -sf "$url/api/notes")" '"source":"redis"'
+expect "notes from valkey" "$(curl -sf "$url/api/notes")" '"source":"valkey"'
 expect "first visit" "$(curl -sf "$url/")" '<b>1</b>'
 stop
 
