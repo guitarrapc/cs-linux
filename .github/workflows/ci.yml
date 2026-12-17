@@ -26,6 +26,14 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: "11.0.x"
+      - name: The PGO profile's kernel package
+        run: |
+          # src/CsLinux.Cli/pgo/README.md: the profile is remade with scripts/pgo.sh when the package changes.
+          used=$(sed -n 's/^LinuxWasm2Cs //p' src/CsLinux.Cli/pgo/cslinux.mibc.txt)
+          now=$(sed -n 's/.*Include="LinuxWasm2Cs" Version="\([^"]*\)".*/\1/p' src/CsLinux.Core/CsLinux.Core.csproj)
+          if [ "$used" != "$now" ]; then
+            echo "::warning::src/CsLinux.Cli/pgo/cslinux.mibc was made with LinuxWasm2Cs $used, the build uses $now: run scripts/pgo.sh"
+          fi
       - name: Publish (NativeAOT)
         run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out-aot
       - name: Smoke test (NativeAOT, the binary alone)

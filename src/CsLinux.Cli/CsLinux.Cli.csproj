@@ -43,6 +43,13 @@
          for older processors. -->
     <IlcInstructionSet>x86-64-v3</IlcInstructionSet>
   </PropertyGroup>
+  <ItemGroup Condition="'$(CslinuxPgo)' != 'false' and Exists('pgo/cslinux.mibc')">
+    <!-- Static PGO: a profile of the CLI running shell commands (scripts/pgo.sh, pgo/README.md)
+         that ILC lays out and optimizes the binary's code by. The translated kernel's
+         process creation (fork, exec) got 15-17% faster with the block JIT, find 4-7%, and
+         the interpreter's sha256sum 11-16%. -p:CslinuxPgo=false builds without it. -->
+    <MibcFile Include="pgo/cslinux.mibc" />
+  </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-x64'">
     <!-- ILC links with ld_classic under Xcode 15 and 16, which refuses the unaligned pointers of
          the runtime pack's libSystem.Net.Security.Native.a for x86_64 under chained fixups

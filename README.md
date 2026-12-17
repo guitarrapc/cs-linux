@@ -707,6 +707,11 @@ Use `dotnet publish` (NativeAOT, or ReadyToRun) rather than `dotnet run`: the
 emulator's dispatch functions are very large, and the .NET JIT compiles
 methods over its size limits without optimization.
 
+The NativeAOT binary is compiled with a profile of the CLI running shell
+commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
+process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`
+publishes without it.
+
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
 default. Under NativeAOT the BasicBlock JIT runs on Linux and Windows x64 and on Linux, Windows and macOS arm64 (on macOS where
 threads can switch MAP_JIT memory between writable and executable, which macOS virtual machines cannot), where it
