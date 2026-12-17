@@ -1204,7 +1204,7 @@ internal sealed class X64Verifier
 
     private static bool IsSseOp(int op) => IsScalarFp(op) || op is 0x12a or 0x12c or 0x12e or (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
         or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or (>= 0x1e8 and <= 0x1ee) or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
-        or 0x200 or 0x21c or 0x21d or 0x21e or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240) or 0x30f;
+        or 0x200 or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240) or 0x30f;
 
     private void SetXpub(int x, bool pub) => _xpub = (_xpub & ~(1u << x)) | (pub ? 1u << x : 0);
 
@@ -1277,7 +1277,7 @@ internal sealed class X64Verifier
                 case 0x171 or 0x172 or 0x173:
                     // Shifts by an immediate: of the register in r/m.
                     return true;
-                case 0x170 or 0x16f or 0x21c or 0x21d or 0x21e or (>= 0x220 and <= 0x235):
+                case 0x170 or 0x16f or (>= 0x220 and <= 0x235):
                     // pshufd, movdqa, pmovzx/sx: from r/m alone.
                     SetXpub(x, XPub(d.Rm));
                     return true;

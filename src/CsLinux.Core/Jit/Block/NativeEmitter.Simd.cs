@@ -629,12 +629,6 @@ internal sealed partial class NativeEmitter
                 End(r, rd, q);
                 return true;
             }
-            case 0x0b when !u && size < 3: // ABS
-                Begin();
-                LoadV(X1, rn);
-                P(X0, X1, 0x38, (byte)(0x1c + size)); // pabsb/w/d
-                End(X0, rd, q);
-                return true;
             case 0x0b when u: // NEG
                 if (size == 3 && !q) return false;
                 Begin();
