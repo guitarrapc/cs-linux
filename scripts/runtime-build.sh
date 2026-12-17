@@ -6,6 +6,8 @@
 # (sparse, 60 GB) if it is missing; an existing one is reused, so a second run continues the build.
 # CSLINUX_RUNTIME_PROXY / CSLINUX_RUNTIME_CA: a proxy and a CA bundle for the guest, as in
 # scripts/compat-test.sh. CSLINUX_RUNTIME_CPUS (default 4) and CSLINUX_RUNTIME_TIMEOUT (seconds).
+# CSLINUX_RUNTIME_TESTS: library names (e.g. "System.Collections System.Text.Json") whose tests run
+# in the guest after a successful build (their tests/*.Tests.csproj with /t:Test; needs libs built).
 set -euo pipefail
 bin="${1:?usage: runtime-build.sh <cslinux> <disk image> [ref [subsets [args...]]]}"
 img="${2:?usage: runtime-build.sh <cslinux> <disk image> [ref [subsets [args...]]]}"
@@ -17,6 +19,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$here/runtime-build/guest.sh" "$work/"
 if [ -n "${CSLINUX_RUNTIME_CA:-}" ]; then cp "$CSLINUX_RUNTIME_CA" "$work/ca.crt"; fi
+if [ -n "${CSLINUX_RUNTIME_TESTS:-}" ]; then echo "$CSLINUX_RUNTIME_TESTS" > "$work/tests"; fi
 if [ ! -e "$img" ]; then
   truncate -s 60G "$img"
   mkfs.ext4 -q -F "$img"
