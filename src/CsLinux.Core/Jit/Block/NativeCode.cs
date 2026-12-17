@@ -278,6 +278,7 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Ret();
         }
         a.CopyTo(_write, _arena);
+        if (NativeEmitter.s_insnCount) NativeEmitter.s_stubs = ((long)_arena, a.Code.ToArray());
         if (serializeAt >= 0) _serialize = (nint)(_arena + serializeAt);
         Entry = (nint)_arena;
         Exit = (long)_arena + exit;
