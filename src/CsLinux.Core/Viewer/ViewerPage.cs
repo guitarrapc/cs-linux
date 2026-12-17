@@ -13,7 +13,7 @@ internal static class ViewerPage
 <style>
   html, body { margin: 0; height: 100%; background: #111; color: #bbb; font: 13px system-ui, sans-serif; overflow: hidden; }
   #wrap { position: absolute; inset: 0 0 22px 0; display: flex; align-items: center; justify-content: center; }
-  canvas { background: #000; outline: none; image-rendering: auto; }
+  #screen { background: #000; outline: none; image-rendering: auto; }
   #desk { position: absolute; inset: 0 0 22px 0; display: none; overflow: hidden; background: #1e1f22; }
   #bar { position: absolute; left: 0; right: 0; bottom: 0; height: 22px; line-height: 22px; padding: 0 8px; background: #1b1b1b; white-space: nowrap; overflow: hidden; }
 </style>
@@ -357,9 +357,78 @@ function startWindows() {
         release: (image) => image.close?.(),
       } : undefined,
       onWindowsChange: () => status(),
+      interactive: (ev, press) => wlDrag(ev, press),
+      onEvent: (ev) => { if (ev.type === "commit" && (ev.role === 2 || ev.role === 4)) cropSurface(ev); }, // subsurface, popup
     });
+    keepTicking();
     status();
   }).catch((e) => { wlWhat = "Wayland: " + e.message; console.error("wland:", e); status(); });
+}
+// An app's move or resize (its title bar or border, xdg_toplevel.move/.resize): the window
+// follows the pointer from the press that started it. wland's own grab starts from where the
+// pointer is when the request arrives, which a slow guest asks for late: the window would trail
+// the pointer by the distance moved meanwhile.
+let wlPointer = null;
+document.addEventListener("pointermove", (e) => { wlPointer = e; }, true);
+function wlDrag(ev, press) {
+  if (ev.type !== "move" && ev.type !== "resize") return false;
+  const win = wl.view.window(ev.conn, ev.surface);
+  if (!win || win.maximized || win.fullscreen) return false;
+  const grab = wl.input.grab(press.pointerId, { onEnd: () => end() });
+  if (!grab.active) return true;
+  wl.view.raise(ev.conn, ev.surface);
+  const el = win.element, edges = ev.type === "resize" ? ev.edges : 0;
+  const l0 = el.offsetLeft, t0 = el.offsetTop, w0 = el.offsetWidth, h0 = el.offsetHeight;
+  let w = w0, h = h0, queued = false;
+  const place = (x, y) => { el.style.left = `${x}px`; el.style.top = `${Math.max(0, y)}px`; wl.engine.setWindowPosition(ev.conn, ev.surface, x, Math.max(0, y)); };
+  const resize = () => { queued = false; wl.engine.requestResize(ev.conn, ev.surface, w, h); };
+  const follow = (e) => {
+    if (e.pointerId !== press.pointerId) return;
+    const dx = e.clientX - press.clientX, dy = e.clientY - press.clientY;
+    if (!edges) return place(l0 + dx, t0 + dy);
+    w = Math.max(80, w0 + (edges & 8 ? dx : edges & 4 ? -dx : 0));
+    h = Math.max(60, h0 + (edges & 2 ? dy : edges & 1 ? -dy : 0));
+    if (edges & 5) place(edges & 4 ? l0 + w0 - w : l0, edges & 1 ? t0 + h0 - h : t0);
+    if (!queued) { queued = true; requestAnimationFrame(resize); }
+  };
+  const end = () => {
+    document.removeEventListener("pointermove", follow, true);
+    document.body.style.cursor = "";
+    if (edges) resize();
+  };
+  document.addEventListener("pointermove", follow, true);
+  document.body.style.cursor = edges ? `${{ 1: "n", 2: "s", 4: "w", 8: "e", 5: "nw", 9: "ne", 6: "sw", 10: "se" }[edges] ?? ""}-resize` : "grabbing";
+  if (wlPointer) follow(wlPointer);
+  return true;
+}
+// A subsurface or popup whose buffer is taller or wider than the surface (Chromium keeps the
+// buffer of its address bar suggestions and menus at the largest size and crops it with
+// wp_viewport.set_source): wland scales the whole buffer into the surface, as it does not apply
+// the source rectangle, which squashes the list. Show the buffer at its size and clip it to the
+// surface instead: the top-left crop these apps ask for. Only when one side matches, so a
+// viewport that scales a buffer (a video player's, both sides by the same factor) stays as is.
+function cropSurface(ev) {
+  const canvas = wl.view.canvas(ev.conn, ev.surface);
+  if (!canvas) return;
+  const k = devicePixelRatio || 1, bw = ev.width / k, bh = ev.height / k;
+  const lw = ev.logicalWidth, lh = ev.logicalHeight;
+  const same = (a, b) => Math.abs(a - b) < 0.5;
+  const crops = (same(bw, lw) && bh > lh + 0.5) || (same(bh, lh) && bw > lw + 0.5);
+  canvas.style.width = `${crops ? bw : lw}px`;
+  canvas.style.height = `${crops ? bh : lh}px`;
+  canvas.style.clipPath = crops ? `inset(0 ${bw - lw}px ${bh - lh}px 0)` : "";
+}
+// The apps keep running while the page is hidden (another tab, a covered or minimized window),
+// as they do on the full-screen display: wland would tell them they are suspended and stops
+// its frame loop with requestAnimationFrame, so a video in the guest would stall. A worker's
+// timer, which the browser does not throttle like the page's own, drives the loop meanwhile.
+function keepTicking() {
+  const onVisibility = () => { if (document.hidden) wl.engine.setSuspended(false); };
+  document.addEventListener("visibilitychange", onVisibility);
+  onVisibility();
+  const src = "setInterval(() => postMessage(0), 16);";
+  const worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+  worker.onmessage = () => { if (document.hidden) wl.engine.tick(performance.now()); };
 }
 // The keyboard layout the apps get: what the browser says, else US (wland's built-in layouts).
 const KEYMAP_LAYOUT = (navigator.language || "").toLowerCase().startsWith("ja") ? "jp" : "us";
