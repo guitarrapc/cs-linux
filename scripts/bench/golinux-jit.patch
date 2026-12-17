@@ -1,0 +1,18 @@
+diff --git a/cmd/golinux/main.go b/cmd/golinux/main.go
+index 09b8461..1e7f3ad 100644
+--- a/cmd/golinux/main.go
++++ b/cmd/golinux/main.go
+@@ -254,6 +254,13 @@ func run(args []string) int {
+ 		Process: linux.ProcessConfig{Env: env, WorkDir: *workdir, User: *user},
+ 		Limits:  linux.Limits{MemoryBytes: *memory << 20},
+ 	}
++	// Benchmarks only (cs-linux's scripts/bench): the CLI has no JIT flag.
++	switch os.Getenv("GOLINUX_JIT") {
++	case "block":
++		config.CPU.JIT = linux.BasicBlockJIT
++	case "region":
++		config.CPU.JIT = linux.RegionJIT
++	}
+ 	for _, spec := range allow {
+ 		rule, err := allowRule(spec)
+ 		if err != nil {
