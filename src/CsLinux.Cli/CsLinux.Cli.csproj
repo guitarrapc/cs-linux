@@ -30,6 +30,12 @@
          region JIT compiles counts as one, so with the region JIT the kernel's methods waited in their
          precompiled and instrumented tiers for seconds. Counting starts at once instead. -->
     <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
+    <!-- The GC's gen0 budget, 256 MB (hex; DOTNET_GCgen0size overrides it): a collection stops
+         every thread, the guest's CPUs too, and translating guest code allocates in bursts. Where
+         the runtime's own choice is small (Apple silicon: 263 collections in an SDK dotnet new and
+         build) Chromium's start on 4 guest CPUs took 14% less; where it is already as large
+         (x64 servers) nothing changes. -->
+    <IlcArg Include="--runtimeopt:GCgen0size=10000000" />
   </ItemGroup>
   <ItemGroup>
     <!-- The release's version (the tag's, without its v), which the release workflow passes as
