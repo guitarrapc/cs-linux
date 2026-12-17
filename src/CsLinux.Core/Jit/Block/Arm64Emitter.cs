@@ -446,12 +446,12 @@ internal sealed class Arm64Emitter
                 a.B(_toExit);
                 a.Bind(chain);
                 a.MovImm(Ip1, pc);
-                a.MovImm(T2, (ulong)(_jump + 32L * i));
+                JumpAt(T2, i);
                 Chain(T2);
             });
             return;
         }
-        if (s_direct)
+        if (s_direct && !_code.Shared)
         {
             // A direct link (NativeCode.Link): the dispatcher puts the cell of the code for pc in
             // the mov and points the b at that code (or leaves it at the chain through the jump
@@ -476,7 +476,7 @@ internal sealed class Arm64Emitter
                 a.B(_toExit);
                 a.Bind(chain);
                 a.MovImm(Ip1, pc);
-                a.MovImm(T2, (ulong)(_jump + 32L * i));
+                JumpAt(T2, i);
                 Chain(T2);
             });
             return;
@@ -485,7 +485,7 @@ internal sealed class Arm64Emitter
         if (slot == 0)
         {
             a.MovImm(Ip1, pc);
-            a.MovImm(T2, (ulong)(_jump + 32L * i));
+            JumpAt(T2, i);
             Chain(T2);
             return;
         }
@@ -493,7 +493,7 @@ internal sealed class Arm64Emitter
         // generation's; code that no longer holds is guarded at its entry).
         _code.ZeroCells(slot, 1);
         int unlinked = a.NewLabel();
-        a.MovImm(Ip0, (ulong)slot);
+        SlotAt(Ip0, slot);
         a.Ldr(T1, Ip0, 8);
         a.Ldr(T1, T1, 0);
         a.Ldr(T0, S, L.Gen);
@@ -505,7 +505,7 @@ internal sealed class Arm64Emitter
         {
             a.Bind(unlinked);
             a.MovImm(Ip1, pc);
-            a.MovImm(T2, (ulong)(_jump + 32L * i));
+            JumpAt(T2, i);
             Link(T2, Ip0, dynamic: false);
         });
     }
@@ -590,7 +590,7 @@ internal sealed class Arm64Emitter
         // Two targets remembered, {code, cell, pc} each; a third one replaces the older.
         _code.ZeroCells(slot, 3);
         int second = a.NewLabel(), other = a.NewLabel();
-        a.MovImm(Ip0, (ulong)slot);
+        SlotAt(Ip0, slot);
         a.Ldr(T0, Ip0, 16);
         a.Eor(T0, T0, Ip1);
         a.Cbnz(T0, second);
@@ -672,8 +672,37 @@ internal sealed class Arm64Emitter
         a.MovImm(T0, L.JumpHash);
         a.Mul(r, r, T0);
         a.Lsr(r, r, 64 - L.JumpBits);
-        a.MovImm(T0, (ulong)_jump);
+        if (_code.Shared)
+        {
+            a.MovImm(T0, L.XJump);
+            a.Add(T0, S, T0, 0);
+        }
+        else a.MovImm(T0, (ulong)_jump);
         a.Add(r, T0, r, 5);
+    }
+
+    /// <summary>r = the jump cache entry i: this CPU's, past the state, in a shared arena.</summary>
+    private void JumpAt(int r, int i)
+    {
+        if (!_code.Shared)
+        {
+            _a.MovImm(r, (ulong)(_jump + 32L * i));
+            return;
+        }
+        _a.MovImm(r, (ulong)(L.XJump + 32L * i));
+        _a.Add(r, S, r, 0);
+    }
+
+    /// <summary>r = the link slot's address: this CPU's copy of it, past the state, in a shared arena.</summary>
+    private void SlotAt(int r, long slot)
+    {
+        if (!_code.Shared)
+        {
+            _a.MovImm(r, (ulong)slot);
+            return;
+        }
+        _a.MovImm(r, (ulong)(L.Slots + (slot - _code.SlotsBase)));
+        _a.Add(r, S, r, 0);
     }
 
     // ---- instructions --------------------------------------------------------------

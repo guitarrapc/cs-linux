@@ -303,7 +303,7 @@ internal sealed unsafe partial class BlockCpu
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
         if (NativeCode.Supported)
         {
-            bool one = shared != null && s_sharedArena && !NativeCode.IsArm64;
+            bool one = shared != null && s_sharedArena;
             if (one) (_nc, _arenaSeen) = shared!.Arena(s_makeShared);
             else _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
             {
@@ -523,7 +523,7 @@ internal sealed unsafe partial class BlockCpu
                     _synced = published;
                     _nc!.Synchronize();
                 }
-                if (_nc!.Shared && *(byte*)b.Native != NativeEmitter.GuardNop[0])
+                if (_nc!.Shared && (NativeCode.IsArm64 ? *(uint*)b.Native != Arm64Emitter.GuardNop : *(byte*)b.Native != NativeEmitter.GuardNop[0]))
                 {
                     // Another CPU found the code it was made from changed (DropPage): made again
                     // here from the page as it is now.
@@ -1355,7 +1355,7 @@ internal sealed unsafe partial class BlockCpu
     }
 
     /// <summary>Whether CPUs' states carry their jump cache and link slots (L.SizeWithTables).</summary>
-    private static bool s_tablesInState => !NativeCode.IsArm64 && NativeCode.Supported && s_sharedArena;
+    private static bool s_tablesInState => NativeCode.Supported && s_sharedArena;
 
 
     private static readonly Func<NativeCode> s_makeShared = () =>
