@@ -362,8 +362,9 @@ public sealed unsafe partial class Machine : IDisposable
         _trimTimer?.Dispose();
         // A kernel task leaves at its next entry into the host (CheckExited), or, in a loop that
         // never enters it (as a kernel whose memory a guest program corrupted might run), where
-        // its code next takes a slice of steps: within 65536 (the kernel is translated with a step
-        // budget). go-linux's Kernel.Close does the same.
+        // its code next passes a loop header: the kernel checks there for an interrupt, and the SMP
+        // kernel takes its slices of steps there (both are translated with checks at loop headers).
+        // go-linux's Kernel.Close does the same.
         _kernel?.Interrupt();
         _smp?.Interrupt();
         _p9Listener?.Dispose();
@@ -382,8 +383,8 @@ public sealed unsafe partial class Machine : IDisposable
     public void Dispose()
     {
         Exit(new MachineExit(ExitKind.Stopped));
-        // Every kernel thread leaves kernel code at its next entry into the host, or within 65536
-        // steps of its code (Shutdown). Only then can the memory go: a thread still in kernel code
+        // Every kernel thread leaves kernel code at its next entry into the host, or at the next
+        // loop header its code passes (Shutdown). Only then can the memory go: a thread still in kernel code
         // would fault.
         if (_tasks.Join(TimeSpan.FromSeconds(5)) && (_smp?.Join(TimeSpan.FromSeconds(5)) ?? true))
         {
