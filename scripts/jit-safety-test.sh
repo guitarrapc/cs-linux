@@ -24,7 +24,7 @@ run() { "$bin" --jit=block --timeout 600 -v "$guest:/g:ro" "$@"; }
 
 # The interpreter: --jit=none where the CLI has it (block is its default there), else no --jit.
 interp=(); "$bin" --help 2>&1 | grep -q -- "--jit=none" && interp=(--jit=none)
-want=$("$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" -c /g/inject)
+want=$("$bin" ${interp[@]+"${interp[@]}"} --timeout 600 -v "$guest:/g:ro" -c /g/inject)
 echo "inject, interpreter: $want"
 
 # 1. The injected bug is there without the checks (else the rest proves nothing).
@@ -93,7 +93,7 @@ grep -qE "shadow runs [1-9]" "$work/err" || fail "shell: no shadow run"
 "$root/scripts/jit-fuzz.sh" "$bin" 11 1 3000 || fail "fuzz seed 11 (regression)"
 out=$(CSLINUX_BBJIT_INJECT=movz-dead CSLINUX_BBJIT_DETERMINISTIC=1 run -c "/g/fuzz 1 300" || true)
 echo "$out" | grep -qE "mismatches=[1-9]" || fail "fuzz did not find the injected bug: $(echo "$out" | tail -1)"
-a=$("$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" -c "/g/fuzz 2 300" | grep -o "hash=.*")
+a=$("$bin" ${interp[@]+"${interp[@]}"} --timeout 600 -v "$guest:/g:ro" -c "/g/fuzz 2 300" | grep -o "hash=.*")
 b=$(CSLINUX_BBJIT_DETERMINISTIC=1 run -c "/g/fuzz 2 300" | grep -o "hash=.*")
 [ "$a" = "$b" ] || fail "fuzz hash: interpreter $a, block JIT $b"
 c=$(CSLINUX_BBJIT_INTERP=only run -c "/g/fuzz 2 300" | grep -o "hash=.*")
@@ -127,7 +127,7 @@ for k in 1 2; do
 done
 cat "$work/t1" "$work/t2"
 grep -q partial "$work/t1" "$work/t2" || cmp -s "$work/t1" "$work/t2" || fail "two replays translated different counts"
-"$bin" "${interp[@]}" --timeout 600 -v "$guest:/g:ro" --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err"
+"$bin" ${interp[@]+"${interp[@]}"} --timeout 600 -v "$guest:/g:ro" --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err"
 grep -qE "same run as the recording|the same as the recording up to there" "$work/err" || { cat "$work/err"; fail "the interpreted replay differs from the block JIT's recording"; }
 CSLINUX_BBJIT_INJECT=movz-dead run --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err" || true
 grep "cslinux: replay:" "$work/err"
