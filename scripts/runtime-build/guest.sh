@@ -38,13 +38,23 @@ cd runtime && git log --oneline -1
 # The guest has at most 4 GiB and no swap. NuGet's static graph restore of a whole subset list
 # loads every project at once and was killed (exit 137) for clr+libs, so the subsets are built one
 # after another, and .NET processes are asked to keep their heaps small.
-export DOTNET_GCConserveMemory=7 DOTNET_gcServer=0
+export DOTNET_GCConserveMemory=7 DOTNET_gcServer=0 DOTNET_CLI_TELEMETRY_OPTOUT=1
 (low=999999; while :; do a=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
   [ "$a" -lt "$low" ] && low=$a && echo "$low" > /w/memlow; sleep 10; done) &
 mon=$!
 code=0
 : > /w/build.log
-for s in $(echo "$subsets" | tr '+' ' '); do
+# clr and libs are expanded to their parts (eng/Subsets.props) for the same reason: built as one,
+# MSBuild compiles managed projects while the native build links, and ld.lld was killed for memory.
+expand() {
+  case $1 in
+    clr) echo clr.native clr.corelib clr.tools clr.nativecorelib clr.packages clr.nativeaotlibs clr.crossarchtools host.native ;;
+    libs) echo libs.native libs.sfx libs.oob libs.pretest ;;
+    *) echo "$1" ;;
+  esac
+}
+parts=$(for s in $(echo "$subsets" | tr '+' ' '); do expand "$s"; done)
+for s in $parts; do
   step "build.sh -subset $s $*"
   t=$(now)
   set +e
