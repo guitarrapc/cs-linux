@@ -58,9 +58,9 @@ for s in $parts; do
   step "build.sh -subset $s $*"
   t=$(now)
   set +e
-  # Managed parts: at most 3 MSBuild nodes (4 were killed for memory in libs.oob) and no nodes
-  # that outlive the part.
-  case $s in *.native) m="" ;; *) m="/m:3" ;; esac
+  # Managed parts: fewer MSBuild nodes and none that outlive the part. libs.oob runs ApiCompat
+  # inside the main MSBuild process (1.6 GB), which was killed for memory with 4 and with 3 nodes.
+  case $s in *.native) m="" ;; libs.oob) m="/m:1" ;; *) m="/m:3" ;; esac
   ./build.sh -subset "$s" "$@" /nr:false $m >> /w/build.log 2>&1
   code=$?
   set -e
