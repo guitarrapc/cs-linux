@@ -109,13 +109,31 @@ public sealed unsafe partial class Machine
     }
 
     /// <summary>
-    /// The guest's idle (poll_oneoff with nothing ready) in a deterministic run: the host events of
-    /// this idle are delivered, or time skips to <paramref name="waitNs"/> from now (negative: no timer).
+    /// CPU 0's idle (poll_oneoff with nothing ready) in a deterministic run: on one CPU, the machine
+    /// is idle (<see cref="MachineIdle"/>); with more, CPU 0 waits on its word of interrupts until
+    /// every CPU waits (<see cref="DeterministicSmp"/>).
     /// </summary>
     internal void DeterministicIdle(int token, long waitNs)
     {
+        if (_detSmp != null)
+        {
+            _detSmp.CpuIdle(waitNs);
+            return;
+        }
+        MachineIdle(waitNs < 0 ? ulong.MaxValue : MonotonicNs + (ulong)waitNs, ns => IdleWait(token, ns));
+    }
+
+    /// <summary>
+    /// The whole machine is idle until <paramref name="deadline"/> (virtual ns; MaxValue: none): the
+    /// host events of this idle go to CPU 0 (true), or time skips to the deadline (false).
+    /// <paramref name="realWait"/> waits for the host up to the nanoseconds it is given (negative: no limit).
+    /// </summary>
+    internal bool MachineIdle(ulong deadline, Action<long> realWait)
+    {
         var det = _det!;
         long idle = _idles++;
+        long waitNs = deadline == ulong.MaxValue ? -1 : (long)Math.Min(deadline - Math.Min(deadline, MonotonicNs), long.MaxValue);
+        int* word = (int*)(_memory.Base + _irqWord);
         if (_replay != null)
         {
             if (_replayAt < _replay.Length && _replay[_replayAt].Idle == idle)
@@ -125,28 +143,28 @@ public sealed unsafe partial class Machine
                 // in the recording, having sent the same, or the runs went apart before it.
                 if (_replayDiff == null && (e.Time != det.Now || e.Reads != det.Reads || e.Sent != det.SentHash))
                     _replayDiff = $"host event {_replayAt} (idle {idle}) came at time {det.Now} ns after {det.Reads} clock reads with sent-packet hash {det.SentHash:x16}, recorded {e.Time} ns after {e.Reads} with {e.Sent:x16}";
-                WaitForHost(token, e);
+                WaitForHost(realWait, e);
                 foreach (var (ch, data) in e.Items) Release(ch, data);
                 // Exactly the recorded interrupts: those the releases and the host raised are dropped.
                 Interlocked.Exchange(ref _pendingIrqs, 0);
-                *(int*)(_memory.Base + _irqWord) |= e.Bits;
-                return;
+                Interlocked.Or(ref *word, e.Bits);
+                return true;
             }
             // No host event at this idle in the recording: the timer is reached, or (no timer, a
             // wake with nothing raised) the kernel looks again.
-            if (waitNs >= 0) det.SkipTo(MonotonicNs + (ulong)waitNs);
-            else if (_replayAt == _replay.Length) IdleWait(token, 10_000_000);
+            if (deadline != ulong.MaxValue) det.SkipTo(deadline);
+            else if (_replayAt == _replay.Length) realWait(10_000_000);
             // The recording ends where the host stopped the guest: so does the replay, as the host
             // may wait for what the recorded host got and this one did not.
             if (_replayAt == _replay.Length && _replayEnd is { } end && det.Now >= end) Exit(new MachineExit(ExitKind.Stopped));
-            return;
+            return false;
         }
         bool any;
         lock (_held) any = _held.Count > 0;
         if (!any && Volatile.Read(ref _pendingIrqs) == 0)
         {
             if (waitNs < 0) det.HostWaits++;
-            IdleWait(token, waitNs);
+            realWait(waitNs);
         }
         (HostChannel, byte[])[] items;
         lock (_held)
@@ -166,10 +184,11 @@ public sealed unsafe partial class Machine
                     foreach (var (ch, data) in items) _record.WriteLine(ch.ToString().ToLowerInvariant() + " " + Convert.ToBase64String(data));
                 }
             }
-            *(int*)(_memory.Base + _irqWord) |= got;
-            return;
+            Interlocked.Or(ref *word, got);
+            return true;
         }
-        if (waitNs >= 0) det.SkipTo(MonotonicNs + (ulong)waitNs);
+        if (deadline != ulong.MaxValue) det.SkipTo(deadline);
+        return false;
     }
 
     /// <summary>
@@ -177,7 +196,7 @@ public sealed unsafe partial class Machine
     /// as many vsock connections asked for, and as many bytes sent (it may split them otherwise,
     /// or send a few bytes less, as a path of another length) or quiet for a while.
     /// </summary>
-    private void WaitForHost(int token, Replayed e)
+    private void WaitForHost(Action<long> realWait, Replayed e)
     {
         foreach (var (ch, data) in e.Items)
         {
@@ -198,7 +217,7 @@ public sealed unsafe partial class Machine
                 _replayWarned = true;
                 return;
             }
-            IdleWait(token, 1_000_000);
+            realWait(1_000_000);
         }
     }
 
@@ -222,6 +241,6 @@ public sealed unsafe partial class Machine
                 : $"cslinux: replay: same run as the recording ({_replay.Length} host events at the same virtual times, clock reads and guest output)");
         }
         if (Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC_TRACE") == "1")
-            Console.Error.WriteLine($"cslinux: deterministic: time {det.Now} ns, clock reads {det.Reads}, idles {_idles}, timer skips {det.Skips} ({det.SkippedNs} ns), host waits {det.HostWaits}");
+            Console.Error.WriteLine($"cslinux: deterministic: time {det.Now} ns, clock reads {det.Reads}, idles {_idles}, timer skips {det.Skips} ({det.SkippedNs} ns), host waits {det.HostWaits}" + (_detSmp != null ? $", baton passes {_detSmp.Passes}" : ""));
     }
 }

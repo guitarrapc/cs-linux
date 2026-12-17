@@ -46,8 +46,8 @@ const string Usage = """
                               (else the guest CPU interprets); region (also plain --jit) compiles
                               hot regions through the guest CPU's JIT to .NET code; none: the
                               guest CPU interprets everything
-          --deterministic     run on virtual time with seeded randomness so a run repeats exactly
-                              (one CPU; for reproducing failures)
+          --deterministic     run on virtual time with seeded randomness, one CPU at a time, so a
+                              run repeats exactly (for reproducing failures)
           --record <file>     --deterministic, and write which idle took each host event to <file>
           --replay <file>     --deterministic, giving host events to the idles <file> recorded, so
                               the run repeats the recorded one instruction for instruction

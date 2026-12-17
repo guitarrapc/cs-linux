@@ -77,8 +77,10 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
             if (_cpus[cpu] != null) return Enosys;
             c = _cpus[cpu] = new SmpCpu(machine, host, this, cpu, new Tasks(machine, cpu));
         }
+        machine.DetSmp?.Add(cpu);
         c.Tasks.Start(() =>
         {
+            machine.DetSmp?.Enter(cpu);
             // The start function initialises the memory's data again unless the flag says it is done.
             if (*(int*)(machine.Memory.Base + (ulong)_initFlag) != 2)
                 throw new InvalidOperationException($"CPU {cpu}: the kernel's data-segment flag is not 2: a new instance would initialise the memory again");
@@ -217,6 +219,8 @@ internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, i
             Env_Memory = memory,
         });
         _retFromFork = k.ret_from_fork;
+        // A deterministic run lets the next CPU run after each slice of this one's steps.
+        if (machine.DetSmp is { } det) k.StepBudget.SliceEnd = det.Slice;
         if (machine.Exited) k.Interrupt();
         Kernel = k;
         return k;

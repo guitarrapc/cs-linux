@@ -255,7 +255,7 @@ or apt, would find no package manager or no network.
 | `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 30 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
-| `--deterministic`, `--record <file>`, `--replay <file>` | run on virtual time with seeded randomness, host events only at the guest's idles (one CPU); `--record` also writes which idle took each host event, and `--replay` repeats that run instruction for instruction (see [Speed](#speed)) |
+| `--deterministic`, `--record <file>`, `--replay <file>` | run on virtual time with seeded randomness, host events only at the guest's idles, one CPU at a time; `--record` also writes which idle took each host event, and `--replay` repeats that run instruction for instruction (see [Speed](#speed)) |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
 | `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
 | `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
@@ -899,8 +899,17 @@ it keeps a record that reproduces the disagreement without the workload:
   with shadow runs or a fix to see whether the run changes. Recordings
   cover commands, mounts, `--put`, programs, network traffic (`--allow`)
   and console and display input. The host side runs again and must make
-  the same connections. `--cpus` above 1 is refused: the CPUs' threads
-  interleave as the host schedules them.
+  the same connections.
+
+  With `--cpus` above 1, one CPU runs at a time. The baton passes to the
+  next ready CPU after each slice of 65,536 kernel steps, at a
+  `sched_yield`, and when a CPU waits. The kernel's `memory.atomic.wait`
+  and notify go to this scheduler (wasm2cs's `IThreadScheduler` and
+  `StepBudget.SliceEnd`), so the CPUs interleave the same way on every
+  run. When every CPU waits, the machine takes the host's events or
+  skips to the earliest timeout. An SMP recording replays the same under
+  the JIT mode it was recorded with. Native code takes no kernel steps,
+  so `--jit=none` passes the baton at other points.
 - **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
   A guest program writes 1-12 random instructions (integer data
   processing and flags, AdvSIMD and FP of any encoding, loads, stores and

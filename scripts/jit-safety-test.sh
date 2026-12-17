@@ -132,6 +132,13 @@ grep -qE "same run as the recording|the same as the recording up to there" "$wor
 CSLINUX_BBJIT_INJECT=movz-dead run --replay "$work/rec" -c /g/inject >/dev/null 2>"$work/err" || true
 grep "cslinux: replay:" "$work/err"
 grep -q "differs from the recording" "$work/err" || fail "a replay with the injected bug did not differ"
+# Two CPUs run one at a time, passing a baton at points of the guest's: a recording replays the same.
+run --cpus 2 --record "$work/smp" -c '/g/atomics' >"$work/smp0"
+run --cpus 2 --replay "$work/smp" -c '/g/atomics' >"$work/smp1" 2>"$work/err"
+grep "cslinux: replay:" "$work/err"
+grep -qE "same run as the recording|the same as the recording up to there" "$work/err" || fail "the --cpus 2 replay differs from the recording"
+cmp -s "$work/smp0" "$work/smp1" || fail "the --cpus 2 replay printed something else"
+
 # Console input is recorded too: a replay without it prints the same console (boot log included,
 # its times being virtual).
 printf 'echo console $((6*7))\nhead -c 4 /dev/urandom | od -An -tx1\nexit\n' | "$bin" --jit=block --timeout 600 --record "$work/con" | grep -v "after [0-9.]*s\]" >"$work/con0"

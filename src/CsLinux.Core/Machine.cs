@@ -60,10 +60,10 @@ public sealed unsafe partial class Machine : IDisposable
         bool smp = _cpus > 1;
         if (_config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1")
         {
-            if (smp) throw new ArgumentException("MachineConfig.Deterministic needs one CPU");
             ulong seed = ulong.TryParse(Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC_SEED"), out ulong env) ? env : _config.DeterministicSeed;
             _det = new DeterministicClock(seed, Math.Max(1, _config.DeterministicClockStepNs), _config.DeterministicEpoch);
             CsLinux.Jit.Block.BlockCpu.s_deterministic = true;
+            if (smp) _detSmp = new DeterministicSmp(this);
         }
         else if (_config.DeterministicRecord != null || _config.DeterministicReplay != null) throw new ArgumentException("DeterministicRecord and DeterministicReplay need Deterministic");
         ulong imagePages = smp ? SmpKernelImagePages : KernelImagePages;
@@ -80,7 +80,7 @@ public sealed unsafe partial class Machine : IDisposable
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
         // grow it further, followed by the guard region the unchecked translation relies on.
         // The SMP kernel's memory is shared: one instance of the kernel per CPU runs on it.
-        _memory = new LinearMemory(imagePages, 65536, reservePages: pages, guarded: true, shared: smp);
+        _memory = new LinearMemory(imagePages, 65536, reservePages: pages, guarded: true, shared: smp) { Scheduler = _detSmp };
         _vsock = new VsockHost(DeliverVsock);
         StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
@@ -114,6 +114,7 @@ public sealed unsafe partial class Machine : IDisposable
         {
             _smp = new SmpCpus(this, _host, _cpus, resume: snapshot != null);
             _irqWord = _smp.Start();
+            if (_detSmp != null) _detSmp.IrqWord = (nint)(_memory.Base + _irqWord);
         }
         else
         {
@@ -205,6 +206,8 @@ public sealed unsafe partial class Machine : IDisposable
     /// <summary>Virtual time and seeded randomness (<see cref="MachineConfig.Deterministic"/>); null for host time.</summary>
     internal DeterministicClock? Det => _det;
     private readonly DeterministicClock? _det;
+    private readonly DeterministicSmp? _detSmp;
+    internal DeterministicSmp? DetSmp => _detSmp;
 
     /// <summary>Whether host interrupts wait for the guest's idle (<see cref="MachineConfig.Deterministic"/>).</summary>
     internal bool IrqsPending => Volatile.Read(ref _pendingIrqs) != 0;
@@ -283,6 +286,11 @@ public sealed unsafe partial class Machine : IDisposable
 
     internal void WakeIdle()
     {
+        if (_detSmp != null)
+        {
+            _detSmp.Kick();
+            return;
+        }
         if (_smp != null)
         {
             _smp.WakeCpu0();
@@ -300,7 +308,8 @@ public sealed unsafe partial class Machine : IDisposable
     /// <summary>Raises interrupt lines; the kernel sees them at its next entry into the host.</summary>
     internal void RaiseIrqs(int bits)
     {
-        if (_smp != null)
+        // A deterministic machine takes interrupts at its idle (MachineIdle).
+        if (_smp != null && _detSmp == null)
         {
             // The SMP kernel takes its word atomically: the bits go there at once (as other CPUs'
             // interrupts for CPU 0 do), and CPU 0 is woken wherever it waits on it.
@@ -335,6 +344,7 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        _detSmp?.Stop();
         if (_det != null) EndDeterministic();
         _trimTimer?.Dispose();
         // A kernel task leaves at its next entry into the host (CheckExited), or, in a loop that
