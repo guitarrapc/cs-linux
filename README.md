@@ -460,6 +460,7 @@ itself. Each property gives it one thing:
 | `Gl` | the guest's GL rendered by the viewer page's WebGL2: the base's vtest forwarder (`kwbox vtest bridge`) is started at boot and its stream goes to one viewer page at a time |
 | `Va` | the guest's VA-API decoding done by the viewer page's WebCodecs (unkernel's VA host, bundled); needs `Gpu` |
 | `Sound` | a sound card (playback); `Machine.Sound` hands over what the guest plays, and the viewer page plays it |
+| `Shm` | `/dev/kwshm` (unkernel's kwshm): `Machine.Shm` reads and writes the guest's shmem files (`/dev/shm`, memfds a guest program exports) in place, by name or by export id |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 
 `Mounts`, `Disks`, `Network` and `Programs` are the only ways a machine

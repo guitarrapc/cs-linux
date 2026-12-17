@@ -122,11 +122,16 @@ internal sealed unsafe partial class Host
     public void wasm_driver_serial_close(KernelModule m, int p0) => Absent<int>(nameof(wasm_driver_serial_close));
     public void wasm_driver_serial_config(KernelModule m, int p0, int p1, int p2) => Absent<int>(nameof(wasm_driver_serial_config));
 
-    public int wasm_driver_shm_init(KernelModule m, int p0) => Enodev;
-    public int wasm_driver_shm_request(KernelModule m, long p0, int p1) => Absent<int>(nameof(wasm_driver_shm_request));
-    public void wasm_driver_shm_reply(KernelModule m, int p0, int p1) => Absent<int>(nameof(wasm_driver_shm_reply));
-    public void wasm_driver_shm_detach(KernelModule m, int p0) => Absent<int>(nameof(wasm_driver_shm_detach));
-    public void wasm_driver_shm_attach(KernelModule m, int p0, int p1, int p2, long p3, long p4, int p5) => Absent<int>(nameof(wasm_driver_shm_attach));
+    // ------------------------------------------------------------------ shared memory (kwshm)
+
+    public int wasm_driver_shm_init(KernelModule m, int reqSize) => machine.Shm?.Init((uint)reqSize) ?? Enodev;
+    public int wasm_driver_shm_request(KernelModule m, long buf, int max) => (int)(machine.Shm?.TakeRequest((ulong)buf, (uint)max) ?? 0);
+
+    public void wasm_driver_shm_reply(KernelModule m, int tag, int result) => machine.Shm?.Answer((uint)tag, result);
+    public void wasm_driver_shm_detach(KernelModule m, int id) => machine.Shm?.Detach((uint)id);
+
+    public void wasm_driver_shm_attach(KernelModule m, int id, int flags, int gen, long size, long pages, int npages) =>
+        machine.Shm?.Attach((uint)id, (uint)flags, (uint)gen, (ulong)size, (ulong)pages, (uint)npages);
 
     // ------------------------------------------------------------------ network (Ethernet frames)
 
