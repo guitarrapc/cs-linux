@@ -134,6 +134,45 @@ public class X64VerifierTests
         }));
     }
 
+    /// <summary>
+    /// A shared arena's exits (NativeCode.Shared): this CPU's jump cache and link slots from the
+    /// state, a slot linked from the jump cache entry, then through it.
+    /// </summary>
+    private static void SharedArenaExit(X64 a, long slotOffset = 64, long entryOffset = 32 * 5)
+    {
+        int unlinked = a.NewLabel();
+        a.MovImm(R.Rcx, (ulong)slotOffset);
+        a.Alu(X64.Add, R.Rcx, new Mem(R.R15, L.Slots));
+        a.Load(R.Rdx, new Mem(R.Rcx, 8));
+        a.Load(R.Rdx, new Mem(R.Rdx));
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Gen));
+        a.J(CC.NE, unlinked);
+        a.JmpMem(new Mem(R.Rcx));
+        a.Bind(unlinked);
+        a.MovImm(R.Rax, 0x400100);
+        a.MovImm(R.R11, (ulong)entryOffset);
+        a.Alu(X64.Add, R.R11, new Mem(R.R15, L.XJump));
+        a.Load(R.Rdx, new Mem(R.R11, 8));
+        a.Store(new Mem(R.Rcx), R.Rdx);
+        a.Load(R.Rdx, new Mem(R.R11, 16));
+        a.Store(new Mem(R.Rcx, 8), R.Rdx);
+        a.JmpMem(new Mem(R.R11, 8));
+    }
+
+    [Fact]
+    public void SharedArenaFormsPass() => Assert.Null(Check(a => Body(a, a => SharedArenaExit(a))));
+
+    [Theory]
+    [InlineData(65, 32, "load through a Secret base")]
+    [InlineData(64, 33, "load through a Secret base")]
+    [InlineData(SlotsEnd - Slots, 32, "load through a Secret base")]
+    public void SharedArenaOutsideItsFormsFails(long slotOffset, long entryOffset, string rule)
+    {
+        string? why = Check(a => Body(a, a => SharedArenaExit(a, slotOffset, entryOffset)));
+        Assert.NotNull(why);
+        Assert.Contains(rule, why);
+    }
+
     [Fact]
     public void BarriersForOtherCpusPass()
     {

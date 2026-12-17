@@ -142,7 +142,7 @@ internal sealed unsafe partial class BlockCpu
     {
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
-        public long FirstTier, ColdWaiting, PgdReturns, Native2, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+        public long FirstTier, ColdWaiting, PgdReturns, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
     private struct JumpEntry
@@ -297,17 +297,29 @@ internal sealed unsafe partial class BlockCpu
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
         if (NativeCode.Supported)
         {
-            _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
+            bool one = shared != null && s_sharedArena && !NativeCode.IsArm64;
+            _nc = one ? shared!.Arena(() =>
+            {
+                var nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
+                {
+                    Smp = true,
+                    Shared = true,
+                };
+                nc.AddStaleStub(0);
+                return nc;
+            }) : new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
             {
                 Smp = shared != null,
             };
             _xjump = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
+            *(long*)(_s + L.XJump) = (long)_xjump;
+            if (_nc.Shared) *(long*)(_s + L.Slots) = (long)_nc.CpuSlots();
             *(long*)(_s + L.A64Exit) = _nc.Exit;
             *(long*)(_s + L.A64Miss) = _nc.MissStub[0];
             *(long*)(_s + L.A64MissW) = _nc.MissStub[1];
             *(long*)(_s + L.A64Helper) = _nc.HelperStub;
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
-            _nc.AddStaleStub((long)_xjump);
+            if (!_nc.Shared) _nc.AddStaleStub((long)_xjump);
             *(long*)(_s + L.A64Stale) = _nc.StaleStub;
             _ring = JitCrash.NewRing();
             _crashSlot = JitCrash.Register(_nc.ArenaStart, NativeCode.ArenaBytes, _s, _ring, _nc);
@@ -382,7 +394,7 @@ internal sealed unsafe partial class BlockCpu
         else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         JitCrash.Unregister(_crashSlot);
@@ -392,7 +404,7 @@ internal sealed unsafe partial class BlockCpu
         NativeMemory.AlignedFree(_native);
         if (_nc != null)
         {
-            _nc.Dispose();
+            if (!_nc.Shared) _nc.Dispose();
             NativeMemory.AlignedFree(_xjump);
         }
         foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
@@ -516,6 +528,14 @@ internal sealed unsafe partial class BlockCpu
                 {
                     _synced = published;
                     _nc!.Synchronize();
+                }
+                if (_nc!.Shared && *(byte*)b.Native != NativeEmitter.GuardNop[0])
+                {
+                    // Another CPU found the code it was made from changed (DropPage): made again
+                    // here from the page as it is now.
+                    if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b) _byPc.Remove(b.Pc);
+                    Forget(b);
+                    continue;
                 }
                 // It holds (Lookup found it so): links into it run it again.
                 Unguard(b);
@@ -1059,8 +1079,8 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Lets links into b's x64 code run it again: b holds (it is cached or about to run).</summary>
     private void Unguard(Block b)
     {
-        if (!b.Guarded) return;
-        if (b.ArenaGen == _nc!.Generation) _nc.Unguard(b.Native);
+        if (!b.Guarded || _nc!.Shared) return;
+        if (b.ArenaGen == _nc.Generation) _nc.Unguard(b.Native);
         b.Guarded = false;
     }
 
@@ -1231,14 +1251,14 @@ internal sealed unsafe partial class BlockCpu
         {
             ref byte count = ref _counts[(int)((pc * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))];
             if (s_interpOnly) return null;
-            if (count < _threshold - 1)
+            if (count < _threshold - 1 && !(s_adoptNow && _nc != null && _nc.Shared && _shared!.MayHave(pc)))
             {
                 count++;
                 return null;
             }
             count = 0;
         }
-        if (_byPc.Count >= MaxBlocks || _nc != null && _nc.Full)
+        if (_byPc.Count >= MaxBlocks || _nc != null && _nc.Full && !_nc.Shared)
         {
             if (s_trace) Console.Error.WriteLine($"bbjit: full: blocks {_byPc.Count} {_nc?.FullWhy}");
             Reset();
@@ -1294,7 +1314,10 @@ internal sealed unsafe partial class BlockCpu
             _c.Translated++;
             _c.GuestInsns += code.Length;
             if (nb.More != null) foreach (var (_, c) in nb.More) _c.GuestInsns += c.Length;
-            if (_nc != null && s_async)
+            if (_nc != null && _nc.Shared && Adopt(nb, lin, p))
+            {
+            }
+            else if (_nc != null && s_async)
             {
                 nb.ResetGen = _resetGen;
                 NativeEnqueue(nb);
@@ -1316,6 +1339,39 @@ internal sealed unsafe partial class BlockCpu
         return nb;
     }
 
+    /// <summary>
+    /// CSLINUX_BBJIT_ARENA=shared (x64 SMP): the CPUs make their code into one arena and each runs
+    /// what another made for the same code (<see cref="Adopt"/>).
+    /// </summary>
+    private static readonly bool s_sharedArena = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ARENA") == "shared";
+
+    /// <summary>CSLINUX_BBJIT_ADOPTNOW=0: code another CPU made waits for the threshold here too.</summary>
+    private static readonly bool s_adoptNow = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ADOPTNOW") != "0";
+
+    /// <summary>
+    /// Takes the code another CPU made for the region at pc in page lin, if its instructions are
+    /// still those in the page (marked as translated here, in p, so that a change drops it).
+    /// </summary>
+    private bool Adopt(Block nb, ulong lin, CodePage p)
+    {
+        var made = _shared!.FindArena(nb.Pc, lin);
+        if (made == null) return false;
+        var (code, stale, blocks) = made.Value;
+        if (*(byte*)code != NativeEmitter.GuardNop[0]) return false;
+        foreach (var (bpc, words) in blocks)
+            if (!new ReadOnlySpan<uint>(_base + lin + (bpc & 0xfff), words.Length).SequenceEqual(words)) return false;
+        foreach (var (bpc, words) in blocks) Mark(p, lin, bpc, words.Length);
+        nb.Stale = stale;
+        nb.ArenaGen = _nc!.Generation;
+        nb.Native = code;
+        nb.Code = null;
+        nb.More = null;
+        Interlocked.Increment(ref _published);
+        nb.Ready = true;
+        _c.Adopted++;
+        return true;
+    }
+
     /// <summary>Translates a new block (and its region) to native code now, if the emitter takes all of it.</summary>
     private bool TryNative(Block b)
     {
@@ -1334,6 +1390,7 @@ internal sealed unsafe partial class BlockCpu
         b.ArenaGen = _nc.Generation;
         Interlocked.Add(ref _compileTicks, Stopwatch.GetElapsedTime(start).Ticks);
         if (code == 0) return false;
+        if (_nc.Shared) _shared!.Made(b.Pc, b.Lin, code, stale, blocks);
         b.Native = code;
         b.Code = null;
         b.More = null;
@@ -1573,20 +1630,26 @@ internal sealed unsafe partial class BlockCpu
             Reset();
             return;
         }
-        foreach (ulong lin in _sharedPages) DropPage(lin);
+        foreach (ulong lin in _sharedPages) DropPage(lin, publish: false);
     }
 
     /// <summary>Forgets the translations of the code in page lin.</summary>
-    private void DropPage(ulong lin)
+    private void DropPage(ulong lin, bool publish = true)
     {
         if (!_pages.Remove(lin, out var p)) return;
         _c.Dropped++;
+        if (_nc?.Shared == true)
+        {
+            // The other CPUs drop it too, at their next dispatch: its code here is guarded below.
+            _shared!.DropArena(lin);
+            if (publish) _shared.Publish(lin, this);
+        }
         foreach (var b in p.Blocks)
         {
             if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b)
             {
                 _byPc.Remove(b.Pc);
-                Forget(b);
+                Forget(b, changed: true);
             }
         }
     }
@@ -1651,9 +1714,12 @@ internal sealed unsafe partial class BlockCpu
     /// Drops a translation: from the jump caches (its own entry: a jump cache holds a translation
     /// only at its pc's index) and, by a new link generation, from every link to it.
     /// </summary>
-    private void Forget(Block b)
+    private void Forget(Block b, bool changed = false)
     {
-        if (b.Native != 0 && !Guard(b)) Unlink("forget");
+        // A shared arena's code is guarded only when the code it was made from changed: another
+        // CPU may run it for its own mapping of the page (the others take the change at their next
+        // dispatch, SharedCode.Publish).
+        if (b.Native != 0 && (changed || _nc?.Shared != true) && !Guard(b)) Unlink("forget");
         int ji = JumpIndex(b.Pc);
         if (_jump[ji].Block == b) _jump[ji] = new JumpEntry { Tag = InvalidTag };
         ulong tag = b.Pc ^ _epoch;
@@ -1717,7 +1783,7 @@ internal sealed unsafe partial class BlockCpu
         if (_nc != null)
         {
             // No native code runs now (Lookup is the dispatcher's): the arena empties.
-            _nc.Clear();
+            if (!_nc.Shared) _nc.Clear();
             for (int i = 0; i < 1 << JumpBits; i++) _xjump[4 * i] = InvalidTag;
         }
         NewEpoch();

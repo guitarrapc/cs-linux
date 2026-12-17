@@ -747,6 +747,15 @@ rounds: this host's slow memory phases, described below.)
   turns the check off), and `CSLINUX_BBJIT_A64DRY=1` on x64 also
   translates every region to arm64 code and checks it, without running
   it, to test the arm64 back end on an x64 machine.
+  `CSLINUX_BBJIT_ARENA=shared` (x64, `--cpus` 2 or more; experimental)
+  gives the guest CPUs one code arena: a CPU runs the code another made
+  for the same instructions of the same page once it reaches them, instead
+  of making its own. The code finds the CPU's jump cache and link slots
+  from the state, links across pages through those slots, and is guarded
+  only when its page changes. node runs that land on a CPU that has not
+  run node yet took 0.55-0.85 s instead of 0.9-1.25 s; a pinned or
+  parallel SDK build was unchanged. A full arena is not emptied (new code
+  stays on the first tier).
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly

@@ -87,6 +87,10 @@ internal static class StateLayout
     /// <summary>x64: the host rsp of the native entry's bottom frame, and how far below it calls may push.</summary>
     public const int HostSp = A64Stale + 8;
     public const int HostLimit = HostSp + 8;
+    /// <summary>x64 with a shared arena (<see cref="NativeCode.Shared"/>): the host address of this CPU's x64 jump cache.</summary>
+    public const int XJump = HostLimit + 8;
+    /// <summary>x64 with a shared arena: the host address of this CPU's link slots (<see cref="NativeCode.CpuSlots"/>).</summary>
+    public const int Slots = XJump + 8;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
