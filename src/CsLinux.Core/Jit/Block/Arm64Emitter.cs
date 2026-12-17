@@ -907,37 +907,43 @@ internal sealed class Arm64Emitter
     /// instruction. Uses x9-x11. split: x16 the page's host address and x10 the offset in it, for
     /// a load or store at [x16, x10] (one instruction fewer).
     /// </summary>
-    private void Access(int bytes, bool write, bool split = false)
+    private void Access(int bytes, bool write, bool split = false, int addr = Ip1)
     {
-        Tlb(bytes, write, ExitHere());
+        Tlb(bytes, write, ExitHere(), addr);
         if (!split) _a.Add(Ip0, Ip0, T1);
     }
+
+    /// <summary>The register LoadStore's address is in (x17, or the base's host register).</summary>
+    private int _addr = Ip1;
+
+    /// <summary>CSLINUX_BBJIT_BASEADDR=0: a load or store at its base's address moves the base to x17 first.</summary>
+    private static readonly bool s_baseAddr = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_BASEADDR") != "0";
 
     /// <summary>
     /// x16 = the page's host address and x10 the offset in it, through the TLB (write: the write
     /// entries), or to exit for kwemu. Uses x9-x11.
     /// </summary>
-    private void Tlb(int bytes, bool write, int exit)
+    private void Tlb(int bytes, bool write, int exit, int addr = Ip1)
     {
         var a = _a;
         int h = write ? 16 : 0;
         int miss = a.NewLabel(), hit = a.NewLabel();
-        a.Ubfx(Ip0, Ip1, 12, L.TlbBits);
+        a.Ubfx(Ip0, addr, 12, L.TlbBits);
         a.Add(Ip0, S, Ip0, 5);
         a.Ldr(T1, Ip0, L.Tlb + h);
         // The tag against the page of the access's last byte.
         if (bytes > 1)
         {
-            a.AddImm(T2, Ip1, bytes - 1);
+            a.AddImm(T2, addr, bytes - 1);
             a.EorLsr(T1, T1, T2, 12);
         }
         else
         {
-            a.EorLsr(T1, T1, Ip1, 12);
+            a.EorLsr(T1, T1, addr, 12);
         }
         a.Cbnz(T1, miss);
         a.Ldr(Ip0, Ip0, L.Tlb + h + 8);
-        a.Ubfx(T1, Ip1, 0, 12);
+        a.Ubfx(T1, addr, 0, 12);
         // The miss stub returns the page and the offset apart, as a hit has them.
         a.Bind(hit);
         int info = bytes | (write ? 1 << 16 : 0);
@@ -946,6 +952,8 @@ internal sealed class Arm64Emitter
             // The second way and the fill: a shared stub (x11 the page of the last byte), x16
             // the page's host address (0: to kwemu) and x10 the offset.
             a.Bind(miss);
+            // The stub takes the address in x17.
+            if (addr != Ip1) a.Mov(Ip1, addr);
             a.Lsr(T2, bytes > 1 ? T2 : Ip1, 12);
             a.MovImm(T0, (ulong)info);
             a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
@@ -974,13 +982,18 @@ internal sealed class Arm64Emitter
     {
         var a = _a;
         int bytes = 1 << i.Size;
+        // The address's register: x17, or the base's own host register where the address is the
+        // base (no move; the miss path moves it to x17, a post-index write-back adds from it).
+        int addr = Ip1;
+        bool sameReg = i.Load && (i.Rt == i.Rn || i.Pair && i.Rt2 == i.Rn);
         switch (i.Mode)
         {
             case Mode.Literal:
                 a.MovImm(Ip1, Pc + (ulong)i.Off);
                 break;
             case Mode.Post:
-                Base(i.Rn);
+                if (s_baseAddr && !sameReg && !i.PostRm && R(i.Rn, Ip1, sp: true) is var pb && pb != Ip1) addr = pb;
+                else Base(i.Rn);
                 break;
             case Mode.Reg:
             {
@@ -996,12 +1009,18 @@ internal sealed class Arm64Emitter
                     _a.AddImm(Ip1, R(i.Rn, Ip1, sp: true), (int)i.Imm);
                     break;
                 }
+                if (s_baseAddr && i.Imm == 0 && R(i.Rn, Ip1, sp: true) is var b0 && b0 != Ip1)
+                {
+                    addr = b0;
+                    break;
+                }
                 Base(i.Rn);
                 AddConst(i.Imm);
                 break;
         }
         bool split = i.Regs == 1 && i.Selem == 0;
-        Access(i.Regs * bytes, !i.Load, split);
+        Access(i.Regs * bytes, !i.Load, split, addr);
+        _addr = addr;
         if (i.Simd)
         {
             a.Ldr(T0, S, L.VRegs);
@@ -1104,6 +1123,13 @@ internal sealed class Arm64Emitter
         }
         else if (i.Mode == Mode.Post)
         {
+            if (_addr != Ip1 && i.Imm is > -4096 and < 4096)
+            {
+                // The base's own register: added to in place.
+                _a.AddImm(_addr, _addr, (int)i.Imm);
+                return;
+            }
+            if (_addr != Ip1) _a.Mov(Ip1, _addr);
             AddConst(i.Imm);
             Wr(i.Rn, Ip1, true);
         }
