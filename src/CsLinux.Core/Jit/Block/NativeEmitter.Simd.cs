@@ -891,7 +891,7 @@ internal sealed partial class NativeEmitter
         a.StoreImm(Vr(rd, 8), 0);
         a.Bind(done);
         var i = A64.Decode(w);
-        _cold.Add(() =>
+        ColdAct(() =>
         {
             a.Bind(slow);
             a.MovImm(R.R11, (ulong)i.Hop << 32 | w);
@@ -1067,7 +1067,7 @@ internal sealed partial class NativeEmitter
         var a = _a;
         int slow = a.NewLabel(), done = a.NewLabel(), exit = ExitHere();
         var i = A64.Decode(w);
-        _cold.Add(() =>
+        ColdAct(() =>
         {
             a.Bind(slow);
             for (int r = 0; r < 31; r++)

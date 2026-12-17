@@ -21,14 +21,14 @@ internal sealed partial class NativeEmitter
     private enum Flags : byte { Incoming, Mat, Sub, Add, Logic }
 
     /// <summary>The host register of each guest register in this region (fixed and pooled ones), else Rsp.</summary>
-    private readonly R[] _map = (R[])NativeCode.Map.Clone();
+    private readonly R[] _map;
     /// <summary>The pooled guest registers: loaded on entry, stored on every way out.</summary>
-    private readonly List<int> _pooled = [];
+    private readonly List<int> _pooled;
     /// <summary>
     /// The fixed guest registers whose host register a loop of the region gives to a busier one:
     /// stored on entry, reloaded on every way out.
     /// </summary>
-    private readonly List<int> _lent = [];
+    private readonly List<int> _lent;
     /// <summary>The guest registers the region may write (a bit each).</summary>
     private readonly uint _written;
     /// <summary>The guest registers a path from the region's entry may have written by here (pooled ones are stored on the way out).</summary>
@@ -39,12 +39,88 @@ internal sealed partial class NativeEmitter
     private readonly long _jump;
     private readonly (ulong Pc, Insn[] Code)[] _blocks;
     private readonly int[] _starts;
-    private readonly List<int> _returns = [];
+    private readonly List<int> _returns;
     /// <summary>The region's loops: from a back branch's target to the branch.</summary>
-    private readonly List<(ulong From, ulong To)> _loops = [];
+    private readonly List<(ulong From, ulong To)> _loops;
     /// <summary>For each loop, the registers it sets other than by adding a constant.</summary>
-    private readonly List<uint> _moved = [];
-    private readonly List<Action> _cold = [];
+    private readonly List<uint> _moved;
+    /// <summary>
+    /// The cold paths, emitted after the hot code in order (one may add others). The common ones
+    /// are plain records, not closures: emitting a region allocated about 6 KB of them, and the
+    /// collections that came of it stopped the guest's thread too.
+    /// </summary>
+    private readonly List<ColdPath> _cold;
+
+    private enum ColdKind : byte { Call, Budget, ToStub, Unlinked, Miss, MissRcx, Line, KwemuExit }
+
+    /// <summary>A cold path (<see cref="_cold"/>): Call runs Act; the others' fields are what <see cref="EmitCold"/> says.</summary>
+    private readonly record struct ColdPath(ColdKind Kind, int L1 = 0, int L2 = 0, int L3 = 0, int N = 0, ulong P = 0, uint M = 0, bool Flag = false, Action? Act = null);
+
+    private void ColdAct(Action act) => _cold.Add(new ColdPath(ColdKind.Call, Act: act));
+
+    private void EmitCold(in ColdPath c)
+    {
+        var a = _a;
+        switch (c.Kind)
+        {
+            case ColdKind.Call:
+                c.Act!();
+                break;
+            case ColdKind.Budget:
+                // Out of budget at a block's start (L1), its n (N) instructions given back.
+                a.Bind(c.L1);
+                a.AluImm(X64.Add, NativeCode.Budget, c.N);
+                a.StoreImm(S(L.Reason), Exit.Budget, 4);
+                a.MovImm(R.Rax, c.P);
+                Leave(c.M);
+                break;
+            case ColdKind.ToStub:
+                // An instruction's exit to kwemu (L1): its index (P) in eax, on to the block's shared exit (L2).
+                a.Bind(c.L1);
+                a.MovImm(R.Rax, c.P);
+                a.Jmp(c.L2);
+                break;
+            case ColdKind.Unlinked:
+                // A link site not linked yet (L1): out with the pc (P) and the site (N).
+                a.Bind(c.L1);
+                if (c.Flag) Count(8);
+                a.MovImm(R.Rax, c.P);
+                a.StoreImm(S(L.LinkSite), c.N + 1, 4);
+                a.JmpTo(_code.Exit);
+                break;
+            case ColdKind.Miss or ColdKind.MissRcx:
+                // A TLB miss (L1) back to its hit (L2) or the exit (L3); the stub's inputs: rax the
+                // address, rdx the tag (it finds the set itself); N the size and whether it writes.
+                a.Bind(c.L1);
+                if (c.Kind == ColdKind.MissRcx)
+                {
+                    a.Mov(R.Rdx, R.Rax);
+                    a.Mov(R.Rax, R.Rcx);
+                }
+                a.MovImm(R.R11, (ulong)c.N);
+                a.CallTo(_code.MissStub[(c.N >> 16) & 1]);
+                a.Test(R.Rdx, R.Rdx);
+                a.J(CC.E, c.L3);
+                a.Jmp(c.L2);
+                break;
+            case ColdKind.Line:
+                LineMiss(c);
+                break;
+            case ColdKind.KwemuExit:
+                // A block's shared exit to kwemu (L1): the instruction's index in eax; the block's n
+                // (N) and pc (P), the flags' state (L2, Flag) and the registers written (M).
+                a.Bind(c.L1);
+                a.AluImm(X64.Add, NativeCode.Budget, c.N);
+                a.Alu(X64.Sub, NativeCode.Budget, R.Rax);
+                Spill((Flags)c.L2, c.Flag);
+                a.StoreImm(S(L.Reason), Exit.Kwemu, 4);
+                a.Shift(X64.Shl, R.Rax, 2);
+                a.MovImm(R.Rcx, c.P);
+                a.Alu(X64.Add, R.Rax, R.Rcx);
+                Leave(c.M);
+                break;
+        }
+    }
     private int _bi, _k, _n;
     private ulong _pc0;
     private Insn[] _insns = [];
@@ -62,6 +138,13 @@ internal sealed partial class NativeEmitter
         _blocks = blocks;
         _a = code.Assembler;
         _a.Reset();
+        // The collections of the thread's last region, emptied: emitting allocates little (the
+        // collections that came of it stopped the guest's thread too).
+        var sc = t_scratch ??= new Scratch();
+        sc.Clear();
+        (_map, _pooled, _lent, _returns, _loops, _moved, _cold) = (sc.Map, sc.Pooled, sc.Lent, sc.Returns, sc.Loops, sc.Moved, sc.Cold);
+        (_pending, _marks, _exits, _sites, _scratch) = (sc.Pending, sc.Marks, sc.Exits, sc.Sites, sc);
+        NativeCode.Map.CopyTo(_map, 0);
         // The pool goes to the registers the region names most (twice or more), loops counting more.
         Span<int> count = stackalloc int[32];
         int sp31 = 0;
@@ -73,7 +156,7 @@ internal sealed partial class NativeEmitter
                 if (i.Op is Op.B or Op.BCond or Op.CB or Op.TB && i.Off <= 0)
                 {
                     ulong pc = bpc + 4 * (ulong)k, target = pc + (ulong)i.Off;
-                    if (Array.Exists(blocks, b => b.Pc == target)) loops.Add((target, pc));
+                    if (IndexOf(blocks, target) >= 0) loops.Add((target, pc));
                 }
             }
         foreach (var (bpc, insns) in blocks)
@@ -81,7 +164,7 @@ internal sealed partial class NativeEmitter
             {
                 var i = insns[k];
                 ulong pc = bpc + 4 * (ulong)k;
-                int weight = loops.Exists(l => pc >= l.From && pc <= l.To) ? 16 : 1;
+                int weight = InAnyLoop(loops, pc) ? 16 : 1;
                 uint w = i.W;
                 count[(int)(w & 31)] += weight;
                 count[(int)(w >> 5 & 31)] += weight;
@@ -133,7 +216,7 @@ internal sealed partial class NativeEmitter
                 _lent.Add(idle);
                 _pooled.Add(best);
             }
-        _starts = new int[blocks.Length];
+        _starts = sc.Starts.Length >= blocks.Length ? sc.Starts : sc.Starts = new int[Math.Max(blocks.Length, 2 * sc.Starts.Length)];
         for (int i = 0; i < blocks.Length; i++) _starts[i] = _a.NewLabel();
         for (int j = 0; j < blocks.Length; j++)
             foreach (var (bpc, bcode) in blocks)
@@ -142,6 +225,43 @@ internal sealed partial class NativeEmitter
                     _returns.Add(j);
                     break;
                 }
+    }
+
+    private readonly Scratch _scratch;
+
+    [ThreadStatic] private static Scratch? t_scratch;
+
+    /// <summary>A thread's emitter collections, used again for each region it emits.</summary>
+    private sealed class Scratch
+    {
+        public readonly R[] Map = new R[NativeCode.Map.Length];
+        public readonly List<int> Pooled = [], Lent = [], Returns = [];
+        public readonly List<(ulong From, ulong To)> Loops = [];
+        public readonly List<uint> Moved = [];
+        public readonly List<ColdPath> Cold = [];
+        public readonly List<(ulong Pc, nint Counter, int From, byte[] Code)> Pending = [];
+        public readonly List<(int Start, int End, nint Counter)> Marks = [];
+        public readonly Dictionary<(Flags, bool, uint), int> Exits = [];
+        public readonly List<(int Mov, int Jmp, int N)> Sites = [];
+        public readonly Dictionary<ulong, int> Index = [];
+        public readonly List<List<int>> Succ = [];
+        public int[] Starts = new int[32];
+        public uint[] Into = new uint[32], All = new uint[32];
+
+        public void Clear()
+        {
+            Pooled.Clear();
+            Lent.Clear();
+            Returns.Clear();
+            Loops.Clear();
+            Moved.Clear();
+            // Its actions hold the last emitter: let it go.
+            if (Cold.Count > 0) Cold.Clear();
+            Pending.Clear();
+            Marks.Clear();
+            Exits.Clear();
+            Sites.Clear();
+        }
     }
 
     /// <summary>
@@ -171,6 +291,29 @@ internal sealed partial class NativeEmitter
         return m;
     }
 
+    /// <summary>The index of the block at pc in the region, else -1 (no lambda: emitting allocates little).</summary>
+    private static int IndexOf((ulong Pc, Insn[] Code)[] blocks, ulong pc)
+    {
+        for (int j = 0; j < blocks.Length; j++)
+            if (blocks[j].Pc == pc) return j;
+        return -1;
+    }
+
+    /// <summary>Whether every block of the region is in pc's page.</summary>
+    private static bool AllInPage((ulong Pc, Insn[] Code)[] blocks, ulong pc)
+    {
+        foreach (var b in blocks)
+            if (b.Pc >> 12 != pc >> 12) return false;
+        return true;
+    }
+
+    private static bool InAnyLoop(List<(ulong From, ulong To)> loops, ulong pc)
+    {
+        foreach (var (from, to) in loops)
+            if (pc >= from && pc <= to) return true;
+        return false;
+    }
+
     /// <summary>
     /// For each block, the registers a path from the region's entry may have written before it
     /// starts: its predecessors' (the targets of their last branch, their fall-through, and the
@@ -179,17 +322,24 @@ internal sealed partial class NativeEmitter
     private uint[] WrittenBefore()
     {
         int nb = _blocks.Length;
-        var into = new uint[nb];
-        var all = new uint[nb];
+        var sc = _scratch;
+        if (sc.Into.Length < nb) (sc.Into, sc.All) = (new uint[2 * nb], new uint[2 * nb]);
+        var into = sc.Into.AsSpan(0, nb);
+        var all = sc.All.AsSpan(0, nb);
+        into.Clear();
+        all.Clear();
         // Each block's successors in the region, found once: its fall-through, its branches'
         // targets, and the blocks after calls for an indirect branch.
-        var index = new Dictionary<ulong, int>(nb);
+        var index = sc.Index;
+        index.Clear();
         for (int b = 0; b < nb; b++) index[_blocks[b].Pc] = b;
-        var succ = new List<int>[nb];
+        var succ = sc.Succ;
+        while (succ.Count < nb) succ.Add([]);
         for (int b = 0; b < nb; b++)
         {
             var (pc, code) = _blocks[b];
-            var list = succ[b] = [];
+            var list = succ[b];
+            list.Clear();
             if (index.TryGetValue(pc + 4 * (ulong)code.Length, out int f)) list.Add(f);
             for (int k = 0; k < code.Length; k++)
             {
@@ -215,7 +365,7 @@ internal sealed partial class NativeEmitter
                 }
             }
         }
-        return into;
+        return sc.Into; // the first nb, by block
     }
 
     /// <summary>Whether the emitter translates every instruction of the blocks.</summary>
@@ -348,14 +498,7 @@ internal sealed partial class NativeEmitter
             int n = _n;
             a.AluImm(X64.Sub, NativeCode.Budget, n);
             a.J(CC.L, nob);
-            _cold.Add(() =>
-            {
-                a.Bind(nob);
-                a.AluImm(X64.Add, NativeCode.Budget, n);
-                a.StoreImm(S(L.Reason), Exit.Budget, 4);
-                a.MovImm(R.Rax, pc0);
-                Leave(m0);
-            });
+            _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: n, P: pc0, M: m0));
             bool ended = false;
             for (_k = 0; _k < _n; _k++)
             {
@@ -369,7 +512,7 @@ internal sealed partial class NativeEmitter
         // code that runs packs into fewer cache lines and pages.
         int hotEnd = a.Length;
         if (s_split) a.MarkCold();
-        for (int i = 0; i < _cold.Count; i++) _cold[i]();
+        for (int i = 0; i < _cold.Count; i++) EmitCold(_cold[i]);
         _stale = a.NewLabel();
         a.Bind(_stale);
         EmitStale();
@@ -396,8 +539,8 @@ internal sealed partial class NativeEmitter
     internal static readonly string? s_countPath = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_COUNT");
     internal static readonly bool s_insnCount = s_countPath != null;
     private static readonly List<(ulong Pc, nint Counter, long At, byte[] Code)> s_counted = [];
-    private readonly List<(ulong Pc, nint Counter, int From, byte[] Code)> _pending = [];
-    private readonly List<(int Start, int End, nint Counter)> _marks = [];
+    private readonly List<(ulong Pc, nint Counter, int From, byte[] Code)> _pending;
+    private readonly List<(int Start, int End, nint Counter)> _marks;
 
     /// <summary>The shared stubs' address and code (for <see cref="WriteCounts"/>).</summary>
     internal static (long At, byte[] Code) s_stubs = (0, []);
@@ -584,47 +727,32 @@ internal sealed partial class NativeEmitter
             // One exit per block and state of the flags and the pool: the instruction's index in eax.
             stub = a.NewLabel();
             _exits.Add(key, stub);
-            int n = _n;
-            ulong pc0 = _pc0;
-            var (fl, fl64, m) = key;
-            _cold.Add(() =>
-            {
-                a.Bind(stub);
-                a.AluImm(X64.Add, NativeCode.Budget, n);
-                a.Alu(X64.Sub, NativeCode.Budget, R.Rax);
-                Spill(fl, fl64);
-                a.StoreImm(S(L.Reason), Exit.Kwemu, 4);
-                a.Shift(X64.Shl, R.Rax, 2);
-                a.MovImm(R.Rcx, pc0);
-                a.Alu(X64.Add, R.Rax, R.Rcx);
-                Leave(m);
-            });
+            ExitStub(stub, _n, _pc0, key.Item1, key.Item2, key.Item3);
         }
-        _cold.Add(() =>
-        {
-            a.Bind(label);
-            a.MovImm(R.Rax, (ulong)k);
-            a.Jmp(stub);
-        });
+        _cold.Add(new ColdPath(ColdKind.ToStub, L1: label, L2: stub, P: (ulong)k));
         return label;
     }
 
+    /// <summary>A block's shared exit to kwemu (<see cref="ExitHere"/>): the instruction's index in eax.</summary>
+    private void ExitStub(int stub, int n, ulong pc0, Flags fl, bool fl64, uint m) =>
+        _cold.Add(new ColdPath(ColdKind.KwemuExit, L1: stub, L2: (int)fl, N: n, P: pc0, M: m, Flag: fl64));
+
     /// <summary>The block's shared exits to kwemu, by the flags' state and the registers written (<see cref="ExitHere"/>).</summary>
-    private readonly Dictionary<(Flags, bool, uint), int> _exits = [];
+    private readonly Dictionary<(Flags, bool, uint), int> _exits;
 
     /// <summary>Continues at a static pc: a block of the region, or through the jump cache.</summary>
     private void ExitNext(ulong pc, bool end = false)
     {
         var a = _a;
         Spill(_fl, _fl64);
-        int j = Array.FindIndex(_blocks, b => b.Pc == pc);
+        int j = IndexOf(_blocks, pc);
         if (j >= 0)
         {
             // At the end of a block, the next one follows.
             if (!end || j != _bi + 1) a.Jmp(_starts[j]);
             return;
         }
-        if (!s_direct || _code.Shared && !(s_samePage && pc >> 12 == _blocks[0].Pc >> 12 && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12)))
+        if (!s_direct || _code.Shared && !(s_samePage && pc >> 12 == _blocks[0].Pc >> 12 && AllInPage(_blocks, pc)))
         {
             ExitSlot(pc);
             return;
@@ -634,7 +762,7 @@ internal sealed partial class NativeEmitter
             StorePool();
             Count(0);
             int unlinked = a.NewLabel();
-            if (s_samePage && pc >> 12 == _blocks[0].Pc >> 12 && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12))
+            if (s_samePage && pc >> 12 == _blocks[0].Pc >> 12 && AllInPage(_blocks, pc))
             {
                 // Into the region's own page: no cell to check. The region runs only while that
                 // page's cell holds (every way into translated code checks it, and it changes only
@@ -644,14 +772,7 @@ internal sealed partial class NativeEmitter
                 a.Jmp(unlinked);
                 int sn = _code.ReserveSite();
                 _sites.Add((-1, at, sn));
-                _cold.Add(() =>
-                {
-                    a.Bind(unlinked);
-                    Count(8);
-                    a.MovImm(R.Rax, pc);
-                    a.StoreImm(S(L.LinkSite), sn + 1, 4);
-                    a.JmpTo(_code.Exit);
-                });
+                _cold.Add(new ColdPath(ColdKind.Unlinked, L1: unlinked, N: sn, P: pc, Flag: true));
                 return;
             }
             int mov = a.Length;
@@ -663,14 +784,7 @@ internal sealed partial class NativeEmitter
             a.Jmp(unlinked);
             int n = _code.ReserveSite();
             _sites.Add((mov, jmp, n));
-            _cold.Add(() =>
-            {
-                a.Bind(unlinked);
-                Count(8);
-                a.MovImm(R.Rax, pc);
-                a.StoreImm(S(L.LinkSite), n + 1, 4);
-                a.JmpTo(_code.Exit);
-            });
+            _cold.Add(new ColdPath(ColdKind.Unlinked, L1: unlinked, N: n, P: pc, Flag: true));
             return;
         }
     }
@@ -681,7 +795,7 @@ internal sealed partial class NativeEmitter
     /// </summary>
     private bool BareLink(ulong pc) =>
         s_direct && s_samePage && s_jccLink && !BlockEmitter.s_count && _pooled.Count == 0 && _lent.Count == 0
-        && !Array.Exists(_blocks, b => b.Pc == pc) && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12);
+        && IndexOf(_blocks, pc) < 0 && AllInPage(_blocks, pc);
 
     /// <summary>A conditional link into the region's own page (<see cref="BareLink"/>): the jcc is the site.</summary>
     private void LinkJump(CC cc, ulong pc)
@@ -692,20 +806,14 @@ internal sealed partial class NativeEmitter
         a.J(cc, unlinked);
         int sn = _code.ReserveSite();
         _sites.Add((-1, at, sn));
-        _cold.Add(() =>
-        {
-            a.Bind(unlinked);
-            a.MovImm(R.Rax, pc);
-            a.StoreImm(S(L.LinkSite), sn + 1, 4);
-            a.JmpTo(_code.Exit);
-        });
+        _cold.Add(new ColdPath(ColdKind.Unlinked, L1: unlinked, N: sn, P: pc));
     }
 
     /// <summary>CSLINUX_BBJIT_JCCLINK=0: a conditional exit jumps over a jmp link instead of being one.</summary>
     private static readonly bool s_jccLink = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_JCCLINK") != "0";
 
     /// <summary>The link sites of the region's exits (offsets of their mov and jmp).</summary>
-    private readonly List<(int Mov, int Jmp, int N)> _sites = [];
+    private readonly List<(int Mov, int Jmp, int N)> _sites;
 
     /// <summary>CSLINUX_BBJIT_CALLLINK=0: a BL's call goes to the cold part, which links on from there.</summary>
     private static readonly bool s_callLink = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_CALLLINK") != "0";
@@ -748,7 +856,7 @@ internal sealed partial class NativeEmitter
         a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
         a.J(CC.NE, unlinked);
         a.JmpMem(new Mem(R.Rcx));
-        _cold.Add(() =>
+        ColdAct(() =>
         {
             a.Bind(unlinked);
             Count(8);
@@ -856,7 +964,7 @@ internal sealed partial class NativeEmitter
             a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
             a.J(CC.NE, other);
             a.JmpMem(new Mem(R.Rcx));
-            _cold.Add(() =>
+            ColdAct(() =>
             {
                 a.Bind(second);
                 a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 40));
@@ -917,15 +1025,15 @@ internal sealed partial class NativeEmitter
         // on (after the call, and out) start by taking them apart again, as on entry.
         if (pool) StorePool();
         int deep = a.NewLabel(), call = a.NewLabel();
-        if (to is { } pc && s_direct && s_callLink && !Array.Exists(_blocks, b => b.Pc == pc)
+        if (to is { } pc && s_direct && s_callLink && IndexOf(_blocks, pc) < 0
             // A shared arena's code names no CPU's cells: only calls into the region's own page link.
-            && !(_code.Shared && !(s_samePage && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12))))
+            && !(_code.Shared && !(s_samePage && AllInPage(_blocks, pc))))
         {
             // The call itself is the link (NativeCode.Link points its rel32 at the code for pc), the
             // cell checked first as ExitNext does: no jump to the cold part and on from there.
             Count(0);
             int mov = -1;
-            if (!(s_samePage && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12)))
+            if (!(s_samePage && AllInPage(_blocks, pc)))
             {
                 mov = a.Length;
                 a.MovAbs(R.Rdx, (ulong)_code.ZeroCell);
@@ -944,7 +1052,7 @@ internal sealed partial class NativeEmitter
             a.Lea(R.Rsp, new Mem(R.Rsp, 8));
             if (pool) Prologue();
             ExitNext(ret, end: true);
-            _cold.Add(() =>
+            ColdAct(() =>
             {
                 // Unlinked (the host's return address may be pushed: the exit stub takes the stack back).
                 a.Bind(call);
@@ -967,7 +1075,7 @@ internal sealed partial class NativeEmitter
         a.Lea(R.Rsp, new Mem(R.Rsp, 8));
         if (pool) Prologue();
         ExitNext(ret, end: true);
-        _cold.Add(() =>
+        ColdAct(() =>
         {
             a.Bind(call);
             a.Bind(deep);
@@ -1547,7 +1655,7 @@ internal sealed partial class NativeEmitter
                     taken = Bits(w, 24, 24) == 1 ? CC.B : CC.AE;
                     _host = false;
                 }
-                int target = Array.FindIndex(_blocks, b => b.Pc == Pc + (ulong)i.Off);
+                int target = IndexOf(_blocks, Pc + (ulong)i.Off);
                 if (_k == _n - 1 && target >= 0)
                 {
                     // Taken, straight to a block of the region (the flags left as both ways need them:
@@ -1914,36 +2022,7 @@ internal sealed partial class NativeEmitter
             // compare (Spectre variant 1).
             a.AluImm(X64.And, R.Rcx, 0xfff, false);
             a.Bind(done);
-            _cold.Add(() =>
-            {
-                a.Bind(other);
-                if (inRcx)
-                {
-                    // rax = the address again: rcx is it xor the line's page.
-                    a.Mov(R.Rax, R.Rcx);
-                    a.Alu(X64.Xor, R.Rax, S(va));
-                }
-                Count(32);
-                // A read through sp's page on a page it may not write (copy-on-write after a fork,
-                // say): through the read TLB, the page left as it was.
-                int read = fill && !write ? a.NewLabel() : kwemu;
-                int got = a.NewLabel();
-                Access(bytes, fill, -1, read);
-                a.Bind(got);
-                // The line: the page's guest address and host address.
-                a.Store(S(va + 8), R.Rdx);
-                a.Mov(R.Rcx, R.Rax);
-                a.AluImm(X64.And, R.Rcx, -4096);
-                a.Store(S(va), R.Rcx);
-                Offset();
-                a.Jmp(done);
-                if (read != kwemu)
-                {
-                    a.Bind(read);
-                    Access(bytes, false, -1, kwemu);
-                    a.Jmp(done);
-                }
-            });
+            _cold.Add(new ColdPath(ColdKind.Line, L1: other, L2: done, L3: kwemu, N: bytes | (write ? 1 << 16 : 0) | (fill ? 1 << 17 : 0), P: (ulong)va, Flag: inRcx));
             return;
         }
         int h = write ? 16 : 0;
@@ -1972,19 +2051,7 @@ internal sealed partial class NativeEmitter
             a.AluImm(X64.And, R.Rcx, 0xfff, false);
             a.Bind(hit);
             if (exit < 0) exit = ExitHere();
-            int info1 = bytes | (write ? 1 << 16 : 0);
-            _cold.Add(() =>
-            {
-                // The stub's inputs: rax the address, rdx the tag (it finds the set itself).
-                a.Bind(miss);
-                a.Mov(R.Rdx, R.Rax);
-                a.Mov(R.Rax, R.Rcx);
-                a.MovImm(R.R11, (ulong)info1);
-                a.CallTo(_code.MissStub[write ? 1 : 0]);
-                a.Test(R.Rdx, R.Rdx);
-                a.J(CC.E, exit);
-                a.Jmp(hit);
-            });
+            _cold.Add(new ColdPath(ColdKind.MissRcx, L1: miss, L2: hit, L3: exit, N: bytes | (write ? 1 << 16 : 0)));
             return;
         }
         if (s_bmi2)
@@ -2006,17 +2073,43 @@ internal sealed partial class NativeEmitter
         Offset();
         a.Bind(hit);
         if (exit < 0) exit = ExitHere();
-        int info = bytes | (write ? 1 << 16 : 0);
-        _cold.Add(() =>
+        // The second way and the fill are shared stubs: rdx the host address, or 0.
+        _cold.Add(new ColdPath(ColdKind.Miss, L1: miss, L2: hit, L3: exit, N: bytes | (write ? 1 << 16 : 0)));
+    }
+
+    /// <summary>A page line's miss (<see cref="Access"/> with a base, <see cref="ColdKind.Line"/>): through the TLB, which refills the line.</summary>
+    private void LineMiss(in ColdPath c)
+    {
+        var a = _a;
+        int other = c.L1, done = c.L2, kwemu = c.L3, va = (int)c.P, bytes = c.N & 0xffff;
+        bool write = (c.N >> 16 & 1) != 0, fill = (c.N >> 17 & 1) != 0, inRcx = c.Flag;
+        a.Bind(other);
+        if (inRcx)
         {
-            // The second way and the fill are shared stubs: rdx the host address, or 0.
-            a.Bind(miss);
-            a.MovImm(R.R11, (ulong)info);
-            a.CallTo(_code.MissStub[write ? 1 : 0]);
-            a.Test(R.Rdx, R.Rdx);
-            a.J(CC.E, exit);
-            a.Jmp(hit);
-        });
+            // rax = the address again: rcx is it xor the line's page.
+            a.Mov(R.Rax, R.Rcx);
+            a.Alu(X64.Xor, R.Rax, S(va));
+        }
+        Count(32);
+        // A read through sp's page on a page it may not write (copy-on-write after a fork,
+        // say): through the read TLB, the page left as it was.
+        int read = fill && !write ? a.NewLabel() : kwemu;
+        int got = a.NewLabel();
+        Access(bytes, fill, -1, read);
+        a.Bind(got);
+        // The line: the page's guest address and host address.
+        a.Store(S(va + 8), R.Rdx);
+        a.Mov(R.Rcx, R.Rax);
+        a.AluImm(X64.And, R.Rcx, -4096);
+        a.Store(S(va), R.Rcx);
+        Offset();
+        a.Jmp(done);
+        if (read != kwemu)
+        {
+            a.Bind(read);
+            Access(bytes, false, -1, kwemu);
+            a.Jmp(done);
+        }
     }
 
     /// <summary>CSLINUX_BBJIT_BMI2=0: not the BMI2 instructions, though the host has them.</summary>
@@ -2199,7 +2292,7 @@ internal sealed partial class NativeEmitter
         int left = _n - _k - 1;
         ulong next = Pc + 4;
         var (fl, fl64, wmask, cur) = (_fl, _fl64, _wmask, _cur);
-        _cold.Add(() =>
+        ColdAct(() =>
         {
             // On two pages: the first alone, then the code at the next instruction.
             var (fl1, fl641, wmask1, cur1) = (_fl, _fl64, _wmask, _cur);

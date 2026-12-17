@@ -64,9 +64,17 @@ internal sealed unsafe partial class BlockCpu
     /// runs on the first tier (Interp; a call into kw_run cost about 2 us the first time, 1 us
     /// after, mostly cache misses, before there was one), and native links do not end when code is
     /// dropped (entries are guarded), so more code costs less than it did. The SDK's new and build took 10-15% less on x64 than with
-    /// <see cref="Threshold"/>; 2 was no better. CSLINUX_BBJIT_THRESHOLD sets another.
+    /// <see cref="Threshold"/>; 2 was no better. On arm64 8 (<see cref="Arm64NativeThreshold"/>).
+    /// CSLINUX_BBJIT_THRESHOLD sets another.
     /// </summary>
     public const int NativeThreshold = 4;
+
+    /// <summary>
+    /// <see cref="NativeThreshold"/> on arm64 hosts: on an M4 the SDK's build took 3% less with 8
+    /// than with 4 (the workers' cycles 4.5% fewer, the guest thread's 1.8%), and 2 was 6% worse.
+    /// On x64 8 was within the noise.
+    /// </summary>
+    public const int Arm64NativeThreshold = 8;
 
     /// <summary>CSLINUX_BBJIT_WARMUP: replaces <see cref="MachineConfig.JitWarmup"/> (-1: not set).</summary>
     private static readonly long s_warmup =
@@ -76,7 +84,8 @@ internal sealed unsafe partial class BlockCpu
     private long _warmup;
 
     private static readonly int s_nativeThreshold =
-        int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_THRESHOLD"), out int t) && t is >= 1 and <= 255 ? t : NativeThreshold;
+        int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_THRESHOLD"), out int t) && t is >= 1 and <= 255 ? t
+        : System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? Arm64NativeThreshold : NativeThreshold;
 
     /// <summary>This CPU's threshold: <see cref="NativeThreshold"/> with native code, else <see cref="Threshold"/>.</summary>
     private readonly int _threshold = Threshold;
@@ -385,6 +394,8 @@ internal sealed unsafe partial class BlockCpu
         if (s_trace && _nc != null && NativeCode.IsArm64) Console.Error.WriteLine($"bbjit: arm64 sites {_nc.SiteCount} linked {_nc.Links} far {_nc.FarLinks}");
         else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
+        // What the process allocated and how long collections stopped every thread (the guest's too).
+        if (s_trace) Console.Error.WriteLine($"bbjit: gc allocated {GC.GetTotalAllocatedBytes() >> 20} MB, collections {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}, paused {GC.GetTotalPauseDuration().TotalMilliseconds:F0} ms");
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
