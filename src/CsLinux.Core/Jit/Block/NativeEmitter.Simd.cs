@@ -138,6 +138,13 @@ internal sealed partial class NativeEmitter
                 P(X0, X1, (byte)((u ? 0xf8 : 0xfc) + (size == 3 ? (u ? 3 : -0x28) : size)));
                 End(X0, rd, q);
                 return true;
+            case 0x11 when u: // CMEQ
+                Begin();
+                LoadV(X0, rn);
+                LoadV(X1, rm);
+                CmpEq(X0, X1, size);
+                End(X0, rd, q);
+                return true;
             case 0x11 when !u: // CMTST
                 Begin();
                 LoadV(X0, rn);
@@ -264,6 +271,13 @@ internal sealed partial class NativeEmitter
     {
         P(X5, X5, 0x76); // all ones
         P(x, X5, 0xef);
+    }
+
+    /// <summary>x = x > y, signed, per element (pcmpgtq for doublewords: SSE4.2).</summary>
+    private void CmpGt(int x, int y, int size)
+    {
+        if (size == 3) P(x, y, 0x38, 0x37);
+        else P(x, y, (byte)(0x64 + size));
     }
 
     private void CmpEq(int x, int y, int size)
@@ -595,6 +609,24 @@ internal sealed partial class NativeEmitter
                 Const(X1, BitConverter.ToUInt64(m), BitConverter.ToUInt64(m[8..]));
                 P(X0, X1, 0x38, 0x00);
                 End(X0, rd, q);
+                return true;
+            }
+            case 0x08 or 0x09 or 0x0a when !(op == 0x0a && u): // CMGT, CMGE, CMEQ, CMLE, CMLT (#0)
+            {
+                if (size == 3 && !q) return false;
+                Begin();
+                LoadV(X0, rn);
+                P(X1, X1, 0xef); // zero
+                int r = X0;
+                switch (op, u)
+                {
+                    case (0x08, false): CmpGt(X0, X1, size); break; // n > 0
+                    case (0x08, true): CmpGt(X1, X0, size); Not(X1); r = X1; break; // !(0 > n)
+                    case (0x09, false): CmpEq(X0, X1, size); break; // n == 0
+                    case (0x09, true): CmpGt(X0, X1, size); Not(X0); break; // !(n > 0)
+                    default: CmpGt(X1, X0, size); r = X1; break; // 0 > n
+                }
+                End(r, rd, q);
                 return true;
             }
             case 0x0b when u: // NEG
