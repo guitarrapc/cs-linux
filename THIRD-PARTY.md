@@ -53,10 +53,10 @@ Its complete source, at the revisions built:
   [5c986616994475d0e5f56f22dfddd2fadcd2c07b](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/?id=5c986616994475d0e5f56f22dfddd2fadcd2c07b)
   (v7.3.8), from kernel.org, which unkernel's build patches.
 - BusyBox 1.37.0: <https://busybox.net>, and Alpine's aports at
-  [c3ef5d10](https://gitlab.alpinelinux.org/alpine/aports/-/tree/c3ef5d10e6ef6528852c51f0564963e2f8c1be19/main/busybox),
+  [b52cea3a](https://gitlab.alpinelinux.org/alpine/aports/-/tree/b52cea3aa8201f39769a614bd1a3d422eafc8a1c/main/busybox),
   the package's build of `1.37.0-r32`.
 - The translation: [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs)
-  v0.11.0, which translates the assets with wasm2cs (replacing a few of
+  v0.12.0, which translates the assets with wasm2cs (replacing a few of
   the kernel's runtime helpers with C# bodies, `overrides/`) and
   publishes the package.
 
