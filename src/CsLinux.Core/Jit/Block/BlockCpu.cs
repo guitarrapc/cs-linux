@@ -387,6 +387,7 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Gives back the state's memory; the CPU must not run again.</summary>
     public void Free()
     {
+        NativeEmitter.WriteCounts();
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");

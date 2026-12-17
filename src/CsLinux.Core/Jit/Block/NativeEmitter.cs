@@ -253,6 +253,9 @@ internal sealed partial class NativeEmitter
             if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump), "x64", blocks[0].Pc)) return 0;
         }
         nint at = code.Add(e._a, blocks[0].Pc, out nint cold);
+        if (at != 0 && e._pending.Count > 0)
+            lock (s_counted)
+                foreach (var (pc, counter, from, bytes) in e._pending) s_counted.Add((pc, counter, at + from, bytes));
         if (at != 0) code.AddSites(e._a, at, cold, e._sites);
         stale = at == 0 ? 0 : (nint)e._a.RunAt(e._a.Offset(e._stale), at, cold);
         return at;
@@ -328,6 +331,17 @@ internal sealed partial class NativeEmitter
             _fl = Flags.Incoming;
             _host = false;
             a.Bind(_starts[_bi]);
+            if (s_insnCount)
+            {
+                // A counter of the block's runs (push rax; movabs; add [rax], 1; pop rax): flags are dead here.
+                int m = a.Length;
+                nint counter = Counter();
+                a.Byte(0x50);
+                a.MovImm(R.Rax, (ulong)counter);
+                a.AluImm(X64.Add, new Mem(R.Rax), 1);
+                a.Byte(0x58);
+                _marks.Add((m, a.Length, counter));
+            }
             int nob = a.NewLabel();
             ulong pc0 = _pc0;
             int n = _n;
@@ -352,11 +366,62 @@ internal sealed partial class NativeEmitter
         }
         // Cold paths may add others. They go apart from the hot code (NativeCode.Add), so that the
         // code that runs packs into fewer cache lines and pages.
+        int hotEnd = a.Length;
         if (s_split) a.MarkCold();
         for (int i = 0; i < _cold.Count; i++) _cold[i]();
         _stale = a.NewLabel();
         a.Bind(_stale);
         EmitStale();
+        if (s_insnCount)
+        {
+            a.Resolve();
+            // Each block's hot code: from its counter to the next block's (the first with the prologue).
+            for (int i = 0; i < _marks.Count; i++)
+            {
+                int from = i == 0 ? 0 : _marks[i].End, to = i + 1 < _marks.Count ? _marks[i + 1].Start : hotEnd;
+                var bytes = a.Code[from..to].ToArray();
+                if (i == 0) bytes = [.. a.Code[0.._marks[0].Start], .. a.Code[_marks[0].End..to]];
+                _pending.Add((_blocks[i].Pc, _marks[i].Counter, i == 0 ? 0 : from, bytes));
+            }
+        }
+    }
+
+    /// <summary>
+    /// CSLINUX_BBJIT_COUNT=path (x64 profiling only, with CSLINUX_BBJIT_CHECK=0): every block counts its
+    /// runs; <see cref="WriteCounts"/> writes the stubs and then (pc, runs, address, hot code) per
+    /// block to the file. Runs times the block's instructions gives the host instructions executed,
+    /// deterministically, where timing is too noisy to compare code shapes.
+    /// </summary>
+    internal static readonly string? s_countPath = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_COUNT");
+    internal static readonly bool s_insnCount = s_countPath != null;
+    private static readonly List<(ulong Pc, nint Counter, long At, byte[] Code)> s_counted = [];
+    private readonly List<(ulong Pc, nint Counter, int From, byte[] Code)> _pending = [];
+    private readonly List<(int Start, int End, nint Counter)> _marks = [];
+
+    /// <summary>The shared stubs' address and code (for <see cref="WriteCounts"/>).</summary>
+    internal static (long At, byte[] Code) s_stubs = (0, []);
+
+    private static unsafe nint Counter() => (nint)System.Runtime.InteropServices.NativeMemory.AllocZeroed(8);
+
+    internal static unsafe void WriteCounts()
+    {
+        if (s_countPath == null) return;
+        lock (s_counted)
+        {
+            using var w = new BinaryWriter(File.Create(s_countPath));
+            // The stubs: pc 0, no runs.
+            w.Write(0UL); w.Write(0L); w.Write(s_stubs.At); w.Write(s_stubs.Code.Length); w.Write(s_stubs.Code);
+            foreach (var (pc, counter, at, code) in s_counted)
+            {
+                long runs = *(long*)counter;
+                if (runs == 0) continue;
+                w.Write(pc);
+                w.Write(runs);
+                w.Write(at);
+                w.Write(code.Length);
+                w.Write(code);
+            }
+        }
     }
 
     // ---- operands ------------------------------------------------------------------
@@ -612,6 +677,9 @@ internal sealed partial class NativeEmitter
     /// <summary>The link sites of the region's exits (offsets of their mov and jmp).</summary>
     private readonly List<(int Mov, int Jmp, int N)> _sites = [];
 
+    /// <summary>CSLINUX_BBJIT_CALLLINK=0: a BL's call goes to the cold part, which links on from there.</summary>
+    private static readonly bool s_callLink = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_CALLLINK") != "0";
+
     /// <summary>CSLINUX_BBJIT_SPLIT=0: a region's cold paths follow its hot code, not apart from it.</summary>
     private static readonly bool s_split = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SPLIT") != "0";
 
@@ -819,7 +887,7 @@ internal sealed partial class NativeEmitter
     /// A return goes to the top frame's code only if the guest's return pc is its ret, so the
     /// code after a call goes on at the right pc whatever called it. X64Verifier keeps the forms.
     /// </remarks>
-    private bool CallOut(ulong ret, Action @out)
+    private bool CallOut(ulong ret, Action @out, ulong? to = null)
     {
         if (!s_hostRet) return false;
         bool pool = _pooled.Count != 0 || _lent.Count != 0;
@@ -831,6 +899,46 @@ internal sealed partial class NativeEmitter
         // on (after the call, and out) start by taking them apart again, as on entry.
         if (pool) StorePool();
         int deep = a.NewLabel(), call = a.NewLabel();
+        if (to is { } pc && s_direct && s_callLink && !Array.Exists(_blocks, b => b.Pc == pc))
+        {
+            // The call itself is the link (NativeCode.Link points its rel32 at the code for pc), the
+            // cell checked first as ExitNext does: no jump to the cold part and on from there.
+            Count(0);
+            int mov = -1;
+            if (!(s_samePage && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12)))
+            {
+                mov = a.Length;
+                a.MovAbs(R.Rdx, (ulong)_code.ZeroCell);
+                a.Load(R.Rdx, new Mem(R.Rdx));
+                a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
+                a.J(CC.NE, call);
+            }
+            a.Alu(X64.Cmp, R.Rsp, S(L.HostLimit));
+            a.J(CC.BE, deep);
+            a.MovImm(R.Rcx, ret);
+            a.Push(R.Rcx);
+            int site = a.Length;
+            a.Call(call);
+            int n = _code.ReserveSite();
+            _sites.Add((mov, site, n));
+            a.Lea(R.Rsp, new Mem(R.Rsp, 8));
+            if (pool) Prologue();
+            ExitNext(ret, end: true);
+            _cold.Add(() =>
+            {
+                // Unlinked (the host's return address may be pushed: the exit stub takes the stack back).
+                a.Bind(call);
+                Count(8);
+                a.MovImm(R.Rax, pc);
+                a.StoreImm(S(L.LinkSite), n + 1, 4);
+                a.JmpTo(_code.Exit);
+                a.Bind(deep);
+                if (pool) Prologue();
+                _fl = Flags.Incoming;
+                @out();
+            });
+            return true;
+        }
         a.Alu(X64.Cmp, R.Rsp, S(L.HostLimit));
         a.J(CC.BE, deep);
         a.MovImm(R.Rcx, ret);
@@ -1394,7 +1502,7 @@ internal sealed partial class NativeEmitter
                 {
                     StConst(30, Pc + 4, R.Rax);
                     ulong target = Pc + (ulong)i.Off;
-                    if (CallOut(Pc + 4, () => ExitNext(target))) return true;
+                    if (CallOut(Pc + 4, () => ExitNext(target), target)) return true;
                 }
                 ExitNext(Pc + (ulong)i.Off, end: true);
                 return true;
