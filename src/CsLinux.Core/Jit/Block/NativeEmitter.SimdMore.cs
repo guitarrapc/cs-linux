@@ -6,7 +6,8 @@ namespace CsLinux.Jit.Block;
 /// use (FeatherQR's QR encoder and decoder ran 19 million of these through SimdFp).
 /// </summary>
 /// <remarks>
-/// Floating point keeps the rules of <see cref="ScalarFp"/>: only with FPCR's default modes, and
+/// Floating point keeps the rules of <see cref="ScalarFp"/>: only with FPCR's default modes (FZ
+/// changes even a rounding or a minimum, by flushing a subnormal operand), and
 /// any NaN (an operand or a result) goes to SimdFp from a cold path, before Vd is written. As
 /// there, the cumulative exception bits of FPSR are not kept by the SSE forms.
 /// </remarks>
@@ -391,7 +392,7 @@ internal sealed partial class NativeEmitter
         {
             var (slow, done) = Cold(w);
             Begin();
-            if (round == 4) FpcrDefault(slow);
+            FpcrDefault(slow); // FZ flushes a subnormal operand first
             LoadV(X1, rn);
             a.Sse(0x66, X0, X1, 0x3a, dbl ? (byte)0x09 : (byte)0x08); // roundps/pd
             a.Byte(round == 4 ? 0 : round | 8);
@@ -457,7 +458,7 @@ internal sealed partial class NativeEmitter
             if (mode is 4 or 6) return false; // FRINTA (ties away), FRINTX (inexact)
             var (slow, done) = Cold(w);
             Begin();
-            if (mode == 7) FpcrDefault(slow);
+            FpcrDefault(slow);
             LoadS(X1, rn);
             P(X0, X0, 0xef);
             a.Sse(0x66, X0, X1, 0x3a, dbl ? (byte)0x0b : (byte)0x0a); // roundsd/ss
@@ -473,7 +474,7 @@ internal sealed partial class NativeEmitter
             bool toDouble = (w >> 15 & 3) == 1;
             var (slow, done) = Cold(w);
             Begin();
-            if (!toDouble) FpcrDefault(slow);
+            FpcrDefault(slow);
             LoadS(X1, rn);
             P(X0, X0, 0xef);
             a.Sse(toDouble ? 0xf3 : 0xf2, X0, X1, 0x5a); // cvtss2sd, cvtsd2ss
@@ -488,6 +489,7 @@ internal sealed partial class NativeEmitter
             bool max = (w >> 12 & 1) == 0;
             var (slow, done) = Cold(w);
             Begin();
+            FpcrDefault(slow);
             LoadS(X0, rn);
             LoadS(X1, rm);
             IfEitherNaN(dbl, false, X0, X1, slow);
@@ -510,5 +512,74 @@ internal sealed partial class NativeEmitter
         if (!dbl) a.Mov(R.Rax, R.Rax, false);
         a.Store(Vr(rd), R.Rax);
         a.StoreImm(Vr(rd, 8), 0);
+    }
+
+    /// <summary>SHA-NI (CPUID 7 EBX bit 29); CSLINUX_BBJIT_SHA=0 turns it off.</summary>
+    private static readonly bool s_sha = HostHasSha() && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SHA") != "0";
+
+    private static bool HostHasSha() =>
+        System.Runtime.Intrinsics.X86.X86Base.IsSupported && (System.Runtime.Intrinsics.X86.X86Base.CpuId(7, 0).Ebx & 1 << 29) != 0;
+
+    /// <summary>
+    /// SHA256H, SHA256H2, SHA256SU0 and SHA256SU1 with SHA-NI. SU0 is sha256msg1; SU1 is
+    /// sha256msg2 of Vd plus {Vn[1..3], Vm[0]} with Vm. H and H2 (four rounds on {a,b,c,d} and
+    /// {e,f,g,h}, element 0 first) are two sha256rnds2 on the host's {A,B,E,F} and {C,D,G,H}
+    /// (A in the top element), the wk words in xmm0.
+    /// </summary>
+    private bool Sha256(uint w, int rd, int rn, int rm)
+    {
+        if (!s_sha) return false;
+        var a = _a;
+        if ((w & 0xfffffc00) == 0x5e282800)
+        {
+            Begin();
+            LoadV(X0, rd);
+            LoadV(X1, rn);
+            P38(X0, X1, 0xcc); // sha256msg1
+            StoreV(rd, X0);
+            return true;
+        }
+        uint op = w & 0xffe0fc00;
+        if (op == 0x5e006000)
+        {
+            Begin();
+            LoadV(X0, rd);
+            LoadV(X1, rn);
+            LoadV(X2, rm);
+            P(X3, X2, 0x6f);
+            PImm(X3, X1, 4, 0x3a, 0x0f); // palignr: {n1, n2, n3, m0}
+            P(X0, X3, 0xfe); // paddd
+            P38(X0, X2, 0xcd); // sha256msg2
+            StoreV(rd, X0);
+            return true;
+        }
+        if (op is not (0x5e004000 or 0x5e005000)) return false;
+        bool h2 = op == 0x5e005000;
+        Begin();
+        LoadV(X1, h2 ? rn : rd); // {a, b, c, d}
+        LoadV(X2, h2 ? rd : rn); // {e, f, g, h}
+        LoadV(X0, rm);
+        P(X3, X2, 0x6f);
+        Ps(X3, X1, 0xc6); // shufps: {f, e, b, a}, ABEF
+        a.Byte(0x11);
+        P(X4, X2, 0x6f);
+        Ps(X4, X1, 0xc6); // {h, g, d, c}, CDGH
+        a.Byte(0xbb);
+        P38(X4, X3, 0xcb); // sha256rnds2: X4 = ABEF after two rounds
+        PImm(X0, X0, 0x0e, 0x70); // pshufd: wk2, wk3 down
+        P38(X3, X4, 0xcb); // X3 = ABEF after four, X4 its CDGH
+        Ps(X3, X4, 0xc6);
+        a.Byte(h2 ? 0x11 : 0xbb); // {e, f, g, h} or {a, b, c, d}
+        StoreV(rd, X3);
+        return true;
+    }
+
+    /// <summary>An SSE instruction without a prefix in the 0F 38 map (the SHA ones).</summary>
+    private void P38(int x, int y, byte op)
+    {
+        _a.Byte(0x0f);
+        _a.Byte(0x38);
+        _a.Byte(op);
+        _a.Byte(0xc0 | x << 3 | y); // xmm0-xmm5: no REX
     }
 }

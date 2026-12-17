@@ -105,6 +105,7 @@ internal sealed partial class NativeEmitter
         int size = (int)(w >> 22 & 3), es = 1 << size;
         int rd = (int)(w & 31), rn = (int)(w >> 5 & 31), rm = (int)(w >> 16 & 31);
         if ((w & 0xffa0fc00) == 0x7ea0d400) return ScalarFp(w, rd, rn, rm);
+        if ((w & 0xff208c00) == 0x5e000000 || (w & 0xfffffc00) == 0x5e282800) return Sha256(w, rd, rn, rm);
         if ((w & 0x7f800000) == 0x1e000000)
             return FpCompareConvert(w, rd, rn, rm) || (w & 0x80000000) == 0 && (ScalarFp(w, rd, rn, rm) || ScalarFpMore(w, rd, rn, rm));
         if ((w & 0x9f200c00) == 0x0e200000) return ThreeDiff(w >> 12 & 15, u, q, size, rd, rn, rm);
