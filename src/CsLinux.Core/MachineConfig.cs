@@ -449,6 +449,13 @@ public sealed class MachineConfig
     public bool Sound { get; set; }
 
     /// <summary>
+    /// Gives the guest <c>/dev/kwshm</c>, as unkernel's <c>shm</c> option does: the host reads and
+    /// writes the guest's shmem files (memfds, <c>/dev/shm</c>) in place through
+    /// <see cref="Machine.Shm"/>. Wayland's relay exports its apps' buffers through it.
+    /// </summary>
+    public bool Shm { get; set; }
+
+    /// <summary>
     /// Gives the guest a virtio-gpu (<c>/dev/dri/card0</c>, KMS) on <see cref="Display"/>: a KMS
     /// client (a Wayland compositor, X's modesetting driver, kmscube) shows on the display while
     /// it has a scanout. 2D for now: Mesa renders in software on dumb buffers. Needs a Display.

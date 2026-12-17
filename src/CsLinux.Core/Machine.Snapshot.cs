@@ -24,10 +24,13 @@ public sealed partial class Machine
     /// timeout) fail with EINTR. The snapshot holds the memory the guest uses, not the machine's
     /// whole size, and not the guest's cache of disk files, which it drops for it.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The machine is not running, or the guest has <see cref="GuestShm"/> exports.</exception>
     /// <exception cref="SnapshotBlockedException">A task of the guest could not be paused within two seconds; try again.</exception>
     public async Task<MachineSnapshot> SnapshotAsync(CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref _started) == 0) throw new InvalidOperationException("the machine is not running: call RunAsync first");
+        // The host's page lists of kwshm exports are not part of a snapshot: a restored kernel would hold exports the host cannot read.
+        if (_shm?.HasExports == true) throw new InvalidOperationException("the guest has shared-memory exports (MachineConfig.Shm): close them before a snapshot");
         var image = MachineSnapshot.ImageIdentity.Of(_config.Image);
         // The kernel takes a snapshot request only once it has booted: the session service answering says that it has.
         (await DialVsockAsync(GuestProcess.Port, cancellationToken).ConfigureAwait(false)).Reset();

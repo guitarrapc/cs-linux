@@ -39,6 +39,7 @@ public sealed unsafe partial class Machine : IDisposable
     private int _pendingIrqs;
     private readonly GuestDisplay? _display;
     private readonly GuestSound? _sound;
+    private readonly GuestShm? _shm;
     private readonly CsLinux.Virtio.VirtioHost? _virtio;
     private readonly CsLinux.Viewer.GlRelay? _gl;
     private readonly CsLinux.Viewer.PageVsock? _va;
@@ -85,6 +86,7 @@ public sealed unsafe partial class Machine : IDisposable
         StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
         _sound = _config.Sound ? new GuestSound(this) : null;
+        _shm = _config.Shm ? new GuestShm(this) : null;
         if (_config.Gpu)
         {
             if (_display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
@@ -174,6 +176,9 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>The guest's sound card; null without <see cref="MachineConfig.Sound"/>.</summary>
     public GuestSound? Sound => _sound;
+
+    /// <summary>The guest's shmem files, read and written in place; null without <see cref="MachineConfig.Shm"/>.</summary>
+    public GuestShm? Shm => _shm;
 
     internal CsLinux.Virtio.VirtioHost? Virtio => _virtio;
     internal CsLinux.Viewer.GlRelay? Gl => _gl;
@@ -344,6 +349,7 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        _shm?.Stop();
         _detSmp?.Stop();
         if (_det != null) EndDeterministic();
         _trimTimer?.Dispose();
