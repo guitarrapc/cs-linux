@@ -31,6 +31,8 @@ env:
 
 jobs:
   debian:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -58,6 +60,8 @@ jobs:
   # new seeds every day (from the day of the year), so the fuzzer keeps covering new cases. A
   # failure prints the seed, the case's words and inputs; scripts/jit-fuzz.sh says how to rerun it.
   fuzz:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -83,6 +87,8 @@ jobs:
   # (scripts/compat-dotnet.sh). MSBuild, the compiler server and many JIT-compiled processes on
   # several CPUs: a shared code arena bug crashed the guest's dotnet here within seconds on arm64.
   dotnet:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:

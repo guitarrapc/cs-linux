@@ -32,6 +32,22 @@ that closes the issue.
 To check by hand without touching issues: `scripts/upstream-sync.sh --dry-run`
 (needs `gh` signed in and `jq`).
 
+## Linting workflows
+
+The workflows are checked with [seiton](https://github.com/guitarrapc/seiton),
+configured by `.github/seiton.yaml`: each job sets its own `permissions:` and
+`timeout-minutes`, `runs-on:` labels are versioned (`ubuntu-26.04`, `macos-26`; not
+`-latest`), and `if:` conditions are wrapped in `${{ }}`. `uses:` refs stay
+exact tags: seiton leaves the refs that `actions.lock` pins alone.
+
+```sh
+seiton --include-actions        # lint
+seiton --fix --include-actions  # apply the safe fixes
+```
+
+A `# seiton: disable-step <rule>` comment marks an intentional exception, with
+the reason above it.
+
 ## Updating an action
 
 Dependabot (`.github/dependabot.yml`) opens a weekly pull request for new

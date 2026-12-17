@@ -1,0 +1,12 @@
+# Seiton linter configuration. see https://github.com/guitarrapc/seiton/blob/main/docs/configuration.md for details.
+
+rules:
+  # Pin moving runner labels to the image they resolve to today.
+  runner-no-latest:
+    fix-mapping:
+      ubuntu-latest: "ubuntu-26.04"
+      macos-latest: "macos-26"
+
+fix:
+  defaults:
+    job-timeout-minutes: 30

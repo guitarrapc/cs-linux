@@ -17,7 +17,9 @@ env:
 
 jobs:
   cs-linux:
-    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
@@ -64,7 +66,9 @@ jobs:
   # The samples build, the playground runs C# and Go programs in its sandboxes, and AspNetCoreDatabases
   # serves from Valkey and PostgreSQL in machines, with their data kept over a restart.
   samples:
-    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -82,6 +86,8 @@ jobs:
 
   # Windows: the native block JIT under NativeAOT (x64: Win64 calling convention; both: the section arena).
   windows:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -119,6 +125,8 @@ jobs:
 
   # Linux arm64: the native block JIT's arm64 back end under NativeAOT, and the JIT tests.
   linux-arm64:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
