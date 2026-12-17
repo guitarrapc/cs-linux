@@ -148,6 +148,45 @@ internal struct Insn
 /// </summary>
 internal static class A64
 {
+    /// <summary>CSLINUX_BBJIT_GROUP: the most bytes a group of accesses (<see cref="Group"/>) spans (0: no groups).</summary>
+    public static readonly int MaxGroupSpan = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_GROUP"), out int g) && g >= 0 ? Math.Min(g, 1024) : 256;
+
+    /// <summary>A plain access of general registers (no exclusive, ordered, SIMD or structure access).</summary>
+    public static bool Plain(Insn i) => i.Op == Op.LoadStore && i.Excl == 0 && !i.Simd && i.Selem == 0 && i.Count == 0 && !i.PostRm;
+
+    /// <summary>
+    /// Whether the access at k starts a group: loads, or stores, of general registers one after
+    /// another in the block, through one base register that none of them writes but the last
+    /// (and the first, by write-back), within <see cref="MaxGroupSpan"/> bytes. end: the group's
+    /// last instruction; lo and hi: the bytes the group spans, from the first's address. The
+    /// emitters look the first's bytes up, test that the group's lie in the page found (else the
+    /// first runs alone and the block is left after it), and take the others' offsets in that
+    /// page from the base register, with no look-up of their own.
+    /// </summary>
+    public static bool Group(Insn[] insns, int k, out int end, out int lo, out int hi)
+    {
+        var i = insns[k];
+        end = -1;
+        lo = 0;
+        hi = i.Regs << i.Size;
+        if (MaxGroupSpan == 0 || !Plain(i) || i.Mode is not (Mode.Offset or Mode.Pre or Mode.Post)) return false;
+        if (i.Load && i.Rn != 31 && (i.Rt == i.Rn || i.Pair && i.Rt2 == i.Rn)) return false;
+        // The others' addresses from the first's: the base register's value after the first, plus their offsets.
+        long from = i.Mode switch { Mode.Offset => -i.Imm, Mode.Pre => 0, _ => i.Imm };
+        for (int j = k + 1; j < insns.Length; j++)
+        {
+            var m = insns[j];
+            if (!Plain(m) || m.Mode != Mode.Offset || m.Load != i.Load || m.Rn != i.Rn) break;
+            long d = from + m.Imm, e = d + (m.Regs << m.Size);
+            long nlo = Math.Min(lo, d), nhi = Math.Max(hi, e);
+            if (nhi - nlo > MaxGroupSpan) break;
+            (lo, hi, end) = ((int)nlo, (int)nhi, j);
+            // A load of the base register ends the group (its own address is the old base's).
+            if (m.Load && i.Rn != 31 && (m.Rt == i.Rn || m.Pair && m.Rt2 == i.Rn)) break;
+        }
+        return end > k;
+    }
+
     /// <summary>Values kwemu gives EL0 for CTR_EL0 and DCZID_EL0.</summary>
     public const ulong KwemuCtr = 0x8444c004, KwemuDczid = 4;
 

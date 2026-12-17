@@ -234,6 +234,7 @@ internal sealed class Arm64Emitter
             _n = _insns.Length;
             _exitK = _exK = -1;
             _kstub = -1;
+            _groupEnd = -1;
             a.Bind(_starts[_bi]);
             int nob = a.NewLabel();
             ulong pc0 = _pc0;
@@ -446,12 +447,12 @@ internal sealed class Arm64Emitter
                 a.B(_toExit);
                 a.Bind(chain);
                 a.MovImm(Ip1, pc);
-                a.MovImm(T2, (ulong)(_jump + 32L * i));
+                JumpAt(T2, i);
                 Chain(T2);
             });
             return;
         }
-        if (s_direct)
+        if (s_direct && !_code.Shared)
         {
             // A direct link (NativeCode.Link): the dispatcher puts the cell of the code for pc in
             // the mov and points the b at that code (or leaves it at the chain through the jump
@@ -476,7 +477,7 @@ internal sealed class Arm64Emitter
                 a.B(_toExit);
                 a.Bind(chain);
                 a.MovImm(Ip1, pc);
-                a.MovImm(T2, (ulong)(_jump + 32L * i));
+                JumpAt(T2, i);
                 Chain(T2);
             });
             return;
@@ -485,7 +486,7 @@ internal sealed class Arm64Emitter
         if (slot == 0)
         {
             a.MovImm(Ip1, pc);
-            a.MovImm(T2, (ulong)(_jump + 32L * i));
+            JumpAt(T2, i);
             Chain(T2);
             return;
         }
@@ -493,7 +494,7 @@ internal sealed class Arm64Emitter
         // generation's; code that no longer holds is guarded at its entry).
         _code.ZeroCells(slot, 1);
         int unlinked = a.NewLabel();
-        a.MovImm(Ip0, (ulong)slot);
+        SlotAt(Ip0, slot);
         a.Ldr(T1, Ip0, 8);
         a.Ldr(T1, T1, 0);
         a.Ldr(T0, S, L.Gen);
@@ -505,7 +506,7 @@ internal sealed class Arm64Emitter
         {
             a.Bind(unlinked);
             a.MovImm(Ip1, pc);
-            a.MovImm(T2, (ulong)(_jump + 32L * i));
+            JumpAt(T2, i);
             Link(T2, Ip0, dynamic: false);
         });
     }
@@ -590,7 +591,7 @@ internal sealed class Arm64Emitter
         // Two targets remembered, {code, cell, pc} each; a third one replaces the older.
         _code.ZeroCells(slot, 3);
         int second = a.NewLabel(), other = a.NewLabel();
-        a.MovImm(Ip0, (ulong)slot);
+        SlotAt(Ip0, slot);
         a.Ldr(T0, Ip0, 16);
         a.Eor(T0, T0, Ip1);
         a.Cbnz(T0, second);
@@ -672,8 +673,37 @@ internal sealed class Arm64Emitter
         a.MovImm(T0, L.JumpHash);
         a.Mul(r, r, T0);
         a.Lsr(r, r, 64 - L.JumpBits);
-        a.MovImm(T0, (ulong)_jump);
+        if (_code.Shared)
+        {
+            a.MovImm(T0, L.XJump);
+            a.Add(T0, S, T0, 0);
+        }
+        else a.MovImm(T0, (ulong)_jump);
         a.Add(r, T0, r, 5);
+    }
+
+    /// <summary>r = the jump cache entry i: this CPU's, past the state, in a shared arena.</summary>
+    private void JumpAt(int r, int i)
+    {
+        if (!_code.Shared)
+        {
+            _a.MovImm(r, (ulong)(_jump + 32L * i));
+            return;
+        }
+        _a.MovImm(r, (ulong)(L.XJump + 32L * i));
+        _a.Add(r, S, r, 0);
+    }
+
+    /// <summary>r = the link slot's address: this CPU's copy of it, past the state, in a shared arena.</summary>
+    private void SlotAt(int r, long slot)
+    {
+        if (!_code.Shared)
+        {
+            _a.MovImm(r, (ulong)slot);
+            return;
+        }
+        _a.MovImm(r, (ulong)(L.Slots + (slot - _code.SlotsBase)));
+        _a.Add(r, S, r, 0);
     }
 
     // ---- instructions --------------------------------------------------------------
@@ -907,37 +937,43 @@ internal sealed class Arm64Emitter
     /// instruction. Uses x9-x11. split: x16 the page's host address and x10 the offset in it, for
     /// a load or store at [x16, x10] (one instruction fewer).
     /// </summary>
-    private void Access(int bytes, bool write, bool split = false)
+    private void Access(int bytes, bool write, bool split = false, int addr = Ip1)
     {
-        Tlb(bytes, write, ExitHere());
+        Tlb(bytes, write, ExitHere(), addr);
         if (!split) _a.Add(Ip0, Ip0, T1);
     }
+
+    /// <summary>The register LoadStore's address is in (x17, or the base's host register).</summary>
+    private int _addr = Ip1;
+
+    /// <summary>CSLINUX_BBJIT_BASEADDR=0: a load or store at its base's address moves the base to x17 first.</summary>
+    private static readonly bool s_baseAddr = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_BASEADDR") != "0";
 
     /// <summary>
     /// x16 = the page's host address and x10 the offset in it, through the TLB (write: the write
     /// entries), or to exit for kwemu. Uses x9-x11.
     /// </summary>
-    private void Tlb(int bytes, bool write, int exit)
+    private void Tlb(int bytes, bool write, int exit, int addr = Ip1)
     {
         var a = _a;
         int h = write ? 16 : 0;
         int miss = a.NewLabel(), hit = a.NewLabel();
-        a.Ubfx(Ip0, Ip1, 12, L.TlbBits);
+        a.Ubfx(Ip0, addr, 12, L.TlbBits);
         a.Add(Ip0, S, Ip0, 5);
         a.Ldr(T1, Ip0, L.Tlb + h);
         // The tag against the page of the access's last byte.
         if (bytes > 1)
         {
-            a.AddImm(T2, Ip1, bytes - 1);
+            a.AddImm(T2, addr, bytes - 1);
             a.EorLsr(T1, T1, T2, 12);
         }
         else
         {
-            a.EorLsr(T1, T1, Ip1, 12);
+            a.EorLsr(T1, T1, addr, 12);
         }
         a.Cbnz(T1, miss);
         a.Ldr(Ip0, Ip0, L.Tlb + h + 8);
-        a.Ubfx(T1, Ip1, 0, 12);
+        a.Ubfx(T1, addr, 0, 12);
         // The miss stub returns the page and the offset apart, as a hit has them.
         a.Bind(hit);
         int info = bytes | (write ? 1 << 16 : 0);
@@ -946,6 +982,8 @@ internal sealed class Arm64Emitter
             // The second way and the fill: a shared stub (x11 the page of the last byte), x16
             // the page's host address (0: to kwemu) and x10 the offset.
             a.Bind(miss);
+            // The stub takes the address in x17.
+            if (addr != Ip1) a.Mov(Ip1, addr);
             a.Lsr(T2, bytes > 1 ? T2 : Ip1, 12);
             a.MovImm(T0, (ulong)info);
             a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
@@ -974,13 +1012,23 @@ internal sealed class Arm64Emitter
     {
         var a = _a;
         int bytes = 1 << i.Size;
+        if (_k <= _groupEnd)
+        {
+            Member(i);
+            return;
+        }
+        // The address's register: x17, or the base's own host register where the address is the
+        // base (no move; the miss path moves it to x17, a post-index write-back adds from it).
+        int addr = Ip1;
+        bool sameReg = i.Load && (i.Rt == i.Rn || i.Pair && i.Rt2 == i.Rn);
         switch (i.Mode)
         {
             case Mode.Literal:
                 a.MovImm(Ip1, Pc + (ulong)i.Off);
                 break;
             case Mode.Post:
-                Base(i.Rn);
+                if (s_baseAddr && !sameReg && !i.PostRm && R(i.Rn, Ip1, sp: true) is var pb && pb != Ip1) addr = pb;
+                else Base(i.Rn);
                 break;
             case Mode.Reg:
             {
@@ -996,12 +1044,23 @@ internal sealed class Arm64Emitter
                     _a.AddImm(Ip1, R(i.Rn, Ip1, sp: true), (int)i.Imm);
                     break;
                 }
+                if (s_baseAddr && i.Imm == 0 && R(i.Rn, Ip1, sp: true) is var b0 && b0 != Ip1)
+                {
+                    addr = b0;
+                    break;
+                }
                 Base(i.Rn);
                 AddConst(i.Imm);
                 break;
         }
         bool split = i.Regs == 1 && i.Selem == 0;
-        Access(i.Regs * bytes, !i.Load, split);
+        _addr = addr;
+        if (Group(i, out int end, out int lo, out int hi))
+        {
+            First(i, end, lo, hi, addr);
+            return;
+        }
+        Access(i.Regs * bytes, !i.Load, split, addr);
         if (i.Simd)
         {
             a.Ldr(T0, S, L.VRegs);
@@ -1091,6 +1150,124 @@ internal sealed class Arm64Emitter
         WriteBack(i);
     }
 
+    // ---- accesses that share a lookup ---------------------------------------------------
+
+    /// <summary>
+    /// The last instruction of the group of accesses being emitted (-1: none): loads, or stores,
+    /// of general registers one after another in a block, through one base register that none of
+    /// them writes but the last, within <see cref="A64.MaxGroupSpan"/> bytes. The first looks its own
+    /// bytes up and tests that the group's all lie in the page it found (else it runs alone and
+    /// the block is left after it, for the code at the next instruction); the others take their
+    /// offsets in that page from the base register, with no look-up.
+    /// </summary>
+    private int _groupEnd = -1;
+
+    /// <summary>Whether the access at _k starts a group (<see cref="A64.Group"/>).</summary>
+    private bool Group(Insn i, out int end, out int lo, out int hi)
+    {
+        end = -1;
+        lo = hi = 0;
+        return _exK < 0 && A64.Group(_insns, _k, out end, out lo, out hi);
+    }
+
+    /// <summary>The group's first access (its address in x17): its own look-up, then the test that the group lies in its page.</summary>
+    private void First(Insn i, int end, int lo, int hi, int addr)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        Tlb(i.Regs * bytes, !i.Load, ExitHere(), addr);
+        // x16 the page, x10 the offset of the first's address in it: the group's bytes run from
+        // offset + lo to offset + hi, at most 1 KiB past either end of the page.
+        int alone = a.NewLabel();
+        if (_outs.Count == 0) _outsFrom = a.Count;
+        int o = a.NewLabel();
+        a.AddImm(T2, T1, hi - 1);
+        a.Tbnz(T2, 12, o);
+        _outs.Add((o, alone));
+        if (lo < 0)
+        {
+            o = a.NewLabel();
+            a.SubImm(T2, T1, -lo);
+            a.Tbnz(T2, 63, o);
+            _outs.Add((o, alone));
+        }
+        Alone(i);
+        WriteBack(i);
+        _groupEnd = end;
+        int left = _n - _k - 1;
+        ulong next = Pc + 4;
+        _cold.Add(() =>
+        {
+            // On two pages: the first alone, then the code at the next instruction.
+            a.Bind(alone);
+            Alone(i);
+            _addr = addr;
+            WriteBack(i);
+            a.AddImm(Budget, Budget, left);
+            ExitNext(next);
+        });
+    }
+
+    /// <summary>A plain access at the page in x16 plus the offset in x10, x16 kept (a pair through x9).</summary>
+    private void Alone(Insn i)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        int opc = !i.Load ? 0 : i.Sext == 0 ? 1 : i.Sext == 64 ? 2 : 3;
+        if (i.Pair)
+        {
+            a.Add(T0, Ip0, T1);
+            Pair(i, opc, bytes, T0);
+        }
+        else if (i.Load)
+        {
+            int d = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2);
+            a.LdStReg(i.Size, opc, d, Ip0, T1);
+            if (d == T2) Wr(i.Rt, T2);
+        }
+        else
+        {
+            a.LdStReg(i.Size, 0, R(i.Rt, T2), Ip0, T1);
+        }
+    }
+
+    /// <summary>A pair at host address h (x10 and x11 its scratch registers).</summary>
+    private void Pair(Insn i, int opc, int bytes, int h)
+    {
+        var a = _a;
+        if (i.Load)
+        {
+            int d1 = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2), d2 = i.Rt2 == 31 ? Arm64.Zr : Dst(i.Rt2, T1);
+            a.LdSt(i.Size, opc, d1, h, 0);
+            a.LdSt(i.Size, opc, d2, h, bytes);
+            if (d1 == T2) Wr(i.Rt, T2);
+            if (d2 == T1) Wr(i.Rt2, T1);
+        }
+        else
+        {
+            a.LdSt(i.Size, 0, R(i.Rt, T2), h, 0);
+            a.LdSt(i.Size, 0, R(i.Rt2, T1), h, bytes);
+        }
+    }
+
+    /// <summary>An access after a group's first: its offset in the page the first found (x16), from the base register.</summary>
+    private void Member(Insn i)
+    {
+        var a = _a;
+        int b = R(i.Rn, Ip1, sp: true), at = Ip1;
+        if (i.Imm is > -4096 and < 4096 and not 0) a.AddImm(Ip1, b, (int)i.Imm);
+        else if (i.Imm == 0) at = b;
+        else
+        {
+            if (b != Ip1) a.Mov(Ip1, b);
+            AddConst(i.Imm);
+        }
+        // In the page whatever the base holds (Spectre variant 1): the first's test put it there.
+        a.Ubfx(T1, at, 0, 12);
+        Alone(i);
+        if (_k == _groupEnd) _groupEnd = -1;
+    }
+
     private void WriteBack(Insn i)
     {
         if (i.Mode == Mode.Pre)
@@ -1104,6 +1281,13 @@ internal sealed class Arm64Emitter
         }
         else if (i.Mode == Mode.Post)
         {
+            if (_addr != Ip1 && i.Imm is > -4096 and < 4096)
+            {
+                // The base's own register: added to in place.
+                _a.AddImm(_addr, _addr, (int)i.Imm);
+                return;
+            }
+            if (_addr != Ip1) _a.Mov(Ip1, _addr);
             AddConst(i.Imm);
             Wr(i.Rn, Ip1, true);
         }
