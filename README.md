@@ -87,13 +87,13 @@ Console.Write(res.Stdout);                           // "Linux aarch64\nhello\n"
 
 // A machine on an OCI image, running its own program, with its
 // port published to the host.
-using var image = await OciImage.PullAsync("redis:7-alpine");
-using var redis = new Machine(new MachineConfig { Image = image });
-_ = redis.RunAsync();
-await using var server = await redis.StartProcessAsync(redis.EntrypointCommand());
-await redis.WaitForAsync("tcp", "127.0.0.1:6379");
-await using var port = redis.Publish("tcp", new IPEndPoint(IPAddress.Loopback, 0), "127.0.0.1:6379");
-Console.WriteLine($"redis at {port.LocalEndPoint}");
+using var image = await OciImage.PullAsync("nginx:alpine");
+using var web = new Machine(new MachineConfig { Image = image });
+_ = web.RunAsync();
+await using var server = await web.StartProcessAsync(web.EntrypointCommand());
+await web.WaitForAsync("tcp", "127.0.0.1:80");
+await using var port = web.Publish("tcp", new IPEndPoint(IPAddress.Loopback, 0), "127.0.0.1:80");
+Console.WriteLine($"nginx at http://{port.LocalEndPoint}/");
 ```
 
 ## OCI images

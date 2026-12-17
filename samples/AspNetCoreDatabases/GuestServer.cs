@@ -3,7 +3,7 @@ using System.Net;
 using CsLinux;
 using CsLinux.Oci;
 
-namespace RedisPostgres;
+namespace AspNetCoreDatabases;
 
 /// <summary>What one guest server runs: an OCI image, its port, and where its data lives.</summary>
 public sealed record GuestServerOptions
