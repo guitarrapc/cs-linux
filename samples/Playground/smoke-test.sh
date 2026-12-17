@@ -11,7 +11,7 @@ trap 'kill $pid 2>/dev/null || true' EXIT
 url="http://127.0.0.1:$port"
 for _ in $(seq 1 300); do
   s=$(curl -fsS "$url/api/status" 2>/dev/null || true)
-  if [[ $s == *'"cSharp":{"ready":true'* && $s == *'"go":{"ready":true'* ]]; then break; fi
+  if [[ $s == *'"cSharp":{"ready":true'* && $s == *'"cSharpJitAsm":{"ready":true'* && $s == *'"go":{"ready":true'* ]]; then break; fi
   if [[ $s == *'"error":"'* ]]; then echo "$s"; cat playground.log; exit 1; fi
   sleep 1
 done
@@ -45,4 +45,8 @@ expect "$r" .run.stdout $'65534 operation not permitted'
 v=$(jq -n '{language: "csharp", code: "Console.WriteLine(1);", release: true, view: "il"}' |
   curl -fsS -H 'Content-Type: application/json' -d @- "$url/api/view")
 expect "$v" '.text | contains("call void [System.Console]System.Console::WriteLine(int32)")' true
+v=$(jq -n '{language: "csharp", code: "static int Add(int a, int b) => a + b;", release: true, view: "jitasm"}' |
+  curl -fsS -H 'Content-Type: application/json' -d @- "$url/api/view")
+echo "$v" | jq -r .text | head -30
+expect "$v" '.text | contains("Assembly listing for method Program:<<Main>$>g__Add") and contains("add     w0, w0, w1")' true
 echo "playground smoke test passed"

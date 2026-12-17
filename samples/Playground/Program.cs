@@ -26,8 +26,11 @@ var state = new PlaygroundState();
 // The sandboxes get ready in the background: pulling the image and warming the runner take a while.
 _ = Task.Run(async () =>
 {
-    try { state.Dotnet = await DotnetSandbox.CreateAsync(sandboxOptions, csharp, image, log, app.Lifetime.ApplicationStopping); }
-    catch (Exception e) { state.DotnetError = e.Message; log.LogError(e, "the .NET sandbox failed"); }
+    try { state.Dotnet = await DotnetSandbox.CreateAsync(sandboxOptions, csharp, image, disassemble: false, log, app.Lifetime.ApplicationStopping); }
+    catch (Exception e) { state.DotnetError = e.Message; log.LogError(e, "the .NET sandbox failed"); return; }
+    // The JIT Asm view's sandbox after the one that runs programs: it takes longer to get ready.
+    try { state.DotnetAsm = await DotnetSandbox.CreateAsync(sandboxOptions, csharp, image, disassemble: true, log, app.Lifetime.ApplicationStopping); }
+    catch (Exception e) { state.DotnetAsmError = e.Message; log.LogError(e, "the .NET JIT asm sandbox failed"); }
 });
 if (go is not null)
 {
@@ -47,6 +50,7 @@ app.UseStaticFiles();
 
 app.MapGet("/api/status", () => new StatusResponse(
     new LanguageStatus(state.Dotnet is not null, state.DotnetError, image),
+    new LanguageStatus(state.DotnetAsm is not null, state.DotnetAsmError, image),
     new LanguageStatus(state.Go is not null, state.GoError, goCommand),
     sandboxOptions.Jit, (int)sandboxOptions.Timeout.TotalSeconds));
 
@@ -79,6 +83,16 @@ app.MapPost("/api/view", async (ViewRequest req, CancellationToken ct) =>
     }
     var compiled = csharp.Compile(req.Code, req.Release);
     if (!compiled.Success) return new ViewResponse("", compiled.Diagnostics);
+    if (req.View == "jitasm")
+    {
+        if (state.DotnetAsm is not { } asm)
+            return new ViewResponse("; " + (state.DotnetAsmError ?? state.DotnetError ?? "the JIT asm sandbox is still starting; try again in a moment"), compiled.Diagnostics);
+        var run = await asm.RunAsync(compiled.Assembly!, ct);
+        string listing = CSharpCompiler.FilterJitListing(run.Stdout, CSharpCompiler.TypeNames(compiled.Assembly!));
+        if (run.Error is not null) listing += "\n; " + run.Error;
+        if (run.Stderr.Length > 0) listing += "\n; " + run.Stderr.Trim().Replace("\n", "\n; ");
+        return new ViewResponse(listing, compiled.Diagnostics);
+    }
     string view = req.View switch
     {
         "il" => csharp.Disassemble(compiled.Assembly!),
@@ -101,9 +115,9 @@ static CompileResult Unavailable(string? why) => new(null, [new Diagnostic("go",
 
 sealed class PlaygroundState
 {
-    public volatile DotnetSandbox? Dotnet;
+    public volatile DotnetSandbox? Dotnet, DotnetAsm;
     public volatile GoSandbox? Go;
-    public volatile string? DotnetError, GoError;
+    public volatile string? DotnetError, DotnetAsmError, GoError;
 }
 
 record RunRequest(string Language, string Code, bool Release);
@@ -112,7 +126,7 @@ record RunOutput(string Stdout, string Stderr, int? ExitCode, string? Error, dou
 record RunResponse(IReadOnlyList<Diagnostic> Diagnostics, double CompileMs, RunOutput? Run);
 record ViewResponse(string Text, IReadOnlyList<Diagnostic> Diagnostics);
 record LanguageStatus(bool Ready, string? Error, string? Detail);
-record StatusResponse(LanguageStatus CSharp, LanguageStatus Go, GuestJit Jit, int TimeoutSeconds);
+record StatusResponse(LanguageStatus CSharp, LanguageStatus CSharpJitAsm, LanguageStatus Go, GuestJit Jit, int TimeoutSeconds);
 
 [JsonSourceGenerationOptions(System.Text.Json.JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(RunRequest))]
