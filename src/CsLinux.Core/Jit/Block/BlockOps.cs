@@ -215,6 +215,12 @@ internal static unsafe class BlockOps
         int op = (kind - 1) >> 1;
         bool is64 = (kind & 1) == 1;
         int top = is64 ? 63 : 31;
+        // 32-bit kinds: the operands' low halves (x64 code stores the whole registers).
+        if (!is64)
+        {
+            a = (uint)a;
+            b = (uint)b;
+        }
         ulong r = op switch { 0 => a - b, 1 => a + b, _ => a };
         uint n = (uint)(r >> top) & 1;
         uint z = (is64 ? r : (uint)r) == 0 ? 1u : 0u;

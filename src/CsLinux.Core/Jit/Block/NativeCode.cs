@@ -447,12 +447,14 @@ internal sealed unsafe class NativeCode : IDisposable
             LinkArm64(mov, jmp, cell, target);
             return;
         }
-        long rel = (long)target - (jmp + 5);
+        // A same-page site may be a jcc (0f 8x rel32) rather than a jmp (e9 rel32).
+        int op = mov == 0 && *(_write + ((byte*)jmp - _arena)) == 0x0f ? 2 : 1;
+        long rel = (long)target - (jmp + op + 4);
         if (rel != (int)rel) return;
         if (mov == 0)
         {
             // Into the region's own page (no cell).
-            int* d0 = (int*)(_write + ((byte*)jmp - _arena) + 1);
+            int* d0 = (int*)(_write + ((byte*)jmp - _arena) + op);
             if (*d0 == (int)rel) return;
             *d0 = (int)rel;
             Links++;
