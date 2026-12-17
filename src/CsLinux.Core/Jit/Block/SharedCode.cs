@@ -15,7 +15,7 @@ internal sealed class SharedCode
     private readonly (ulong Lin, object By)[] _log = new (ulong, object)[Size];
     private long _seq;
 
-    // ---- one x64 arena for all CPUs (x64 SMP; CSLINUX_BBJIT_ARENA=cpu turns it off) ----------------------------
+    // ---- one arena for all CPUs (SMP; CSLINUX_BBJIT_ARENA=cpu turns it off) -------------------------------------
 
     private NativeCode? _arena;
     private int _arenaNo;
@@ -129,7 +129,7 @@ internal sealed class SharedCode
         lock (_made)
         {
             if (arena != _arena || !_made.TryGetValue(lin, out var p) || !p.TryGetValue(pc, out var e)) return false;
-            if (*(byte*)e.Code != NativeEmitter.GuardNop[0]) return false;
+            if (NativeCode.IsArm64 ? *(uint*)e.Code != Arm64Emitter.GuardNop : *(byte*)e.Code != NativeEmitter.GuardNop[0]) return false;
             var from = (ulong*)e.From;
             int n = (int)from[0];
             uint* w = (uint*)(from + 1 + 2 * n);
