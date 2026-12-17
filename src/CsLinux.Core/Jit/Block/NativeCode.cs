@@ -175,6 +175,15 @@ internal sealed unsafe class NativeCode : IDisposable
             if ((nint)_arena == -1) throw new InvalidOperationException($"bbjit: mmap of the code arena failed ({Marshal.GetLastPInvokeError()})");
             _committed = _coldCommitted = (int)ArenaSize;
         }
+        else if (Environment.GetEnvironmentVariable("CSLINUX_EXP_HUGE") == "1")
+        {
+            nint r = Mmap(0, ArenaSize + (2 << 20), ProtRead | ProtWrite | ProtExec, MapPrivate | LinuxMapAnon | LinuxMapNoReserve, -1, 0);
+            if (r == -1) throw new InvalidOperationException("bbjit: mmap huge");
+            nint al = (r + (2 << 20) - 1) & ~(nint)((2 << 20) - 1);
+            Madvise(al, ArenaSize, 14);
+            _arena = _write = (byte*)al;
+            _committed = _coldCommitted = (int)ArenaSize;
+        }
         else
         {
             // MFD_EXEC where the kernel knows it (vm.memfd_noexec may make memfds non-executable by default).
@@ -1206,6 +1215,9 @@ internal sealed unsafe class NativeCode : IDisposable
 
     [DllImport("libc", EntryPoint = "mmap")]
     private static extern nint Mmap(nint addr, nuint length, int prot, int flags, int fd, nint offset);
+
+    [DllImport("libc", EntryPoint = "madvise")]
+    private static extern int Madvise(nint addr, nuint length, int advice);
 
     [DllImport("libc", EntryPoint = "munmap")]
     private static extern int Munmap(nint addr, nuint length);

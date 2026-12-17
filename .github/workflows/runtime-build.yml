@@ -73,6 +73,6 @@ jobs:
           if sudo mkdir -p /mnt/rt 2>/dev/null && sudo chown "$USER" /mnt/rt; then dir=/mnt/rt; fi
           df -h "$dir"
           start=$(date +%s)
-          scripts/runtime-build.sh out-aot/cslinux "$dir/runtime.img" "$REF" "$SUBSETS" | tee build.txt
+          scripts/runtime-build.sh out-aot/cslinux "$dir/runtime.img" "$REF" "$SUBSETS" | tee build.txt || { for f in /tmp/cslinux-bbjit/*; do echo "=== $f"; cat "$f"; done; exit 1; }
           echo "### dotnet/runtime $REF: $SUBSETS in $(( $(date +%s) - start )) s (guest CPUs: $CSLINUX_RUNTIME_CPUS${EXTRA_ENV:+, $EXTRA_ENV})" >> "$GITHUB_STEP_SUMMARY"
           grep -E "^(apt-get install|git clone|build.sh[^:]*):" build.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
