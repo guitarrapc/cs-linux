@@ -84,7 +84,14 @@ function status() {
     const n = wl ? wl.windows().length : 0;
     parts.push(wl ? `Wayland: ${n} window${n === 1 ? "" : "s"}` : wlWhat || "Wayland: loading");
     if (hasSound) parts.push(!audio || audio.state !== "running" ? "sound: click the desktop to turn it on" : "sound: on");
-    if (glLoading) parts.push(gl ? "GL: " + gl.mine.size + " clients" : glWhat || "GL: loading");
+    // GL apps on Wayland render through virtio-gpu 3D (their buffers are GPU resources), not
+    // through the --gl forwarder, whose clients are counted apart when there are any.
+    if (has3d) {
+      const g = new Set(wlGpu.values()).size;
+      parts.push(`GL: ${g} window${g === 1 ? "" : "s"}`);
+    }
+    if (gl && gl.mine.size) parts.push("GL forwarder: " + gl.mine.size + " clients");
+    else if (glLoading && !gl && glWhat) parts.push(glWhat);
     bar.textContent = parts.join("  ·  ");
     return;
   }
@@ -295,6 +302,18 @@ function vaOpen(id) {
 // resource of each GL app's buffer, which the page's GpuRenderer draws.
 let hasWindows = false, wl = null, wlWhat = "", wlNext = null;
 const wlConns = new Map(), wlReady = [];
+// The surfaces whose last buffer was a GPU one, with the window each belongs to.
+const wlGpu = new Map();
+function trackGpu(ev) {
+  const key = ev.conn + ":" + ev.surface, n = wlGpu.size, root = ev.conn + ":" + ev.root;
+  const before = wlGpu.get(key);
+  if (ev.type === "commit" && ev.format === "gpu") wlGpu.set(key, root);
+  else if (ev.type === "commit" || ev.type === "destroy") wlGpu.delete(key);
+  else if (ev.type === "disconnect") { for (const k of wlGpu.keys()) if (k.startsWith(ev.conn + ":")) wlGpu.delete(k); }
+  else if (ev.type === "close") wlGpu.clear();
+  else return;
+  if (wlGpu.size !== n || wlGpu.get(key) !== before) status();
+}
 const shmWait = new Map();
 let shmSeq = 0;
 function wlOpen(id) {
@@ -358,7 +377,7 @@ function startWindows() {
       } : undefined,
       onWindowsChange: () => status(),
       interactive: (ev, press) => wlDrag(ev, press),
-      onEvent: (ev) => { if (ev.type === "commit" && (ev.role === 2 || ev.role === 4)) cropSurface(ev); }, // subsurface, popup
+      onEvent: (ev) => { trackGpu(ev); if (ev.type === "commit" && (ev.role === 2 || ev.role === 4)) cropSurface(ev); }, // subsurface, popup
     });
     keepTicking();
     status();
