@@ -77,21 +77,26 @@ internal struct Insn
     // Loads and stores.
     public bool Load, Pair, Simd;
     /// <summary>log2 of the bytes one register accesses.</summary>
-    public int Size;
+    public int Size { readonly get => _size; set => _size = (byte)value; }
     /// <summary>Loads: 0 zero-extends, 32 or 64 sign-extends to that many bits.</summary>
-    public int Sext;
+    public int Sext { readonly get => _sext; set => _sext = (byte)value; }
     public Mode Mode;
     public long Imm;
-    public int Rt, Rt2, Rn, Rm, Option, Amount;
+    public int Rt { readonly get => _rt; set => _rt = (byte)value; }
+    public int Rt2 { readonly get => _rt2; set => _rt2 = (byte)value; }
+    public int Rn { readonly get => _rn; set => _rn = (byte)value; }
+    public int Rm { readonly get => _rm; set => _rm = (byte)value; }
+    public int Option { readonly get => _option; set => _option = (byte)value; }
+    public int Amount { readonly get => _amount; set => _amount = (byte)value; }
 
     /// <summary>LD1/ST1 (multiple structures): the V registers Rt, Rt+1, ... (modulo 32) it moves; 0 for any other.</summary>
-    public int Count;
+    public int Count { readonly get => _count; set => _count = (byte)value; }
 
     /// <summary>
     /// LD2-LD4/ST2-ST4 (multiple structures): the elements per structure; the single-structure forms
     /// (<see cref="Lanes"/>) set it too, 1-4. 0 for any other (LD1/ST1 multiple included).
     /// </summary>
-    public int Selem;
+    public int Selem { readonly get => _selem; set => _selem = (byte)value; }
 
     /// <summary>A single-structure form: one lane (<see cref="Index"/>) of each register, or all of them (<see cref="Rep"/>, LDnR).</summary>
     public bool Lanes, Rep;
@@ -114,11 +119,14 @@ internal struct Insn
     /// Rt), 4 an LSE atomic (LDADD, LDCLR, LDEOR, LDSET or SWP by <see cref="Mode2"/> 0, 1, 2, 3, 8:
     /// operand Rs, old value to Rt).
     /// </summary>
-    public int Excl, Rs;
+    public int Excl { readonly get => _excl; set => _excl = (byte)value; }
+    public int Rs { readonly get => _rs; set => _rs = (byte)value; }
 
     // SIMD: the operation, element size in bytes, index, Q (128 bits), and a mode.
     public SimdOp Sop;
-    public int Esize, Index, Mode2;
+    public int Esize { readonly get => _esize; set => _esize = (byte)value; }
+    public int Index { readonly get => _index; set => _index = (byte)value; }
+    public int Mode2 { readonly get => _mode2; set => _mode2 = (byte)value; }
     public bool Q;
 
     /// <summary>
@@ -131,8 +139,12 @@ internal struct Insn
     public byte HFlags;
 
     /// <summary>MRS/MSR: 1 TPIDR_EL0, 2 NZCV, 3 a constant (<see cref="Const"/>).</summary>
-    public int Sys;
+    public int Sys { readonly get => _sys; set => _sys = (byte)value; }
     public ulong Const;
+
+    // Small fields as bytes (the properties above): a region's blocks hold many of these, and the
+    // guest thread allocates them for every block it decodes.
+    private byte _size, _sext, _rt, _rt2, _rn, _rm, _option, _amount, _count, _selem, _excl, _rs, _esize, _index, _mode2, _sys;
 
     /// <summary>The instruction may write memory: a store, or DC ZVA.</summary>
     public readonly bool Stores => Op == Op.DcZva || Op == Op.LoadStore && !Load;
