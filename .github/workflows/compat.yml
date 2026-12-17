@@ -51,23 +51,6 @@ jobs:
           dotnet-version: "11.0.x"
       - name: Publish (NativeAOT)
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
-      - name: TEMPORARY probe A (--jit=none)
-        if: matrix.rid == 'linux-arm64' && matrix.cpus == 2
-        continue-on-error: true
-        timeout-minutes: 25
-        run: out-aot/cslinux --distro debian -u root -m 3072 --allow '*' --jit=none --cpus 2 -c 'apt-get update >/dev/null 2>&1; apt-get install -y libc6 2>&1 | tail -8; echo probe-exit $?'
-      - name: TEMPORARY probe B (--jit=block, ARENA=cpu)
-        if: matrix.rid == 'linux-arm64' && matrix.cpus == 2
-        continue-on-error: true
-        timeout-minutes: 25
-        env:
-          CSLINUX_BBJIT_ARENA: cpu
-        run: out-aot/cslinux --distro debian -u root -m 3072 --allow '*' --jit=block --cpus 2 -c 'apt-get update >/dev/null 2>&1; apt-get install -y libc6 2>&1 | tail -8; echo probe-exit $?'
-      - name: TEMPORARY probe C (--jit=block)
-        if: matrix.rid == 'linux-arm64' && matrix.cpus == 2
-        continue-on-error: true
-        timeout-minutes: 25
-        run: out-aot/cslinux --distro debian -u root -m 3072 --allow '*' --jit=block --cpus 2 -c 'apt-get update >/dev/null 2>&1; apt-get install -y libc6 2>&1 | tail -8; echo probe-exit $?'
       - name: Test suites in the guest (--jit=block)
         run: scripts/compat-test.sh out-aot/cslinux --jit=block --cpus ${{ matrix.cpus }}
 
