@@ -136,8 +136,116 @@ internal sealed class Arm64Emitter
     private readonly long _jump;
     private readonly (ulong Pc, Insn[] Code)[] _blocks;
     private readonly int[] _starts;
-    private readonly List<int> _returns = [];
-    private readonly List<Action> _cold = [];
+    private readonly List<int> _returns;
+
+    /// <summary>
+    /// The cold paths, emitted after the hot code in order (one may add others). The common ones
+    /// are plain records, not closures (see NativeEmitter's): the collections that so much
+    /// allocation came to stopped the guest's thread too.
+    /// </summary>
+    private readonly List<ColdPath> _cold;
+
+    private enum ColdKind : byte { Call, Budget, ToStub, KwemuExit, Link, Slot, Miss }
+
+    /// <summary>A cold path (<see cref="_cold"/>): Call runs Act; the others' fields are what <see cref="EmitCold"/> says.</summary>
+    private readonly record struct ColdPath(ColdKind Kind, int L1 = 0, int L2 = 0, int L3 = 0, int N = 0, ulong P = 0, bool Flag = false, Action? Act = null);
+
+    private void ColdAct(Action act) => _cold.Add(new ColdPath(ColdKind.Call, Act: act));
+
+    private void EmitCold(in ColdPath c)
+    {
+        var a = _a;
+        switch (c.Kind)
+        {
+            case ColdKind.Call:
+                c.Act!();
+                break;
+            case ColdKind.Budget:
+                // Out of budget at a block's start (L1), its n (N) instructions given back.
+                a.Bind(c.L1);
+                a.AddImm(Budget, Budget, c.N);
+                a.MovImm(T0, Exit.Budget);
+                a.StrW(T0, S, L.Reason);
+                a.MovImm(Ip1, c.P);
+                a.B(_toExit);
+                break;
+            case ColdKind.ToStub:
+                // An instruction's exit to kwemu (L1): its index (P) in x9, on to the block's (L2).
+                a.Bind(c.L1);
+                a.MovImm(T0, c.P);
+                a.B(c.L2);
+                break;
+            case ColdKind.KwemuExit:
+                // x9 the index of the instruction: its budget back, pc0 (P) + 4 * x9 next; N the block's n.
+                a.Bind(c.L1);
+                a.AddImm(Budget, Budget, c.N);
+                a.Sub(Budget, Budget, T0);
+                a.MovImm(T1, Exit.Kwemu);
+                a.StrW(T1, S, L.Reason);
+                a.MovImm(Ip1, c.P);
+                a.Add(Ip1, Ip1, T0, 2);
+                a.B(_toExit);
+                break;
+            case ColdKind.Link:
+                // A direct link site not linked yet (L1: out with the pc P and the site N), and its
+                // chain through the jump cache (L2; L3 the entry's index) where the code is out of reach.
+                a.Bind(c.L1);
+                a.MovImm(Ip1, c.P);
+                a.MovImm(T0, (ulong)c.N + 1);
+                a.StrW(T0, S, L.LinkSite);
+                a.B(_toExit);
+                a.Bind(c.L2);
+                a.MovImm(Ip1, c.P);
+                JumpAt(T2, c.L3);
+                Chain(T2);
+                break;
+            case ColdKind.Slot:
+                // A link slot that does not hold (L1): through the jump cache entry (L3) for P, linking the slot.
+                a.Bind(c.L1);
+                a.MovImm(Ip1, c.P);
+                JumpAt(T2, c.L3);
+                Link(T2, Ip0, dynamic: false);
+                break;
+            case ColdKind.Miss:
+            {
+                // The second way and the fill: a shared stub (x11 the page of the last byte), x16
+                // the page's host address (0: to kwemu, L3) and x10 the offset, back to the hit (L2).
+                // N: the size and whether it writes, and the address's register at bit 24; Flag: more than a byte.
+                int addr = c.N >> 24;
+                bool write = (c.N >> 16 & 1) != 0;
+                a.Bind(c.L1);
+                // The stub takes the address in x17.
+                if (addr != Ip1) a.Mov(Ip1, addr);
+                a.Lsr(T2, c.Flag ? T2 : Ip1, 12);
+                a.MovImm(T0, (ulong)(c.N & 0xffffff));
+                a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
+                a.Blr(T1);
+                a.Cbz(Ip0, c.L3);
+                a.B(c.L2);
+                break;
+            }
+        }
+    }
+
+    [ThreadStatic] private static Scratch? t_scratch;
+
+    /// <summary>A thread's emitter collections, used again for each region it emits.</summary>
+    private sealed class Scratch
+    {
+        public readonly List<int> Returns = [];
+        public readonly List<ColdPath> Cold = [];
+        public readonly List<(int Mov, int B, int N)> Sites = [];
+        public readonly List<(int Out, int Cold)> Outs = [];
+        public int[] Starts = new int[32];
+
+        public void Clear()
+        {
+            Returns.Clear();
+            Cold.Clear();
+            Sites.Clear();
+            Outs.Clear();
+        }
+    }
 
     /// <summary>CSLINUX_BBJIT_SPLIT=0: a region's cold paths follow its hot code, not apart from it.</summary>
     private static readonly bool s_split = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SPLIT") != "0";
@@ -154,8 +262,11 @@ internal sealed class Arm64Emitter
         _blocks = blocks;
         _a = code.Arm;
         _a.Reset();
+        var sc = t_scratch ??= new Scratch();
+        sc.Clear();
+        (_returns, _cold, _sites, _outs) = (sc.Returns, sc.Cold, sc.Sites, sc.Outs);
         _toExit = _a.NewLabel();
-        _starts = new int[blocks.Length];
+        _starts = sc.Starts.Length >= blocks.Length ? sc.Starts : sc.Starts = new int[Math.Max(blocks.Length, 2 * sc.Starts.Length)];
         for (int i = 0; i < blocks.Length; i++) _starts[i] = _a.NewLabel();
         for (int j = 0; j < blocks.Length; j++)
             foreach (var (bpc, bcode) in blocks)
@@ -219,7 +330,7 @@ internal sealed class Arm64Emitter
     private int _stale;
 
     /// <summary>The direct link sites of the region's exits (words of their mov and b).</summary>
-    private readonly List<(int Mov, int B, int N)> _sites = [];
+    private readonly List<(int Mov, int B, int N)> _sites;
 
     /// <summary>CSLINUX_BBJIT_DIRECT=0: static exits link through {code, cell} slots, not directly.</summary>
     private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DIRECT") != "0";
@@ -246,15 +357,7 @@ internal sealed class Arm64Emitter
             if (_outs.Count == 0) _outsFrom = a.Count;
             a.Tbnz(Budget, 63, @out);
             _outs.Add((@out, nob));
-            _cold.Add(() =>
-            {
-                a.Bind(nob);
-                a.AddImm(Budget, Budget, n);
-                a.MovImm(T0, Exit.Budget);
-                a.StrW(T0, S, L.Reason);
-                a.MovImm(Ip1, pc0);
-                a.B(_toExit);
-            });
+            _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: n, P: pc0));
             bool ended = false;
             for (_k = 0; _k < _n; _k++) ended = Insn(_insns[_k]);
             if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
@@ -262,7 +365,7 @@ internal sealed class Arm64Emitter
         }
         // Apart from the hot code where it reaches (NativeCode.Add): the code that runs packs into fewer lines and pages.
         if (s_split) a.MarkCold();
-        for (int i = 0; i < _cold.Count; i++) _cold[i]();
+        for (int i = 0; i < _cold.Count; i++) EmitCold(_cold[i]);
         a.Bind(_toExit);
         a.Ldr(T1, S, L.A64Exit);
         a.Br(T1);
@@ -276,7 +379,7 @@ internal sealed class Arm64Emitter
     }
 
     /// <summary>The budget checks' branches not placed yet: {the TBNZ's label, the cold path}.</summary>
-    private readonly List<(int Out, int Cold)> _outs = [];
+    private readonly List<(int Out, int Cold)> _outs;
     private int _outsFrom;
 
     /// <summary>
@@ -392,29 +495,10 @@ internal sealed class Arm64Emitter
         int k = _exitK >= 0 ? _exitK : _k;
         if (_kstub < 0)
         {
-            int stub = _kstub = a.NewLabel();
-            int n = _n;
-            ulong pc0 = _pc0;
-            _cold.Add(() =>
-            {
-                // x9 the index of the instruction: its budget back, pc0 + 4 * x9 next.
-                a.Bind(stub);
-                a.AddImm(Budget, Budget, n);
-                a.Sub(Budget, Budget, T0);
-                a.MovImm(T1, Exit.Kwemu);
-                a.StrW(T1, S, L.Reason);
-                a.MovImm(Ip1, pc0);
-                a.Add(Ip1, Ip1, T0, 2);
-                a.B(_toExit);
-            });
+            _kstub = a.NewLabel();
+            _cold.Add(new ColdPath(ColdKind.KwemuExit, L1: _kstub, N: _n, P: _pc0));
         }
-        int to = _kstub;
-        _cold.Add(() =>
-        {
-            a.Bind(label);
-            a.MovImm(T0, (ulong)k);
-            a.B(to);
-        });
+        _cold.Add(new ColdPath(ColdKind.ToStub, L1: label, L2: _kstub, P: (ulong)k));
         return label;
     }
 
@@ -422,14 +506,14 @@ internal sealed class Arm64Emitter
     private void ExitNext(ulong pc, bool end = false)
     {
         var a = _a;
-        int j = Array.FindIndex(_blocks, b => b.Pc == pc);
+        int j = IndexOf(_blocks, pc);
         if (j >= 0)
         {
             if (!end || j != _bi + 1) a.B(_starts[j]);
             return;
         }
         int i = L.JumpIndex(pc);
-        if (s_direct && NativeEmitter.SamePage && pc >> 12 == _blocks[0].Pc >> 12 && Array.TrueForAll(_blocks, x => x.Pc >> 12 == pc >> 12))
+        if (s_direct && NativeEmitter.SamePage && pc >> 12 == _blocks[0].Pc >> 12 && AllInPage(_blocks, pc))
         {
             // Into the region's own page: no cell to check (see NativeEmitter.ExitNext). Link
             // points the b at the code, or at the chain through the jump cache if out of reach.
@@ -438,18 +522,7 @@ internal sealed class Arm64Emitter
             a.B(toLink);
             int n = _code.ReserveSite();
             _sites.Add((-1 - chain, b, n));
-            _cold.Add(() =>
-            {
-                a.Bind(toLink);
-                a.MovImm(Ip1, pc);
-                a.MovImm(T0, (ulong)n + 1);
-                a.StrW(T0, S, L.LinkSite);
-                a.B(_toExit);
-                a.Bind(chain);
-                a.MovImm(Ip1, pc);
-                JumpAt(T2, i);
-                Chain(T2);
-            });
+            _cold.Add(new ColdPath(ColdKind.Link, L1: toLink, L2: chain, L3: i, N: n, P: pc));
             return;
         }
         if (s_direct && !_code.Shared)
@@ -468,18 +541,7 @@ internal sealed class Arm64Emitter
             a.B(chain);
             int n = _code.ReserveSite();
             _sites.Add((mov, b, n));
-            _cold.Add(() =>
-            {
-                a.Bind(toLink);
-                a.MovImm(Ip1, pc);
-                a.MovImm(T0, (ulong)n + 1);
-                a.StrW(T0, S, L.LinkSite);
-                a.B(_toExit);
-                a.Bind(chain);
-                a.MovImm(Ip1, pc);
-                JumpAt(T2, i);
-                Chain(T2);
-            });
+            _cold.Add(new ColdPath(ColdKind.Link, L1: toLink, L2: chain, L3: i, N: n, P: pc));
             return;
         }
         long slot = _code.NewSlot();
@@ -502,13 +564,23 @@ internal sealed class Arm64Emitter
         a.Cbnz(T0, unlinked);
         a.Ldr(T0, Ip0, 0);
         a.Br(T0);
-        _cold.Add(() =>
-        {
-            a.Bind(unlinked);
-            a.MovImm(Ip1, pc);
-            JumpAt(T2, i);
-            Link(T2, Ip0, dynamic: false);
-        });
+        _cold.Add(new ColdPath(ColdKind.Slot, L1: unlinked, L3: i, P: pc));
+    }
+
+    /// <summary>The index of the block at pc in the region, else -1 (no lambda: emitting allocates little).</summary>
+    private static int IndexOf((ulong Pc, Insn[] Code)[] blocks, ulong pc)
+    {
+        for (int j = 0; j < blocks.Length; j++)
+            if (blocks[j].Pc == pc) return j;
+        return -1;
+    }
+
+    /// <summary>Whether every block of the region is in pc's page.</summary>
+    private static bool AllInPage((ulong Pc, Insn[] Code)[] blocks, ulong pc)
+    {
+        foreach (var b in blocks)
+            if (b.Pc >> 12 != pc >> 12) return false;
+        return true;
     }
 
     /// <summary>Goes to the code of the jump cache entry at e for the pc in x17, if it holds it; else out.</summary>
@@ -602,7 +674,7 @@ internal sealed class Arm64Emitter
         a.Cbnz(T0, other);
         a.Ldr(T0, Ip0, 0);
         a.Br(T0);
-        _cold.Add(() =>
+        ColdAct(() =>
         {
             a.Bind(second);
             a.Ldr(T0, Ip0, 40);
@@ -655,7 +727,7 @@ internal sealed class Arm64Emitter
         a.Bl(call);
         a.Emit(HostCall.Pop);
         ExitNext(ret, end: true);
-        _cold.Add(() =>
+        ColdAct(() =>
         {
             a.Bind(call);
             a.Emit(HostCall.Push);
@@ -896,7 +968,7 @@ internal sealed class Arm64Emitter
                     break;
             }
         }
-        int inRegion = Array.FindIndex(_blocks, b => b.Pc == target);
+        int inRegion = IndexOf(_blocks, target);
         int notTaken = a.NewLabel();
         if (_k == _n - 1 && inRegion >= 0)
         {
@@ -976,21 +1048,7 @@ internal sealed class Arm64Emitter
         a.Ubfx(T1, addr, 0, 12);
         // The miss stub returns the page and the offset apart, as a hit has them.
         a.Bind(hit);
-        int info = bytes | (write ? 1 << 16 : 0);
-        _cold.Add(() =>
-        {
-            // The second way and the fill: a shared stub (x11 the page of the last byte), x16
-            // the page's host address (0: to kwemu) and x10 the offset.
-            a.Bind(miss);
-            // The stub takes the address in x17.
-            if (addr != Ip1) a.Mov(Ip1, addr);
-            a.Lsr(T2, bytes > 1 ? T2 : Ip1, 12);
-            a.MovImm(T0, (ulong)info);
-            a.Ldr(T1, S, write ? L.A64MissW : L.A64Miss);
-            a.Blr(T1);
-            a.Cbz(Ip0, exit);
-            a.B(hit);
-        });
+        _cold.Add(new ColdPath(ColdKind.Miss, L1: miss, L2: hit, L3: exit, N: bytes | (write ? 1 << 16 : 0) | addr << 24, Flag: bytes > 1));
     }
 
     /// <summary>x17 = the base register (sp at 31).</summary>
@@ -1196,7 +1254,7 @@ internal sealed class Arm64Emitter
         _groupEnd = end;
         int left = _n - _k - 1;
         ulong next = Pc + 4;
-        _cold.Add(() =>
+        ColdAct(() =>
         {
             // On two pages: the first alone, then the code at the next instruction.
             a.Bind(alone);
