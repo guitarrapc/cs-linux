@@ -291,7 +291,7 @@ internal sealed partial class NativeEmitter
         a.Imul(R.Rcx, R.Rdx);
         a.Shift(X64.Shr, R.Rcx, 64 - L.JumpBits);
         a.Shift(X64.Shl, R.Rcx, 5, false);
-        if (shared) a.Alu(X64.Add, R.Rcx, S(L.XJump));
+        if (shared) a.Lea(R.Rcx, new Mem(R.R15, L.XJump, R.Rcx));
         else
         {
             a.MovImm(R.Rdx, (ulong)jump);
@@ -700,11 +700,7 @@ internal sealed partial class NativeEmitter
         if (slot == 0)
         {
             a.MovImm(R.Rax, pc);
-            if (_code.Shared)
-            {
-                a.MovImm(R.Rcx, 32UL * (ulong)i);
-                a.Alu(X64.Add, R.Rcx, S(L.XJump));
-            }
+            if (_code.Shared) a.Lea(R.Rcx, S(L.XJump + 32 * i));
             else a.MovImm(R.Rcx, (ulong)(_jump + 32L * i));
             Chain();
             return;
@@ -727,11 +723,7 @@ internal sealed partial class NativeEmitter
             a.Bind(unlinked);
             Count(8);
             a.MovImm(R.Rax, pc);
-            if (_code.Shared)
-            {
-                a.MovImm(R.R11, 32UL * (ulong)i);
-                a.Alu(X64.Add, R.R11, S(L.XJump));
-            }
+            if (_code.Shared) a.Lea(R.R11, S(L.XJump + 32 * i));
             else a.MovImm(R.R11, (ulong)(_jump + 32L * i));
             Link(R.R11, R.Rcx, dynamic: false);
         });
@@ -740,11 +732,7 @@ internal sealed partial class NativeEmitter
     /// <summary>rcx = the link slot's address: this CPU's copy of it in a shared arena.</summary>
     private void SlotAddress(long slot)
     {
-        if (_code.Shared)
-        {
-            _a.MovImm(R.Rcx, (ulong)(slot - _code.SlotsBase));
-            _a.Alu(X64.Add, R.Rcx, S(L.Slots));
-        }
+        if (_code.Shared) _a.Lea(R.Rcx, S(L.Slots + (int)(slot - _code.SlotsBase)));
         else _a.MovImm(R.Rcx, (ulong)slot);
     }
 
@@ -899,7 +887,9 @@ internal sealed partial class NativeEmitter
         // on (after the call, and out) start by taking them apart again, as on entry.
         if (pool) StorePool();
         int deep = a.NewLabel(), call = a.NewLabel();
-        if (to is { } pc && s_direct && s_callLink && !Array.Exists(_blocks, b => b.Pc == pc))
+        if (to is { } pc && s_direct && s_callLink && !Array.Exists(_blocks, b => b.Pc == pc)
+            // A shared arena's code names no CPU's cells: only calls into the region's own page link.
+            && !(_code.Shared && !(s_samePage && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12))))
         {
             // The call itself is the link (NativeCode.Link points its rel32 at the code for pc), the
             // cell checked first as ExitNext does: no jump to the cold part and on from there.
@@ -974,7 +964,7 @@ internal sealed partial class NativeEmitter
         a.Imul(r, R.Rdx);
         a.Shift(X64.Shr, r, 64 - L.JumpBits);
         a.Shift(X64.Shl, r, 5, false);
-        if (_code.Shared) a.Alu(X64.Add, r, S(L.XJump));
+        if (_code.Shared) a.Lea(r, new Mem(R.R15, L.XJump, r));
         else
         {
             a.MovImm(R.Rdx, (ulong)_jump);

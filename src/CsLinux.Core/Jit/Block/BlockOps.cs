@@ -87,10 +87,6 @@ internal static class StateLayout
     /// <summary>x64: the host rsp of the native entry's bottom frame, and how far below it calls may push.</summary>
     public const int HostSp = A64Stale + 8;
     public const int HostLimit = HostSp + 8;
-    /// <summary>x64 with a shared arena (<see cref="NativeCode.Shared"/>): the host address of this CPU's x64 jump cache.</summary>
-    public const int XJump = HostLimit + 8;
-    /// <summary>x64 with a shared arena: the host address of this CPU's link slots (<see cref="NativeCode.CpuSlots"/>).</summary>
-    public const int Slots = XJump + 8;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
@@ -113,6 +109,17 @@ internal static class StateLayout
     public const int Pages = Tlb2 + TlbSets * TlbEntry;
     public const int PageLines = 64;
     public const int Size = Pages + PageLines * 16;
+
+    /// <summary>
+    /// x64 code in a shared arena's form (<see cref="NativeCode.Shared"/>): this CPU's x64 jump
+    /// cache follows the state, at this offset from it, then its link slots
+    /// (<see cref="NativeCode.CpuSlots"/>), so that code reaches both as [r15 + offset].
+    /// </summary>
+    public const int XJump = (Size + 63) & ~63;
+    public const int Slots = XJump + (32 << JumpBits);
+    public const int SlotBytes = NativeCode.SlotCount * 16;
+    /// <summary>The state with those (the memory past the jump cache is only touched as slots are used).</summary>
+    public const int SizeWithTables = Slots + SlotBytes;
 }
 
 /// <summary>Why a block returned.</summary>

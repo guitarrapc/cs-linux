@@ -96,7 +96,10 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>The jump cache translated code reads: {tag, entry point} of the blocks in <see cref="_jump"/> that are ready.</summary>
     private readonly ulong* _native;
     /// <summary>The native code (x64), if this host runs it, and its jump cache: {tag, code, page's cell} as <see cref="_native"/>.</summary>
-    private readonly NativeCode? _nc;
+    private NativeCode? _nc;
+
+    /// <summary>The shared arena's number this CPU makes and runs code in (<see cref="SharedCode.ArenaNo"/>).</summary>
+    private int _arenaSeen;
     private readonly ulong* _xjump;
     private GCHandle _self;
 
@@ -104,7 +107,7 @@ internal sealed unsafe partial class BlockCpu
 
     /// <summary>The last regions the dispatcher entered and this CPU's slot in the crash handler's table (<see cref="JitCrash"/>).</summary>
     private readonly ulong* _ring;
-    private readonly int _crashSlot = -1;
+    private int _crashSlot = -1;
 
     private readonly Dictionary<ulong, Block> _byPc = [];
     private readonly Dictionary<ulong, CodePage> _pages = [];
@@ -288,8 +291,11 @@ internal sealed unsafe partial class BlockCpu
         _setPgd = setPgd;
         _flushAll = flushAll;
         _flushRange = flushRange;
-        _s = (byte*)NativeMemory.AlignedAlloc(L.Size, 64);
-        NativeMemory.Clear(_s, L.Size);
+        // x64 code in the shared arena's form finds this CPU's jump cache and link slots past the
+        // state (L.XJump): zeroed pages, touched only as used.
+        nuint size = shared != null && s_tablesInState ? (nuint)L.SizeWithTables : L.Size;
+        _s = (byte*)NativeMemory.AlignedAlloc(size, 64);
+        NativeMemory.Clear(_s, size);
         _native = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
         // Written now rather than on first use: a write to a page only read so far (the shared zero
         // page) costs a TLB shootdown on every CPU the process ran on.
@@ -298,31 +304,16 @@ internal sealed unsafe partial class BlockCpu
         if (NativeCode.Supported)
         {
             bool one = shared != null && s_sharedArena && !NativeCode.IsArm64;
-            _nc = one ? shared!.Arena(() =>
-            {
-                var nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
-                {
-                    Smp = true,
-                    Shared = true,
-                };
-                nc.AddStaleStub(0);
-                return nc;
-            }) : new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
+            if (one) (_nc, _arenaSeen) = shared!.Arena(s_makeShared);
+            else _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
             {
                 Smp = shared != null,
             };
-            _xjump = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
-            *(long*)(_s + L.XJump) = (long)_xjump;
-            if (_nc.Shared) *(long*)(_s + L.Slots) = (long)_nc.CpuSlots();
-            *(long*)(_s + L.A64Exit) = _nc.Exit;
-            *(long*)(_s + L.A64Miss) = _nc.MissStub[0];
-            *(long*)(_s + L.A64MissW) = _nc.MissStub[1];
-            *(long*)(_s + L.A64Helper) = _nc.HelperStub;
+            _xjump = _nc.Shared ? (ulong*)(_s + L.XJump) : (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
             for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
             if (!_nc.Shared) _nc.AddStaleStub((long)_xjump);
-            *(long*)(_s + L.A64Stale) = _nc.StaleStub;
             _ring = JitCrash.NewRing();
-            _crashSlot = JitCrash.Register(_nc.ArenaStart, NativeCode.ArenaBytes, _s, _ring, _nc);
+            UseArena();
             if (Environment.GetEnvironmentVariable("CSLINUX_BBJIT_INJECT") == "nre") JitCrash.TestRuntimeFault();
             _threshold = s_nativeThreshold;
         }
@@ -406,7 +397,7 @@ internal sealed unsafe partial class BlockCpu
         if (_nc != null)
         {
             if (!_nc.Shared) _nc.Dispose();
-            NativeMemory.AlignedFree(_xjump);
+            if (!_nc.Shared) NativeMemory.AlignedFree(_xjump);
         }
         foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
         _cellChunks.Clear();
@@ -473,6 +464,7 @@ internal sealed unsafe partial class BlockCpu
             throw new InvalidOperationException($"bbjit: struct kw_cpu at {cpu:x} or kw_regs at {regs:x} is outside the memory");
         _cpu = cpu;
         if (_shared != null && _shared.Seq != _sharedSeen) CatchUp();
+        if (_nc != null && _nc.Shared && _shared!.ArenaNo != _arenaSeen) Reset();
         ulong left = Le64(cpu + CpuBudget);
         if (left == 0) return Event(cpu, EvBudget, 0);
         int* irq = IrqWord(cpu);
@@ -501,6 +493,7 @@ internal sealed unsafe partial class BlockCpu
             // Code another CPU changed (IC IVAU) is taken here: at every return to the dispatcher,
             // which an ISB is (Translate), as a context synchronization event takes it on hardware.
             if (_shared != null && _shared.Seq != _sharedSeen) CatchUp();
+            if (_nc != null && _nc.Shared && _shared!.ArenaNo != _arenaSeen) Reset();
             if (s_trace && (++_watch & ((1 << 22) - 1)) == 0) Console.Error.WriteLine($"bbjit: watch pc {_pc:x} cold {_c.ColdCalls} kwemu {_c.KwemuCalls} calls {_c.Calls} exits {_c.ExitKwemu} native {_c.Native}");
             var b = Lookup(cpu, _pc);
             // The exit that came here asked to be linked to the code for _pc.
@@ -1252,14 +1245,22 @@ internal sealed unsafe partial class BlockCpu
         {
             ref byte count = ref _counts[(int)((pc * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))];
             if (s_interpOnly) return null;
-            if (count < _threshold - 1 && !(s_adoptNow && _nc != null && _nc.Shared && _shared!.MayHave(pc)))
+            if (count < _threshold - 1 && !(s_adoptNow && _nc != null && _nc.Shared && _shared!.Has(_nc, pc, lin)))
             {
                 count++;
                 return null;
             }
             count = 0;
         }
-        if (_byPc.Count >= MaxBlocks || _nc != null && _nc.Full && !_nc.Shared)
+        if (_nc != null && _nc.Shared && _nc.Full)
+        {
+            // A new arena for every CPU; each drops its translations and moves to it at its next dispatch.
+            if (s_trace) Console.Error.WriteLine($"bbjit: shared arena full: {_nc.FullWhy}");
+            _shared!.Full(_nc, s_makeShared);
+            Reset();
+            return null;
+        }
+        if (_byPc.Count >= MaxBlocks || _nc != null && _nc.Full)
         {
             if (s_trace) Console.Error.WriteLine($"bbjit: full: blocks {_byPc.Count} {_nc?.FullWhy}");
             Reset();
@@ -1340,11 +1341,39 @@ internal sealed unsafe partial class BlockCpu
         return nb;
     }
 
+    /// <summary>Points the state at the arena's stubs (and a shared one's link slots for this CPU), and the crash handler at the arena.</summary>
+    private void UseArena()
+    {
+        if (_nc!.Shared) _nc.CpuSlots((ulong*)(_s + L.Slots));
+        *(long*)(_s + L.A64Exit) = _nc.Exit;
+        *(long*)(_s + L.A64Miss) = _nc.MissStub[0];
+        *(long*)(_s + L.A64MissW) = _nc.MissStub[1];
+        *(long*)(_s + L.A64Helper) = _nc.HelperStub;
+        *(long*)(_s + L.A64Stale) = _nc.StaleStub;
+        if (_crashSlot >= 0) JitCrash.Unregister(_crashSlot);
+        _crashSlot = JitCrash.Register(_nc.ArenaStart, NativeCode.ArenaBytes, _s, _ring, _nc);
+    }
+
+    /// <summary>Whether CPUs' states carry their jump cache and link slots (L.SizeWithTables).</summary>
+    private static bool s_tablesInState => !NativeCode.IsArm64 && NativeCode.Supported && s_sharedArena;
+
+
+    private static readonly Func<NativeCode> s_makeShared = () =>
+    {
+        var nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
+        {
+            Smp = true,
+            Shared = true,
+        };
+        nc.AddStaleStub(0);
+        return nc;
+    };
+
     /// <summary>
-    /// CSLINUX_BBJIT_ARENA=shared (x64 SMP): the CPUs make their code into one arena and each runs
+    /// x64 SMP, unless CSLINUX_BBJIT_ARENA=cpu: the CPUs make their code into one arena and each runs
     /// what another made for the same code (<see cref="Adopt"/>).
     /// </summary>
-    private static readonly bool s_sharedArena = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ARENA") == "shared";
+    private static readonly bool s_sharedArena = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ARENA") != "cpu";
 
     /// <summary>CSLINUX_BBJIT_ADOPTNOW=0: code another CPU made waits for the threshold here too.</summary>
     private static readonly bool s_adoptNow = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ADOPTNOW") != "0";
@@ -1355,13 +1384,9 @@ internal sealed unsafe partial class BlockCpu
     /// </summary>
     private bool Adopt(Block nb, ulong lin, CodePage p)
     {
-        var made = _shared!.FindArena(nb.Pc, lin);
-        if (made == null) return false;
-        var (code, stale, blocks) = made.Value;
-        if (*(byte*)code != NativeEmitter.GuardNop[0]) return false;
-        foreach (var (bpc, words) in blocks)
-            if (!new ReadOnlySpan<uint>(_base + lin + (bpc & 0xfff), words.Length).SequenceEqual(words)) return false;
-        foreach (var (bpc, words) in blocks) Mark(p, lin, bpc, words.Length);
+        _adoptBlocks.Clear();
+        if (!_shared!.TryAdopt(_nc!, nb.Pc, lin, _base + lin, _adoptBlocks, out nint code, out nint stale)) return false;
+        foreach (var (bpc, len) in _adoptBlocks) Mark(p, lin, bpc, len);
         nb.Stale = stale;
         nb.ArenaGen = _nc!.Generation;
         nb.Native = code;
@@ -1372,6 +1397,8 @@ internal sealed unsafe partial class BlockCpu
         _c.Adopted++;
         return true;
     }
+
+    private readonly List<(ulong Pc, int Length)> _adoptBlocks = [];
 
     /// <summary>Translates a new block (and its region) to native code now, if the emitter takes all of it.</summary>
     private bool TryNative(Block b)
@@ -1391,7 +1418,7 @@ internal sealed unsafe partial class BlockCpu
         b.ArenaGen = _nc.Generation;
         Interlocked.Add(ref _compileTicks, Stopwatch.GetElapsedTime(start).Ticks);
         if (code == 0) return false;
-        if (_nc.Shared) _shared!.Made(b.Pc, b.Lin, code, stale, blocks);
+        if (_nc.Shared) _shared!.Made(_nc, b.Pc, b.Lin, code, stale, blocks);
         b.Native = code;
         b.Code = null;
         b.More = null;
@@ -1785,6 +1812,16 @@ internal sealed unsafe partial class BlockCpu
         {
             // No native code runs now (Lookup is the dispatcher's): the arena empties.
             if (!_nc.Shared) _nc.Clear();
+            else if (_shared!.ArenaNo != _arenaSeen)
+            {
+                // This CPU's link slots are the new arena's from now on (the old one's workers
+                // no longer write them), emptied of the old one's links.
+                int used = _nc.DropCpuSlots((ulong*)(_s + L.Slots));
+                NativeMemory.Clear(_s + L.Slots, (nuint)used * 16);
+                (_nc, _arenaSeen) = _shared.Switch(_nc);
+                UseArena();
+                _linkSite = 0;
+            }
             for (int i = 0; i < 1 << JumpBits; i++) _xjump[4 * i] = InvalidTag;
         }
         NewEpoch();
