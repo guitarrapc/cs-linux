@@ -118,11 +118,11 @@ public sealed class DisplayTests
         using var own = new ClientWebSocket();
         own.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
         await own.ConnectAsync(ws, CancellationToken.None);
-        // The first messages say which input devices are open (none), that there is no sound card
-        // and no virtio-gpu 3D, and that nothing is shown.
+        // The first messages say which input devices are open (none), that there is no sound card,
+        // no virtio-gpu 3D and no Wayland windows, and that nothing is shown.
         var buf = new byte[16];
         var first = await own.ReceiveAsync(buf, CancellationToken.None);
-        Assert.Equal(new byte[] { 3, 0, 0, 0 }, buf[..first.Count]);
+        Assert.Equal(new byte[] { 3, 0, 0, 0, 0 }, buf[..first.Count]);
         Assert.True(viewer.Shown.IsCompleted);
         var second = await own.ReceiveAsync(buf, CancellationToken.None);
         Assert.Equal(new byte[] { 1, 0, 0, 0, 0 }, buf[..second.Count]);
@@ -167,6 +167,71 @@ public sealed class DisplayTests
         }
         var socket = await m.ExecAsync(new GuestCommand("sh", "-c", "test -S /tmp/.virgl_test && echo ok"), cts.Token);
         Assert.Equal("ok\n", socket.Stdout);
+    }
+
+    [Fact]
+    public async Task WaylandLinkAndShmReadsGoToThePage()
+    {
+        var m = new Machine(new MachineConfig { Display = new DisplaySize(320, 200), Wayland = true, ExecTimeout = TimeSpan.FromSeconds(60) });
+        using var _m = m;
+        _ = m.RunAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var cmdline = await m.ExecAsync(new GuestCommand("sh", "-c", "cat /proc/cmdline; test -c /dev/kwshm && echo shm"), cts.Token);
+        Assert.Contains(" kw.wayland=1\n", cmdline.Stdout);
+        Assert.EndsWith("shm\n", cmdline.Stdout);
+
+        using var viewer = CsLinux.Viewer.DisplayViewer.Start(m, new IPEndPoint(IPAddress.Loopback, 0));
+        using var http = new HttpClient();
+        Assert.Contains("createWland", await http.GetStringAsync(new Uri(viewer.Address, "/wland.js")));
+        var wasm = await http.GetByteArrayAsync(new Uri(viewer.Address, "/wland.wasm"));
+        Assert.Equal("\0asm"u8.ToArray(), wasm[..4]);
+        using var page = new ClientWebSocket();
+        page.Options.SetRequestHeader("Origin", $"http://{viewer.Address.Authority}");
+        await page.ConnectAsync(new Uri($"ws://{viewer.Address.Authority}/ws"), CancellationToken.None);
+        var buf = new byte[1 << 16];
+        async Task<byte[]> Next(byte type)
+        {
+            while (true)
+            {
+                var r = await page.ReceiveAsync(buf, cts.Token);
+                if (r.Count > 0 && buf[0] == type) return buf[1..r.Count];
+            }
+        }
+        Assert.Equal(1, (await Next(3))[3]);
+
+        // The relay's port: a guest connection goes to the page, and the page's answer back.
+        var exec = m.ExecAsync(new GuestCommand("sh", "-c", "(echo hello; sleep 10) | kwbox vsock connect 1023 2"), cts.Token);
+        var open = await Next(13);
+        var data = await Next(14);
+        Assert.Equal(open, data[..4]);
+        Assert.Equal("hello\n", System.Text.Encoding.ASCII.GetString(data, 4, data.Length - 4));
+        await page.SendAsync((byte[])[13, .. open, .. "world\n"u8], WebSocketMessageType.Binary, true, cts.Token);
+        await page.SendAsync((byte[])[14, .. open], WebSocketMessageType.Binary, true, cts.Token);
+        Assert.Equal("world\n", (await exec).Stdout);
+
+        // An shm read: two spans of an export, answered with their bytes in order.
+        await m.ExecAsync(new GuestCommand("sh", "-c", "printf 0123456789abcdef > /dev/shm/px"), cts.Token);
+        var info = await m.Shm!.OpenAsync("px", cts.Token);
+        var req = new byte[11 + 24];
+        req[0] = 15;
+        BitConverter.TryWriteBytes(req.AsSpan(1), 77u);
+        BitConverter.TryWriteBytes(req.AsSpan(5), (uint)info.Id);
+        BitConverter.TryWriteBytes(req.AsSpan(9), (ushort)2);
+        BitConverter.TryWriteBytes(req.AsSpan(11), 2UL);
+        BitConverter.TryWriteBytes(req.AsSpan(19), 3u);
+        BitConverter.TryWriteBytes(req.AsSpan(23), 10UL);
+        BitConverter.TryWriteBytes(req.AsSpan(31), 4u);
+        await page.SendAsync(req, WebSocketMessageType.Binary, true, cts.Token);
+        var reply = await Next(16);
+        Assert.Equal(77u, BitConverter.ToUInt32(reply, 0));
+        Assert.Equal(0, BitConverter.ToInt32(reply, 4));
+        Assert.Equal("234abcd", System.Text.Encoding.ASCII.GetString(reply, 8, reply.Length - 8));
+        // A span past the end is refused (EINVAL).
+        BitConverter.TryWriteBytes(req.AsSpan(1), 78u);
+        BitConverter.TryWriteBytes(req.AsSpan(23), 14UL);
+        await page.SendAsync(req, WebSocketMessageType.Binary, true, cts.Token);
+        reply = await Next(16);
+        Assert.Equal(-22, BitConverter.ToInt32(reply, 4));
     }
 
     [Fact]

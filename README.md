@@ -257,6 +257,7 @@ or apt, would find no package manager or no network.
 | `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 30 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
 | `--deterministic`, `--record <file>`, `--replay <file>` | run on virtual time with seeded randomness, host events only at the guest's idles, one CPU at a time; `--record` also writes which idle took each host event, and `--replay` repeats that run instruction for instruction (see [Speed](#speed)) |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
+| `--display=window` | the same page, but each Wayland app of the guest gets a window of its own there instead of one screen: the guest starts wland's relay (`kw.wayland=1`; unkernel's Debian image), whose apps' buffers the page reads in place (kwshm), and with `--gpu --gl` GL apps draw on the page's GPU (see below) |
 | `--sound` | give the guest a sound card (ALSA `hw:0,0` and `/dev/dsp`, playback; unkernel's kwsnd), played by the display's page (needs `--display`) |
 | `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
 | `--gl` | offload the guest's GL to the display page's WebGL2: with `--gpu` the virtio-gpu has virgl 3D, so Mesa's `virgl` driver (X's modesetting with glamor, Wayland compositors, GL programs) renders there; without it, programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`, unkernel's vtest path) do. Either way they render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
@@ -387,6 +388,33 @@ for its dark theme).
 The page's counters are in its DevTools console as `cslinux.va.stats`
 and `cslinux.gpu.stats`.
 
+With `--display=window`, there is no screen and no compositor in the
+guest: each Wayland app's window is a window of its own in the page,
+which you move, resize, focus and type in there, as with WSLg. The
+guest's init starts [wland](https://github.com/pithings/wland)'s relay
+(`wlandr`, in unkernel's Debian image) for the image's user; it is the
+Wayland server the apps connect to, and it forwards their protocol over
+vsock to wland's compositor (WebAssembly, bundled) in the page. An
+app's shared-memory buffer is not copied into the stream: the relay
+exports it through kwshm (`MachineConfig.Shm`), and the page reads the
+damaged rectangles straight from the guest's pages. With `--gpu --gl`, a
+GL app's buffer is a virtio-gpu resource that the page's renderer
+already holds, so its picture never leaves the browser's GPU. X apps get
+windows too through xwayland-satellite once Xwayland is installed.
+Plain commands from a login shell are in the Wayland session; elsewhere
+`wland CMD` starts CMD in it (`sudo /usr/lib/kw/bin/wland CMD` for root):
+
+```sh
+cslinux --distro debian --data gui.img --allow '*' \
+  -c 'sudo apt-get update && sudo apt-get install -y foot weston'
+cslinux --distro debian --data gui.img -m 3000 --cpus 2 --display=window --gpu --gl --display-wait \
+  -c 'wland weston-simple-egl & wland foot'
+```
+
+The keyboard layout the apps get follows the browser's language (`jp`
+for Japanese, else `us`). The window list is `cslinux.wland.windows()`
+in the page's DevTools console.
+
 `cslinux run [options] IMAGE [ARG...]` takes the options above plus
 `--entrypoint` and `-i`, with 512 MiB by default; Ctrl-C sends the
 image's stop signal, and SIGKILL 10 s later. `cslinux pull IMAGE...`,
@@ -460,6 +488,7 @@ itself. Each property gives it one thing:
 | `Gl` | the guest's GL rendered by the viewer page's WebGL2: the base's vtest forwarder (`kwbox vtest bridge`) is started at boot and its stream goes to one viewer page at a time |
 | `Va` | the guest's VA-API decoding done by the viewer page's WebCodecs (unkernel's VA host, bundled); needs `Gpu` |
 | `Sound` | a sound card (playback); `Machine.Sound` hands over what the guest plays, and the viewer page plays it |
+| `Wayland` | the guest's Wayland apps as windows of their own in the viewer page (`kw.wayland=1`, wland's relay over vsock port 1023 to wland's compositor in the page, buffers through `Shm`); needs `Display` |
 | `Shm` | `/dev/kwshm` (unkernel's kwshm): `Machine.Shm` reads and writes the guest's shmem files (`/dev/shm`, memfds a guest program exports) in place, by name or by export id |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 

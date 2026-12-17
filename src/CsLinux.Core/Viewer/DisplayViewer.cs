@@ -140,6 +140,14 @@ public sealed class DisplayViewer : IDisposable
                 await Respond(stream, "200 OK", "text/javascript", ms.ToArray());
                 return;
             }
+            if (_machine.Wayland is not null && path is "/wland.js" or "/wland.wasm")
+            {
+                using var res = typeof(DisplayViewer).Assembly.GetManifestResourceStream("viewer" + path)!;
+                using var ms = new MemoryStream();
+                await res.CopyToAsync(ms);
+                await Respond(stream, "200 OK", path.EndsWith(".wasm") ? "application/wasm" : "text/javascript", ms.ToArray());
+                return;
+            }
             if (path is "/" or "/index.html")
             {
                 await Respond(stream, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(ViewerPage.Html));
@@ -223,6 +231,11 @@ public sealed class DisplayViewer : IDisposable
     // the page 9 bytes for a connection (u32 connection, bytes), 10 close it (u32 connection).
     // virtio-gpu 3D (MachineConfig.Gpu with Gl, one page at a time): to the page 11 a request for
     // its renderer (PageGpuLink); from the page 11 a call's answer, 12 the renderer is up.
+    // Wayland (MachineConfig.Wayland, one page at a time): to the page 13 the relay's connection
+    // opens (u32 connection), 14 its bytes (u32 connection, bytes), 15 it closed (u32 connection),
+    // 16 an shm read's answer (u32 seq, i32 0 or -errno, the bytes of every span in order); from
+    // the page 13 bytes for a connection, 14 close it, 15 read an shm export (u32 seq, u32 export,
+    // u16 spans, then per span u64 offset and u32 length).
 
     private async Task RunSession(WebSocket ws)
     {
@@ -263,6 +276,27 @@ public sealed class DisplayViewer : IDisposable
                 id => Send(ws, sendLock, Head(10, id, 0), cts.Token));
             if (vaRelay.Attach(p)) va = p;
         }
+        PageVsock.Page? wl = null;
+        if (_machine.Wayland is { } wlRelay)
+        {
+            static byte[] Head(byte type, uint id, int extra)
+            {
+                var m = new byte[5 + extra];
+                m[0] = type;
+                BinaryPrimitives.WriteUInt32LittleEndian(m.AsSpan(1), id);
+                return m;
+            }
+            var p = new PageVsock.Page(
+                id => Send(ws, sendLock, Head(13, id, 0), cts.Token),
+                (id, bytes) =>
+                {
+                    var m = Head(14, id, bytes.Length);
+                    bytes.Span.CopyTo(m.AsSpan(5));
+                    return Send(ws, sendLock, m, cts.Token);
+                },
+                id => Send(ws, sendLock, Head(15, id, 0), cts.Token));
+            if (wlRelay.Attach(p)) wl = p;
+        }
         PageGpuLink.Page? gpu = null;
         var gpuOut = System.Threading.Channels.Channel.CreateUnbounded<byte[]>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
         Task gpuPump = Task.CompletedTask;
@@ -279,7 +313,7 @@ public sealed class DisplayViewer : IDisposable
                 });
             }
         }
-        var receive = Task.Run(() => ReceiveLoop(ws, gl, va, gpu, cts.Token));
+        var receive = Task.Run(() => ReceiveLoop(ws, sendLock, gl, va, wl, gpu, cts.Token));
         _shown.TrySetResult();
         // Sound: the kernel's thread hands over each chunk; a bounded queue (about 2 s at most)
         // carries it to this page, dropping the oldest when the page falls behind.
@@ -320,6 +354,7 @@ public sealed class DisplayViewer : IDisposable
             if (played != null) _machine.Sound!.Played -= played;
             if (gl != null) _machine.Gl!.Detach(gl);
             if (va != null) _machine.Va!.Detach(va);
+            if (wl != null) _machine.Wayland!.Detach(wl);
             if (gpu != null) _machine.GpuLink!.Detach(gpu);
             gpuOut.Writer.TryComplete();
             cts.Cancel();
@@ -375,7 +410,7 @@ public sealed class DisplayViewer : IDisposable
             if (open != inputs)
             {
                 inputs = open;
-                await Send(ws, sendLock, new byte[] { 3, (byte)open, _machine.Sound is null ? (byte)0 : (byte)1, _machine.GpuLink is null ? (byte)0 : (byte)1 }, ct);
+                await Send(ws, sendLock, new byte[] { 3, (byte)open, _machine.Sound is null ? (byte)0 : (byte)1, _machine.GpuLink is null ? (byte)0 : (byte)1, _machine.Wayland is null ? (byte)0 : (byte)1 }, ct);
             }
             var mode = _display.Mode;
             bool full = false;
@@ -440,7 +475,7 @@ public sealed class DisplayViewer : IDisposable
         return count;
     }
 
-    private async Task ReceiveLoop(WebSocket ws, GlRelay.Renderer? gl, PageVsock.Page? va, PageGpuLink.Page? gpu, CancellationToken ct)
+    private async Task ReceiveLoop(WebSocket ws, SemaphoreSlim sendLock, GlRelay.Renderer? gl, PageVsock.Page? va, PageVsock.Page? wl, PageGpuLink.Page? gpu, CancellationToken ct)
     {
         var buf = new byte[4096];
         while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -454,11 +489,55 @@ public sealed class DisplayViewer : IDisposable
                 n += r.Count;
             } while (!r.EndOfMessage);
             if (r.MessageType == WebSocketMessageType.Close) return;
-            if (n > 0) Handle(buf.AsSpan(0, n), gl, va, gpu);
+            if (n > 0 && buf[0] == 15 && wl != null) await Send(ws, sendLock, ShmRead(buf.AsSpan(0, n)), ct);
+            else if (n > 0) Handle(buf.AsSpan(0, n), gl, va, wl, gpu);
         }
     }
 
-    private void Handle(ReadOnlySpan<byte> m, GlRelay.Renderer? gl, PageVsock.Page? va, PageGpuLink.Page? gpu)
+    /// <summary>The answer to the page's shm read (message 15): every span's bytes, or an errno.</summary>
+    private byte[] ShmRead(ReadOnlySpan<byte> m)
+    {
+        const int MaxBytes = 64 << 20;
+        if (m.Length < 11) return [];
+        uint seq = BinaryPrimitives.ReadUInt32LittleEndian(m[1..]);
+        int id = (int)BinaryPrimitives.ReadUInt32LittleEndian(m[5..]);
+        int count = BinaryPrimitives.ReadUInt16LittleEndian(m[9..]);
+        var spans = m[11..];
+        long total = 0;
+        if (spans.Length < count * 12) return Answer(-22, 0);
+        for (int i = 0; i < count; i++) total += BinaryPrimitives.ReadUInt32LittleEndian(spans[(i * 12 + 8)..]);
+        if (total > MaxBytes) return Answer(-22, 0);
+        var reply = Answer(0, (int)total);
+        int o = 9;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                long offset = (long)BinaryPrimitives.ReadUInt64LittleEndian(spans[(i * 12)..]);
+                int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(spans[(i * 12 + 8)..]);
+                if (offset < 0) return Answer(-22, 0);
+                int got = _machine.Shm!.Read(id, offset, reply.AsSpan(o, length));
+                if (got < length) return Answer(-22, 0);
+                o += length;
+            }
+        }
+        catch (ShmException e)
+        {
+            return Answer(-e.Errno, 0);
+        }
+        return reply;
+
+        byte[] Answer(int status, int bytes)
+        {
+            var r = new byte[9 + bytes];
+            r[0] = 16;
+            BinaryPrimitives.WriteUInt32LittleEndian(r.AsSpan(1), seq);
+            BinaryPrimitives.WriteInt32LittleEndian(r.AsSpan(5), status);
+            return r;
+        }
+    }
+
+    private void Handle(ReadOnlySpan<byte> m, GlRelay.Renderer? gl, PageVsock.Page? va, PageVsock.Page? wl, PageGpuLink.Page? gpu)
     {
         bool tablet = (_display.OpenDevices & InputDevices.Tablet) != 0;
         switch (m[0])
@@ -496,6 +575,12 @@ public sealed class DisplayViewer : IDisposable
                 break;
             case 10 when va != null && m.Length >= 5:
                 _machine.Va!.CloseFromPage(va, BinaryPrimitives.ReadUInt32LittleEndian(m[1..]));
+                break;
+            case 13 when wl != null && m.Length >= 5:
+                _machine.Wayland!.FromPage(wl, BinaryPrimitives.ReadUInt32LittleEndian(m[1..]), m[5..]);
+                break;
+            case 14 when wl != null && m.Length >= 5:
+                _machine.Wayland!.CloseFromPage(wl, BinaryPrimitives.ReadUInt32LittleEndian(m[1..]));
                 break;
             case 11 when gpu != null:
                 _machine.GpuLink!.Reply(gpu, m[1..]);

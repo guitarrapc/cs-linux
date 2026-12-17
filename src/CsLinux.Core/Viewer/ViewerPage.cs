@@ -14,11 +14,13 @@ internal static class ViewerPage
   html, body { margin: 0; height: 100%; background: #111; color: #bbb; font: 13px system-ui, sans-serif; overflow: hidden; }
   #wrap { position: absolute; inset: 0 0 22px 0; display: flex; align-items: center; justify-content: center; }
   canvas { background: #000; outline: none; image-rendering: auto; }
+  #desk { position: absolute; inset: 0 0 22px 0; display: none; overflow: hidden; background: #1e1f22; }
   #bar { position: absolute; left: 0; right: 0; bottom: 0; height: 22px; line-height: 22px; padding: 0 8px; background: #1b1b1b; white-space: nowrap; overflow: hidden; }
 </style>
 </head>
 <body>
 <div id="wrap"><canvas id="screen" width="640" height="480" tabindex="0"></canvas></div>
+<div id="desk"></div>
 <div id="bar">connecting…</div>
 <script>
 "use strict";
@@ -78,6 +80,14 @@ const sendText = (s) => { if (ws && ws.readyState === 1) { const t = new TextEnc
 
 function status() {
   const parts = [];
+  if (hasWindows) {
+    const n = wl ? wl.windows().length : 0;
+    parts.push(wl ? `Wayland: ${n} window${n === 1 ? "" : "s"}` : wlWhat || "Wayland: loading");
+    if (hasSound) parts.push(!audio || audio.state !== "running" ? "sound: click the desktop to turn it on" : "sound: on");
+    if (glLoading) parts.push(gl ? "GL: " + gl.mine.size + " clients" : glWhat || "GL: loading");
+    bar.textContent = parts.join("  ·  ");
+    return;
+  }
   parts.push(mode.w ? `${mode.w}x${mode.h} · ${fps} updates/s` : "no picture yet: waiting for a program to open /dev/fb0");
   parts.push(open & KEYBOARD ? "keyboard: guest" : "keyboard: console");
   if (hasSound) parts.push(!audio || audio.state !== "running" ? "sound: click the picture to turn it on" : "sound: on");
@@ -129,6 +139,7 @@ function onMessage(ev) {
       open = v.getUint8(1);
       hasSound = v.byteLength > 2 && v.getUint8(2) === 1;
       has3d = v.byteLength > 3 && v.getUint8(3) === 1;
+      if (v.byteLength > 4 && v.getUint8(4) === 1 && !hasWindows) startWindows();
       machineKnown();
       if (!(open & MOUSE) && document.pointerLockElement === canvas) document.exitPointerLock();
       status();
@@ -158,6 +169,24 @@ function onMessage(ev) {
     case 11:
       gpuRequest(ev.data, v);
       break;
+    case 13:
+      wlOpen(v.getUint32(1, true));
+      break;
+    case 14: {
+      const c = wlConns.get(v.getUint32(1, true));
+      if (c) c.push(new Uint8Array(ev.data.slice(5)));
+      break;
+    }
+    case 15: {
+      const c = wlConns.get(v.getUint32(1, true));
+      if (c) c.end();
+      break;
+    }
+    case 16: {
+      const w = shmWait.get(v.getUint32(1, true));
+      if (w) { shmWait.delete(v.getUint32(1, true)); w(v.getInt32(5, true), new Uint8Array(ev.data, 9)); }
+      break;
+    }
   }
 }
 
@@ -242,27 +271,7 @@ const vaConns = new Map();
 const cslinux = globalThis.cslinux = {};
 let vaHost = null, vaListen = null;
 function vaOpen(id) {
-  let ctl;
-  const sendClose = () => { if (ws && ws.readyState === 1) { const b = new Uint8Array(5); b[0] = 10; new DataView(b.buffer).setUint32(1, id, true); ws.send(b); } };
-  const conn = {
-    readable: new ReadableStream({ start(c) { ctl = c; } }),
-    writable: new WritableStream({
-      write(chunk) {
-        if (!ws || ws.readyState !== 1) throw new Error("the viewer is disconnected");
-        const b = new Uint8Array(5 + chunk.length);
-        b[0] = 9;
-        new DataView(b.buffer).setUint32(1, id, true);
-        b.set(chunk, 5);
-        ws.send(b);
-      },
-      close() { sendClose(); vaConns.delete(id); },
-      abort() { sendClose(); vaConns.delete(id); },
-    }),
-    reset() { sendClose(); vaConns.delete(id); try { ctl.error(new Error("reset")); } catch {} },
-    push(b) { try { ctl.enqueue(b); } catch {} },
-    end() { vaConns.delete(id); try { ctl.close(); } catch {} },
-  };
-  vaConns.set(id, conn);
+  const conn = vsockConn(id, vaConns, 9, 10);
   const serve = () => { if (vaListen) vaListen(conn); else conn.reset(); };
   if (vaHost) return serve();
   vaHost = machine.then(() => import("/unkernel.js")).then(async (m) => {
@@ -276,6 +285,111 @@ function vaOpen(id) {
     cslinux.va = new m.VaHost(vsock, {}, (s) => console.log(s), gpu);
   }).catch((e) => { console.error("va:", e); });
   vaHost.then(serve);
+}
+
+// Wayland windows (--display=window): the guest's wland relay (wlandr, started at boot for
+// kw.wayland=1) dials vsock port 1023; its connection is opened here and served by wland's
+// compositor (wland.js and wland.wasm, bundled), which shows each app's window in #desk. The
+// relay sends the id of each app's shm buffer (a /dev/kwshm export), whose pixels this page
+// reads from the host per commit (message 15), and, with virtio-gpu 3D, the virtio-gpu
+// resource of each GL app's buffer, which the page's GpuRenderer draws.
+let hasWindows = false, wl = null, wlWhat = "", wlNext = null;
+const wlConns = new Map(), wlReady = [];
+const shmWait = new Map();
+let shmSeq = 0;
+function wlOpen(id) {
+  const conn = vsockConn(id, wlConns, 13, 14);
+  if (wlNext) { const r = wlNext; wlNext = null; r(conn); } else wlReady.push(conn);
+}
+// The relay's connections, one after another (it dials again after a drop).
+const wlStreams = {
+  [Symbol.asyncIterator]() {
+    return { next: () => wlReady.length ? Promise.resolve({ value: wlReady.shift(), done: false })
+      : new Promise((r) => { wlNext = (c) => r({ value: c, done: false }); }) };
+  },
+};
+function shmRead(id, reads) {
+  if (!ws || ws.readyState !== 1) return Promise.reject(new Error("the viewer is disconnected"));
+  const seq = ++shmSeq >>> 0;
+  const b = new Uint8Array(11 + reads.length * 12), dv = new DataView(b.buffer);
+  b[0] = 15;
+  dv.setUint32(1, seq, true); dv.setUint32(5, id, true); dv.setUint16(9, reads.length, true);
+  reads.forEach((r, i) => { dv.setBigUint64(11 + i * 12, BigInt(r.offset), true); dv.setUint32(19 + i * 12, r.dst.length, true); });
+  ws.send(b);
+  return new Promise((resolve, reject) => shmWait.set(seq, (status, bytes) => {
+    if (status < 0) return reject(new Error(`shm ${id}: errno ${-status}`));
+    let o = 0;
+    for (const r of reads) { r.dst.set(bytes.subarray(o, o + r.dst.length)); o += r.dst.length; }
+    resolve();
+  }));
+}
+function startWindows() {
+  hasWindows = true;
+  document.getElementById("wrap").style.display = "none";
+  const desk = document.getElementById("desk");
+  desk.style.display = "block";
+  desk.addEventListener("pointerdown", startAudio, true);
+  desk.addEventListener("keydown", startAudio, true);
+  machine.then(() => import("/wland.js")).then(async (m) => {
+    const XRGB8888 = 0x34325258, XBGR8888 = 0x34324258;
+    const gpu = has3d ? gpuR ?? await gpuRenderer() : null;
+    let keymap;
+    try { keymap = m.layoutKeymap(KEYMAP_LAYOUT); } catch { keymap = undefined; }
+    wl = cslinux.wland = await m.createWland({
+      container: desk,
+      link: m.createStreamLink(wlStreams),
+      wasm: "/wland.wasm",
+      keymap,
+      decorations: "client",
+      buffers: {
+        open: (h) => { if (h.kind !== "kwshm") throw new Error("not a kwshm buffer"); return h.id; },
+        read: (id, offset, dst) => shmRead(id, [{ offset, dst }]),
+        readv: (id, reads) => shmRead(id, reads),
+        close() {},
+      },
+      // GL apps' buffers: a virtio-gpu resource the page's renderer holds (Mesa's virgl uses offset 0).
+      gpu: gpu ? {
+        resolve: (ref) => ref.offset ? null : gpu.image(ref.resource, {
+          width: ref.width, height: ref.height,
+          opaque: ref.format === XRGB8888 || ref.format === XBGR8888,
+          flipY: (ref.flags & 1) !== 0,
+        }),
+        release: (image) => image.close?.(),
+      } : undefined,
+      onWindowsChange: () => status(),
+    });
+    status();
+  }).catch((e) => { wlWhat = "Wayland: " + e.message; console.error("wland:", e); status(); });
+}
+// The keyboard layout the apps get: what the browser says, else US (wland's built-in layouts).
+const KEYMAP_LAYOUT = (navigator.language || "").toLowerCase().startsWith("ja") ? "jp" : "us";
+
+// A guest vsock connection served by this page: the host's messages for it arrive through
+// push() and end(); what the page writes goes back as dataType, and closing sends closeType.
+function vsockConn(id, map, dataType, closeType) {
+  let ctl;
+  const sendClose = () => { if (ws && ws.readyState === 1) { const b = new Uint8Array(5); b[0] = closeType; new DataView(b.buffer).setUint32(1, id, true); ws.send(b); } };
+  const conn = {
+    readable: new ReadableStream({ start(c) { ctl = c; } }),
+    writable: new WritableStream({
+      write(chunk) {
+        if (!ws || ws.readyState !== 1) throw new Error("the viewer is disconnected");
+        const b = new Uint8Array(5 + chunk.length);
+        b[0] = dataType;
+        new DataView(b.buffer).setUint32(1, id, true);
+        b.set(chunk, 5);
+        ws.send(b);
+      },
+      close() { sendClose(); map.delete(id); },
+      abort() { sendClose(); map.delete(id); },
+    }),
+    close() { sendClose(); map.delete(id); try { ctl.close(); } catch {} },
+    reset() { sendClose(); map.delete(id); try { ctl.error(new Error("reset")); } catch {} },
+    push(b) { try { ctl.enqueue(b); } catch {} },
+    end() { map.delete(id); try { ctl.close(); } catch {} },
+  };
+  map.set(id, conn);
+  return conn;
 }
 
 // Guest GL (--gl): the guest's vtest forwarder streams its clients' commands here, framed as

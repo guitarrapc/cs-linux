@@ -83,6 +83,22 @@ unkernel release, bundled for the page by `scripts/build-viewer-js.sh`.
 `js/core/gl-gpu.ts`. They are MIT licensed, Copyright (C) 2026 Pooya
 Parsa: [licenses/unkernel/LICENSE-MIT](licenses/unkernel/LICENSE-MIT).
 
+## wland
+
+With `--display=window` (`MachineConfig.Wayland`), the display page
+runs [wland](https://github.com/pithings/wland)'s compositor, version
+0.1.0-261208-e72f4c9 (npm package `wland`), the one whose relay
+(`wlandr`) unkernel's Debian image of the pinned release carries.
+`src/CsLinux.Core/Viewer/Assets/wland.wasm` is the compositor core as
+published, unmodified, licensed under the Mozilla Public License 2.0;
+its source is wland's repository at that version (`core/`).
+`src/CsLinux.Core/Viewer/Assets/wland.js` bundles the package's client,
+stream link and keymaps, MIT licensed. Both are Copyright (c) 2026
+Pooya Parsa; the license text, both licenses, is
+[licenses/wland/LICENSE](licenses/wland/LICENSE).
+`scripts/build-wland-js.sh` fetches the package (checking its npm
+integrity digest) and rebuilds both.
+
 ## go-linux
 
 Parts of cs-linux are ports of [go-linux](https://github.com/goccy/go-linux):

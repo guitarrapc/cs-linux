@@ -43,6 +43,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly CsLinux.Virtio.VirtioHost? _virtio;
     private readonly CsLinux.Viewer.GlRelay? _gl;
     private readonly CsLinux.Viewer.PageVsock? _va;
+    private readonly CsLinux.Viewer.PageVsock? _wayland;
     private readonly CsLinux.Viewer.PageGpuLink? _gpuLink;
     private Exception? _fault;
 
@@ -86,7 +87,7 @@ public sealed unsafe partial class Machine : IDisposable
         StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
         _sound = _config.Sound ? new GuestSound(this) : null;
-        _shm = _config.Shm ? new GuestShm(this) : null;
+        _shm = _config.Shm || _config.Wayland ? new GuestShm(this) : null;
         if (_config.Gpu)
         {
             if (_display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
@@ -106,6 +107,11 @@ public sealed unsafe partial class Machine : IDisposable
         {
             if (_virtio is null) throw new ArgumentException("MachineConfig.Va needs Gpu");
             _va = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.VaPort);
+        }
+        if (_config.Wayland)
+        {
+            if (_display is null) throw new ArgumentException("MachineConfig.Wayland needs a Display");
+            _wayland = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.WaylandPort);
         }
         _host = new Host(this, _config);
         // The region JIT hooks the UP kernel's CPU only; the block JIT hooks every CPU's instance
@@ -183,6 +189,7 @@ public sealed unsafe partial class Machine : IDisposable
     internal CsLinux.Virtio.VirtioHost? Virtio => _virtio;
     internal CsLinux.Viewer.GlRelay? Gl => _gl;
     internal CsLinux.Viewer.PageVsock? Va => _va;
+    internal CsLinux.Viewer.PageVsock? Wayland => _wayland;
     internal CsLinux.Viewer.PageGpuLink? GpuLink => _gpuLink;
     internal Jit.JitHost Jit => _jit;
 
@@ -363,6 +370,7 @@ public sealed unsafe partial class Machine : IDisposable
         _programListener?.Dispose();
         _gl?.Dispose();
         _va?.Dispose();
+        _wayland?.Dispose();
         _vsock.Close();
         _net?.Close();
         _config.Network.Join?.Leave(this);
