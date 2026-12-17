@@ -280,7 +280,7 @@ internal sealed partial class NativeEmitter
     /// The stub of <see cref="EmitStale"/>, shared: rax the pc, r11 the guarded code. The jump
     /// cache's code for the pc if it holds and is other code, else out to the dispatcher.
     /// </summary>
-    public static void EmitStaleStub(X64 a, long exit, long jump)
+    public static void EmitStaleStub(X64 a, long exit, long jump, bool shared = false)
     {
         a.Mov(R.Rcx, R.Rax);
         a.Shift(X64.Shr, R.Rcx, 2);
@@ -288,8 +288,12 @@ internal sealed partial class NativeEmitter
         a.Imul(R.Rcx, R.Rdx);
         a.Shift(X64.Shr, R.Rcx, 64 - L.JumpBits);
         a.Shift(X64.Shl, R.Rcx, 5, false);
-        a.MovImm(R.Rdx, (ulong)jump);
-        a.Alu(X64.Add, R.Rcx, R.Rdx);
+        if (shared) a.Alu(X64.Add, R.Rcx, S(L.XJump));
+        else
+        {
+            a.MovImm(R.Rdx, (ulong)jump);
+            a.Alu(X64.Add, R.Rcx, R.Rdx);
+        }
         a.Mov(R.Rdx, R.Rax);
         a.Alu(X64.Xor, R.Rdx, S(L.Epoch));
         a.Alu(X64.Cmp, R.Rdx, new Mem(R.Rcx));
@@ -554,7 +558,7 @@ internal sealed partial class NativeEmitter
             if (!end || j != _bi + 1) a.Jmp(_starts[j]);
             return;
         }
-        if (!s_direct)
+        if (!s_direct || _code.Shared && !(s_samePage && pc >> 12 == _blocks[0].Pc >> 12 && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12)))
         {
             ExitSlot(pc);
             return;
@@ -628,7 +632,12 @@ internal sealed partial class NativeEmitter
         if (slot == 0)
         {
             a.MovImm(R.Rax, pc);
-            a.MovImm(R.Rcx, (ulong)(_jump + 32L * i));
+            if (_code.Shared)
+            {
+                a.MovImm(R.Rcx, 32UL * (ulong)i);
+                a.Alu(X64.Add, R.Rcx, S(L.XJump));
+            }
+            else a.MovImm(R.Rcx, (ulong)(_jump + 32L * i));
             Chain();
             return;
         }
@@ -639,7 +648,7 @@ internal sealed partial class NativeEmitter
         StorePool();
         Count(0);
         int unlinked = a.NewLabel();
-        a.MovImm(R.Rcx, (ulong)slot);
+        SlotAddress(slot);
         a.Load(R.Rdx, new Mem(R.Rcx, 8));
         a.Load(R.Rdx, new Mem(R.Rdx));
         a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
@@ -650,9 +659,25 @@ internal sealed partial class NativeEmitter
             a.Bind(unlinked);
             Count(8);
             a.MovImm(R.Rax, pc);
-            a.MovImm(R.R11, (ulong)(_jump + 32L * i));
+            if (_code.Shared)
+            {
+                a.MovImm(R.R11, 32UL * (ulong)i);
+                a.Alu(X64.Add, R.R11, S(L.XJump));
+            }
+            else a.MovImm(R.R11, (ulong)(_jump + 32L * i));
             Link(R.R11, R.Rcx, dynamic: false);
         });
+    }
+
+    /// <summary>rcx = the link slot's address: this CPU's copy of it in a shared arena.</summary>
+    private void SlotAddress(long slot)
+    {
+        if (_code.Shared)
+        {
+            _a.MovImm(R.Rcx, (ulong)(slot - _code.SlotsBase));
+            _a.Alu(X64.Add, R.Rcx, S(L.Slots));
+        }
+        else _a.MovImm(R.Rcx, (ulong)slot);
     }
 
     /// <summary>Stores the pooled registers and goes to the exit (rax the pc).</summary>
@@ -737,7 +762,7 @@ internal sealed partial class NativeEmitter
             StorePool();
             Count(16);
             int second = a.NewLabel(), other = a.NewLabel();
-            a.MovImm(R.Rcx, (ulong)slot);
+            SlotAddress(slot);
             a.Alu(X64.Cmp, R.Rax, new Mem(R.Rcx, 16));
             a.J(CC.NE, second);
             a.Load(R.Rdx, new Mem(R.Rcx, 8));
@@ -841,8 +866,12 @@ internal sealed partial class NativeEmitter
         a.Imul(r, R.Rdx);
         a.Shift(X64.Shr, r, 64 - L.JumpBits);
         a.Shift(X64.Shl, r, 5, false);
-        a.MovImm(R.Rdx, (ulong)_jump);
-        a.Alu(X64.Add, r, R.Rdx);
+        if (_code.Shared) a.Alu(X64.Add, r, S(L.XJump));
+        else
+        {
+            a.MovImm(R.Rdx, (ulong)_jump);
+            a.Alu(X64.Add, r, R.Rdx);
+        }
     }
 
     /// <summary>

@@ -146,6 +146,13 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>The code orders its memory accesses for other CPUs on the same memory (an SMP machine's): DMB, DSB, LDAR and STLR.</summary>
     public bool Smp { get; init; }
 
+    /// <summary>
+    /// The arena of every CPU of an SMP guest (CSLINUX_BBJIT_ARENA=shared, x64): its code names no
+    /// CPU's tables, it reaches each one's jump cache through the state (<see cref="L.XJump"/>), links
+    /// only within a page and has no dynamic link slots.
+    /// </summary>
+    public bool Shared { get; init; }
+
     public NativeCode(long miss, long helper)
     {
         long slots = (long)_slots, slotsEnd = (long)(_slots + 2 * SlotCount), zero = (long)_zeroCell;
@@ -303,7 +310,7 @@ internal sealed unsafe class NativeCode : IDisposable
         }
         var a = Assembler;
         a.Reset();
-        NativeEmitter.EmitStaleStub(a, Exit, jump);
+        NativeEmitter.EmitStaleStub(a, Exit, jump, Shared);
         nint at = Add(a);
         StaleStub = at;
         _stubsEnd = _used;
@@ -520,6 +527,35 @@ internal sealed unsafe class NativeCode : IDisposable
         ulong* p = (ulong*)slot;
         p[1] = (ulong)_zeroCell;
         if (n == 3) p[4] = (ulong)_zeroCell;
+        if (!Shared) return;
+        long off = slot - (long)_slots;
+        lock (_addLock)
+            foreach (nint c in _cpuSlots)
+            {
+                ulong* q = (ulong*)(c + off);
+                q[1] = (ulong)_zeroCell;
+                if (n == 3) q[4] = (ulong)_zeroCell;
+            }
+    }
+
+    private readonly List<nint> _cpuSlots = [];
+
+    /// <summary>Where a shared arena's link slot offsets start: <see cref="NewSlot"/>'s address minus it.</summary>
+    public long SlotsBase => (long)_slots;
+
+    /// <summary>
+    /// A shared arena's link slots for one more CPU (its code reaches them through <see cref="L.Slots"/>):
+    /// as many as the arena's, none linked yet.
+    /// </summary>
+    public ulong* CpuSlots()
+    {
+        var c = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
+        lock (_addLock)
+        {
+            for (int i = 0; i < _slotsUsed; i++) c[2 * i + 1] = (ulong)_zeroCell;
+            _cpuSlots.Add((nint)c);
+        }
+        return c;
     }
 
     private static readonly string? s_dump = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_DUMP");
