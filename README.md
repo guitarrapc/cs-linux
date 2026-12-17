@@ -751,7 +751,12 @@ rounds: this host's slow memory phases, described below.)
   found, with one compare. The x64 load or store then addresses the page
   plus the offset in it (`[page + offset]`), without adding them first,
   and the TLB's set comes from one BMI2 `rorx` where the host has it
-  (`CSLINUX_BBJIT_BMI2=0`: not). AdvSIMD, floating
+  (`CSLINUX_BBJIT_BMI2=0`: not). Loads, or stores, one after another
+  through one base register within 256 bytes share one look-up: the
+  first tests that the group's bytes lie in the page it found (else it
+  runs alone and the block is left after it), the others take their
+  offset in that page from the base register (`CSLINUX_BBJIT_GROUP=<bytes>`
+  sets the span, 0 turns groups off). AdvSIMD, floating
   point, AES, SHA-1/SHA-256 and CRC32 instructions the x64 code calls out
   for to a C# implementation on the same registers (FPCR other than the default
   goes to the guest CPU, and FPSR's exception flags are not kept). What

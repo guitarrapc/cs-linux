@@ -234,6 +234,7 @@ internal sealed class Arm64Emitter
             _n = _insns.Length;
             _exitK = _exK = -1;
             _kstub = -1;
+            _groupEnd = -1;
             a.Bind(_starts[_bi]);
             int nob = a.NewLabel();
             ulong pc0 = _pc0;
@@ -982,6 +983,11 @@ internal sealed class Arm64Emitter
     {
         var a = _a;
         int bytes = 1 << i.Size;
+        if (_k <= _groupEnd)
+        {
+            Member(i);
+            return;
+        }
         // The address's register: x17, or the base's own host register where the address is the
         // base (no move; the miss path moves it to x17, a post-index write-back adds from it).
         int addr = Ip1;
@@ -1019,8 +1025,13 @@ internal sealed class Arm64Emitter
                 break;
         }
         bool split = i.Regs == 1 && i.Selem == 0;
-        Access(i.Regs * bytes, !i.Load, split, addr);
         _addr = addr;
+        if (Group(i, out int end, out int lo, out int hi))
+        {
+            First(i, end, lo, hi, addr);
+            return;
+        }
+        Access(i.Regs * bytes, !i.Load, split, addr);
         if (i.Simd)
         {
             a.Ldr(T0, S, L.VRegs);
@@ -1108,6 +1119,124 @@ internal sealed class Arm64Emitter
             a.LdSt(i.Size, 0, R(i.Rt, T2), Ip0, 0);
         }
         WriteBack(i);
+    }
+
+    // ---- accesses that share a lookup ---------------------------------------------------
+
+    /// <summary>
+    /// The last instruction of the group of accesses being emitted (-1: none): loads, or stores,
+    /// of general registers one after another in a block, through one base register that none of
+    /// them writes but the last, within <see cref="A64.MaxGroupSpan"/> bytes. The first looks its own
+    /// bytes up and tests that the group's all lie in the page it found (else it runs alone and
+    /// the block is left after it, for the code at the next instruction); the others take their
+    /// offsets in that page from the base register, with no look-up.
+    /// </summary>
+    private int _groupEnd = -1;
+
+    /// <summary>Whether the access at _k starts a group (<see cref="A64.Group"/>).</summary>
+    private bool Group(Insn i, out int end, out int lo, out int hi)
+    {
+        end = -1;
+        lo = hi = 0;
+        return _exK < 0 && A64.Group(_insns, _k, out end, out lo, out hi);
+    }
+
+    /// <summary>The group's first access (its address in x17): its own look-up, then the test that the group lies in its page.</summary>
+    private void First(Insn i, int end, int lo, int hi, int addr)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        Tlb(i.Regs * bytes, !i.Load, ExitHere(), addr);
+        // x16 the page, x10 the offset of the first's address in it: the group's bytes run from
+        // offset + lo to offset + hi, at most 1 KiB past either end of the page.
+        int alone = a.NewLabel();
+        if (_outs.Count == 0) _outsFrom = a.Count;
+        int o = a.NewLabel();
+        a.AddImm(T2, T1, hi - 1);
+        a.Tbnz(T2, 12, o);
+        _outs.Add((o, alone));
+        if (lo < 0)
+        {
+            o = a.NewLabel();
+            a.SubImm(T2, T1, -lo);
+            a.Tbnz(T2, 63, o);
+            _outs.Add((o, alone));
+        }
+        Alone(i);
+        WriteBack(i);
+        _groupEnd = end;
+        int left = _n - _k - 1;
+        ulong next = Pc + 4;
+        _cold.Add(() =>
+        {
+            // On two pages: the first alone, then the code at the next instruction.
+            a.Bind(alone);
+            Alone(i);
+            _addr = addr;
+            WriteBack(i);
+            a.AddImm(Budget, Budget, left);
+            ExitNext(next);
+        });
+    }
+
+    /// <summary>A plain access at the page in x16 plus the offset in x10, x16 kept (a pair through x9).</summary>
+    private void Alone(Insn i)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        int opc = !i.Load ? 0 : i.Sext == 0 ? 1 : i.Sext == 64 ? 2 : 3;
+        if (i.Pair)
+        {
+            a.Add(T0, Ip0, T1);
+            Pair(i, opc, bytes, T0);
+        }
+        else if (i.Load)
+        {
+            int d = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2);
+            a.LdStReg(i.Size, opc, d, Ip0, T1);
+            if (d == T2) Wr(i.Rt, T2);
+        }
+        else
+        {
+            a.LdStReg(i.Size, 0, R(i.Rt, T2), Ip0, T1);
+        }
+    }
+
+    /// <summary>A pair at host address h (x10 and x11 its scratch registers).</summary>
+    private void Pair(Insn i, int opc, int bytes, int h)
+    {
+        var a = _a;
+        if (i.Load)
+        {
+            int d1 = i.Rt == 31 ? Arm64.Zr : Dst(i.Rt, T2), d2 = i.Rt2 == 31 ? Arm64.Zr : Dst(i.Rt2, T1);
+            a.LdSt(i.Size, opc, d1, h, 0);
+            a.LdSt(i.Size, opc, d2, h, bytes);
+            if (d1 == T2) Wr(i.Rt, T2);
+            if (d2 == T1) Wr(i.Rt2, T1);
+        }
+        else
+        {
+            a.LdSt(i.Size, 0, R(i.Rt, T2), h, 0);
+            a.LdSt(i.Size, 0, R(i.Rt2, T1), h, bytes);
+        }
+    }
+
+    /// <summary>An access after a group's first: its offset in the page the first found (x16), from the base register.</summary>
+    private void Member(Insn i)
+    {
+        var a = _a;
+        int b = R(i.Rn, Ip1, sp: true), at = Ip1;
+        if (i.Imm is > -4096 and < 4096 and not 0) a.AddImm(Ip1, b, (int)i.Imm);
+        else if (i.Imm == 0) at = b;
+        else
+        {
+            if (b != Ip1) a.Mov(Ip1, b);
+            AddConst(i.Imm);
+        }
+        // In the page whatever the base holds (Spectre variant 1): the first's test put it there.
+        a.Ubfx(T1, at, 0, 12);
+        Alone(i);
+        if (_k == _groupEnd) _groupEnd = -1;
     }
 
     private void WriteBack(Insn i)

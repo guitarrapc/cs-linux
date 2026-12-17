@@ -327,6 +327,7 @@ internal sealed partial class NativeEmitter
             // A store exclusive goes back to its load exclusive only in the same block: _exK
             // counts from the block's first instruction.
             _exitK = _exK = -1;
+            _groupEnd = -1;
             _exits.Clear();
             _fl = Flags.Incoming;
             _host = false;
@@ -2047,6 +2048,11 @@ internal sealed partial class NativeEmitter
         var a = _a;
         int bytes = 1 << i.Size;
         int total = i.Regs * bytes;
+        if (_k <= _groupEnd)
+        {
+            Member(i);
+            return;
+        }
         // sp's page everywhere (and the frame pointer's, which mostly points into the stack too), a
         // base register's in the loops that leave it or step it.
         ulong pc = _pc0 + 4 * (ulong)_k;
@@ -2091,6 +2097,11 @@ internal sealed partial class NativeEmitter
                 break;
         }
         Access(total, !i.Load, line ? i.Rn : -1, inRcx: inRcx);
+        if (_exK < 0 && A64.Group(_insns, _k, out int end, out int lo, out int hi))
+        {
+            First(i, end, lo, hi);
+            return;
+        }
 
         // The page in rdx, the offset in it in rcx (Access): rcx is read by each access, so loads
         // put into it last and stores take their values through r11.
@@ -2124,6 +2135,16 @@ internal sealed partial class NativeEmitter
             for (int k = 0; k < i.Regs; k++) VAccess(i.Reg(k), k * bytes, i);
             return;
         }
+        Plain(i);
+        WriteBack(i);
+    }
+
+    /// <summary>A plain access (<see cref="A64.Plain"/>) at the page in rdx plus the offset in rcx, rdx kept.</summary>
+    private void Plain(Insn i)
+    {
+        var a = _a;
+        int bytes = 1 << i.Size;
+        Mem At(int disp) => new(R.Rdx, disp, R.Rcx);
         int size = Math.Min(bytes, 8);
         bool signed = i.Sext != 0;
         if (i.Load)
@@ -2156,7 +2177,57 @@ internal sealed partial class NativeEmitter
             StoreReg(i.Rt, At(0), size);
             if (i.Pair) StoreReg(i.Rt2, At(bytes), size);
         }
+    }
+
+    // ---- accesses that share a lookup (A64.Group) ----------------------------------------
+
+    /// <summary>The last instruction of the group of accesses being emitted (-1: none).</summary>
+    private int _groupEnd = -1;
+
+    /// <summary>A group's first access, looked up (rdx the page, rcx the offset): the test that the group lies in the page, then the access.</summary>
+    private void First(Insn i, int end, int lo, int hi)
+    {
+        var a = _a;
+        int alone = a.NewLabel();
+        a.Lea(R.R11, new Mem(R.Rcx, lo));
+        a.AluImm(X64.Cmp, R.R11, 4096 - (hi - lo));
+        a.J(CC.A, alone);
+        _host = false;
+        Plain(i);
         WriteBack(i);
+        _groupEnd = end;
+        int left = _n - _k - 1;
+        ulong next = Pc + 4;
+        var (fl, fl64, wmask, cur) = (_fl, _fl64, _wmask, _cur);
+        _cold.Add(() =>
+        {
+            // On two pages: the first alone, then the code at the next instruction.
+            var (fl1, fl641, wmask1, cur1) = (_fl, _fl64, _wmask, _cur);
+            (_fl, _fl64, _wmask, _cur) = (fl, fl64, wmask, cur);
+            a.Bind(alone);
+            Plain(i);
+            WriteBack(i);
+            a.AluImm(X64.Add, NativeCode.Budget, left);
+            ExitNext(next);
+            (_fl, _fl64, _wmask, _cur) = (fl1, fl641, wmask1, cur1);
+        });
+    }
+
+    /// <summary>An access after a group's first: its offset in the page the first found (rdx), from the base register.</summary>
+    private void Member(Insn i)
+    {
+        var a = _a;
+        if (i.Imm != 0 && i.Imm is >= int.MinValue and <= int.MaxValue) a.Lea(R.Rcx, new Mem(In(R.Rcx, i.Rn, true), (int)i.Imm));
+        else
+        {
+            Ld(R.Rcx, i.Rn, true);
+            if (i.Imm != 0) AluConst(X64.Add, R.Rcx, (ulong)i.Imm, true);
+        }
+        // In the page whatever the base holds (Spectre variant 1): the first's test put it there.
+        a.AluImm(X64.And, R.Rcx, 0xfff, false);
+        _host = false;
+        Plain(i);
+        if (_k == _groupEnd) _groupEnd = -1;
     }
 
     private void StoreReg(int rt, Mem m, int size)
