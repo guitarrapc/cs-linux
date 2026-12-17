@@ -674,6 +674,35 @@ internal sealed partial class NativeEmitter
         }
     }
 
+    /// <summary>
+    /// Whether ExitNext(pc) would be a bare jmp alone: a link into the region's own page, from a
+    /// region that keeps no registers apart, with no trace counter.
+    /// </summary>
+    private bool BareLink(ulong pc) =>
+        s_direct && s_samePage && s_jccLink && !BlockEmitter.s_count && _pooled.Count == 0 && _lent.Count == 0
+        && !Array.Exists(_blocks, b => b.Pc == pc) && Array.TrueForAll(_blocks, b => b.Pc >> 12 == pc >> 12);
+
+    /// <summary>A conditional link into the region's own page (<see cref="BareLink"/>): the jcc is the site.</summary>
+    private void LinkJump(CC cc, ulong pc)
+    {
+        var a = _a;
+        int unlinked = a.NewLabel();
+        int at = a.Length;
+        a.J(cc, unlinked);
+        int sn = _code.ReserveSite();
+        _sites.Add((-1, at, sn));
+        _cold.Add(() =>
+        {
+            a.Bind(unlinked);
+            a.MovImm(R.Rax, pc);
+            a.StoreImm(S(L.LinkSite), sn + 1, 4);
+            a.JmpTo(_code.Exit);
+        });
+    }
+
+    /// <summary>CSLINUX_BBJIT_JCCLINK=0: a conditional exit jumps over a jmp link instead of being one.</summary>
+    private static readonly bool s_jccLink = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_JCCLINK") != "0";
+
     /// <summary>The link sites of the region's exits (offsets of their mov and jmp).</summary>
     private readonly List<(int Mov, int Jmp, int N)> _sites = [];
 
@@ -1016,22 +1045,14 @@ internal sealed partial class NativeEmitter
     /// <summary>Lazy flags of x op b: their operands into the state (b a register or a constant); for Logic, x the result.</summary>
     private void SetFlags(Flags kind, bool w, R x, R? b, ulong imm = 0)
     {
-        // 32-bit operands zero-extended: what materializes the flags compares 64 bits.
-        if (!w)
-        {
-            _a.Mov(R.R11, x, false);
-            x = R.R11;
-        }
+        // 32-bit kinds: whatever materializes the flags reads the low 32 bits of the operands only
+        // (the flags stub's 32-bit forms, the re-made flags' dword loads, BlockOps.Nzcv), so the
+        // registers are stored as they are.
         _a.Store(S(L.FlagA), x);
         if (kind != Flags.Logic)
         {
             if (b is R r)
             {
-                if (!w)
-                {
-                    _a.Mov(R.R11, r, false);
-                    r = R.R11;
-                }
                 _a.Store(S(L.FlagB), r);
             }
             else if (imm <= int.MaxValue) _a.StoreImm(S(L.FlagB), (int)imm);
@@ -1552,6 +1573,13 @@ internal sealed partial class NativeEmitter
                     // leaves the host's).
                     Spill(_fl, _fl64);
                     _fl = Flags.Incoming;
+                    if (BareLink(Pc + (ulong)i.Off))
+                    {
+                        // Taken, straight out by the jcc itself (a link site): not taken falls through.
+                        LinkJump(taken, Pc + (ulong)i.Off);
+                        ExitNext(Pc + 4, end: true);
+                        return true;
+                    }
                 }
                 a.J(X64.Not(taken), notTaken);
                 if (_k < _n - 1)
