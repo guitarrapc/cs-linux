@@ -64,9 +64,17 @@ internal sealed unsafe partial class BlockCpu
     /// runs on the first tier (Interp; a call into kw_run cost about 2 us the first time, 1 us
     /// after, mostly cache misses, before there was one), and native links do not end when code is
     /// dropped (entries are guarded), so more code costs less than it did. The SDK's new and build took 10-15% less on x64 than with
-    /// <see cref="Threshold"/>; 2 was no better. CSLINUX_BBJIT_THRESHOLD sets another.
+    /// <see cref="Threshold"/>; 2 was no better. On arm64 8 (<see cref="Arm64NativeThreshold"/>).
+    /// CSLINUX_BBJIT_THRESHOLD sets another.
     /// </summary>
     public const int NativeThreshold = 4;
+
+    /// <summary>
+    /// <see cref="NativeThreshold"/> on arm64 hosts: on an M4 the SDK's build took 3% less with 8
+    /// than with 4 (the workers' cycles 4.5% fewer, the guest thread's 1.8%), and 2 was 6% worse.
+    /// On x64 8 was within the noise.
+    /// </summary>
+    public const int Arm64NativeThreshold = 8;
 
     /// <summary>CSLINUX_BBJIT_WARMUP: replaces <see cref="MachineConfig.JitWarmup"/> (-1: not set).</summary>
     private static readonly long s_warmup =
@@ -76,7 +84,8 @@ internal sealed unsafe partial class BlockCpu
     private long _warmup;
 
     private static readonly int s_nativeThreshold =
-        int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_THRESHOLD"), out int t) && t is >= 1 and <= 255 ? t : NativeThreshold;
+        int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_THRESHOLD"), out int t) && t is >= 1 and <= 255 ? t
+        : System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? Arm64NativeThreshold : NativeThreshold;
 
     /// <summary>This CPU's threshold: <see cref="NativeThreshold"/> with native code, else <see cref="Threshold"/>.</summary>
     private readonly int _threshold = Threshold;
