@@ -8,7 +8,9 @@ namespace CsLinux.Jit.Block;
 /// <summary>
 /// The first tier: a block that has no native code (yet) runs here, on the translator's decoder
 /// and the native code's registers, lazy flags and TLB, as far as it goes with the integer
-/// instructions, branches and plain (or acquire/release) loads and stores of general registers;
+/// instructions, branches, loads and stores of general and SIMD&amp;FP registers (single and pair;
+/// acquire/release of general ones), the LSE atomics and CAS, and the SIMD&amp;FP instructions the
+/// translator runs (<see cref="BlockOps"/>, <see cref="SimdFp"/>, which refuses non-default FPCR);
 /// kwemu runs each instruction this does not take (<see cref="Cold"/>). On cold code kwemu
 /// took about 0.35 us an instruction (its block cache, and its code-page marks, which overflow on
 /// large programs: every eviction walks the whole exec TLB); this takes about 0.1 us.
@@ -375,7 +377,33 @@ internal sealed unsafe partial class BlockCpu
                 else return 0;
                 return 1;
             case Op.LoadStore:
-                return i.Excl is 0 or 2 && !i.Simd && i.Count == 0 && i.Selem == 0 && !i.PostRm ? Access(ref i, x, pc) : 0;
+                if (i.Excl is 3 or 4) return AtomicOp(ref i, x);
+                return i.Excl is 0 or 2 && (!i.Simd || i.Excl == 0) && i.Count == 0 && i.Selem == 0 && !i.PostRm ? Access(ref i, x, pc) : 0;
+            case Op.Simd when i.Sop == SimdOp.Helper:
+            {
+                if (i.HFlags != 0) BlockOps.LoadFlags((nint)_s);
+                // It writes its general register in the state; number 31 there is xzr, not sp.
+                ulong sp = x[31];
+                int refused = SimdFp.Exec((nint)_s, w, (int)i.Hop);
+                x[31] = sp;
+                return refused == 0 ? 1 : 0;
+            }
+            case Op.Simd:
+            {
+                nint v = *(nint*)(_s + L.VRegs);
+                switch (i.Sop)
+                {
+                    case SimdOp.DupGen: BlockOps.DupGen(v, rd, Rd(x, rn, false, true), i.Esize, i.Q); return 1;
+                    case SimdOp.MovImm: BlockOps.MovImm(v, rd, i.Const, i.Q, i.Mode2); return 1;
+                    case SimdOp.Umov: Wr(x, rd, false, true, BlockOps.Umov(v, rn, i.Index, i.Esize)); return 1;
+                    case SimdOp.InsGen: BlockOps.InsGen(v, rd, i.Index, i.Esize, Rd(x, rn, false, true)); return 1;
+                    case SimdOp.Logic: BlockOps.Logic(v, rd, rn, rm, i.Mode2, i.Q); return 1;
+                    case SimdOp.CmEq: BlockOps.CmEq(v, rd, rn, rm, i.Esize, i.Q, i.Mode2 != 0); return 1;
+                    case SimdOp.FmovTo: BlockOps.FmovTo(v, rd, Rd(x, rn, false, true), i.Esize, i.Index); return 1;
+                    case SimdOp.FmovFrom: Wr(x, rd, false, true, BlockOps.FmovFrom(v, rn, i.Esize, i.Index)); return 1;
+                    default: return 0;
+                }
+            }
             default:
                 return 0;
         }
@@ -403,7 +431,32 @@ internal sealed unsafe partial class BlockCpu
             p = (byte*)Fill(va, total, write);
             if (p == null) return 0;
         }
-        if (i.Load)
+        if (i.Simd)
+        {
+            byte* vr = *(byte**)(_s + L.VRegs);
+            for (int k = 0; k < i.Regs; k++)
+            {
+                ulong* r = (ulong*)(vr + 16 * i.Reg(k));
+                byte* m = p + k * bytes;
+                if (i.Load)
+                {
+                    r[0] = i.Size switch { 0 => *m, 1 => Unsafe.ReadUnaligned<ushort>(m), 2 => Unsafe.ReadUnaligned<uint>(m), _ => Unsafe.ReadUnaligned<ulong>(m) };
+                    r[1] = i.Size == 4 ? Unsafe.ReadUnaligned<ulong>(m + 8) : 0;
+                }
+                else
+                {
+                    switch (i.Size)
+                    {
+                        case 0: *m = (byte)r[0]; break;
+                        case 1: Unsafe.WriteUnaligned(m, (ushort)r[0]); break;
+                        case 2: Unsafe.WriteUnaligned(m, (uint)r[0]); break;
+                        case 3: Unsafe.WriteUnaligned(m, r[0]); break;
+                        default: Unsafe.WriteUnaligned(m, r[0]); Unsafe.WriteUnaligned(m + 8, r[1]); break;
+                    }
+                }
+            }
+        }
+        else if (i.Load)
         {
             ulong v0 = LoadG(ref i, p, i.Excl == 2), v1 = i.Pair ? LoadG(ref i, p + bytes, false) : 0;
             if (i.Pair) Wr(x, i.Rt2, false, true, v1);
@@ -416,6 +469,21 @@ internal sealed unsafe partial class BlockCpu
         }
         if (i.Mode == Mode.Pre) x[i.Rn] = va;
         else if (i.Mode == Mode.Post) x[i.Rn] = va + (ulong)i.Imm;
+        return 1;
+    }
+
+    /// <summary>CAS and the LSE atomics (<see cref="BlockOps.Atomic"/>), aligned, through the TLB.</summary>
+    private int AtomicOp(ref Insn i, ulong* x)
+    {
+        int bytes = 1 << i.Size;
+        ulong va = Rd(x, i.Rn, true, true);
+        if ((va & (ulong)(bytes - 1)) != 0) return 0;
+        ulong vpn = va >> 12;
+        ulong* e = (ulong*)(_s + L.Tlb + (int)(vpn & (L.TlbSets - 1)) * L.TlbEntry + 16);
+        nint p = e[0] == vpn ? (nint)(e[1] + (va & 0xfff)) : Fill(va, bytes, true);
+        if (p == 0) return 0;
+        ulong old = BlockOps.Atomic(p, Rd(x, i.Rs, false, true), Rd(x, i.Rt, false, true), i.Size, i.Excl == 3 ? 9 : i.Mode2);
+        Wr(x, i.Excl == 3 ? i.Rs : i.Rt, false, true, old);
         return 1;
     }
 
