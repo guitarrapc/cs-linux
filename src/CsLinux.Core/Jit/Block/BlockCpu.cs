@@ -1833,12 +1833,6 @@ internal sealed unsafe partial class BlockCpu
                 UseArena();
                 _linkSite = 0;
             }
-            else
-            {
-                // The arena stays, and its code is not guarded when this CPU forgets it, so a link
-                // slot could pass its check with a cell that the next epoch gives to another page.
-                _nc.UnlinkCpuSlots((ulong*)(_s + L.Slots));
-            }
             for (int i = 0; i < 1 << JumpBits; i++) _xjump[4 * i] = InvalidTag;
         }
         NewEpoch();
