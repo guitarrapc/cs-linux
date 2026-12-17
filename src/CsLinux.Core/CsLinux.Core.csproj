@@ -13,7 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- The translated kernel, with the Wasm2Cs.Runtime it runs on (guitarrapc/linuxwasm2cs). -->
-    <PackageReference Include="LinuxWasm2Cs" Version="0.13.0" />
+    <PackageReference Include="LinuxWasm2Cs" Version="0.14.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- go-linux's internal/hostprog/guest.linux-arm64 (MIT), see THIRD-PARTY.md. -->
