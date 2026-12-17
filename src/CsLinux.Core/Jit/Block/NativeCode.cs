@@ -998,8 +998,15 @@ internal sealed unsafe class NativeCode : IDisposable
         Span<byte> jmp = [0xe9, (byte)rel, (byte)(rel >> 8), (byte)(rel >> 16), (byte)(rel >> 24)];
         // In one store: another CPU may be running the code (a shared arena), and one that saw
         // part of the jmp would run what the bytes make of the rest.
-        PatchAtomic(_write + ((byte*)entry - _arena), jmp);
+        byte* w = _write + ((byte*)entry - _arena);
+        if (PatchAtomic(w, jmp)) return;
+        UnalignedGuards++;
+        jmp[1..].CopyTo(new Span<byte>(w + 1, 4));
+        w[0] = 0xe9;
     }
+
+    /// <summary>x64 guards written in two stores: their entry not 8-byte aligned (traces).</summary>
+    public long UnalignedGuards { get; private set; }
 
     /// <summary>
     /// x64: writes bytes at w (the writable view) in one aligned 8-byte store, so that a CPU
@@ -1029,7 +1036,8 @@ internal sealed unsafe class NativeCode : IDisposable
     public void Unguard(nint entry)
     {
         if (IsArm64) PutWord(entry, Arm64Emitter.GuardNop);
-        else PatchAtomic(_write + ((byte*)entry - _arena), NativeEmitter.GuardNop);
+        else if (!PatchAtomic(_write + ((byte*)entry - _arena), NativeEmitter.GuardNop))
+            NativeEmitter.GuardNop.CopyTo(new Span<byte>(_write + ((byte*)entry - _arena), NativeEmitter.GuardSize));
     }
 
     /// <summary>arm64: writes the word of code at at, made visible to this thread (and, by the flush, to the others).</summary>
