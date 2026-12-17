@@ -90,19 +90,20 @@ header="| |"; rule="| --- |"
 for col in "${COLS[@]}"; do header+=" ${col%%|*} |"; rule+=" --- |"; done
 echo "$header"
 echo "$rule"
-# Each row: RUNS rounds, every column once a round; the fastest run of each.
+# Each row: RUNS rounds, every column once a round; the fastest run of each
+# (FAIL if every run failed: go-linux's registry requests may be refused).
 for w in "${ORDER[@]}"; do
   MIN=()
   for _ in $(seq "$RUNS"); do
     for c in "${!COLS[@]}"; do
-      [ "${MIN[$c]:-}" = FAIL ] && continue
       t=$(once "${COLS[$c]#*|}" "${WORK[$w]}")
-      if [ "$t" = FAIL ] || [ -z "${MIN[$c]:-}" ] || awk "BEGIN { exit !($t < ${MIN[$c]}) }"; then MIN[$c]=$t; fi
+      [ "$t" = FAIL ] && continue
+      if [ -z "${MIN[$c]:-}" ] || awk "BEGIN { exit !($t < ${MIN[$c]}) }"; then MIN[$c]=$t; fi
     done
   done
   label="LABEL_$w"
   row="| ${!label} |"
-  for c in "${!COLS[@]}"; do row+=" ${MIN[$c]} |"; done
+  for c in "${!COLS[@]}"; do row+=" ${MIN[$c]:-FAIL} |"; done
   echo "$row"
 done
 

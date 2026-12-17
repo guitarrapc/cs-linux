@@ -3,6 +3,12 @@
 The same guest workloads on each, side by side, by
 [scripts/bench/compare.sh](../../scripts/bench/compare.sh): each time is a whole command (boot, the
 workload and the stop), the fastest of three runs, in seconds; "boot" is a command that does nothing.
+The columns take turns (each round runs every column once). "cs-linux" is its interpreter
+(`--jit=none`; before 2026-12-17 the column ran the CLI's default, which became `--jit=block` on
+2026-12-16). "go-linux BasicBlockJIT" is go-linux with its block JIT (goccy/go-linux#26): its CLI has no
+JIT flag, so the bench builds it with [golinux-jit.patch](../../scripts/bench/golinux-jit.patch), which
+reads `GOLINUX_JIT=block`; its JITs run only on arm64 Linux and macOS hosts, so the column is on the
+arm64 runner only.
 cs-linux and go-linux run the workloads in an `alpine:3.22` image, Rulidot in its own Alpine distro
 image (both BusyBox). The .NET SDK rows run `mcr.microsoft.com/dotnet/sdk:11.0` (linux/arm64) in 2 GiB
 of guest memory, each step timed inside the guest, in one machine. The ASP.NET Core rows do the same
@@ -16,6 +22,80 @@ are added by hand, newest first.
 
 Targets: the .NET SDK steps at a realistic speed first, 70% of the host's speed in the end, and faster
 than Rulidot.
+
+## 2026-12-17, GitHub's runners, with go-linux's BasicBlockJIT
+
+- cs-linux 082b10f / 0b6f806 (NativeAOT; the same engine, the second only changes the bench)
+- go-linux 3d98a3e (with #26, BasicBlockJIT: FP, exclusives, superblocks)
+- Rulidot 25011cd (`Rulidot.Cli`, Release, its default engine)
+
+Bench runs [50075643770](https://github.com/guitarrapc/cs-linux/actions/runs/50075643770) (SDK and
+ASP.NET Core rows) and [50086327528](https://github.com/guitarrapc/cs-linux/actions/runs/50086327528)
+(the rows below, with Rulidot). Rulidot's command line does not run OCI images, so it has no SDK rows.
+
+linux-arm64, 4 cores:
+
+| | cs-linux | cs-linux --jit=block | go-linux | go-linux BasicBlockJIT | Rulidot | host |
+| --- | --- | --- | --- | --- | --- | --- |
+| boot (`true`) | 0.17 | 0.17 | 0.32 | 0.79 | 1.32 | 0.00 |
+| shell loop, 100,000 iterations | 8.10 | 1.20 | 9.06 | 1.86 | 1.93 | 0.12 |
+| `dd 32M \| sha256sum` | 5.59 | 0.54 | 6.52 | 1.06 | 1.55 | 0.03 |
+| `seq 1000000 \| gzip \| gunzip` | 21.18 | 2.09 | 23.51 | 2.67 | 2.74 | 0.23 |
+
+| | cs-linux | cs-linux --jit=block | go-linux | go-linux BasicBlockJIT | host |
+| --- | --- | --- | --- | --- | --- |
+| `dotnet --version` | 0.5 | 0.3 | 0.6 | 0.8 | 0.0 |
+| `dotnet new console` | 83.7 | 19.6 | 88.0 | 68.5 | 4.4 |
+| `dotnet build` | 170.6 | 46.5 | 183.1 | 227.0 | 2.0 |
+| `dotnet run` | 78.4 | 23.6 | 145.7 | 173.9 | 1.3 |
+
+| | cs-linux | cs-linux --jit=block | cs-linux --jit=block --cpus 4 | go-linux | go-linux BasicBlockJIT | host |
+| --- | --- | --- | --- | --- | --- | --- |
+| `dotnet new web` | 92.3 | 20.7 | 24.8 | 95.4 | 68.0 | 1.7 |
+| `dotnet build` (web) | 243.4 | 70.3 | 40.7 | 251.0 | 364.0 | 4.1 |
+| `dotnet run` to the first response | 79.3 | 25.6 | 15.0 | 87.3 | 103.9 | 1.7 |
+| a later request | 0.036 | 0.162 | 0.094 | 0.025 | 0.152 | 0.009 |
+
+linux-x64, 4 cores (AMD EPYC 7763); go-linux has no JIT on x64:
+
+| | cs-linux | cs-linux --jit=block | go-linux | Rulidot | host |
+| --- | --- | --- | --- | --- | --- |
+| boot (`true`) | 0.26 | 0.23 | 1.02 | 1.44 | 0.00 |
+| shell loop, 100,000 iterations | 16.18 | 1.59 | 16.68 | 2.27 | 0.13 |
+| `dd 32M \| sha256sum` | 6.36 | 0.69 | 6.68 * | 2.01 | 0.04 |
+| `seq 1000000 \| gzip \| gunzip` | 32.57 | 2.82 | 34.07 | 3.42 | 0.25 |
+
+| | cs-linux | cs-linux --jit=block | go-linux | host |
+| --- | --- | --- | --- | --- |
+| `dotnet --version` | 0.7 | 0.5 | 0.6 | 0.0 |
+| `dotnet new console` | 75.4 | 21.8 | 114.5 | 5.6 |
+| `dotnet build` | 246.7 | 40.7 | 227.0 | 1.9 |
+| `dotnet run` | 109.9 | 25.1 | 121.5 | 1.5 |
+
+| | cs-linux | cs-linux --jit=block | cs-linux --jit=block --cpus 4 | go-linux | host |
+| --- | --- | --- | --- | --- | --- |
+| `dotnet new web` | 79.1 | 22.3 | 28.5 | 123.0 | 1.6 |
+| `dotnet build` (web) | 298.4 | 61.6 | 50.7 | 314.8 | 4.6 |
+| `dotnet run` to the first response | 55.6 | 25.4 | 23.7 | 111.8 | 2.9 |
+| a later request | 0.045 | 0.222 | 0.094 | 0.052 | 0.012 |
+
+\* From run 50075643770: in 50086327528 the registry answered go-linux's requests with 429 Too Many
+Requests on that row (go-linux asks the registry on every run). The script now keeps the fastest run
+that did not fail.
+
+- go-linux's BasicBlockJIT is 4.9 to 8.8 times as fast as its interpreter on the short workloads, and
+  cs-linux's `--jit=block` 6.7 to 10.4 times as fast as its own; cs-linux's block JIT took 1.3 to 2.0
+  times less than go-linux's (shell loop 1.20 against 1.86 s, `sha256sum` 0.54 against 1.06 s).
+- On the .NET SDK, go-linux's BasicBlockJIT helps `dotnet new` (88.0 to 68.5 s) but makes `build` and
+  `run` slower than its interpreter (183.1 to 227.0 s, 145.7 to 173.9 s). Its README says it still
+  interprets floating point, vector arithmetic and atomics, which the .NET runtime and Roslyn use a lot.
+  cs-linux's `--jit=block` took 3.5 times less on `new`, 4.9 times less on `build` and 7.4 times less on
+  `run` than go-linux's BasicBlockJIT; on the ASP.NET Core rows, 3.3 to 5.2 times less (with
+  `--cpus 4`, 2.7 to 8.9 times).
+- Against Rulidot, cs-linux's `--jit=block` is faster as whole commands, on both runners. Most of that is
+  Rulidot's start (1.3 to 1.4 s for `true`, against 0.2 s): less the boot row, Rulidot's workloads took
+  1.3 to 1.7 times less than cs-linux's on arm64 (shell loop 0.61 against 1.03 s) and on x64 (0.83
+  against 1.36 s), except `sha256sum` on x64 (0.57 against 0.46 s).
 
 ## 2026-12-16, ASP.NET Core (`dotnet new web`), 4 cores (Intel Xeon @ 2.3 GHz, a cloud container)
 
