@@ -356,6 +356,9 @@ public class X64VerifierTests
         a.Sse(0x66, 0, 1, 0x38, 0x1e);                // pabsd
         a.Sse(0x66, 0, 1, 0xf3);                      // psllq xmm, xmm
         a.Sse(0x66, 0, 1, 0xd3);                      // psrlq xmm, xmm
+        foreach (byte b in (byte[])[0x0f, 0x38, 0xcb, 0xe3]) a.Byte(b); // sha256rnds2 xmm4, xmm3
+        foreach (byte b in (byte[])[0x0f, 0x38, 0xcc, 0xc1]) a.Byte(b); // sha256msg1 xmm0, xmm1
+        foreach (byte b in (byte[])[0x0f, 0x38, 0xcd, 0xc2]) a.Byte(b); // sha256msg2 xmm0, xmm2
     }))));
 
     [Fact]
