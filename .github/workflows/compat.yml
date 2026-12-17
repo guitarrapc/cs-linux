@@ -3,7 +3,7 @@ name: compat
 # Real software's own test suites in a Debian guest under --jit=block, on one CPU and on two:
 # CPython's standard library tests, zlib's and Lua's, built from source with gcc, a Node.js program
 # whose V8 JIT rewrites its own code, and cargo new/build/run of a Rust project (timed in the job's
-# summary) (scripts/compat-test.sh). They catch what small tests miss (a wrong flag in one rarely
+# summary) (scripts/compat-test.sh), and the .NET SDK on four CPUs (scripts/compat-dotnet.sh). They catch what small tests miss (a wrong flag in one rarely
 # used condition made glibc's pthread_sigmask succeed). About 15 minutes a leg: daily, by hand, and
 # on pull requests that change the CPU engines.
 
@@ -15,6 +15,7 @@ on:
     paths:
       - "src/CsLinux.Core/Jit/**"
       - "scripts/compat-test.sh"
+      - "scripts/compat-dotnet.sh"
       - "scripts/compat/**"
       - "scripts/jit-fuzz.sh"
       - "tests/CsLinux.Tests/Guest/fuzz*"
@@ -76,3 +77,28 @@ jobs:
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
       - name: Fuzz (40 seeds x 3000 cases)
         run: scripts/jit-fuzz.sh out-aot/cslinux $(( 10#$(date -u +%j) * 1000 )) 40 3000
+
+  # The .NET SDK image on four guest CPUs: dotnet new console, three full rebuilds and a run
+  # (scripts/compat-dotnet.sh). MSBuild, the compiler server and many JIT-compiled processes on
+  # several CPUs: a shared code arena bug crashed the guest's dotnet here within seconds on arm64.
+  dotnet:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, runner: ubuntu-latest }
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
+    name: dotnet sdk (${{ matrix.rid }}, --cpus 4)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Publish (NativeAOT)
+        run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
+      - name: dotnet new, build x3, run in the guest (--jit=block --cpus 4)
+        run: scripts/compat-dotnet.sh out-aot/cslinux --jit=block --cpus 4
