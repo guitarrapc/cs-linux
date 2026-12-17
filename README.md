@@ -208,7 +208,8 @@ binary (NativeAOT) in an archive with the licenses and notices of what
 it carries ([THIRD-PARTY.md](THIRD-PARTY.md)); or
 `dotnet tool install -g CsLinux.Cli`, the same native binary as a .NET
 tool. `cslinux version` tells which it is. Nightly builds, attestations
-and every option are in [docs/cli.md](docs/cli.md).
+and every option are in [docs/cli.md](docs/cli.md); [docs/usage.md](docs/usage.md)
+shows the common commands with clips of what they print.
 
 ```sh
 cslinux                                               # interactive busybox shell; exit or Ctrl-D powers off
