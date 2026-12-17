@@ -175,6 +175,60 @@ public class Arm64VerifierTests
         }));
     }
 
+    /// <summary>
+    /// A shared arena's exit: this CPU's link slot and jump cache past the state (x28), the slot
+    /// linked from the jump cache entry of the pc, then through it.
+    /// </summary>
+    private static void SharedArenaExit(Arm64 a, long slotOffset = 64, long jumpOffset = 0)
+    {
+        int unlinked = a.NewLabel(), exit = a.NewLabel();
+        a.MovImm(16, (ulong)(L.Slots + slotOffset));
+        a.Add(16, 28, 16);
+        a.Ldr(10, 16, 8);
+        a.Ldr(10, 10, 0);
+        a.Ldr(9, 28, L.Gen);
+        a.Eor(9, 9, 10);
+        a.Cbnz(9, unlinked);
+        a.Ldr(9, 16, 0);
+        a.Br(9);
+        a.Bind(unlinked);
+        a.MovImm(17, 0x400000);
+        a.Lsr(11, 17, 2);
+        a.MovImm(9, L.JumpHash);
+        a.Mul(11, 11, 9);
+        a.Lsr(11, 11, 64 - L.JumpBits);
+        a.MovImm(9, (ulong)(L.XJump + jumpOffset));
+        a.Add(9, 28, 9);
+        a.Add(11, 9, 11, 5);
+        a.Ldr(9, 28, L.Epoch);
+        a.Eor(9, 9, 17);
+        a.Ldr(10, 11, 0);
+        a.Eor(9, 9, 10);
+        a.Cbnz(9, exit);
+        a.Ldr(9, 11, 16);
+        a.Ldr(9, 9, 0);
+        a.Ldr(10, 28, L.Gen);
+        a.Eor(9, 9, 10);
+        a.Cbnz(9, exit);
+        a.Ldr(9, 11, 8);
+        a.Str(9, 16, 0);
+        a.Ldr(10, 11, 16);
+        a.Str(10, 16, 8);
+        a.Br(9);
+        a.Bind(exit);
+        Exit(a);
+    }
+
+    [Fact]
+    public void SharedArenaFormsPass() => Assert.Null(Check(a => SharedArenaExit(a)));
+
+    [Theory]
+    [InlineData(65, 0)]
+    [InlineData(L.SlotBytes - 32, 0)]
+    [InlineData(64, 32)]
+    public void SharedArenaOutsideItsFormsFails(long slotOffset, long jumpOffset)
+        => Assert.NotNull(Check(a => SharedArenaExit(a, slotOffset, jumpOffset)));
+
     /// <summary>A direct link (NativeCode.Link writes a cell and a b over the zero word and the b to the chain).</summary>
     private static void DirectLink(Arm64 a, long cell, int site)
     {

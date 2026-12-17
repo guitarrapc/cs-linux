@@ -65,6 +65,10 @@ internal sealed class Arm64Verifier
         CodePtr,
         /// <summary>A stub's address: A its state slot.</summary>
         Stub,
+        /// <summary>The state plus <see cref="L.XJump"/>: this CPU's jump cache (a shared arena's code).</summary>
+        XJumpBase,
+        /// <summary>This CPU's link slot A bytes past <see cref="L.Slots"/> (a shared arena's code).</summary>
+        SlotPtr,
     }
 
     private readonly struct V(K kind, long a = 0) : IEquatable<V>
@@ -568,7 +572,8 @@ internal sealed class Arm64Verifier
                 if (!sub && sf && !s && type == 0)
                 {
                     if (a.Kind == K.State && b.Kind == K.Bits && b.A <= L.TlbBits && shift == 5) r = new V(K.TlbSlot);
-                    else if (a.Kind == K.Const && a.A == _jump && b.Kind == K.Bits && b.A <= L.JumpBits && shift == 5) r = new V(K.JumpEntry);
+                    else if ((a.Kind == K.Const && a.A == _jump || a.Kind == K.XJumpBase) && b.Kind == K.Bits && b.A <= L.JumpBits && shift == 5) r = new V(K.JumpEntry);
+                    else if (a.Kind == K.State && b.Kind == K.Const && shift == 0) r = Tables(b.A);
                     else if (a.Kind == K.Page && b.Kind == K.Bits && b.A <= 12 && shift == 0) r = new V(K.Host, a.A);
                     else if (a.Kind == K.Const && b.Kind == K.Const) r = new V(K.Const, a.A + (b.A << shift));
                 }
@@ -819,8 +824,13 @@ internal sealed class Arm64Verifier
                 return off == 0 && bytes == 8 || Fail("cell load");
             case K.Const when _zeroCell != 0 && b.A == _zeroCell:
                 return off == 0 && bytes == 8 || Fail("cell load");
-            case K.JumpEntry:
+            case K.JumpEntry or K.XJumpBase:
                 return JumpLoad(off, bytes, out v);
+            case K.SlotPtr:
+                if (off < 0 || off + bytes > 48 || b.A + off + bytes > L.SlotBytes || bytes != 8) return Fail("link slot load");
+                if (off is 0 or 24) v = new V(K.CodePtr);
+                else if (off is 8 or 32) v = new V(K.Cell);
+                return true;
             case K.Const when InJump(b.A):
                 if ((b.A - _jump) % 32 != 0) return Fail("jump cache entry alignment");
                 return JumpLoad(off, bytes, out v);
@@ -832,6 +842,15 @@ internal sealed class Arm64Verifier
             default:
                 return Fail($"load through a {b.Kind} base");
         }
+    }
+
+    /// <summary>The state plus o, past it: this CPU's jump cache or a link slot of it (a shared arena's code).</summary>
+    private V Tables(long o)
+    {
+        if (o == L.XJump) return new V(K.XJumpBase);
+        if (o > L.XJump && o < L.Slots && (o - L.XJump) % 32 == 0) return new V(K.JumpEntry);
+        if (o >= L.Slots && (o - L.Slots) % 16 == 0 && o - L.Slots + 48 <= L.SlotBytes) return new V(K.SlotPtr, o - L.Slots);
+        return Secret;
     }
 
     private bool JumpLoad(long off, int bytes, out V v)
@@ -868,6 +887,11 @@ internal sealed class Arm64Verifier
                 long at = b.A + off;
                 return at >= 0 && at + bytes <= 512 || Fail("V register file store out of range");
             }
+            case K.SlotPtr:
+                if (off < 0 || off + bytes > 48 || b.A + off + bytes > L.SlotBytes || bytes != 8) return Fail("link slot store");
+                if (off is 0 or 24) return value.Kind == K.CodePtr || Fail("link slot code not a code pointer");
+                if (off is 8 or 32) return value.Kind == K.Cell || Fail("link slot cell not a cell");
+                return !IsSecret(value) || Fail("secret into a link slot");
             case K.Const when InSlots(b.A):
                 if ((b.A & 15) != 0 || off < 0 || off + bytes > 48 || b.A + off + bytes > _slotsEnd || bytes != 8) return Fail("link slot store");
                 if (off is 0 or 24) return value.Kind == K.CodePtr || Fail("link slot code not a code pointer");

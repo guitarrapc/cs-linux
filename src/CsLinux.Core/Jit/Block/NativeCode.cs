@@ -148,9 +148,9 @@ internal sealed unsafe class NativeCode : IDisposable
     public bool Smp { get; init; }
 
     /// <summary>
-    /// The arena of every CPU of an SMP guest (x64; CSLINUX_BBJIT_ARENA=cpu turns it off): its code names no
-    /// CPU's tables, it reaches each one's jump cache through the state (<see cref="L.XJump"/>), links
-    /// only within a page and has no dynamic link slots.
+    /// The arena of every CPU of an SMP guest (CSLINUX_BBJIT_ARENA=cpu turns it off): its code names no
+    /// CPU's tables, it reaches each one's jump cache and link slots past the state
+    /// (<see cref="L.XJump"/>, <see cref="L.Slots"/>) and links directly only within a page.
     /// </summary>
     public bool Shared { get; init; }
 
@@ -332,7 +332,13 @@ internal sealed unsafe class NativeCode : IDisposable
         a.MovImm(10, L.JumpHash);
         a.Mul(9, 9, 10);
         a.Lsr(9, 9, 64 - L.JumpBits);
-        a.MovImm(10, (ulong)jump);
+        // A shared arena's: this CPU's jump cache, past the state (L.XJump).
+        if (Shared)
+        {
+            a.MovImm(10, L.XJump);
+            a.Add(10, 28, 10, 0);
+        }
+        else a.MovImm(10, (ulong)jump);
         a.Add(9, 10, 9, 5);
         a.Ldr(10, 28, L.Epoch);
         a.Eor(10, 10, 17);
