@@ -3,7 +3,8 @@ namespace CsLinux.Viewer;
 /// <summary>
 /// Guest vsock connections to a host port, served by one page of the <see cref="DisplayViewer"/>:
 /// each connection the guest makes is opened in the page, which runs the service (unkernel's
-/// <c>VaHost</c>, js/core/va.ts, for the guest's VA-API driver on port 1024) on the browser's
+/// <c>VaHost</c>, js/core/va.ts, for the guest's VA-API driver on port 1024; wland's compositor for
+/// its relay on port 1023) on the browser's
 /// APIs. While no page is attached the guest's connections are refused, so its clients fall back
 /// as they would without the service; when the page goes away its connections are reset.
 /// </summary>
@@ -11,6 +12,9 @@ internal sealed class PageVsock : IDisposable
 {
     /// <summary>The port of the guest's VA-API driver (kw_drv_video.so, unkernel's VA_PORT).</summary>
     public const uint VaPort = 1024;
+
+    /// <summary>The port wland's relay (wlandr --link vsock:2:1023) dials: its Wayland link to the page's compositor.</summary>
+    public const uint WaylandPort = 1023;
 
     private readonly Machine _machine;
     private readonly IDisposable _listener;

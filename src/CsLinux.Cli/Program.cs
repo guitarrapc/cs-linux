@@ -53,6 +53,9 @@ const string Usage = """
                               the run repeats the recorded one instruction for instruction
           --display[=<w>x<h>] give the guest a display (/dev/fb0, default 1024x768) with an evdev
                               keyboard, mouse and tablet, shown by a web page that cslinux serves
+          --display=window    show each Wayland app of the guest as a window of its own in that
+                              page (wland's relay, kw.wayland=1; Debian; with --gpu --gl GL apps
+                              draw on the page's GPU); run apps plainly or with `wland CMD`
           --sound             give the guest a sound card (ALSA hw:0,0, playback), played by the
                               display's page (needs --display)
           --gpu               give the guest a virtio-gpu (/dev/dri/card0, KMS) on the display, so
@@ -225,6 +228,7 @@ try
             case "--proxy": config.Network.Proxy = ParseProxy(Next()); break;
             case "--console": showConsole = true; break;
             case "--display": config.Display = DisplaySize.Default; break;
+            case "--display=window": config.Display = DisplaySize.Default; config.Wayland = true; break;
             case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
             case "--display-listen": displayListen = ParseListen(Next()); break;
             case "--display-wait": displayWait = true; break;

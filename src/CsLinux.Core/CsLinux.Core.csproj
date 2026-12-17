@@ -19,5 +19,7 @@
     <!-- go-linux's internal/hostprog/guest.linux-arm64 (MIT), see THIRD-PARTY.md. -->
     <EmbeddedResource Include="Resources/hostprog.linux-arm64" LogicalName="hostprog" />
     <EmbeddedResource Include="Viewer/Assets/unkernel.js" LogicalName="viewer/unkernel.js" />
+    <EmbeddedResource Include="Viewer/Assets/wland.js" LogicalName="viewer/wland.js" />
+    <EmbeddedResource Include="Viewer/Assets/wland.wasm" LogicalName="viewer/wland.wasm" />
   </ItemGroup>
 </Project>

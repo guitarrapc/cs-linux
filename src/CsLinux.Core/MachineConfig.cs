@@ -456,6 +456,17 @@ public sealed class MachineConfig
     public bool Shm { get; set; }
 
     /// <summary>
+    /// Shows the guest's Wayland apps as windows of their own in the page that shows
+    /// <see cref="Display"/>, as unkernel's page does: the kernel command line gets
+    /// <c>kw.wayland=1</c>, so the guest starts wland's relay (<c>wlandr</c>, in unkernel's Debian
+    /// image) for its user, which links to wland's compositor in the page over vsock port 1023
+    /// and shares its apps' buffers through <see cref="Shm"/> (implied). With <see cref="Gpu"/> and
+    /// <see cref="Gl"/>, GL apps' buffers are drawn from the page's virtio-gpu renderer. Needs a
+    /// Display and a distribution with the relay (unkernel's Debian).
+    /// </summary>
+    public bool Wayland { get; set; }
+
+    /// <summary>
     /// Gives the guest a virtio-gpu (<c>/dev/dri/card0</c>, KMS) on <see cref="Display"/>: a KMS
     /// client (a Wayland compositor, X's modesetting driver, kmscube) shows on the display while
     /// it has a scanout. 2D for now: Mesa renders in software on dumb buffers. Needs a Display.

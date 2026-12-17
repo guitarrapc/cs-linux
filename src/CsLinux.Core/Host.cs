@@ -24,7 +24,7 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     private readonly byte[][] _args =
     [
         "vmlinux\0"u8.ToArray(),
-        Encoding.UTF8.GetBytes((config.Cmdline ?? KernelBundle.Cmdline) + "\0"),
+        Encoding.UTF8.GetBytes((config.Cmdline ?? KernelBundle.Cmdline) + (config.Wayland ? " kw.wayland=1" : "") + "\0"),
     ];
     private readonly byte[] _initrd = config.Initrd ?? KernelBundle.Initrd;
     private readonly Dictionary<int, OpenFile> _files = [];
