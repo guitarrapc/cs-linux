@@ -81,7 +81,8 @@ internal sealed unsafe class HvfCpu
     private static readonly long s_hang = Stopwatch.Frequency * 5;
 
     // Counters for CSLINUX_HVF_TRACE.
-    private long _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
+    private ulong _lastPte, _lastShadow;
+    private long _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
     private static readonly string? s_traceEnv = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE");
     private static readonly bool s_trace = s_traceEnv is not (null or "" or "0");
     /// <summary>CSLINUX_HVF_TRACE=N (N > 1): the first N exits, one line each.</summary>
@@ -192,7 +193,7 @@ internal sealed unsafe class HvfCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets}");
+            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults}");
         _stop = true;
         _go.Set();
         _thread.Join();
@@ -290,7 +291,7 @@ internal sealed unsafe class HvfCpu
             if (s_trace && Stopwatch.GetTimestamp() - _lastReport > Stopwatch.Frequency * 2)
             {
                 _lastReport = Stopwatch.GetTimestamp();
-                Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}");
+                Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}, last fault's guest entry {_lastPte:x} shadow {_lastShadow:x}");
             }
             // The slice's time is its instructions: all of the budget when the timer ended it.
             ulong ran = kind == 2 && slice == left ? left : Math.Min(Math.Max(ns, 1), left);
@@ -360,9 +361,31 @@ internal sealed unsafe class HvfCpu
         ulong va = Block.A64.Untag(Ctl(CtlFar));
         int access = (esr >> 26) == 0x20 ? AccExec : (iss & 1u << 6) != 0 && (iss & 1u << 8) == 0 ? AccWrite : AccRead;
         ulong pc = Le64(regs + 256);
+        bool walked = Walk(cpu, va, out ulong table, out ulong pte);
+        if (s_trace)
+        {
+            _lastPte = walked ? pte : ulong.MaxValue;
+            ulong* l3 = ShadowTable(va, alloc: false);
+            _lastShadow = l3 == null ? ulong.MaxValue : l3[va >> 12 & 511];
+        }
         // The same access faulting again right after its page was mapped is kwemu's.
-        if (pc == _lastFaultPc && va >> 12 == _lastFaultPage) return false;
-        if (!Walk(cpu, va, out ulong table, out ulong pte) || !Allows(pte, access)) return false;
+        if (pc == _lastFaultPc && va >> 12 == _lastFaultPage)
+        {
+            _refaults++;
+            return false;
+        }
+        if (!walked) return false;
+        if (!Allows(pte, access))
+        {
+            // kwemu runs an access whose entry lacks A (or D, for a write) and leaves the entry as
+            // it is: the processor would send every such access to kwemu. The entry gets the bits
+            // instead, as a processor that manages them sets them, and the page is mapped.
+            ulong ad = PteA | (access == AccWrite ? PteD : 0);
+            if ((pte & ad) == ad || !Allows(pte | ad, access)) return false;
+            pte |= ad;
+            Put64(Le64(cpu + CpuPhysBase) + table + (va >> 12 & 511) * 8, pte);
+            _adSets++;
+        }
         _lastFaultPc = pc;
         _lastFaultPage = va >> 12;
         Fill(cpu, va, table, pte);
