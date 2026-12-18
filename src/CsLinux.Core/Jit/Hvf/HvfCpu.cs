@@ -77,6 +77,8 @@ internal sealed unsafe class HvfCpu
     private uint _poolNext = 1;
     private ulong _lastFaultPc = ulong.MaxValue, _lastFaultPage;
     private bool _freed;
+    private volatile bool _hung;
+    private static readonly long s_hang = Stopwatch.Frequency * 5;
 
     // Counters for CSLINUX_HVF_TRACE.
     private long _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
@@ -118,7 +120,14 @@ internal sealed unsafe class HvfCpu
             Hv.Check(Hv.hv_vm_map(_hv, HvIpa, (nuint)HvSize, Hv.MemRead | Hv.MemWrite | Hv.MemExec), "hv_vm_map of the stub");
             _thread = new Thread(Worker, 1 << 20) { IsBackground = true, Name = "hvf-vcpu" };
             _thread.Start();
-            _done.Wait();
+            if (!_done.Wait(s_hang))
+            {
+                Volatile.Write(ref _hung, true);
+                while (_vcpu == 0) Thread.Sleep(1);
+                ulong v = _vcpu;
+                Hv.hv_vcpus_exit(&v, 1);
+                _done.Wait();
+            }
             if (_workerError != null) throw _workerError;
         }
         catch
@@ -259,7 +268,15 @@ internal sealed unsafe class HvfCpu
             Ctl(CtlSlice) = Math.Max(1, slice * _ticksDenom / _ticksNumer);
             ulong t0 = Hv.mach_absolute_time();
             _go.Set();
-            _done.Wait();
+            if (!_done.Wait(s_hang))
+            {
+                // A run is a slice of milliseconds at most: the processor is stuck. Stopped, and
+                // what it was doing becomes the error.
+                Volatile.Write(ref _hung, true);
+                ulong v = _vcpu;
+                Hv.hv_vcpus_exit(&v, 1);
+                _done.Wait();
+            }
             if (_workerError != null) throw new InvalidOperationException("hvf: " + _workerError.Message, _workerError);
             ulong ns = (Hv.mach_absolute_time() - t0) * _ticksNumer / _ticksDenom;
             _exits++;
@@ -528,7 +545,11 @@ internal sealed unsafe class HvfCpu
             Sys(Hv.SpEl1, Kv + ControlOff + 0x4000);
             // CNTKCTL_EL1 0: EL0's reads of the counters trap (kwemu answers them, as the guest expects).
             Sys(Hv.Cntkctl, 0);
+            // The processor reaches the stub's HVC #2: at its IPA with the MMU off, then at its
+            // EL1 address with the MMU on (a mistake in EL1's tables would loop in the vectors).
+            Probe(HvIpa + StubOff + HvfStub.Probe, "with the MMU off");
             Sys(Hv.Sctlr, Sctlr);
+            Probe(Kv + StubOff + HvfStub.Probe, "at EL1's address of the stub");
             Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegPc, Kv + StubOff + HvfStub.Enter), "hv_vcpu_set_reg pc");
             Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegCpsr, 0x3c5), "hv_vcpu_set_reg cpsr"); // EL1h, DAIF masked
         }
@@ -556,6 +577,27 @@ internal sealed unsafe class HvfCpu
         Hv.hv_vcpu_destroy(_vcpu);
     }
 
+    private void Probe(ulong pc, string what)
+    {
+        Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegPc, pc), "hv_vcpu_set_reg pc");
+        Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegCpsr, 0x3c5), "hv_vcpu_set_reg cpsr");
+        Hv.Check(Hv.hv_vcpu_run(_vcpu), "hv_vcpu_run");
+        uint reason = *(uint*)_exit;
+        ulong syndrome = *(ulong*)((byte*)_exit + 8);
+        if (reason != Hv.ExitException || syndrome >> 26 != 0x16 || (syndrome & 0xffff) != 2)
+            throw new InvalidOperationException($"the virtual processor did not reach the stub {what}: syndrome {syndrome:x}, " + Describe(reason));
+    }
+
+    /// <summary>The processor's state, for an error.</summary>
+    private string Describe(uint reason)
+    {
+        ulong R(uint r) { ulong v = 0; Hv.hv_vcpu_get_reg(_vcpu, r, &v); return v; }
+        ulong S(ushort r) { ulong v = 0; Hv.hv_vcpu_get_sys_reg(_vcpu, r, &v); return v; }
+        return $"exit reason {reason}, PC {R(Hv.RegPc):x}, CPSR {R(Hv.RegCpsr):x}, ESR_EL1 {S(Hv.Esr):x}, FAR_EL1 {S(Hv.Far):x}, " +
+            $"ELR_EL1 {S(Hv.Elr):x}, SPSR_EL1 {S(Hv.Spsr):x}, SCTLR {S(Hv.Sctlr):x}, TCR {S(Hv.Tcr):x}, TTBR0 {S(Hv.Ttbr0):x}, TTBR1 {S(Hv.Ttbr1):x}, " +
+            $"VBAR {S(Hv.Vbar):x}, TPIDR_EL1 {S(Hv.TpidrEl1):x}, x0 {R(0):x}, x1 {R(1):x}, x2 {R(2):x}, control kind {Ctl(CtlKind)} flags {Ctl(CtlFlags)} slice {Ctl(CtlSlice)}";
+    }
+
     private void Sys(ushort reg, ulong value) => Hv.Check(Hv.hv_vcpu_set_sys_reg(_vcpu, reg, value), $"hv_vcpu_set_sys_reg 0x{reg:x}");
 
     /// <summary>Runs the processor until the stub leaves with HVC #0: the guest took an exception at EL0.</summary>
@@ -572,6 +614,7 @@ internal sealed unsafe class HvfCpu
                 if (syndrome >> 26 == 0x16 && (syndrome & 0xffff) == 0) break;
                 throw new InvalidOperationException($"the virtual machine stopped: syndrome {syndrome:x} (EC {syndrome >> 26:x}), address {*(ulong*)((byte*)_exit + 16):x}, IPA {*(ulong*)((byte*)_exit + 24):x}");
             }
+            if (_hung) throw new InvalidOperationException("the virtual processor ran 5 s without leaving the guest: " + Describe(reason));
             if (reason is Hv.ExitVtimerActivated or Hv.ExitCanceled)
             {
                 // The slice's end: an IRQ makes the stub store the registers and leave.
@@ -604,7 +647,10 @@ internal sealed unsafe class HvfCpu
             if (Volatile.Read(ref _sleeping) != 0) _event.Set();
         }
 
-        public void Wait()
+        public void Wait() => Wait(long.MaxValue);
+
+        /// <summary>Waits for the flag at most timeout (Stopwatch ticks); false when it did not come.</summary>
+        public bool Wait(long timeout)
         {
             long start = Stopwatch.GetTimestamp();
             while (true)
@@ -612,16 +658,18 @@ internal sealed unsafe class HvfCpu
                 if (Volatile.Read(ref _flag) != 0)
                 {
                     Volatile.Write(ref _flag, 0);
-                    return;
+                    return true;
                 }
-                if (Stopwatch.GetTimestamp() - start < s_spin)
+                long waited = Stopwatch.GetTimestamp() - start;
+                if (waited < s_spin)
                 {
                     Thread.SpinWait(8);
                     continue;
                 }
+                if (waited >= timeout) return false;
                 _event.Reset();
                 Interlocked.Exchange(ref _sleeping, 1);
-                if (Volatile.Read(ref _flag) == 0) _event.Wait();
+                if (Volatile.Read(ref _flag) == 0) _event.Wait(timeout == long.MaxValue ? -1 : 100);
                 Volatile.Write(ref _sleeping, 0);
             }
         }

@@ -25,7 +25,7 @@ internal static unsafe class Hv
 
     // hv_sys_reg_t: op0 << 14 | op1 << 11 | CRn << 7 | CRm << 3 | op2
     public const ushort Sctlr = 0xc080, Cpacr = 0xc082, Ttbr0 = 0xc100, Ttbr1 = 0xc101, Tcr = 0xc102,
-        SpEl1 = 0xe208, Mair = 0xc510, Vbar = 0xc600, TpidrEl1 = 0xc684, Cntkctl = 0xc708;
+        SpEl1 = 0xe208, Spsr = 0xc200, Elr = 0xc201, Esr = 0xc290, Far = 0xc300, Mair = 0xc510, Vbar = 0xc600, TpidrEl1 = 0xc684, Cntkctl = 0xc708;
 
     /// <summary>hv_interrupt_type_t HV_INTERRUPT_TYPE_IRQ.</summary>
     public const uint InterruptIrq = 0;
@@ -39,6 +39,8 @@ internal static unsafe class Hv
     [DllImport(Lib)] public static extern int hv_vcpu_run(ulong vcpu);
     [DllImport(Lib)] public static extern int hv_vcpu_set_reg(ulong vcpu, uint reg, ulong value);
     [DllImport(Lib)] public static extern int hv_vcpu_set_sys_reg(ulong vcpu, ushort reg, ulong value);
+    [DllImport(Lib)] public static extern int hv_vcpu_get_reg(ulong vcpu, uint reg, ulong* value);
+    [DllImport(Lib)] public static extern int hv_vcpu_get_sys_reg(ulong vcpu, ushort reg, ulong* value);
     [DllImport(Lib)] public static extern int hv_vcpu_set_pending_interrupt(ulong vcpu, uint type, byte pending);
     [DllImport(Lib)] public static extern int hv_vcpu_set_vtimer_mask(ulong vcpu, byte masked);
     [DllImport(Lib)] public static extern int hv_vcpus_exit(ulong* vcpus, uint count);

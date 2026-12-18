@@ -11,6 +11,9 @@ internal static unsafe class HvfStub
     /// <summary>Offsets in the stub's page: the vectors (VBAR_EL1), the way into EL0, the register save.</summary>
     public const int Vectors = 0, Enter = 0x800, Save = 0x904;
 
+    /// <summary>HVC #2, in the unused end of the last vector: the processor's first run checks EL1's view of the stub.</summary>
+    public const int Probe = 0x7f8;
+
     /// <summary>The words of enter and save, from offset 0x800.</summary>
     private static ReadOnlySpan<uint> Code =>
     [
@@ -53,6 +56,7 @@ internal static unsafe class HvfStub
                 e[1] = 0x14000000; // b .
             }
         }
+        w[Probe / 4] = 0xd4000042; // hvc #2
         Code.CopyTo(new Span<uint>(p + Enter, Code.Length));
         // save begins with stp x2, x3, [sp, #16]: the vectors' branches go there.
         if (Code[(Save - Enter) / 4] != 0xa9010fe2) throw new InvalidOperationException("hvf: the stub's save is not at its offset");
