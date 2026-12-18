@@ -31,6 +31,15 @@ internal readonly record struct ImageReference(string Registry, string Repositor
                 return false;
             }
             (name, tag) = (name[..at], name[(at + 1)..]);
+            // A tag before the digest (name:tag@digest) names nothing the digest does not:
+            // docker pull takes the image by the digest. The tag is held to what a tag may be.
+            int tagColon = name.LastIndexOf(':');
+            if (tagColon > name.LastIndexOf('/'))
+            {
+                string extra = name[(tagColon + 1)..];
+                if (extra.Length == 0 || extra.AsSpan().IndexOfAny(" \t\n?#") >= 0) return false;
+                name = name[..tagColon];
+            }
         }
         else
         {

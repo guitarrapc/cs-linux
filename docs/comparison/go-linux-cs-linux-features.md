@@ -35,7 +35,7 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 | Feature | go-linux | cs-linux |
 | --- | --- | --- |
 | Loading and caching OCI images | ✅ `oci.Load` (an OCI image layout directory or tar, a `docker save` tar), `oci.Open`/`List`/`Remove`, `Image.WriteTo` / `oci.Read` | ✅ `OciImage.Load` (the same 3 forms), `Open`/`List`/`Remove`, `WriteTo` / `Read`; CLI `--image`. gzip and zstd layers. The converted form is go-linux's (the EROFS contents match byte for byte but for the build time, and the trailing config has the same form), so each opens the other's. linux/arm64 only |
-| Pulling OCI images | ✅ `oci.Pull` (registries, token auth, user name and password), `Open`/`Find`/`Remove` by reference | ✅ `OciImage.PullAsync` (the same; `OciOptions.Username`/`Password`/`HttpClient`), `Open`/`Remove` by reference, ID or ID prefix, `References` in `List`. The CLI's `--image` takes references too, pulling what is not cached (`CSLINUX_REGISTRY_USER`/`PASSWORD`) |
+| Pulling OCI images | ✅ `oci.Pull` (registries, token auth, user name and password; since `#20` a reference with both a tag and a digest is pulled by its digest, as docker pull does), `Open`/`Find`/`Remove` by reference | ✅ `OciImage.PullAsync` (the same, `name:tag@digest` by its digest too; `OciOptions.Username`/`Password`/`HttpClient`), `Open`/`Remove` by reference, ID or ID prefix, `References` in `List`. The CLI's `--image` takes references too, pulling what is not cached (`CSLINUX_REGISTRY_USER`/`PASSWORD`) |
 | Running programs in an image | ✅ `OCIImage` in `Config.Image`: user, environment and working directory follow the image, with a PID namespace and an init (like `docker run --init`). FS, copies, mounts and Programs work in the image's root | ✅ `MachineConfig.Image`: the same; `GuestCommand`'s `User`/`Dir`/`Env` override. The file API, `--put`/`--get`, mounts and host programs work in the image's root too. `KillImageProgramsAsync` ends the programs left |
 | Running the image's entrypoint | ✅ `Entrypoint` | ✅ `EntrypointCommand(args)` (Cmd when no arguments); the CLI runs it when given `--image` alone |
 | Health checks and waits | ✅ `WaitFor` / `WaitHealthy` | ✅ `WaitForAsync` (waits until a guest port takes connections), `WaitHealthyAsync` (runs the image's `CMD`/`CMD-SHELL` every 50 ms until it succeeds) |
@@ -61,6 +61,12 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 | One Exec | 0.9 ms, per its README | about 4 ms (`true` 20 times on a running machine) |
 | Boot time (to a ready shell) | about 23 ms, per its README (measured with snapshots) | about 0.1–1 s (with or without ahead-of-time compilation) |
 | Guest speed (no JIT, same kernel) | shell loop 2.5 s, `dd 8M \| sha256sum` 1.3 s | 2.2 s / 1.0 s with ReadyToRun, 3.5 s / 1.8 s on the JIT alone (3.8 s / 1.2 s with an outlined kernel) |
+
+## Examples
+
+| Example | go-linux | cs-linux |
+| --- | --- | --- |
+| Apps a model writes, served serverless | ✅ `examples/serverless-container-runtime` (`#20`): a chat where a coding model (go-llama) writes Next.js apps, each in a machine of its own that is restored from a snapshot per request, closed when idle, and snapshotted before every unsafe request is answered | ― no counterpart. `samples/` has a C#/Go playground and an ASP.NET Core app with Valkey and PostgreSQL |
 
 ## Platforms and tests
 

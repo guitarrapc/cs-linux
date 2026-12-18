@@ -138,6 +138,9 @@ public sealed class RegistryTests : IDisposable
     [InlineData("ghcr.io/owner/repo:tag", "ghcr.io/owner/repo:tag")]
     [InlineData("localhost:5000/app", "localhost:5000/app:latest")]
     [InlineData("app@sha256:0000000000000000000000000000000000000000000000000000000000000000", "registry-1.docker.io/library/app@sha256:0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("python:3.13-alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000", "registry-1.docker.io/library/python@sha256:0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("localhost:5000/team/app:v1@sha256:0000000000000000000000000000000000000000000000000000000000000000", "localhost:5000/team/app@sha256:0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("localhost:5000/app@sha256:0000000000000000000000000000000000000000000000000000000000000000", "localhost:5000/app@sha256:0000000000000000000000000000000000000000000000000000000000000000")]
     public void ReferencesParseAsDockerDoes(string reference, string full)
         => Assert.Equal(full, ImageReference.Parse(reference).ToString());
 
@@ -145,6 +148,8 @@ public sealed class RegistryTests : IDisposable
     [InlineData("")]
     [InlineData("app@sha256:12")]
     [InlineData("a b")]
+    [InlineData("name:@sha256:0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("name:has space@sha256:0000000000000000000000000000000000000000000000000000000000000000")]
     public void BadReferencesAreRefused(string reference) => Assert.False(ImageReference.TryParse(reference, out _));
 
     [Fact]
