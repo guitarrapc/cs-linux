@@ -78,7 +78,26 @@ jobs:
           dir=$RUNNER_TEMP
           if sudo mkdir -p /mnt/rt 2>/dev/null && sudo chown "$USER" /mnt/rt; then dir=/mnt/rt; fi
           df -h "$dir"
+          echo "RUNTIME_IMG=$dir/runtime.img" >> "$GITHUB_ENV"
           start=$(date +%s)
           scripts/runtime-build.sh out-aot/cslinux "$dir/runtime.img" "$REF" "$SUBSETS" | tee build.txt
           echo "### dotnet/runtime $REF: $SUBSETS in $(( $(date +%s) - start )) s (guest CPUs: $CSLINUX_RUNTIME_CPUS${EXTRA_ENV:+, $EXTRA_ENV})" >> "$GITHUB_STEP_SUMMARY"
           grep -E "^(apt-get install|git clone|build.sh[^:]*|runtime-test [^:]*):" build.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+      # The guest's logs (scripts/runtime-build/guest.sh copies them to /logs on the disk image):
+      # build.log, the failed part's MSBuild binary log and each test's log.
+      - name: Collect the guest's logs
+        if: ${{ !cancelled() && env.RUNTIME_IMG != '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/img" logs
+          sudo mount -o loop,ro,noload "$RUNTIME_IMG" "$RUNNER_TEMP/img" || exit 0
+          if [ -d "$RUNNER_TEMP/img/logs" ]; then cp -r "$RUNNER_TEMP/img/logs/." logs/; fi
+          sudo umount "$RUNNER_TEMP/img"
+          sudo chown -R "$USER" logs
+          du -sh logs
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && env.RUNTIME_IMG != '' }}
+        with:
+          name: logs-${{ matrix.subsets }}-${{ matrix.runner }}
+          path: logs
+          if-no-files-found: ignore
+          retention-days: 14
