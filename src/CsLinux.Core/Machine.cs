@@ -36,6 +36,7 @@ public sealed unsafe partial class Machine : IDisposable
     private int _started;
     private readonly Jit.JitHost _jit;
     private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
+    private readonly CsLinux.Jit.Hvf.HvfCpu? _hvf;
     private int _pendingIrqs;
     private readonly GuestDisplay? _display;
     private readonly GuestSound? _sound;
@@ -137,7 +138,13 @@ public sealed unsafe partial class Machine : IDisposable
         }
         if (_memory.Grow(pages - imagePages) < 0)
             throw new OutOfMemoryException($"cannot give the guest {pages * PageSize} bytes of memory");
-        if (_config.Jit == GuestJit.BasicBlock)
+        if (_config.Hypervisor)
+        {
+            if (smp) Console.Error.WriteLine("cslinux: --hypervisor runs one CPU; with --cpus the guest's code runs as without it");
+            else if (_config.Deterministic) Console.Error.WriteLine("cslinux: --hypervisor is not deterministic; the guest's code runs as without it");
+            else _hvf = CsLinux.Jit.Hvf.HvfCpu.Install(this);
+        }
+        if (_config.Jit == GuestJit.BasicBlock && _hvf == null)
         {
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
@@ -176,6 +183,9 @@ public sealed unsafe partial class Machine : IDisposable
     private const int IrqVsock = 6;
 
     internal LinearMemory Memory => _memory;
+
+    /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
+    public bool RunsInHypervisor => _hvf != null;
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;
@@ -389,6 +399,7 @@ public sealed unsafe partial class Machine : IDisposable
         if (_tasks.Join(TimeSpan.FromSeconds(5)) && (_smp?.Join(TimeSpan.FromSeconds(5)) ?? true))
         {
             _blocks?.Free();
+            _hvf?.Free();
             _smp?.FreeBlocks();
             _memory.Dispose();
             // The volumes' files are the machine's own (other disks are the caller's).

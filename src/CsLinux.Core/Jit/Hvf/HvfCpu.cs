@@ -1,0 +1,739 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Wasm2Cs.Runtime;
+
+namespace CsLinux.Jit.Hvf;
+
+/// <summary>
+/// The guest CPU on Apple silicon's own: the guest's EL0 code runs unchanged in a virtual machine of
+/// Hypervisor.framework (<see cref="MachineConfig.Hypervisor"/>). It takes kwemu's kw_run and TLB
+/// hooks in the UP kernel's function table, as <see cref="Block.BlockCpu"/> does.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The guest's memory (the kernel's linear memory) is the machine's at IPA 0, mapped once with no
+/// copy. A region of the host's at <see cref="HvIpa"/> holds a stub that runs at EL1
+/// (<see cref="HvfStub"/>), its control page, and stage-1 tables for EL0 made from the guest's own
+/// as its accesses fault (kwemu's Sv48-like format to Arm's, 4 KiB pages): a TLB with fills,
+/// which the kernel's flushes empty. The stub loads the registers from the guest's struct kw_regs,
+/// enters EL0, and on any exception from EL0 stores them back and leaves the machine with HVC.
+/// </para>
+/// <para>
+/// What differs from kwemu: the budget is in instructions, and nothing counts them here; a
+/// nanosecond counts as one, and the virtual timer ends a slice. A budget under
+/// <see cref="ExactBudget"/> is run by kwemu, exactly. Faults the guest's tables do not allow,
+/// system registers, undefined instructions, BRK, WFI/WFE, IC IVAU and counter reads are kwemu's,
+/// one instruction at a time: it gives the kernel the event, with the registers at the instruction.
+/// </para>
+/// <para>
+/// hv_vcpu_run must be called by the thread that made the virtual processor, and the kernel calls
+/// kw_run from the thread of whichever task runs: a thread of the CPU's own runs the processor,
+/// and kw_run hands each run to it and waits.
+/// </para>
+/// </remarks>
+internal sealed unsafe class HvfCpu
+{
+    private const ulong CpuPhysBase = 0, CpuPgd = 8, CpuIrq = 16, CpuBudget = 24, CpuICount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;
+    private const uint EvBudget = 0, EvSyscall = 1, EvInterrupt = 6;
+    private const ulong RegsV = 288;
+
+    /// <summary>A budget under this is kwemu's: run exactly (a single step, the end of a budget).</summary>
+    public const ulong ExactBudget = 256;
+    /// <summary>The longest slice in the machine, in nanoseconds.</summary>
+    private const ulong MaxSlice = 2_000_000;
+
+    // The machine's addresses: the guest's memory at IPA 0, the stub's region at HvIpa (1 GiB
+    // aligned: EL1 maps it with a block). EL1 reaches both at KBase + IPA through TTBR1.
+    private const ulong HvIpa = 1UL << 34, KBase = 0xffff_0000_0000_0000;
+    // The region: the stub (vectors and code), the control page, EL1's two tables, then the pool of
+    // EL0's tables (4 KiB each).
+    private const ulong StubOff = 0, ControlOff = 0x4000, El1L0Off = 0x8000, El1L1Off = 0x9000, PoolOff = 0xc000;
+    private const uint PoolTables = 16384;
+    private const ulong HvSize = PoolOff + PoolTables * 4096UL;
+    // The control page: words the stub and this class share (see HvfStub.s).
+    private const int CtlRegs = 0, CtlFlags = 8, CtlSlice = 16, CtlKind = 24, CtlEsr = 32, CtlFar = 40;
+    private const ulong FlagTlbi = 1, FlagIc = 2;
+
+    // kwemu's page-table entries.
+    private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128;
+    private const int AccRead = 0, AccWrite = 1, AccExec = 2;
+
+    private static int s_vmInUse;
+
+    private readonly Machine _machine;
+    private readonly byte* _base;
+    private readonly ulong _size;
+    private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
+    private readonly byte* _hv;
+    private readonly ulong _ticksNumer, _ticksDenom;
+    private readonly Thread _thread;
+    private readonly Signal _go = new(), _done = new();
+    private ulong _vcpu;
+    private void* _exit;
+    private Exception? _workerError;
+    private volatile bool _stop;
+    private bool _timerMasked;
+    private uint _poolNext = 1;
+    private ulong _lastFaultPc = ulong.MaxValue, _lastFaultPage;
+    private bool _freed;
+    private volatile bool _hung;
+    private static readonly long s_hang = Stopwatch.Frequency * 5;
+
+    // Counters for CSLINUX_HVF_TRACE.
+    private ulong _lastPte, _lastShadow;
+    private long _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
+    private static readonly string? s_traceEnv = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE");
+    private static readonly bool s_trace = s_traceEnv is not (null or "" or "0");
+    /// <summary>CSLINUX_HVF_TRACE=N (N > 1): the first N exits, one line each.</summary>
+    private static readonly long s_traceExits = long.TryParse(s_traceEnv, out long n) && n > 1 ? n : 0;
+    private long _lastReport = Stopwatch.GetTimestamp();
+
+    /// <summary>Whether this host can have the machine at all (macOS on arm64).</summary>
+    public static bool Supported => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+
+    private HvfCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange)
+    {
+        _machine = machine;
+        _base = machine.Memory.Base;
+        _size = machine.Memory.Size;
+        (_run, _setPgd, _flushAll, _flushRange) = (run, setPgd, flushAll, flushRange);
+        if (_size > HvIpa) throw new InvalidOperationException($"hvf: the guest's memory ({_size >> 20} MiB) is larger than {HvIpa >> 30} GiB");
+        Hv.TimebaseInfo tb;
+        Hv.mach_timebase_info(&tb);
+        (_ticksNumer, _ticksDenom) = (tb.Numer, tb.Denom);
+        _hv = (byte*)NativeMemory.AlignedAlloc((nuint)HvSize, 1 << 14);
+        NativeMemory.Clear(_hv, (nuint)(PoolOff + 4096));
+        HvfStub.Write(_hv + StubOff);
+        // EL1's tables: 1 GiB blocks at KBase + IPA, EL1 only; the guest's memory not executable,
+        // the stub's region executable.
+        ulong* l0 = (ulong*)(_hv + El1L0Off), l1 = (ulong*)(_hv + El1L1Off);
+        l0[0] = HvIpa + El1L1Off | 3;
+        const ulong Block = 1 | 3UL << 8 | 1UL << 10 | 1UL << 54; // block, inner shareable, AF, UXN
+        for (ulong g = 0; g < (_size + (1UL << 30) - 1) >> 30; g++) l1[g] = g << 30 | Block | 1UL << 53;
+        l1[HvIpa >> 30] = HvIpa | Block;
+
+        int r = Hv.hv_vm_create(null);
+        if (r != Hv.Success)
+        {
+            NativeMemory.AlignedFree(_hv);
+            throw new InvalidOperationException("hvf: hv_vm_create failed: " + Hv.Error(r));
+        }
+        try
+        {
+            Hv.Check(Hv.hv_vm_map(_base, 0, (nuint)_size, Hv.MemRead | Hv.MemWrite | Hv.MemExec), "hv_vm_map of the guest's memory");
+            Hv.Check(Hv.hv_vm_map(_hv, HvIpa, (nuint)HvSize, Hv.MemRead | Hv.MemWrite | Hv.MemExec), "hv_vm_map of the stub");
+            _thread = new Thread(Worker, 1 << 20) { IsBackground = true, Name = "hvf-vcpu" };
+            _thread.Start();
+            if (!_done.Wait(s_hang))
+            {
+                Volatile.Write(ref _hung, true);
+                while (_vcpu == 0) Thread.Sleep(1);
+                ulong v = _vcpu;
+                Hv.hv_vcpus_exit(&v, 1);
+                _done.Wait();
+            }
+            if (_workerError != null) throw _workerError;
+        }
+        catch
+        {
+            Hv.hv_vm_destroy();
+            NativeMemory.AlignedFree(_hv);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Takes the UP kernel's kw_run and TLB hooks for a virtual machine of Hypervisor.framework, or
+    /// says why it cannot on stderr and returns null (another engine then runs the guest's code).
+    /// </summary>
+    public static HvfCpu? Install(Machine machine)
+    {
+        if (!Supported)
+        {
+            Console.Error.WriteLine("cslinux: --hypervisor needs macOS on Apple silicon; the guest's code runs as without it");
+            return null;
+        }
+        var table = machine.Kernel.__indirect_function_table;
+        uint slot = (uint)Block.BlockCpu.KwRunSlot;
+        FuncRef? Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : null;
+        var run = Slot(slot, "kw_run");
+        var setPgd = Slot(slot + 1, "kw_set_pgd");
+        var flushAll = Slot(slot + 2, "kw_flush_tlb_all");
+        var flushRange = Slot(slot + 3, "kw_flush_tlb_range");
+        if (run == null || setPgd == null || flushAll == null || flushRange == null)
+            throw new InvalidOperationException($"the kernel's table has no kw_run, kw_set_pgd, kw_flush_tlb_all and kw_flush_tlb_range at slots {slot}..{slot + 3}");
+        if (Interlocked.CompareExchange(ref s_vmInUse, 1, 0) != 0)
+        {
+            Console.Error.WriteLine("cslinux: --hypervisor: another machine of this process has the virtual machine; the guest's code runs as without it");
+            return null;
+        }
+        HvfCpu cpu;
+        try
+        {
+            cpu = new HvfCpu(machine, run, setPgd, flushAll, flushRange);
+        }
+        catch (Exception e) when (e is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            Volatile.Write(ref s_vmInUse, 0);
+            Console.Error.WriteLine($"cslinux: no hypervisor, the guest's code runs as without --hypervisor ({e.Message})");
+            return null;
+        }
+        table.Set(slot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "hvf.kw_run"));
+        table.Set(slot + 1, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "hvf.kw_set_pgd"));
+        table.Set(slot + 2, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "hvf.kw_flush_tlb_all"));
+        table.Set(slot + 3, new FuncRef((nint)(delegate*<object, long, long, long, void>)&FlushRangeEntry, cpu, flushRange.TypeId, "hvf.kw_flush_tlb_range"));
+        if (s_trace) Console.Error.WriteLine($"hvf: virtual machine with {cpu._size >> 20} MiB of guest memory");
+        return cpu;
+    }
+
+    /// <summary>Stops the virtual processor and gives back the machine; the CPU must not run again.</summary>
+    public void Free()
+    {
+        if (_freed) return;
+        _freed = true;
+        if (s_trace)
+            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns}");
+        _stop = true;
+        _go.Set();
+        _thread.Join();
+        Hv.hv_vm_unmap(0, (nuint)_size);
+        Hv.hv_vm_unmap(HvIpa, (nuint)HvSize);
+        Hv.hv_vm_destroy();
+        NativeMemory.AlignedFree(_hv);
+        Volatile.Write(ref s_vmInUse, 0);
+    }
+
+    /// <summary>
+    /// The host memory behind [addr, addr + length) of the guest's was mapped again (a trim gave it
+    /// back to macOS with fresh zero pages): the machine's mapping of it is made again too.
+    /// </summary>
+    public void Remapped(ulong addr, ulong length)
+    {
+        ulong page = (ulong)Environment.SystemPageSize;
+        ulong start = (addr + page - 1) / page * page, end = Math.Min(addr + length, _size) / page * page;
+        if (end <= start) return;
+        Hv.Check(Hv.hv_vm_unmap(start, (nuint)(end - start)), "hv_vm_unmap");
+        Hv.Check(Hv.hv_vm_map(_base + start, start, (nuint)(end - start), Hv.MemRead | Hv.MemWrite | Hv.MemExec), "hv_vm_map");
+    }
+
+    // ---- the kernel's hooks ---------------------------------------------------------
+
+    private static int RunEntry(object self, long cpu, long regs) => (int)Unsafe.As<HvfCpu>(self).Run((ulong)cpu, (ulong)regs);
+
+    private static void SetPgdEntry(object self, long pgd)
+    {
+        var c = Unsafe.As<HvfCpu>(self);
+        ((delegate*<object, long, void>)c._setPgd.Fn)(c._setPgd.Instance, pgd);
+        c.ResetTables();
+    }
+
+    private static void FlushAllEntry(object self)
+    {
+        var c = Unsafe.As<HvfCpu>(self);
+        ((delegate*<object, void>)c._flushAll.Fn)(c._flushAll.Instance);
+        c.ResetTables();
+    }
+
+    private static void FlushRangeEntry(object self, long cpu, long start, long end)
+    {
+        var c = Unsafe.As<HvfCpu>(self);
+        ((delegate*<object, long, long, long, void>)c._flushRange.Fn)(c._flushRange.Instance, cpu, start, end);
+        c.FlushRange((ulong)start, (ulong)end);
+    }
+
+    private int Kwemu(ulong cpu, ulong regs) => ((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+
+    // ---- memory ------------------------------------------------------------------
+
+    private ulong Le64(ulong a) => *(ulong*)(_base + a);
+    private void Put64(ulong a, ulong v) => *(ulong*)(_base + a) = v;
+    private void Put32(ulong a, uint v) => *(uint*)(_base + a) = v;
+    private ref ulong Ctl(int off) => ref *(ulong*)(_hv + ControlOff + (ulong)off);
+
+    // ---- the run loop --------------------------------------------------------------
+
+    /// <summary>kw_run(cpu, regs): runs guest code from regs until an event, and returns its kind.</summary>
+    public uint Run(ulong cpu, ulong regs)
+    {
+        if (cpu > _size - 64 || regs > _size - (RegsV + 512) || (regs & 15) != 0)
+            throw new InvalidOperationException($"hvf: struct kw_cpu at {cpu:x} or kw_regs at {regs:x} is outside the memory");
+        ulong left = Le64(cpu + CpuBudget);
+        if (left == 0) return Event(cpu, EvBudget, 0);
+        int* irq = IrqWord(cpu);
+        if (*irq != 0) return Event(cpu, EvInterrupt, left);
+        // A budget too small for a slice (a single step) is kwemu's, exact.
+        if (left < ExactBudget) return (uint)Kwemu(cpu, regs);
+        _runs++;
+        Ctl(CtlRegs) = KBase + regs;
+        while (true)
+        {
+            if (_machine.Exited) throw StackDropped.Instance;
+            ulong slice = Math.Min(left, MaxSlice);
+            Ctl(CtlSlice) = Math.Max(1, slice * _ticksDenom / _ticksNumer);
+            ulong t0 = Hv.mach_absolute_time();
+            _go.Set();
+            if (!_done.Wait(s_hang))
+            {
+                // A run is a slice of milliseconds at most: the processor is stuck. Stopped, and
+                // what it was doing becomes the error.
+                Volatile.Write(ref _hung, true);
+                ulong v = _vcpu;
+                Hv.hv_vcpus_exit(&v, 1);
+                _done.Wait();
+            }
+            if (_workerError != null) throw new InvalidOperationException("hvf: " + _workerError.Message, _workerError);
+            ulong ns = (Hv.mach_absolute_time() - t0) * _ticksNumer / _ticksDenom;
+            _exits++;
+            ulong kind = Ctl(CtlKind);
+            if (_exits <= s_traceExits)
+                Console.Error.WriteLine($"hvf: exit {_exits} kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x} sp {Le64(regs + 248):x} x0 {Le64(regs):x} {ns} ns left {left} pgd {Le64(cpu + CpuPgd):x} pool {_poolNext}");
+            if (s_trace && Stopwatch.GetTimestamp() - _lastReport > Stopwatch.Frequency * 2)
+            {
+                _lastReport = Stopwatch.GetTimestamp();
+                Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}, last fault's guest entry {_lastPte:x} shadow {_lastShadow:x}");
+            }
+            // The slice's time is its instructions: all of the budget when the timer ended it.
+            ulong ran = kind == 2 && slice == left ? left : Math.Min(Math.Max(ns, 1), left);
+            left -= ran;
+            Put64(cpu + CpuICount, Le64(cpu + CpuICount) + ran);
+            if (kind is not (1 or 2)) throw new InvalidOperationException($"hvf: the stub took exception kind {kind} from EL0 (FIQ or SError), ESR {Ctl(CtlEsr):x}");
+            if (kind == 2)
+            {
+                // The timer (or a cancel): the slice is over.
+                _slices++;
+                _lastFaultPc = ulong.MaxValue;
+                if (left == 0) return Event(cpu, EvBudget, 0);
+                if (*irq != 0) return Event(cpu, EvInterrupt, left);
+                continue;
+            }
+            ulong esr = Ctl(CtlEsr);
+            uint ec = (uint)(esr >> 26);
+            if (ec == 0x15)
+            {
+                // SVC #n: ELR is past it, as kwemu leaves pc.
+                _syscalls++;
+                _lastFaultPc = ulong.MaxValue;
+                return Event(cpu, EvSyscall, left);
+            }
+            if ((ec == 0x24 || ec == 0x20) && Fault(cpu, regs, esr))
+            {
+                if (*irq != 0) return Event(cpu, EvInterrupt, left);
+                continue;
+            }
+            if (ec == 0x18 && IsDcClean(esr))
+            {
+                // DC CVAU, CVAC, CIVAC, CVAP: the guest's memory is coherent; the instruction is done.
+                Put64(regs + 256, Le64(regs + 256) + 4);
+                continue;
+            }
+            // Everything else is kwemu's, one instruction: it gives the kernel the event.
+            if (left == 0) return Event(cpu, EvBudget, 0);
+            _kwemuSteps++;
+            ulong steps = Math.Min((ulong)ExclusiveSteps(cpu, regs), left);
+            Put64(cpu + CpuBudget, steps);
+            uint ev = (uint)Kwemu(cpu, regs);
+            ulong retired = steps - Le64(cpu + CpuBudget);
+            left -= Math.Min(retired, left);
+            // IC IVAU (or whatever kwemu ran) may have changed code: the processor's instruction
+            // cache is emptied before it runs again.
+            Ctl(CtlFlags) |= FlagIc;
+            if (ev != EvBudget || retired != steps)
+            {
+                Put64(cpu + CpuBudget, left);
+                return ev;
+            }
+            if (*irq != 0) return Event(cpu, EvInterrupt, left);
+            if (left == 0) return Event(cpu, EvBudget, 0);
+        }
+    }
+
+    /// <summary>
+    /// The instructions kwemu runs for an exit at pc: 1, or, at an exclusive store, the sequence
+    /// from its exclusive load, with pc moved back to the load. The load ran here and kwemu's monitor
+    /// is not set: the store alone would fail in kwemu without the fault the processor took, and the
+    /// guest would loop for ever. As the block JIT does, the sequence runs again where it can.
+    /// </summary>
+    private int ExclusiveSteps(ulong cpu, ulong regs)
+    {
+        ulong pc = Le64(regs + 256);
+        if ((pc & 3) != 0 || !Walk(cpu, pc, out _, out ulong pte) || !Allows(pte, AccExec)) return 1;
+        ulong lin = Le64(cpu + CpuPhysBase) + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
+        if (lin > _size - 4096) return 1;
+        uint* page = (uint*)(_base + lin);
+        int at = (int)((pc & 0xfff) / 4);
+        if (Block.A64.Decode(page[at]) is not { Op: Block.Op.LoadStore, Excl: 1, Load: false }) return 1;
+        for (int j = at - 1; j >= Math.Max(0, at - 32); j--)
+        {
+            var d = Block.A64.Decode(page[j]);
+            if (d is not { Op: Block.Op.LoadStore, Excl: 1 }) continue;
+            if (!d.Load || !Block.BlockCpu.Rerunnable(page + j, at - j + 1)) return 1;
+            _exclusiveReruns++;
+            Put64(regs + 256, pc - 4 * (ulong)(at - j));
+            return at - j + 1;
+        }
+        return 1;
+    }
+
+    /// <summary>
+    /// A data or instruction abort from EL0 (esr): its page is mapped if the guest's tables allow the
+    /// access, and true returned to run it again; false leaves it to kwemu.
+    /// </summary>
+    private bool Fault(ulong cpu, ulong regs, ulong esr)
+    {
+        _faults++;
+        uint iss = (uint)esr & 0x1ffffff, fsc = iss & 0x3f;
+        // Translation, access flag and permission faults at levels 0 to 3; and FAR valid.
+        if ((fsc & 0x3c) is not (0x04 or 0x08 or 0x0c)) return false;
+        if ((esr >> 26) == 0x24 && (iss & 1u << 10) != 0) return false;
+        ulong va = Block.A64.Untag(Ctl(CtlFar));
+        int access = (esr >> 26) == 0x20 ? AccExec : (iss & 1u << 6) != 0 && (iss & 1u << 8) == 0 ? AccWrite : AccRead;
+        ulong pc = Le64(regs + 256);
+        bool walked = Walk(cpu, va, out ulong table, out ulong pte);
+        if (s_trace)
+        {
+            _lastPte = walked ? pte : ulong.MaxValue;
+            ulong* l3 = ShadowTable(va, alloc: false);
+            _lastShadow = l3 == null ? ulong.MaxValue : l3[va >> 12 & 511];
+        }
+        // The same access faulting again right after its page was mapped is kwemu's.
+        if (pc == _lastFaultPc && va >> 12 == _lastFaultPage)
+        {
+            _refaults++;
+            return false;
+        }
+        if (!walked) return false;
+        if (!Allows(pte, access))
+        {
+            // kwemu runs an access whose entry lacks A (or D, for a write) and leaves the entry as
+            // it is: the processor would send every such access to kwemu. The entry gets the bits
+            // instead, as a processor that manages them sets them, and the page is mapped.
+            ulong ad = PteA | (access == AccWrite ? PteD : 0);
+            if ((pte & ad) == ad || !Allows(pte | ad, access)) return false;
+            pte |= ad;
+            Put64(Le64(cpu + CpuPhysBase) + table + (va >> 12 & 511) * 8, pte);
+            _adSets++;
+        }
+        _lastFaultPc = pc;
+        _lastFaultPage = va >> 12;
+        Fill(cpu, va, table, pte);
+        return true;
+    }
+
+    /// <summary>Maps va's page (whose entry is pte) and the others of its 64 KiB that the guest maps.</summary>
+    private void Fill(ulong cpu, ulong va, ulong table, ulong pte)
+    {
+        ulong* l3 = ShadowTable(va, alloc: true);
+        if (l3 == null) return;
+        _fills++;
+        ulong physBase = Le64(cpu + CpuPhysBase);
+        int at = (int)(va >> 12 & 511);
+        if (Leaf(physBase, pte) is not (ulong desc and not 0)) return;
+        if ((l3[at] & 1) != 0) Ctl(CtlFlags) |= FlagTlbi; // a permission fault: the old entry goes
+        l3[at] = desc;
+        ulong flags = (desc & 1UL << 54) == 0 ? FlagIc : 0;
+        for (int k = at & ~15; k < (at & ~15) + 16; k++)
+        {
+            if (k == at || l3[k] != 0) continue;
+            ulong a = physBase + table + (ulong)k * 8;
+            if (a > _size - 8) continue;
+            ulong d = Leaf(physBase, Le64(a));
+            if (d == 0) continue;
+            l3[k] = d;
+            if ((d & 1UL << 54) == 0) flags |= FlagIc;
+        }
+        // Executable pages are new to the instruction cache, which may hold what the memory had.
+        Ctl(CtlFlags) |= flags;
+    }
+
+    /// <summary>The descriptor of a page whose guest entry is pte, or 0 when the guest does not map it for EL0.</summary>
+    private ulong Leaf(ulong physBase, ulong pte)
+    {
+        if ((pte & (PteV | PteU | PteA)) != (PteV | PteU | PteA)) return 0;
+        if ((pte & (PteR | PteW | PteX)) == 0 || (pte & (PteW | PteR)) == PteW) return 0;
+        ulong lin = physBase + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
+        if (lin < physBase || lin > _size - 4096 || (lin & 0xfff) != 0) return 0;
+        bool read = (pte & PteR) != 0, write = (pte & (PteW | PteD)) == (PteW | PteD), exec = (pte & PteX) != 0;
+        // AP[2:1]: 01 EL0 read/write, 11 EL0 read-only, 00 EL0 none (execute-only).
+        ulong ap = !read ? 0UL : write ? 1UL : 3UL;
+        return lin | 3 | ap << 6 | 3UL << 8 | 1UL << 10 | 1UL << 53 | (exec ? 0 : 1UL << 54);
+    }
+
+    private static bool Allows(ulong pte, int access)
+    {
+        ulong need = access switch
+        {
+            AccRead => PteR | PteU | PteA,
+            AccWrite => PteW | PteU | PteA | PteD,
+            _ => PteX | PteU | PteA,
+        };
+        return (pte & need) == need && (pte & (PteW | PteR)) != PteW;
+    }
+
+    /// <summary>
+    /// kwemu's page walk to va's last-level entry: its table (a guest physical address) and the
+    /// entry; false where kwemu would fault (or the tables are outside memory).
+    /// </summary>
+    private bool Walk(ulong cpu, ulong va, out ulong table, out ulong pte)
+    {
+        pte = 0;
+        table = 0;
+        if (va >> 48 != 0) return false;
+        ulong physBase = Le64(cpu + CpuPhysBase), t = Le64(cpu + CpuPgd);
+        for (int level = 3; ; level--)
+        {
+            ulong idx = va >> (12 + 9 * level) & 511;
+            ulong a = physBase + t + idx * 8;
+            if (a < physBase || a > _size - 8) return false;
+            ulong e = Le64(a);
+            if ((e & PteV) == 0) return false;
+            if ((e & (PteR | PteW | PteX)) != 0)
+            {
+                if (level != 0) return false;
+                table = t;
+                pte = e;
+                return true;
+            }
+            if (level == 0) return false;
+            t = (e >> 10 & ((1UL << 44) - 1)) << 12;
+        }
+    }
+
+    /// <summary>EL0's last-level table for va in the pool (made if alloc), or null.</summary>
+    private ulong* ShadowTable(ulong va, bool alloc)
+    {
+        ulong* t = (ulong*)(_hv + PoolOff);
+        for (int level = 3; level > 0; level--)
+        {
+            ulong* e = t + (va >> (12 + 9 * level) & 511);
+            if ((*e & 1) == 0)
+            {
+                if (!alloc) return null;
+                if (_poolNext == PoolTables)
+                {
+                    // The pool is used up: everything goes, and the access faults again.
+                    ResetTables();
+                    return null;
+                }
+                ulong off = PoolOff + _poolNext++ * 4096UL;
+                NativeMemory.Clear(_hv + off, 4096);
+                *e = HvIpa + off | 3;
+            }
+            t = (ulong*)(_hv + ((*e & 0x0000_ffff_ffff_f000) - HvIpa));
+        }
+        return t;
+    }
+
+    /// <summary>EL0's tables emptied: a new address space, or the kernel flushed everything.</summary>
+    private void ResetTables()
+    {
+        _resets++;
+        NativeMemory.Clear(_hv + PoolOff, 4096);
+        _poolNext = 1;
+        _lastFaultPc = ulong.MaxValue;
+        Ctl(CtlFlags) |= FlagTlbi | FlagIc;
+    }
+
+    private void FlushRange(ulong start, ulong end)
+    {
+        start &= ~0xfffUL;
+        if (end <= start) return;
+        if (end - start > 64 * 4096UL)
+        {
+            ResetTables();
+            return;
+        }
+        for (ulong va = start; va < end; va += 4096)
+        {
+            ulong* l3 = ShadowTable(va, alloc: false);
+            if (l3 != null) l3[va >> 12 & 511] = 0;
+        }
+        _lastFaultPc = ulong.MaxValue;
+        Ctl(CtlFlags) |= FlagTlbi;
+    }
+
+    /// <summary>Whether a system instruction trapped from EL0 (EC 0x18) is DC CVAU, CVAC, CIVAC or CVAP.</summary>
+    private static bool IsDcClean(ulong esr)
+    {
+        uint iss = (uint)esr & 0x1ffffff;
+        uint op0 = iss >> 20 & 3, op2 = iss >> 17 & 7, op1 = iss >> 14 & 7, crn = iss >> 10 & 15, crm = iss >> 1 & 15, read = iss & 1;
+        return op0 == 1 && op1 == 3 && crn == 7 && op2 == 1 && read == 0 && crm is 10 or 11 or 12 or 13 or 14;
+    }
+
+    /// <summary>*cpu->irq_pending, or a zero word when there is none.</summary>
+    private int* IrqWord(ulong cpu)
+    {
+        ulong p = Le64(cpu + CpuIrq);
+        if (p == 0 || p > _size - 4 || (p & 3) != 0) return s_zero;
+        return (int*)(_base + p);
+    }
+
+    private static readonly int* s_zero = (int*)NativeMemory.AllocZeroed(4);
+
+    private uint Event(ulong cpu, uint kind, ulong left)
+    {
+        Put64(cpu + CpuBudget, left);
+        Put32(cpu + CpuEvKind, kind);
+        Put32(cpu + CpuEvAccess, 0);
+        Put64(cpu + CpuEvAddr, 0);
+        Put64(cpu + CpuEvInsn, 0);
+        return kind;
+    }
+
+    // ---- the virtual processor's thread ---------------------------------------------------
+
+    private void Worker()
+    {
+        try
+        {
+            ulong* box = stackalloc ulong[2];
+            Hv.Check(Hv.hv_vcpu_create(box, (void**)(box + 1), null), "hv_vcpu_create");
+            _vcpu = box[0];
+            _exit = (void*)box[1];
+            const ulong Kv = KBase + HvIpa;
+            // TCR: T0SZ 16 and T1SZ 16 (48-bit VAs), 4 KiB granules, walks inner shareable
+            // write-back, IPS 36 bits, TBI0 (the guest's EL0 addresses have tags, as kwemu's do).
+            const ulong Tcr = 16 | 1UL << 8 | 1UL << 10 | 3UL << 12 | 16UL << 16 | 1UL << 24 | 1UL << 26 | 3UL << 28 | 2UL << 30 | 1UL << 32 | 1UL << 37;
+            // SCTLR: RES1 bits, M, C, I, DZE (DC ZVA at EL0), UCT (CTR_EL0 at EL0). UCI clear: IC
+            // IVAU and DC by VA trap (kwemu must see IC IVAU); nTWI/nTWE clear: WFI and WFE trap.
+            const ulong Sctlr = 0x30d00800UL | 1 | 4 | 1UL << 12 | 1UL << 14 | 1UL << 15;
+            Sys(Hv.Mair, 0xff);
+            Sys(Hv.Tcr, Tcr);
+            Sys(Hv.Ttbr0, HvIpa + PoolOff);
+            Sys(Hv.Ttbr1, HvIpa + El1L0Off);
+            Sys(Hv.Vbar, Kv + StubOff);
+            Sys(Hv.Cpacr, 3UL << 20);
+            Sys(Hv.TpidrEl1, Kv + ControlOff);
+            Sys(Hv.SpEl1, Kv + ControlOff + 0x4000);
+            // CNTKCTL_EL1 0: EL0's reads of the counters trap (kwemu answers them, as the guest expects).
+            Sys(Hv.Cntkctl, 0);
+            // The processor reaches the stub's HVC #2: at its IPA with the MMU off, then at its
+            // EL1 address with the MMU on (a mistake in EL1's tables would loop in the vectors).
+            Probe(HvIpa + StubOff + HvfStub.Probe, "with the MMU off");
+            Sys(Hv.Sctlr, Sctlr);
+            Probe(Kv + StubOff + HvfStub.Probe, "at EL1's address of the stub");
+            Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegPc, Kv + StubOff + HvfStub.Enter), "hv_vcpu_set_reg pc");
+            Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegCpsr, 0x3c5), "hv_vcpu_set_reg cpsr"); // EL1h, DAIF masked
+        }
+        catch (Exception e)
+        {
+            _workerError = e;
+            _done.Set();
+            return;
+        }
+        _done.Set();
+        while (true)
+        {
+            _go.Wait();
+            if (_stop) break;
+            try
+            {
+                RunVcpu();
+            }
+            catch (Exception e)
+            {
+                _workerError = e;
+            }
+            _done.Set();
+        }
+        Hv.hv_vcpu_destroy(_vcpu);
+    }
+
+    private void Probe(ulong pc, string what)
+    {
+        Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegPc, pc), "hv_vcpu_set_reg pc");
+        Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegCpsr, 0x3c5), "hv_vcpu_set_reg cpsr");
+        Hv.Check(Hv.hv_vcpu_run(_vcpu), "hv_vcpu_run");
+        uint reason = *(uint*)_exit;
+        ulong syndrome = *(ulong*)((byte*)_exit + 8);
+        if (reason != Hv.ExitException || syndrome >> 26 != 0x16 || (syndrome & 0xffff) != 2)
+            throw new InvalidOperationException($"the virtual processor did not reach the stub {what}: syndrome {syndrome:x}, " + Describe(reason));
+    }
+
+    /// <summary>The processor's state, for an error.</summary>
+    private string Describe(uint reason)
+    {
+        ulong R(uint r) { ulong v = 0; Hv.hv_vcpu_get_reg(_vcpu, r, &v); return v; }
+        ulong S(ushort r) { ulong v = 0; Hv.hv_vcpu_get_sys_reg(_vcpu, r, &v); return v; }
+        return $"exit reason {reason}, PC {R(Hv.RegPc):x}, CPSR {R(Hv.RegCpsr):x}, ESR_EL1 {S(Hv.Esr):x}, FAR_EL1 {S(Hv.Far):x}, " +
+            $"ELR_EL1 {S(Hv.Elr):x}, SPSR_EL1 {S(Hv.Spsr):x}, SCTLR {S(Hv.Sctlr):x}, TCR {S(Hv.Tcr):x}, TTBR0 {S(Hv.Ttbr0):x}, TTBR1 {S(Hv.Ttbr1):x}, " +
+            $"VBAR {S(Hv.Vbar):x}, TPIDR_EL1 {S(Hv.TpidrEl1):x}, x0 {R(0):x}, x1 {R(1):x}, x2 {R(2):x}, control kind {Ctl(CtlKind)} flags {Ctl(CtlFlags)} slice {Ctl(CtlSlice)}";
+    }
+
+    private void Sys(ushort reg, ulong value) => Hv.Check(Hv.hv_vcpu_set_sys_reg(_vcpu, reg, value), $"hv_vcpu_set_sys_reg 0x{reg:x}");
+
+    /// <summary>Runs the processor until the stub leaves with HVC #0: the guest took an exception at EL0.</summary>
+    private void RunVcpu()
+    {
+        bool pending = false;
+        while (true)
+        {
+            Hv.Check(Hv.hv_vcpu_run(_vcpu), "hv_vcpu_run");
+            uint reason = *(uint*)_exit;
+            if (reason == Hv.ExitException)
+            {
+                ulong syndrome = *(ulong*)((byte*)_exit + 8);
+                if (syndrome >> 26 == 0x16 && (syndrome & 0xffff) == 0) break;
+                throw new InvalidOperationException($"the virtual machine stopped: syndrome {syndrome:x} (EC {syndrome >> 26:x}), address {*(ulong*)((byte*)_exit + 16):x}, IPA {*(ulong*)((byte*)_exit + 24):x}");
+            }
+            if (_hung) throw new InvalidOperationException("the virtual processor ran 5 s without leaving the guest: " + Describe(reason));
+            if (reason is Hv.ExitVtimerActivated or Hv.ExitCanceled)
+            {
+                // The slice's end: an IRQ makes the stub store the registers and leave.
+                if (reason == Hv.ExitVtimerActivated) _timerMasked = true;
+                Hv.Check(Hv.hv_vcpu_set_pending_interrupt(_vcpu, Hv.InterruptIrq, 1), "hv_vcpu_set_pending_interrupt");
+                pending = true;
+                continue;
+            }
+            throw new InvalidOperationException($"the virtual machine stopped for reason {reason}");
+        }
+        if (pending) Hv.hv_vcpu_set_pending_interrupt(_vcpu, Hv.InterruptIrq, 0);
+        if (_timerMasked)
+        {
+            // The stub turned the timer off before it left: it may fire again from the next slice.
+            Hv.hv_vcpu_set_vtimer_mask(_vcpu, 0);
+            _timerMasked = false;
+        }
+    }
+
+    /// <summary>A flag that one thread sets and another waits for: spinning a while, then asleep.</summary>
+    private sealed class Signal
+    {
+        private int _flag, _sleeping;
+        private readonly ManualResetEventSlim _event = new(false, 0);
+        private static readonly long s_spin = Stopwatch.Frequency / 20_000; // 50 µs
+
+        public void Set()
+        {
+            Interlocked.Exchange(ref _flag, 1);
+            if (Volatile.Read(ref _sleeping) != 0) _event.Set();
+        }
+
+        public void Wait() => Wait(long.MaxValue);
+
+        /// <summary>Waits for the flag at most timeout (Stopwatch ticks); false when it did not come.</summary>
+        public bool Wait(long timeout)
+        {
+            long start = Stopwatch.GetTimestamp();
+            while (true)
+            {
+                if (Volatile.Read(ref _flag) != 0)
+                {
+                    Volatile.Write(ref _flag, 0);
+                    return true;
+                }
+                long waited = Stopwatch.GetTimestamp() - start;
+                if (waited < s_spin)
+                {
+                    Thread.SpinWait(8);
+                    continue;
+                }
+                if (waited >= timeout) return false;
+                _event.Reset();
+                Interlocked.Exchange(ref _sleeping, 1);
+                if (Volatile.Read(ref _flag) == 0) _event.Wait(timeout == long.MaxValue ? -1 : 100);
+                Volatile.Write(ref _sleeping, 0);
+            }
+        }
+    }
+}

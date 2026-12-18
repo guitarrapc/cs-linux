@@ -47,6 +47,9 @@ const string Usage = """
                               (else the guest CPU interprets); region (also plain --jit) compiles
                               hot regions through the guest CPU's JIT to .NET code; none: the
                               guest CPU interprets everything
+          --hypervisor        run the guest's code unchanged in a virtual machine (macOS on Apple
+                              silicon, one CPU; the executable needs the hypervisor entitlement);
+                              where there is none, the guest's code runs by --jit
           --deterministic     run on virtual time with seeded randomness, one CPU at a time, so a
                               run repeats exactly (for reproducing failures)
           --record <file>     --deterministic, and write which idle took each host event to <file>
@@ -216,6 +219,7 @@ try
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
+            case "--hypervisor": config.Hypervisor = true; break;
             case "--deterministic": config.Deterministic = true; break;
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
             case "--replay": config.Deterministic = true; config.DeterministicReplay = Next(); break;

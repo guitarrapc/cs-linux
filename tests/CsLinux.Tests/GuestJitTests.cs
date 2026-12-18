@@ -119,6 +119,46 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task TheHypervisorPrintsWhatTheInterpreterPrints()
+    {
+        // macOS on Apple silicon, and a test host signed with the hypervisor entitlement
+        // (dotnet test runs under the dotnet muxer: a copy of it signed with codesign --force --sign -
+        // --entitlements src/CsLinux.Cli/hypervisor.entitlements, as DOTNET_HOST_PATH or on PATH);
+        // elsewhere the machine says why it has none and this test has nothing to check.
+        if (!CsLinux.Jit.Hvf.HvfCpu.Supported) return;
+        string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
+        string[] programs = ["atomics", "simd", "simd2", "flags", "tbi", "fjcvtzs", "group"];
+        var outputs = new List<List<ExecResult>>();
+        foreach (bool hv in new[] { false, true })
+        {
+            var config = new MachineConfig { Jit = GuestJit.None, Hypervisor = hv };
+            config.Mounts.Add(new Mount(dir, "/g", readOnly: true));
+            using var m = new Machine(config);
+            if (hv && !m.RunsInHypervisor)
+            {
+                output.WriteLine("no virtual machine here: nothing to compare");
+                return;
+            }
+            _ = m.RunAsync();
+            var results = new List<ExecResult>();
+            foreach (var script in s_workloads.Select(w => w.Script).Concat(programs.Select(p => $"/g/{p}")))
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                var sw = Stopwatch.StartNew();
+                results.Add(await m.ExecAsync(new GuestCommand("sh", "-c", script), cts.Token));
+                output.WriteLine($"{(hv ? "hypervisor" : "interpreter")} {sw.Elapsed.TotalSeconds:F2}s: {script}");
+            }
+            outputs.Add(results);
+        }
+        for (int i = 0; i < outputs[0].Count; i++)
+        {
+            Assert.Equal(0, outputs[0][i].ExitCode);
+            Assert.Equal(outputs[0][i].ExitCode, outputs[1][i].ExitCode);
+            Assert.Equal(outputs[0][i].Stdout, outputs[1][i].Stdout);
+        }
+    }
+
+    [Fact]
     public void BasicBlocksRefuseAKernelWithoutItsSlots()
     {
         // The slots come from the kernel build (LinuxWasm2Cs.Kernel.KwRunSlot); a kernel whose
