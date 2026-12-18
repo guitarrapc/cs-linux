@@ -171,8 +171,10 @@ for ((i = 0; i < count; i++)); do
   echo "$up@$branch: recorded ${base:0:7}, upstream ${head:0:7}"
 
   marker="<!-- upstream-sync: $up -->"
-  existing="$(gh api "repos/$repo/issues?labels=$label&state=open&per_page=100" |
-    jq -r --arg m "$marker" '[.[] | select(.pull_request | not) | select((.body // "") | contains($m))][0] | if . then "\(.number) \(.body | capture("upstream-sync-head: (?<h>[0-9a-f]+)").h // "")" else "" end')"
+  # Open issues are listed without the labels filter, which was seen to leave out an issue
+  # that has the label (cs-linux #215, opened a second time as #222); the label is checked here.
+  existing="$(gh api "repos/$repo/issues?state=open&per_page=100" |
+    jq -r --arg m "$marker" --arg l "$label" '[.[] | select(.pull_request | not) | select(any(.labels[]; .name == $l)) | select((.body // "") | contains($m))][0] | if . then "\(.number) \(.body | capture("upstream-sync-head: (?<h>[0-9a-f]+)").h // "")" else "" end')"
   number="${existing%% *}"
   issue_head="${existing#* }"
 
