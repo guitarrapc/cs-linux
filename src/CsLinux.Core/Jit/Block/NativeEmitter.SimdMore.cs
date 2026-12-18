@@ -193,7 +193,158 @@ internal sealed partial class NativeEmitter
     {
         if (size == 0) return ShiftBytesByRegister(u, q, rd, rn, rm);
         if (size == 3 && u && q) return ShiftQuadsByRegister(rd, rn, rm);
+        if (size == 1 && u) return ShiftWordsByRegister(q, rd, rn, rm);
         return false;
+    }
+
+    /// <summary>
+    /// USHL .8H/.4H: with t = s + 16 (s the signed low byte of Vm's halfword), a factor 2^(t mod 16)
+    /// (0 unless t is in 0..31) from two pshufb tables; t of 16 and up shifts left (pmullw), below
+    /// 16 right by 16 - t (pmulhuw: the high half of the product).
+    /// </summary>
+    private bool ShiftWordsByRegister(bool q, int rd, int rn, int rm)
+    {
+        Begin();
+        LoadV(X0, rn);
+        LoadV(X1, rm);
+        PImm(6, X1, 8, 0x71); // psllw 8
+        PImm(4, X1, 8, 0x71); // psraw 8: s
+        Const(X2, 0x0010001000100010, 0x0010001000100010);
+        P(X1, X2, 0xfd); // paddw: t
+        P(X2, X1, 0x6f);
+        PImm(2, X2, 5, 0x71); // psrlw 5: zero when t is in 0..31
+        P(X3, X3, 0xef);
+        P(X2, X3, 0x75); // pcmpeqw: valid
+        P(X3, X1, 0x6f);
+        PImm(6, X3, 11, 0x71);
+        PImm(4, X3, 15, 0x71); // t & 16: left
+        Const(X4, 0x000f000f000f000f, 0x000f000f000f000f);
+        P(X1, X4, 0xdb); // pand: t mod 16
+        P(X4, X1, 0x6f);
+        PImm(6, X4, 8, 0x71);
+        P(X1, X4, 0xeb); // in both bytes of the halfword
+        P(X4, X4, 0x76); // all ones
+        P(X2, X4, 0xef); // not valid
+        P(X1, X2, 0xeb); // por: those 0xffff (pshufb gives 0)
+        Const(X2, 0x8040201008040201, 0);
+        P(X2, X1, 0x38, 0x00); // the factors' low bytes
+        Const(X4, 0, 0x8040201008040201);
+        P(X4, X1, 0x38, 0x00); // their high bytes
+        Const(X5, 0x00ff00ff00ff00ff, 0x00ff00ff00ff00ff);
+        P(X2, X5, 0xdb);
+        P(X5, X4, 0xdf); // pandn
+        P(X2, X5, 0xeb); // the factors
+        P(X4, X0, 0x6f);
+        P(X4, X2, 0xd5); // pmullw: left
+        P(X0, X2, 0xe4); // pmulhuw: right
+        P(X4, X3, 0xdb);
+        P(X3, X0, 0xdf);
+        P(X4, X3, 0xeb);
+        End(X4, rd, q);
+        return true;
+    }
+
+    /// <summary>CMGT, CMGE, CMHI, CMHS .2D: pcmpgtq (unsigned: both with the sign bit flipped).</summary>
+    private bool CompareQuads(bool u, bool ge, int rd, int rn, int rm)
+    {
+        Begin();
+        LoadV(X0, rn);
+        LoadV(X1, rm);
+        if (u)
+        {
+            Const(X2, 1UL << 63, 1UL << 63);
+            P(X0, X2, 0xef);
+            P(X1, X2, 0xef);
+        }
+        if (ge)
+        {
+            // n >= m: not m > n.
+            CmpGt(X1, X0, 3);
+            Not(X1);
+            StoreV(rd, X1);
+        }
+        else
+        {
+            CmpGt(X0, X1, 3);
+            StoreV(rd, X0);
+        }
+        return true;
+    }
+
+    /// <summary>PMULL .8H (and PMULL2): carry-less byte products, a shift and exclusive or per bit of n.</summary>
+    private bool PolyMulBytes(bool q, int rd, int rn, int rm)
+    {
+        Begin();
+        LoadV(X0, rn);
+        LoadV(X1, rm);
+        if (q)
+        {
+            PImm(3, X0, 8, 0x73);
+            PImm(3, X1, 8, 0x73);
+        }
+        Widen(X0, 1, false);
+        Widen(X1, 1, false);
+        P(X2, X2, 0xef);
+        for (int i = 0; i < 8; i++)
+        {
+            // All ones in the halfwords whose n has bit i: m << i into the result there.
+            P(X3, X0, 0x6f);
+            PImm(6, X3, 15 - i, 0x71);
+            PImm(4, X3, 15, 0x71);
+            P(X3, X1, 0xdb);
+            P(X2, X3, 0xef);
+            if (i < 7) P(X1, X1, 0xfd); // paddw: m << 1
+        }
+        StoreV(rd, X2);
+        return true;
+    }
+
+    /// <summary>UMULL, SMULL, UMLAL, SMLAL, UMLSL, SMLSL (and their "2") of bytes and halfwords.</summary>
+    private bool MulLong(uint op, bool u, bool q, int size, int rd, int rn, int rm)
+    {
+        Begin();
+        LoadV(X0, rn);
+        LoadV(X1, rm);
+        if (q)
+        {
+            PImm(3, X0, 8, 0x73);
+            PImm(3, X1, 8, 0x73);
+        }
+        Widen(X0, 1 << size, !u);
+        Widen(X1, 1 << size, !u);
+        if (size == 0) P(X0, X1, 0xd5); // pmullw: the whole product
+        else P(X0, X1, 0x38, 0x40); // pmulld
+        if (op == 0x0c)
+        {
+            StoreV(rd, X0);
+            return true;
+        }
+        LoadV(X1, rd);
+        P(X1, X0, (byte)((op == 0x08 ? 0xfd : 0xf9) + size)); // paddw/d, psubw/d
+        StoreV(rd, X1);
+        return true;
+    }
+
+    /// <summary>
+    /// SCVTF, UCVTF (scalar, from the integer in Vn): cvtsi2ss/sd of the value as 64 bits; an
+    /// unsigned doubleword's to SimdFp. Exact or rounded to nearest: other rounding modes to SimdFp.
+    /// </summary>
+    private bool ScalarIntToFp(uint w, bool u, bool dbl, int rd, int rn)
+    {
+        if (u && dbl) return false;
+        var a = _a;
+        var (slow, done) = Cold(w);
+        Begin();
+        a.Load(R.Rax, new Mem(R.Rcx, -20), 4);
+        a.TestImm(R.Rax, 0x00c00000, false);
+        a.J(CC.NE, slow);
+        if (dbl) a.Load(R.Rax, Vr(rn), 8);
+        else a.Load(R.Rax, Vr(rn), 4, signed: !u);
+        P(X0, X0, 0xef);
+        a.SseWide(dbl ? 0xf2 : 0xf3, X0, (int)R.Rax, true, 0x2a);
+        StoreV(rd, X0);
+        a.Bind(done);
+        return true;
     }
 
     /// <summary>

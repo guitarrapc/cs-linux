@@ -123,6 +123,7 @@ internal sealed partial class NativeEmitter
         if ((w & 0xbf208c00) == 0x0e000800) return Permute(w >> 12 & 7, q, size, rd, rn, rm);
         if ((w & 0xbfe08400) == 0x2e000000) return Ext((int)(w >> 11 & 15), q, rd, rn, rm);
         if ((w & 0x9fe08400) == 0x0e000400) return Copy(w, u, q, rd, rn);
+        if ((w & 0xdfbffc00) == 0x5e21d800) return ScalarIntToFp(w, u, (w & 0x400000) != 0, rd, rn); // SCVTF, UCVTF (scalar, integer in a V register)
         if ((w & 0x9f3e0c00) == 0x0e200800) return TwoMisc(w, w >> 12 & 0x1f, u, q, size, rd, rn);
         if ((w & 0x9f800400) == 0x0f000400 && (w >> 19 & 15) != 0) return ShiftImm(w, u, q, rd, rn);
         return false;
@@ -167,8 +168,8 @@ internal sealed partial class NativeEmitter
                 return true;
             case 0x06 or 0x07: // CMGT, CMHI, CMGE, CMHS
             {
-                if (size == 3) return false;
                 bool ge = op == 0x07;
+                if (size == 3) return CompareQuads(u, ge, rd, rn, rm);
                 Begin();
                 LoadV(X0, rn);
                 LoadV(X1, rm);
@@ -393,6 +394,8 @@ internal sealed partial class NativeEmitter
     /// <summary>The three-different forms: UADDL/SADDL, UADDW/SADDW, USUBL/SSUBL, USUBW/SSUBW (and their "2").</summary>
     private bool ThreeDiff(uint op, bool u, bool q, int size, int rd, int rn, int rm)
     {
+        if (op == 0x0e && size == 0 && !u) return PolyMulBytes(q, rd, rn, rm);
+        if (op is 0x08 or 0x0a or 0x0c && size <= 1) return MulLong(op, u, q, size, rd, rn, rm);
         if (op > 3 || size == 3) return false;
         int es = 1 << size;
         bool wide = (op & 1) != 0, sub = (op & 2) != 0;

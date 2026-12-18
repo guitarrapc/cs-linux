@@ -63,11 +63,30 @@ internal sealed class Arm64Emitter
     public static readonly bool NativeJscvt = NativeSimd && HostHasJscvt();
 
     /// <summary>
+    /// The host has SHA512H, SHA512H2, SHA512SU0, SHA512SU1 (FEAT_SHA512) and RAX1 (FEAT_SHA3), the
+    /// group SimdFp's Hop.Sha512 takes. CSLINUX_BBJIT_SHA512=0 sends them to SimdFp.
+    /// </summary>
+    public static readonly bool NativeSha512 = NativeSimd && HostHasSha512() && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_SHA512") != "0";
+
+    /// <summary>
     /// A SIMD or floating point instruction SimdFp runs even when the host runs the rest: SHA-512
-    /// (FEAT_SHA512 is not required), FJCVTZS without FEAT_JSCVT.
+    /// and RAX1 without FEAT_SHA512 and FEAT_SHA3, FJCVTZS without FEAT_JSCVT.
     /// </summary>
     internal static bool HelperAlways(in Insn i) =>
-        i.Hop == Hop.Sha512 || !NativeJscvt && SimdFp.IsFjcvtzs(i.W);
+        i.Hop == Hop.Sha512 && !NativeSha512 || !NativeJscvt && SimdFp.IsFjcvtzs(i.W);
+
+    private static bool HostHasSha512()
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux()) return (GetAuxval(16) & (1UL << 17 | 1UL << 21)) == (1UL << 17 | 1UL << 21); // AT_HWCAP: SHA3, SHA512
+            if (OperatingSystem.IsMacOS()) return Sysctl("hw.optional.arm.FEAT_SHA512") && Sysctl("hw.optional.arm.FEAT_SHA3");
+        }
+        catch (Exception)
+        {
+        }
+        return false;
+    }
 
     private static bool HostHasJscvt()
     {
@@ -1545,7 +1564,7 @@ internal sealed class Arm64Emitter
                         flagsOnly = true;
                         break;
                 }
-                fpcr = i.Hop is not (Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table or Hop.Aes or Hop.Sha3 or Hop.Sha2);
+                fpcr = i.Hop is not (Hop.Copy or Hop.Permute or Hop.Ext or Hop.Table or Hop.Aes or Hop.Sha3 or Hop.Sha2 or Hop.Sha512);
                 break;
         }
         uint load = 0;
