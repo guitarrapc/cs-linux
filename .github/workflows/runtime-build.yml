@@ -104,9 +104,9 @@ jobs:
           ls -l "$b"
           dotnet msbuild "$b" -noconlog -flp:"v=n;logfile=logs/replay.log" || true
           echo "--- errors"
-          grep -a -E "error|Unhandled|terminated|MSB4166|exited with code" logs/replay.log | head -60 || true
+          grep -a -E ": error |error MSB|Unhandled|terminated|exited with code" logs/replay.log | cut -c1-400 | head -60 || true
           echo "--- last lines"
-          tail -60 logs/replay.log
+          tail -60 logs/replay.log | cut -c1-400
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && env.RUNTIME_IMG != '' }}
         with:
