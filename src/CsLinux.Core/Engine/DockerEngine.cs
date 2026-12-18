@@ -147,6 +147,7 @@ public sealed partial class DockerEngine : IDisposable
                 return Sync(Info);
             case "images":
                 if (seg.Length == 2 && S(1) == "create" && m == "POST") return ImagePull;
+                if (seg.Length == 2 && S(1) == "load" && m == "POST") return ImageLoad;
                 if (seg.Length == 2 && S(1) == "json" && m == "GET") return Sync(ImageList);
                 if (seg.Length >= 2 && m == "GET") return With("name", string.Join('/', seg[1..]), Sync(ImageInspect));
                 if (seg.Length >= 2 && m == "DELETE") return With("name", string.Join('/', seg[1..]), Sync(ImageRemove));
@@ -332,6 +333,33 @@ public sealed partial class DockerEngine : IDisposable
         {
             Say(new JsonObject { ["error"] = e.Message, ["errorDetail"] = new JsonObject { ["message"] = e.Message } });
         }
+    }
+
+    /// <summary>
+    /// Loads the images of a tar in the request's body (as <c>docker load</c> sends one) into the
+    /// cache, under the names it gives them, and tells of each as docker does: a line of JSON.
+    /// Only the linux/arm64 images of the archive are loaded.
+    /// </summary>
+    private async Task ImageLoad(HttpRequest r, HttpResponse w)
+    {
+        IReadOnlyList<LoadedImage> loaded;
+        try
+        {
+            loaded = await OciImage.LoadArchiveAsync(r.Body, _opts.Images).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is InvalidDataException or ImagePlatformException or ImageConversionException or FileNotFoundException)
+        {
+            throw EngineException.BadRequest(e.Message);
+        }
+        var lines = new System.Text.StringBuilder();
+        foreach (var image in loaded)
+        {
+            if (image.References.Count == 0) lines.Append(new JsonObject { ["stream"] = $"Loaded image ID: {ImageId(image.Id)}\n" }.ToJsonString()).Append('\n');
+            foreach (var name in image.References)
+                lines.Append(new JsonObject { ["stream"] = $"Loaded image: {name}\n" }.ToJsonString()).Append('\n');
+        }
+        w.Header("Content-Type", "application/json");
+        w.Send(200, System.Text.Encoding.UTF8.GetBytes(lines.ToString()));
     }
 
     private static string ImageId(string id) => "sha256:" + id;

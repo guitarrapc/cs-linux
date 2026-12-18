@@ -252,7 +252,7 @@ using var daemon = CsLinux.Engine.DockerDaemon.Listen("tcp://127.0.0.1:0");
 Environment.SetEnvironmentVariable("DOCKER_HOST", daemon.Host);
 ```
 
-Served are images (pull, list, inspect, remove), containers (create,
+Served are images (pull, load, list, inspect, remove), containers (create,
 start, attach, wait, logs, inspect, list, stop, restart, kill, remove,
 resize), exec, `docker cp`, networks whose containers find each
 other by name and by their aliases (docker compose's service names), and

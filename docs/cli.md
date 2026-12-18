@@ -107,4 +107,47 @@ image's stop signal, and SIGKILL 10 s later. `cslinux pull IMAGE...`,
 `cslinux save -o FILE IMAGE`, `cslinux images` and `cslinux rmi IMAGE...`
 work on the image cache.
 
+### The cache, and images from Docker, Podman and Apple's container
+
+cslinux keeps images in a cache of its own, not in another engine's
+store: `CSLINUX_IMAGE_CACHE`, else `cs-linux/images` in the user's cache
+directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches`
+on macOS, `%LOCALAPPDATA%` on Windows). It holds each image converted
+(one EROFS file system and the image's configuration, go-linux's form),
+not its layers, so no other engine can read it, and `cslinux save`
+writes that converted form, for `--image` and go-linux.
+
+Images another engine has come in two ways, both for their linux/arm64
+variant only (on an x64 host, pull it with `--platform linux/arm64`):
+
+```sh
+# Copied from the engine's API (read-only: nothing is written to the engine)
+cslinux pull --from docker myapp:dev      # DOCKER_HOST, else Docker's socket
+cslinux pull --from podman myapp:dev      # CONTAINER_HOST, else Podman's socket
+cslinux pull --from unix:///run/user/1000/podman/podman.sock myapp:dev
+
+# Or through an archive, as docker load takes one (plain, gzip or zstd)
+docker save myapp:dev | cslinux load
+podman save --format oci-archive myapp:dev -o myapp.tar && cslinux load -i myapp.tar
+container image save --platform linux/arm64 -o myapp.tar myapp:dev && cslinux load -i myapp.tar   # Apple's container
+
+cslinux run myapp:dev
+```
+
+Either way the image keeps the names the engine has for it, as
+`docker load` keeps them: `cslinux run myapp:dev` and `cslinux images`
+find it by them (a name the cache had for another image moves to it).
+Docker's socket is `/var/run/docker.sock` (or `~/.docker/run/docker.sock`)
+and its named pipe on Windows; Podman's is the user's
+(`$XDG_RUNTIME_DIR/podman/podman.sock`), then the system's, on Linux, and
+the default machine's on macOS and Windows (where another socket is
+used, set `CONTAINER_HOST` to the one `podman machine inspect` shows).
+Apple's container has no such API: its `container image save` archive
+loads as any other. An engine is reached by
+`unix://`, `npipe://` or plain `tcp://` (not TLS or `ssh://`). Docker
+contexts other than the default are not read: give their address.
+`--image` and `run` also take an archive's path as it is, without names.
+
+With `cslinux dockerd`, `docker load` loads into the same cache.
+
 [Back to the README](../README.md)

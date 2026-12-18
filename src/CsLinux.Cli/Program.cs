@@ -3,7 +3,8 @@ using CsLinux;
 
 const string Usage = """
     usage: cslinux run [options] <image> [args...]
-           cslinux pull <image>...
+           cslinux pull [--from docker|podman|<engine address>] <image>...
+           cslinux load [-i <file>]
            cslinux save -o <file> <image>
            cslinux images
            cslinux rmi <image>...
@@ -102,7 +103,15 @@ const string Usage = """
                 which is taken and ignored (stdin is always given to the program). Memory is
                 512 MiB unless -m says otherwise. Ctrl-C sends the image's stop signal, and
                 SIGKILL 10 s later; a second Ctrl-C stops the machine
-      pull      pull images to the cache and print their sizes
+      pull      pull images to the cache and print their sizes. With --from, copy them from a
+                container engine of this computer instead of a registry, under the names it
+                has for them: docker (DOCKER_HOST, else Docker's socket), podman
+                (CONTAINER_HOST, else Podman's socket), or an address (unix://PATH,
+                npipe:////./pipe/NAME, tcp://HOST:PORT). Only the engine's linux/arm64 variant
+                is taken (pull it there with --platform linux/arm64)
+      load      load the images of a tar (docker save, podman save, an OCI layout's tar; plain,
+                gzip or zstd) from <file> or stdin into the cache, under the names it gives
+                them, as docker load does: `docker save alpine | cslinux load`
       save      write an image to a file in the converted form, which --image and run take
       images    list the images of the cache
       rmi       remove images from the cache
@@ -122,7 +131,7 @@ if (args.Length == 1 && args[0] == "version")
     return 0;
 }
 
-if (args.Length > 0 && args[0] is "pull" or "save" or "images" or "rmi")
+if (args.Length > 0 && args[0] is "pull" or "load" or "save" or "images" or "rmi")
 {
     try
     {
@@ -515,13 +524,59 @@ static int ImageCommand(string name, string[] args)
     switch (name)
     {
         case "pull":
-            if (args.Length == 0) throw new ArgumentException("pull needs an image");
-            foreach (var reference in args)
+        {
+            string? from = null;
+            var references = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--from") from = i + 1 < args.Length ? args[++i] : throw new ArgumentException("--from needs docker, podman or an engine's address");
+                else if (args[i].StartsWith("--from=", StringComparison.Ordinal)) from = args[i]["--from=".Length..];
+                else if (args[i].StartsWith('-')) throw new ArgumentException($"pull: unexpected argument {args[i]}");
+                else references.Add(args[i]);
+            }
+            if (references.Count == 0) throw new ArgumentException("pull needs an image");
+            if (from != null)
+            {
+                string host = from is "docker" or "podman" ? CsLinux.Oci.OciImage.EngineHost(from) : from;
+                foreach (var reference in references)
+                {
+                    try
+                    {
+                        PrintLoaded(CsLinux.Oci.OciImage.ImportAsync(reference, host, options).GetAwaiter().GetResult());
+                    }
+                    catch (CsLinux.Oci.ImagePlatformException e)
+                    {
+                        throw new IOException($"{reference}: {e.Message}; pull its linux/arm64 variant into the engine first (--platform linux/arm64)", e);
+                    }
+                }
+                return 0;
+            }
+            foreach (var reference in references)
             {
                 using var image = Pull(reference, options);
                 Console.WriteLine($"{reference}: {image.Size / (1024.0 * 1024):F1} MiB");
             }
             return 0;
+        }
+        case "load":
+        {
+            string? input = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] is "-i" or "--input") input = i + 1 < args.Length ? args[++i] : throw new ArgumentException("-i needs a file");
+                else if (args[i] is "-q" or "--quiet") { }
+                else throw new ArgumentException($"load: unexpected argument {args[i]}");
+            }
+            if (input == null && !Console.IsInputRedirected) throw new ArgumentException("load reads a tar from stdin, or from -i <file>");
+            if (input != null && Directory.Exists(input))
+            {
+                PrintLoaded(CsLinux.Oci.OciImage.LoadArchive(input, options));
+                return 0;
+            }
+            using var stream = input == null ? Console.OpenStandardInput() : File.OpenRead(input);
+            PrintLoaded(CsLinux.Oci.OciImage.LoadArchiveAsync(stream, options).GetAwaiter().GetResult());
+            return 0;
+        }
         case "save":
         {
             string? output = null, reference = null;
@@ -563,6 +618,16 @@ static int ImageCommand(string name, string[] args)
                 }
             }
             return status;
+    }
+}
+
+/// <summary>Tells of loaded images as docker load does.</summary>
+static void PrintLoaded(IReadOnlyList<CsLinux.Oci.LoadedImage> loaded)
+{
+    foreach (var image in loaded)
+    {
+        if (image.References.Count == 0) Console.WriteLine($"Loaded image ID: sha256:{image.Id}");
+        foreach (var name in image.References) Console.WriteLine($"Loaded image: {name}");
     }
 }
 
