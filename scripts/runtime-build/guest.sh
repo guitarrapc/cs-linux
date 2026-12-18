@@ -72,12 +72,12 @@ kill "$mon" 2>/dev/null || true
 if [ "$code" != 0 ]; then
   dmesg 2>/dev/null | grep -i -E "killed process|out of memory|segfault|traps:|unhandled" | tail -10 || true
   # Crashed processes (MSBuild nodes, the compiler server, ILLink) leave no "error" line.
-  grep -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/build.log | head -20 || true
+  grep -a -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/build.log | head -20 || true
 fi
 if [ "$code" != 0 ]; then
   # The first errors with what led to them (NuGet's retries name the URL), without stack frames.
-  grep -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/build.log | grep -v -E "^[0-9]+: +at " | head -60 || true
-  first=$(grep -n -m1 -E "error" /w/build.log | cut -d: -f1)
+  grep -a -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/build.log | grep -v -E "^[0-9]+: +at " | head -60 || true
+  first=$(grep -a -n -m1 -E "error" /w/build.log | cut -d: -f1)
   [ -n "$first" ] && sed -n "$(( first > 20 ? first - 20 : 1 )),$(( first + 10 ))p" /w/build.log
 fi
 tail -15 /w/build.log
@@ -96,7 +96,7 @@ if [ "$code" = 0 ] && [ -s "$dir/tests" ]; then
     set -e
     pkill -f "MSBuild.dll|VBCSCompiler" 2>/dev/null || true
     echo "runtime-test $lib: $(( $(now) - t )) s, exit $tc"
-    grep -E "Total: [0-9]+|Tests run:|\[FAIL\]|error :" "/w/test-$lib.log" | grep -v -E "^ +at " | head -30 || true
+    grep -a -E "Total: [0-9]+|Tests run:|\[FAIL\]|error :" "/w/test-$lib.log" | grep -v -E "^ +at " | head -30 || true
     [ "$tc" = 0 ] || { tail -20 "/w/test-$lib.log"; code=1; }
   done
 fi
