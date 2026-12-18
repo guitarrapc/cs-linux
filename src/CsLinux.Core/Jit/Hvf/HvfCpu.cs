@@ -35,7 +35,7 @@ namespace CsLinux.Jit.Hvf;
 internal sealed unsafe class HvfCpu
 {
     private const ulong CpuPhysBase = 0, CpuPgd = 8, CpuIrq = 16, CpuBudget = 24, CpuICount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;
-    private const uint EvBudget = 0, EvSyscall = 1, EvInterrupt = 6;
+    private const uint EvBudget = 0, EvSyscall = 1, EvFault = 2, EvInterrupt = 6;
     private const ulong RegsV = 288;
 
     /// <summary>A budget under this is kwemu's: run exactly (a single step, the end of a budget).</summary>
@@ -103,7 +103,11 @@ internal sealed unsafe class HvfCpu
 
     // Counters for CSLINUX_HVF_TRACE.
     private ulong _lastPte, _lastShadow;
-    private long _cmSkips, _switches, _returns, _newSpaces, _revalidations, _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
+    private bool _guestFault;
+    private ulong _pendingVa = ulong.MaxValue, _pendingPgd;
+    private int _pendingAccess;
+    private long _prefills;
+    private long _directFaults, _cmFaults, _cmSkips, _switches, _returns, _newSpaces, _revalidations, _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
     private static readonly string? s_traceEnv = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE");
     private static readonly bool s_trace = s_traceEnv is not (null or "" or "0");
     /// <summary>CSLINUX_HVF_TRACE=N (N > 1): the first N exits, one line each.</summary>
@@ -214,7 +218,7 @@ internal sealed unsafe class HvfCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips}");
+            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills}");
         _stop = true;
         _go.Set();
         _thread.Join();
@@ -288,6 +292,18 @@ internal sealed unsafe class HvfCpu
         _runs++;
         Ctl(CtlRegs) = KBase + regs;
         TakeSpace(cpu);
+        if (_pendingVa != ulong.MaxValue)
+        {
+            // The kernel has had the fault given to it (FaultEvent): the page it mapped goes into
+            // the processor's tables now, instead of after the access faults once more.
+            ulong va = _pendingVa;
+            _pendingVa = ulong.MaxValue;
+            if (_pendingPgd == Le64(cpu + CpuPgd) && Walk(cpu, va, out ulong table, out ulong pte) && Allows(pte, _pendingAccess))
+            {
+                _prefills++;
+                Fill(cpu, va, table, pte);
+            }
+        }
         while (true)
         {
             if (_machine.Exited) throw StackDropped.Instance;
@@ -345,12 +361,34 @@ internal sealed unsafe class HvfCpu
             }
             if (ec == 0x24 && (esr & 1u << 8) != 0)
             {
-                // A cache maintenance instruction (IC IVAU, DC by VA) on a page EL0 has no mapping
-                // for: kwemu does nothing there, so neither does the processor; the instruction is done.
+                // A cache maintenance instruction (IC IVAU, DC by VA) on a page the guest has no
+                // entry for yet (code .NET wrote through another mapping of it, say): the kernel
+                // gets a read fault, as Linux takes one on hardware, and maps the page, so the
+                // instruction's other lines there run in the VM. Where it has an entry the
+                // processor refused anyway, kwemu would do nothing: the instruction is done.
+                ulong cmVa = Block.A64.Untag(Ctl(CtlFar));
+                if (cmVa >> 48 == 0 && !Walk(cpu, cmVa, out _, out _))
+                {
+                    _cmFaults++;
+                    _lastFaultPc = ulong.MaxValue;
+                    return FaultEvent(cpu, AccRead, cmVa, left);
+                }
                 _cmSkips++;
                 Put64(regs + 256, Le64(regs + 256) + 4);
                 Ctl(CtlFlags) |= FlagIc;
                 continue;
+            }
+            if ((ec == 0x24 || ec == 0x20) && _guestFault)
+            {
+                // The guest's tables do not allow the access (no entry, or a permission it lacks, as
+                // a copy-on-write store): kwemu would raise this fault; the kernel gets it here, with
+                // pc at the instruction. At an exclusive store the return from the fault clears the
+                // monitor: the store fails and the guest's loop runs the sequence again, as on hardware.
+                _directFaults++;
+                _lastFaultPc = ulong.MaxValue;
+                ulong fva = Block.A64.Untag(Ctl(CtlFar));
+                int facc = ec == 0x20 ? AccExec : (esr & 1u << 6) != 0 ? AccWrite : AccRead;
+                return FaultEvent(cpu, facc, fva, left);
             }
             if (ec == 0x18 && IsDcClean(esr))
             {
@@ -413,6 +451,7 @@ internal sealed unsafe class HvfCpu
     private bool Fault(ulong cpu, ulong regs, ulong esr)
     {
         _faults++;
+        _guestFault = false;
         uint iss = (uint)esr & 0x1ffffff, fsc = iss & 0x3f;
         // Translation, access flag and permission faults at levels 0 to 3; and FAR valid.
         if ((fsc & 0x3c) is not (0x04 or 0x08 or 0x0c)) return false;
@@ -433,6 +472,7 @@ internal sealed unsafe class HvfCpu
             _refaults++;
             return false;
         }
+        _guestFault = !walked;
         if (!walked) return false;
         if (!Allows(pte, access))
         {
@@ -440,7 +480,11 @@ internal sealed unsafe class HvfCpu
             // it is: the processor would send every such access to kwemu. The entry gets the bits
             // instead, as a processor that manages them sets them, and the page is mapped.
             ulong ad = PteA | (access == AccWrite ? PteD : 0);
-            if ((pte & ad) == ad || !Allows(pte | ad, access)) return false;
+            if ((pte & ad) == ad || !Allows(pte | ad, access))
+            {
+                _guestFault = true;
+                return false;
+            }
             pte |= ad;
             Put64(Le64(cpu + CpuPhysBase) + table + (va >> 12 & 511) * 8, pte);
             _adSets++;
@@ -732,6 +776,20 @@ internal sealed unsafe class HvfCpu
     }
 
     private static readonly int* s_zero = (int*)NativeMemory.AllocZeroed(4);
+
+    /// <summary>KW_EV_FAULT for va (access: AccRead, AccWrite or AccExec), with pc at the instruction.</summary>
+    private uint FaultEvent(ulong cpu, int access, ulong va, ulong left)
+    {
+        _pendingVa = va;
+        _pendingAccess = access;
+        _pendingPgd = Le64(cpu + CpuPgd);
+        Put64(cpu + CpuBudget, left);
+        Put32(cpu + CpuEvKind, EvFault);
+        Put32(cpu + CpuEvAccess, (uint)access);
+        Put64(cpu + CpuEvAddr, va);
+        Put64(cpu + CpuEvInsn, 0);
+        return EvFault;
+    }
 
     private uint Event(ulong cpu, uint kind, ulong left)
     {
