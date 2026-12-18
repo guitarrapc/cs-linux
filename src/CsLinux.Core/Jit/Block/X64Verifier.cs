@@ -569,7 +569,7 @@ internal sealed class X64Verifier
                 break;
             case var o when IsSseOp(o):
                 modrm = true;
-                imm = o is 0x170 or 0x171 or 0x172 or 0x173 or 0x30f ? 1 : 0;
+                imm = o is 0x170 or 0x171 or 0x172 or 0x173 or 0x30f or 0x1c2 or 0x1c6 or (>= 0x308 and <= 0x30b) ? 1 : 0;
                 break;
             case 0x1ae:
                 modrm = true;
@@ -1203,12 +1203,19 @@ internal sealed class X64Verifier
     /// prefix): unpacks, shuffles, shifts by an immediate, compares, min/max, adds and subtracts,
     /// logic, psadbw, pshufb, pmovzx/sx, palignr; and movq between XMM and general registers.
     /// </summary>
-    /// <summary>addss/sd, mulss/sd, subss/sd, divss/sd (F3 or F2).</summary>
-    private static bool IsScalarFp(int op) => op is 0x158 or 0x159 or 0x15c or 0x15e;
+    /// <summary>addss/sd, mulss/sd, subss/sd, divss/sd, minss/sd, maxss/sd, cvtss2sd/cvtsd2ss (F3 or F2).</summary>
+    private static bool IsScalarFp(int op) => op is 0x158 or 0x159 or 0x15a or 0x15c or 0x15d or 0x15e or 0x15f;
 
-    private static bool IsSseOp(int op) => IsScalarFp(op) || op is 0x12a or 0x12c or 0x12e or (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
-        or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or (>= 0x1e8 and <= 0x1ee) or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
-        or 0x200 or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240) or 0x30f;
+    /// <summary>
+    /// Packed singles (no prefix) or doubles (66): add, mul, sub, min, div, max, cmpps/pd, shufps;
+    /// cvtdq2ps (no prefix) and cvttps2dq (F3).
+    /// </summary>
+    private static bool IsPackedFp(int op) => op is 0x158 or 0x159 or 0x15b or 0x15c or 0x15d or 0x15e or 0x15f or 0x1c2 or 0x1c6;
+
+    private static bool IsSseOp(int op) => IsScalarFp(op) || IsPackedFp(op) || op is 0x12a or 0x12c or 0x12e or 0x150 or (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
+        or 0x1d3 or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or (>= 0x1e8 and <= 0x1ee) or 0x1f3 or 0x1f5 or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
+        or 0x200 or 0x202 or 0x204 or (>= 0x21c and <= 0x21e) or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240)
+        or (>= 0x2cb and <= 0x2cd) or (>= 0x308 and <= 0x30b) or 0x30f;
 
     private void SetXpub(int x, bool pub) => _xpub = (_xpub & ~(1u << x)) | (pub ? 1u << x : 0);
 
@@ -1235,6 +1242,24 @@ internal sealed class X64Verifier
                 SetXpub(x, XPub(x) && !IsSecret(g));
                 return true;
             }
+            case 0x2cb or 0x2cc or 0x2cd:
+                // sha256rnds2 (xmm0 implicit), sha256msg1, sha256msg2: no prefix.
+                if (d.IsMem) return Fail("SSE operand in memory");
+                if (d.Lock || d.P66 || d.F2 || d.F3) return Fail("SSE prefix");
+                SetXpub(x, XPub(x) && XPub(d.Rm) && (d.Op != 0x2cb || XPub(0)));
+                return true;
+            case 0x150:
+                // movmskps / movmskpd (66) r32, xmm: the element signs, to a general register.
+                if (d.IsMem) return Fail("SSE operand in memory");
+                if (d.Lock || d.F2 || d.F3) return Fail("SSE prefix");
+                return Write(d.Reg, XPub(d.Rm) ? Public : Secret, 4);
+            case var o when IsPackedFp(o) && !d.F2 && (o == 0x15b ? !d.P66 : !d.F3):
+                // Packed floating point between XMM registers: guest data with guest data.
+                if (d.IsMem) return Fail("SSE operand in memory");
+                if (d.Lock) return Fail("SSE prefix");
+                // The conversions read r/m alone.
+                SetXpub(x, (o == 0x15b || XPub(x)) && XPub(d.Rm));
+                return true;
             case 0x12c:
                 // cvttsd2si / cvttss2si r, xmm: the low element, to a general register.
                 if (d.IsMem) return Fail("SSE operand in memory");
@@ -1281,8 +1306,8 @@ internal sealed class X64Verifier
                 case 0x171 or 0x172 or 0x173:
                     // Shifts by an immediate: of the register in r/m.
                     return true;
-                case 0x170 or 0x16f or (>= 0x220 and <= 0x235):
-                    // pshufd, movdqa, pmovzx/sx: from r/m alone.
+                case 0x170 or 0x16f or (>= 0x21c and <= 0x21e) or (>= 0x220 and <= 0x235) or 0x308 or 0x309:
+                    // pshufd, movdqa, pabsb/w/d, pmovzx/sx, roundps/pd: from r/m alone.
                     SetXpub(x, XPub(d.Rm));
                     return true;
                 case 0x1ef or 0x1f8 or 0x1f9 or 0x1fa or 0x1fb or 0x1df or 0x1d8 or 0x1d9 or 0x1e8 or 0x1e9 or 0x174 or 0x175 or 0x176 or 0x229 when d.Rm == x:

@@ -105,15 +105,25 @@ internal sealed partial class NativeEmitter
         int size = (int)(w >> 22 & 3), es = 1 << size;
         int rd = (int)(w & 31), rn = (int)(w >> 5 & 31), rm = (int)(w >> 16 & 31);
         if ((w & 0xffa0fc00) == 0x7ea0d400) return ScalarFp(w, rd, rn, rm);
-        if ((w & 0x7f800000) == 0x1e000000) return FpCompareConvert(w, rd, rn, rm) || (w & 0x80000000) == 0 && ScalarFp(w, rd, rn, rm);
+        if ((w & 0xff208c00) == 0x5e000000 || (w & 0xfffffc00) == 0x5e282800) return Sha256(w, rd, rn, rm);
+        if ((w & 0x7f800000) == 0x1e000000)
+            return FpCompareConvert(w, rd, rn, rm) || (w & 0x80000000) == 0 && (ScalarFp(w, rd, rn, rm) || ScalarFpMore(w, rd, rn, rm));
         if ((w & 0x9f200c00) == 0x0e200000) return ThreeDiff(w >> 12 & 15, u, q, size, rd, rn, rm);
-        if ((w & 0x9f200400) == 0x0e200400) return ThreeSame(w >> 11 & 0x1f, u, q, size, rd, rn, rm);
+        if ((w & 0x9f200400) == 0x0e200400)
+        {
+            uint op = w >> 11 & 0x1f;
+            if (op >= 0x18) return VectorFp(w, op, u, q, size, rd, rn, rm);
+            if (op == 0x08) return ShiftByRegister(u, q, size, rd, rn, rm);
+            return ThreeSame(op, u, q, size, rd, rn, rm);
+        }
+        if ((w & 0x9fe0fc00) == 0x0e809400) return Dot(u, q, rd, rn, rm, -1); // UDOT, SDOT (vector)
+        if ((w & 0x9fc0f400) == 0x0f80e000) return Dot(u, q, rd, rn, rm, (int)(w >> 10 & 2 | w >> 21 & 1)); // (by element)
         if ((w & 0x9f3e0c00) == 0x0e300800) return Across(w >> 12 & 0x1f, u, q, size, rd, rn);
         if ((w & 0xbf208c00) == 0x0e000000) return Table((int)(w >> 13 & 3) + 1, (w >> 12 & 1) != 0, q, rd, rn, rm);
         if ((w & 0xbf208c00) == 0x0e000800) return Permute(w >> 12 & 7, q, size, rd, rn, rm);
         if ((w & 0xbfe08400) == 0x2e000000) return Ext((int)(w >> 11 & 15), q, rd, rn, rm);
         if ((w & 0x9fe08400) == 0x0e000400) return Copy(w, u, q, rd, rn);
-        if ((w & 0x9f3e0c00) == 0x0e200800) return TwoMisc(w >> 12 & 0x1f, u, q, size, rd, rn);
+        if ((w & 0x9f3e0c00) == 0x0e200800) return TwoMisc(w, w >> 12 & 0x1f, u, q, size, rd, rn);
         if ((w & 0x9f800400) == 0x0f000400 && (w >> 19 & 15) != 0) return ShiftImm(w, u, q, rd, rn);
         return false;
     }
@@ -576,7 +586,7 @@ internal sealed partial class NativeEmitter
         return false;
     }
 
-    private bool TwoMisc(uint op, bool u, bool q, int size, int rd, int rn)
+    private bool TwoMisc(uint w, uint op, bool u, bool q, int size, int rd, int rn)
     {
         switch (op)
         {
@@ -637,6 +647,16 @@ internal sealed partial class NativeEmitter
                 P(X0, X1, (byte)(size == 3 ? 0xfb : 0xf8 + size));
                 End(X0, rd, q);
                 return true;
+            case 0x00 when u: // REV32
+                return Rev(4, q, size, rd, rn);
+            case 0x01 when !u: // REV16
+                return Rev(2, q, size, rd, rn);
+            case 0x02 or 0x06: // SADDLP, UADDLP, SADALP, UADALP
+                return AddPairs(u, op == 0x06, q, size, rd, rn);
+            case 0x0b when !u: // ABS
+                return Abs(q, size, rd, rn);
+            case >= 0x18:
+                return VectorFpMisc(w, op, u, q, size, rd, rn);
             case 0x05 when u && size == 0: // NOT (MVN)
                 Begin();
                 LoadV(X0, rn);

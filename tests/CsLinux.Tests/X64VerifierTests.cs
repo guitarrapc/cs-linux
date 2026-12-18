@@ -331,6 +331,37 @@ public class X64VerifierTests
     }))));
 
     [Fact]
+    public void VectorFpFormsPass() => Assert.Null(Check(a => Body(a, a => SimdForm(a, a =>
+    {
+        a.Sse(0x66, 5, 0, 0x6f);                      // movdqa xmm5, xmm0
+        a.SseWide(0x66, 5, 1, false, 0xc2);           // cmpunordpd xmm5, xmm1
+        a.Byte(3);
+        a.SseWide(0x66, (int)R.Rax, 5, false, 0x50);  // movmskpd eax, xmm5
+        a.TestImm(R.Rax, 3, false);
+        a.Sse(0x66, 2, 1, 0x6f);
+        a.SseWide(0x66, 2, 0, false, 0x5d);           // minpd
+        a.SseWide(0, 0, 1, false, 0x58);              // addps
+        a.SseWide(0, 0, 1, false, 0xc6);              // shufps
+        a.Byte(0x88);
+        a.Sse(0xf3, 2, 1, 0x5b);                      // cvttps2dq
+        a.SseWide(0, 2, 1, false, 0x5b);              // cvtdq2ps
+        a.Sse(0x66, 0, 1, 0x3a, 0x09);                // roundpd
+        a.Byte(9);
+        a.Sse(0xf2, 0, 1, 0x5a);                      // cvtsd2ss
+        a.Sse(0xf2, 0, 1, 0x5f);                      // maxsd
+        a.Sse(0x66, 0, 2, 0xeb);                      // por
+        a.Sse(0x66, 0, 1, 0xf5);                      // pmaddwd
+        a.Sse(0x66, 0, 1, 0x38, 0x02);                // phaddd
+        a.Sse(0x66, 0, 1, 0x38, 0x04);                // pmaddubsw
+        a.Sse(0x66, 0, 1, 0x38, 0x1e);                // pabsd
+        a.Sse(0x66, 0, 1, 0xf3);                      // psllq xmm, xmm
+        a.Sse(0x66, 0, 1, 0xd3);                      // psrlq xmm, xmm
+        foreach (byte b in (byte[])[0x0f, 0x38, 0xcb, 0xe3]) a.Byte(b); // sha256rnds2 xmm4, xmm3
+        foreach (byte b in (byte[])[0x0f, 0x38, 0xcc, 0xc1]) a.Byte(b); // sha256msg1 xmm0, xmm1
+        foreach (byte b in (byte[])[0x0f, 0x38, 0xcd, 0xc2]) a.Byte(b); // sha256msg2 xmm0, xmm2
+    }))));
+
+    [Fact]
     public void ASecretConvertedIntoAVRegisterFails()
     {
         string? why = Check(a => Body(a, a => SimdForm(a, a =>
