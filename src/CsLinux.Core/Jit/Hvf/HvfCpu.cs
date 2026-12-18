@@ -104,6 +104,9 @@ internal sealed unsafe class HvfCpu
     // Counters for CSLINUX_HVF_TRACE.
     private ulong _lastPte, _lastShadow;
     private bool _guestFault;
+    private ulong _pendingVa = ulong.MaxValue, _pendingPgd;
+    private int _pendingAccess;
+    private long _prefills;
     private long _directFaults, _cmFaults, _cmSkips, _switches, _returns, _newSpaces, _revalidations, _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
     private static readonly string? s_traceEnv = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE");
     private static readonly bool s_trace = s_traceEnv is not (null or "" or "0");
@@ -215,7 +218,7 @@ internal sealed unsafe class HvfCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults}");
+            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills}");
         _stop = true;
         _go.Set();
         _thread.Join();
@@ -289,6 +292,18 @@ internal sealed unsafe class HvfCpu
         _runs++;
         Ctl(CtlRegs) = KBase + regs;
         TakeSpace(cpu);
+        if (_pendingVa != ulong.MaxValue)
+        {
+            // The kernel has had the fault given to it (FaultEvent): the page it mapped goes into
+            // the processor's tables now, instead of after the access faults once more.
+            ulong va = _pendingVa;
+            _pendingVa = ulong.MaxValue;
+            if (_pendingPgd == Le64(cpu + CpuPgd) && Walk(cpu, va, out ulong table, out ulong pte) && Allows(pte, _pendingAccess))
+            {
+                _prefills++;
+                Fill(cpu, va, table, pte);
+            }
+        }
         while (true)
         {
             if (_machine.Exited) throw StackDropped.Instance;
@@ -765,6 +780,9 @@ internal sealed unsafe class HvfCpu
     /// <summary>KW_EV_FAULT for va (access: AccRead, AccWrite or AccExec), with pc at the instruction.</summary>
     private uint FaultEvent(ulong cpu, int access, ulong va, ulong left)
     {
+        _pendingVa = va;
+        _pendingAccess = access;
+        _pendingPgd = Le64(cpu + CpuPgd);
         Put64(cpu + CpuBudget, left);
         Put32(cpu + CpuEvKind, EvFault);
         Put32(cpu + CpuEvAccess, (uint)access);
