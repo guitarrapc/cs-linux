@@ -61,6 +61,7 @@ internal sealed class X64
     {
         Length = 0;
         Split = -1;
+        _stEnd = _bound = -1;
         _labels.Clear();
         _fixups.Clear();
         _abs.Clear();
@@ -103,7 +104,17 @@ internal sealed class X64
         return _labels.Count - 1;
     }
 
-    public void Bind(int label) => _labels[label] = Length;
+    public void Bind(int label)
+    {
+        _labels[label] = Length;
+        _bound = Length;
+    }
+
+    // The last store of a guest register to the register file: a load of it right after (no
+    // label in between) becomes a register move.
+    private int _stEnd = -1, _bound = -1;
+    private Mem _stMem;
+    private R _stSrc;
 
     public bool Bound(int label) => _labels[label] >= 0;
 
@@ -272,6 +283,12 @@ internal sealed class X64
     /// <summary>A load of size bytes (1, 2, 4, 8), zero-extended, or sign-extended to 64 bits if signed.</summary>
     public void Load(R dst, Mem m, int size = 8, bool signed = false)
     {
+        if (Length == _stEnd && _bound != Length && Split != Length && m == _stMem && (size == 8 || size == 4 && !signed))
+        {
+            if (size == 8) Mov(dst, _stSrc);
+            else RR(false, 0x89, _stSrc, dst);
+            return;
+        }
         switch (size)
         {
             case 8: RM(true, 0x8b, (int)dst, m); break;
@@ -287,7 +304,11 @@ internal sealed class X64
     {
         switch (size)
         {
-            case 8: RM(true, 0x89, (int)src, m); break;
+            case 8:
+                RM(true, 0x89, (int)src, m);
+                if (m.Base == R.R15 && !m.Indexed && m.Disp >= StateLayout.X && m.Disp < StateLayout.X + 8 * 32)
+                    (_stEnd, _stMem, _stSrc) = (Length, m, src);
+                break;
             case 4: RM(false, 0x89, (int)src, m); break;
             case 2: Byte(0x66); RM(false, 0x89, (int)src, m); break;
             default: RM(false, 0x88, (int)src, m, byteReg: true); break;
