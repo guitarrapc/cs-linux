@@ -580,8 +580,10 @@ internal sealed unsafe partial class BlockCpu
             }
             _c.Calls++;
             if (reason == Exit.Kwemu) _c.ExitKwemu++; else if (reason == Exit.Budget) _c.ExitBudget++; else if (reason == Exit.Next) _c.ExitNext++;
+            // Blocks that only charge their instructions (NativeEmitter.BudgetChecks) may take the
+            // budget below zero: what they ran past it is spent, the slice is over.
             ulong ran = (ulong)(lim - Budget);
-            left -= ran;
+            left = ran >= left ? 0 : left - ran;
             _c.Native += (long)ran;
             Put64(cpu + CpuICount, Le64(cpu + CpuICount) + ran);
             _pc = next;

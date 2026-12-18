@@ -260,7 +260,7 @@ internal sealed unsafe partial class BlockCpu
         Put64(cpu + CpuBudget, ran);
         uint ev = (uint)Kwemu(cpu, regs);
         ulong retired = ran - Le64(cpu + CpuBudget);
-        left -= retired;
+        left = retired >= left ? 0 : left - retired;
         _c.Kwemu += (long)retired;
         LoadRegs(regs);
         var kwemu = Capture(regs, _pc);
