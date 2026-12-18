@@ -31,6 +31,7 @@ internal static unsafe class Hv
     public const uint InterruptIrq = 0;
 
     [DllImport(Lib)] public static extern int hv_vm_create(void* config);
+    [DllImport("libSystem.dylib")] public static extern int usleep(uint usec);
     [DllImport(Lib)] public static extern int hv_vm_destroy();
     [DllImport(Lib)] public static extern int hv_vm_map(void* addr, ulong ipa, nuint size, ulong flags);
     [DllImport(Lib)] public static extern int hv_vm_unmap(ulong ipa, nuint size);

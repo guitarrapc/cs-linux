@@ -50,12 +50,12 @@ enter:
   isb
 5:
   tbz x1, #0, 3f
-  tlbi vmalle1
+  tlbi vmalle1is
 3:
   tbz x1, #1, 4f
-  ic iallu
+  ic ialluis
 4:
-  dsb nsh
+  dsb ish
   isb
 1:
   ldr x1, [x2, #16]

@@ -386,7 +386,19 @@ takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
 - **Threads.** `hv_vcpu_run` must be called by the thread that made the processor, and the kernel
   calls `kw_run` from whichever task's thread runs, so a thread of its own runs the processor and
   `kw_run` hands it each run (spinning 50 µs, then asleep).
-- **Limits.** One CPU (the UP kernel), not with `--deterministic`, one such machine per process.
+- **Several CPUs.** With `--cpus N` each CPU of the SMP kernel has a virtual processor of the one
+  virtual machine, with its own thread, its own stub page and its own ASIDs (15 CPUs at most: 16 ASIDs each in 255; a
+  CPU past that runs by `--jit`). The stub invalidates the TLB and the instruction cache for the
+  inner shareable domain; accessed and dirty bits are set by compare-and-swap. A CPU keeps the
+  tables of the address spaces it ran, and a flush reaches only the CPUs that run that address space
+  now: a CPU coming back to one looks at the machine's count of flushes of it (by pgd) and of all, and
+  checks its entries again when they moved. An interrupt another CPU raises (a TLB flush it waits for,
+  a reschedule) ends the run at once: a thread looks at each running CPU's word of pending interrupts
+  every 50 µs and makes its processor exit. On an M4 Mac mini, four shell loops in parallel take
+  0.42 s on 4 CPUs (0.92 s on one); `dotnet new console` + build + run takes about 2.85 s on 4 CPUs
+  (3.2 s on one), `dotnet new web` about 3.6 s (3.4 s), as the block JIT too is a little slower on
+  4 CPUs for these.
+- **Limits.** Not with `--deterministic`, one such machine per process.
   The executable needs the `com.apple.security.hypervisor` entitlement (an ad hoc signature does);
   `dotnet publish -r osx-arm64` on a Mac signs the binary so. `CSLINUX_HVF_TRACE=1` prints the
   exits by kind when the machine stops. `Machine.RunsInHypervisor` says whether a machine got the virtual machine.

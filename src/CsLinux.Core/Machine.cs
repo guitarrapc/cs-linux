@@ -37,6 +37,8 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly Jit.JitHost _jit;
     private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
     private readonly CsLinux.Jit.Hvf.HvfCpu? _hvf;
+    /// <summary>Whether the SMP kernel's CPUs are virtual processors (<see cref="SmpCpus.InstallHvf"/>).</summary>
+    private readonly bool _smpHvf;
     private int _pendingIrqs;
     private readonly GuestDisplay? _display;
     private readonly GuestSound? _sound;
@@ -140,11 +142,11 @@ public sealed unsafe partial class Machine : IDisposable
             throw new OutOfMemoryException($"cannot give the guest {pages * PageSize} bytes of memory");
         if (_config.Hypervisor)
         {
-            if (smp) Console.Error.WriteLine("cslinux: --hypervisor runs one CPU; with --cpus the guest's code runs as without it");
-            else if (_config.Deterministic) Console.Error.WriteLine("cslinux: --hypervisor is not deterministic; the guest's code runs as without it");
+            if (_config.Deterministic) Console.Error.WriteLine("cslinux: --hypervisor is not deterministic; the guest's code runs as without it");
+            else if (smp) _smpHvf = _smp!.InstallHvf(0, _config.Jit == GuestJit.BasicBlock);
             else _hvf = CsLinux.Jit.Hvf.HvfCpu.Install(this);
         }
-        if (_config.Jit == GuestJit.BasicBlock && _hvf == null)
+        if (_config.Jit == GuestJit.BasicBlock && _hvf == null && !_smpHvf)
         {
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
@@ -185,7 +187,7 @@ public sealed unsafe partial class Machine : IDisposable
     internal LinearMemory Memory => _memory;
 
     /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
-    public bool RunsInHypervisor => _hvf != null;
+    public bool RunsInHypervisor => _hvf != null || _smpHvf;
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;
@@ -400,6 +402,7 @@ public sealed unsafe partial class Machine : IDisposable
         {
             _blocks?.Free();
             _hvf?.Free();
+            _smp?.FreeHvf();
             _smp?.FreeBlocks();
             _memory.Dispose();
             // The volumes' files are the machine's own (other disks are the caller's).
