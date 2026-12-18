@@ -24,6 +24,8 @@ env:
 
 jobs:
   compare:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:

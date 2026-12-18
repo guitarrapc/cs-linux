@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   verify:
+    permissions:
+      contents: read
     runs-on: ubuntu-slim
     timeout-minutes: 10
     steps:
