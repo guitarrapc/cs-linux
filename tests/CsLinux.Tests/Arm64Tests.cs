@@ -107,4 +107,23 @@ public class Arm64Tests
         // A conditional branch reaches 1 MiB, no further.
         Assert.False(a.Resolve(hot, hot + (2 << 20)));
     }
+
+    [Theory]
+    [InlineData(0xc8e0fc41u, true)] // casal x0, x1, [x2]
+    [InlineData(0x08e0fc41u, true)] // casalb w0, w1, [x2]
+    [InlineData(0xf8e00041u, true)] // ldaddal x0, x1, [x2]
+    [InlineData(0xb8e08041u, true)] // swpal w0, w1, [x2]
+    [InlineData(0x78e03041u, true)] // ldsetalh w0, w1, [x2]
+    [InlineData(0xc8e07c41u, false)] // casa x0, x1, [x2]
+    [InlineData(0x88a0fc41u, false)] // casl w0, w1, [x2]
+    [InlineData(0xc8a07c41u, false)] // cas x0, x1, [x2]
+    [InlineData(0xf8a00041u, false)] // ldadda x0, x1, [x2]
+    [InlineData(0xb8600041u, false)] // ldaddl w0, w1, [x2]
+    [InlineData(0xf8bfc040u, false)] // ldapr x0, [x2]
+    [InlineData(0x4860fc82u, false)] // caspal x0, x1, x2, x3, [x4] (kwemu's)
+    public void FullyOrderedAtomics(uint w, bool full)
+    {
+        // Encodings from clang --target=aarch64 -march=armv8.3-a.
+        Assert.Equal(full, A64.FullyOrdered(w));
+    }
 }
