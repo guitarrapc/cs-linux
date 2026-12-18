@@ -26,6 +26,26 @@ if [ ! -e "$img" ]; then
 fi
 net=(--allow '*')
 if [ -n "${CSLINUX_RUNTIME_PROXY:-}" ]; then net+=(--proxy "$CSLINUX_RUNTIME_PROXY"); fi
+# Host-side watchdog: cslinux's CPU time every 10 minutes, so a hang shows whether the process
+# spins (CPU time grows) or sleeps; at the end, per-thread CPU and state.
 "$bin" --distro debian -u root -m 4000 --cpus "${CSLINUX_RUNTIME_CPUS:-4}" --disk "$img" "${net[@]}" \
   --timeout "${CSLINUX_RUNTIME_TIMEOUT:-20000}" --put "$work:/root" \
-  -- sh "/root/$(basename "$work")/guest.sh" "$ref" "$subsets" -c Release "$@"
+  -- sh "/root/$(basename "$work")/guest.sh" "$ref" "$subsets" -c Release "$@" &
+pid=$!
+(
+  start=$(date +%s); limit=$(( ${CSLINUX_RUNTIME_TIMEOUT:-20000} - 120 )); i=0; fired=
+  while sleep 60 && [ -d "/proc/$pid" ]; do
+    i=$(( i + 1 )); el=$(( $(date +%s) - start ))
+    if [ $(( i % 10 )) = 0 ]; then echo "host: cslinux elapsed $el s, cpu time $(ps -o time= -p "$pid")"; fi
+    if [ -z "$fired" ] && [ "$el" -ge "$limit" ]; then
+      fired=1
+      echo "host: cslinux near --timeout, busiest threads (top, 5 s):"
+      top -H -b -n 2 -d 5 -p "$pid" | awk '/^top -/{n++} n==2' | head -40
+    fi
+  done
+) &
+dog=$!
+code=0
+wait "$pid" || code=$?
+kill "$dog" 2>/dev/null || true
+exit "$code"
