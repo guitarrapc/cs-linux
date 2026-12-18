@@ -1,4 +1,4 @@
-# TEMPORARY (not for merge): arm64 SMP data corruption repro (NuGet restore extraction).
+# TEMPORARY (not for merge): arm64 SMP data corruption repro (NuGet restore: download + extraction).
 name: arm64-restore-repro
 on:
   pull_request:
@@ -10,11 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        knob: ["block", "none", "arena-cpu", "cpus1"]
+        knob: ["block", "none", "arena-cpu"]
         rep: [1, 2, 3]
+        include:
+          - knob: cpus1
+            rep: 1
     name: ${{ matrix.knob }} ${{ matrix.rep }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -48,14 +51,36 @@ jobs:
             </ItemGroup>
           </Project>
           XML
+          cat > put/cmp.sh <<'SH'
+          # $1 = id, $2 = version: compares the cached download with a fresh one.
+          id=$(echo "$1" | tr A-Z a-z); v=$(echo "$2" | tr A-Z a-z)
+          f=$(find /tmp/hc -iname "$id.$v.nupkg" | head -1)
+          [ -n "$f" ] || { echo "CMP no cached file for $id $v"; ls -laR /tmp/hc | grep -i "$id" | head; return 0; }
+          curl -sS --retry 3 -o /tmp/good.nupkg "https://api.nuget.org/v3-flatcontainer/$id/$v/$id.$v.nupkg" || { echo "CMP curl failed"; return 0; }
+          echo "CMP $id $v cached=$(stat -c %s "$f") good=$(stat -c %s /tmp/good.nupkg)"
+          cmp -l "$f" /tmp/good.nupkg 2>&1 | awk '
+            /EOF/ { print "CMP " $0; next }
+            { o=$1-1; if (o==last+1) { n++ } else { if (n) printf "CMP run at 0x%x len %d (page off 0x%x)\n", st, n, st%4096; st=o; n=1 } last=o; tot++ }
+            END { if (n) printf "CMP run at 0x%x len %d (page off 0x%x)\n", st, n, st%4096; print "CMP differing bytes " tot+0 }' | head -40
+          first=$(cmp "$f" /tmp/good.nupkg 2>/dev/null | sed -n 's/.*byte \([0-9]*\).*/\1/p')
+          if [ -n "$first" ]; then
+            s=$(( (first-1) / 16 * 16 - 32 )); [ $s -lt 0 ] && s=0
+            echo "CMP cached @$s"; od -A x -t x1 -j $s -N 96 "$f" | sed 's/^/CMP  /'
+            echo "CMP good   @$s"; od -A x -t x1 -j $s -N 96 /tmp/good.nupkg | sed 's/^/CMP  /'
+          fi
+          SH
           cat > put/g.sh <<'SH'
-          export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
+          export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 NUGET_HTTP_CACHE_PATH=/tmp/hc
+          command -v curl || echo "no curl"
           mkdir -p /tmp/p && cp /root/put/p.csproj /tmp/p/ && cd /tmp/p
-          ok=0; bad=0; end=$(($(date +%s)+1200))
+          ok=0; bad=0; end=$(($(date +%s)+1500))
           while [ $(date +%s) -lt $end ]; do
-            rm -rf ~/.nuget/packages obj
+            rm -rf ~/.nuget/packages obj /tmp/hc
             dotnet restore > r.log 2>&1; rc=$?
-            if [ $rc = 0 ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "BAD rc=$rc"; grep -a -m3 -iE "error|exception" r.log | cut -c1-300; fi
+            if [ $rc = 0 ]; then ok=$((ok+1)); else
+              bad=$((bad+1)); echo "BAD rc=$rc"; grep -a -m5 -iE "error|exception|signal|fault" r.log | cut -c1-300; tail -5 r.log | cut -c1-300
+              grep -ao "NU3008: Package '[^ ]* [^ ']*'" r.log | sort -u | head -3 | while read -r _ _ pkg ver; do . /root/put/cmp.sh "${pkg#\'}" "${ver%\'}"; done
+            fi
             echo "iter ok=$ok bad=$bad t=$(date +%s)"
           done
           echo "RESTORE ok=$ok bad=$bad"
@@ -66,5 +91,5 @@ jobs:
             arena-cpu) export CSLINUX_BBJIT_ARENA=cpu; args="--jit=block --cpus 4" ;;
             cpus1) args="--jit=block --cpus 1" ;;
           esac
-          timeout 2100 ./cslinux --image mcr.microsoft.com/dotnet/sdk:11.0 -m 4096 --allow '*' $args --put "$PWD/put:/root" -c 'sh /root/put/g.sh' 2>&1 | tee log.txt | grep -v "^iter" | tail -40; grep "^iter" log.txt | tail -2
+          timeout 2400 ./cslinux --image mcr.microsoft.com/dotnet/sdk:11.0 -m 4096 --allow '*' $args --put "$PWD/put:/root" -c 'sh /root/put/g.sh' 2>&1 | tee log.txt | grep -v "^iter" | tail -150; grep "^iter" log.txt | tail -2
           grep -q "RESTORE ok=[1-9][0-9]* bad=0" log.txt
