@@ -105,7 +105,7 @@ Parts of cs-linux are ports of [go-linux](https://github.com/goccy/go-linux):
 the vsock, session, 9P, network and host-program code.
 `src/CsLinux.Core/Resources/hostprog.linux-arm64` is go-linux's guest end
 of host programs (`internal/hostprog/guest.linux-arm64`), taken
-unchanged at commit 5ae4ccdb24b1d1ff96269b256285de4a2c44ad03. go-linux is MIT licensed:
+unchanged at commit 4ea7def10637184fe11efff1a32cf3323cd8a304. go-linux is MIT licensed:
 
 ```
 MIT License

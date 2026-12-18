@@ -129,12 +129,13 @@ public sealed unsafe partial class Machine : IDisposable
         }
         else
         {
+            // A restored machine's instance skips the data segments: the snapshot's memory replaces them.
             _kernel = new KernelModule(new KernelModule.Imports
             {
                 Unkernel = _host,
                 WasiSnapshotPreview1 = _host,
                 Env_Memory = _memory,
-            });
+            }, snapshot != null ? Wasm2Cs.Runtime.InstanceInit.Resume : Wasm2Cs.Runtime.InstanceInit.Full);
             _irqWord = (uint)_kernel.wasm_host_irqs;
             _retFromFork = _kernel.ret_from_fork;
         }

@@ -148,11 +148,6 @@ internal sealed class ErofsNode
     public Dictionary<string, ErofsNode>? Entries;
     public Dictionary<string, byte[]>? Xattrs;
 
-    // Worked out by Finish.
-    internal uint Nid, Ino, Links, Blocks;
-    internal byte[]? Made;
-    internal ErofsNode? Parent;
-
     public bool IsDirectory => (Mode & Erofs.ModeType) == Erofs.ModeDirectory;
 }
 
@@ -254,8 +249,24 @@ internal sealed class ErofsBuilder : IDisposable
         _ => 0,
     };
 
-    private static byte[] DirectoryContent(ErofsNode dir)
+    /// <summary>
+    /// What Finish works out for one node: where its inode is, its number, the count of its names,
+    /// its content if that is made here (a directory's entries, a link's target), and for a
+    /// directory its parent (the root's is the root). Kept apart from the caller's nodes, so that a
+    /// Finish that fails leaves nothing behind on them for the next.
+    /// </summary>
+    private sealed class NodeState(ErofsNode node, ErofsNode parent, uint ino)
     {
+        public readonly ErofsNode Node = node;
+        public readonly ErofsNode Parent = parent;
+        public readonly uint Ino = ino;
+        public uint Nid, Links = 1, Blocks;
+        public byte[]? Made;
+    }
+
+    private static byte[] DirectoryContent(NodeState state, Dictionary<ErofsNode, NodeState> states)
+    {
+        var dir = state.Node;
         var content = new List<byte>();
         foreach (var block in DirectoryBlocks(DirectoryNames(dir)))
         {
@@ -267,9 +278,9 @@ internal sealed class ErofsBuilder : IDisposable
             for (int i = 0; i < block.Count; i++)
             {
                 string name = block[i];
-                var node = name switch { "." => dir, ".." => dir.Parent!, _ => dir.Entries![name] };
+                var node = name switch { "." => dir, ".." => state.Parent, _ => dir.Entries![name] };
                 var rec = records.AsSpan(Erofs.DirentBytes * i);
-                BinaryPrimitives.WriteUInt64LittleEndian(rec, node.Nid);
+                BinaryPrimitives.WriteUInt64LittleEndian(rec, states[node].Nid);
                 BinaryPrimitives.WriteUInt16LittleEndian(rec[8..], (ushort)nameAt);
                 rec[10] = FileType(node.Mode);
                 var bytes = Encoding.UTF8.GetBytes(name);
@@ -289,37 +300,38 @@ internal sealed class ErofsBuilder : IDisposable
         if (labelBytes.Length > Erofs.LabelBytes) throw new ErofsUnrepresentableException($"the label \"{label}\" is longer than {Erofs.LabelBytes} bytes");
 
         // The files in the order of their inodes: a directory, then what is in it, depth first.
-        var nodes = new List<ErofsNode>();
+        var nodes = new List<NodeState>();
+        var states = new Dictionary<ErofsNode, NodeState>(ReferenceEqualityComparer.Instance);
         void Walk(ErofsNode n, ErofsNode parent)
         {
-            n.Links++;
-            if (n.Ino != 0)
+            if (states.TryGetValue(n, out var seen))
             {
                 if (n.IsDirectory) throw new ErofsUnrepresentableException("a directory with two names");
+                seen.Links++;
                 return;
             }
             Erofs.ValidXattrs(n.Xattrs);
-            n.Parent = parent;
-            n.Ino = (uint)(nodes.Count + 1);
-            nodes.Add(n);
+            var st = new NodeState(n, parent, (uint)(nodes.Count + 1));
+            states[n] = st;
+            nodes.Add(st);
             if (!n.IsDirectory) return;
-            n.Links++;
+            st.Links++;
             var names = n.Entries!.Keys.ToList();
             names.Sort(Utf8Comparer.Instance);
             foreach (var name in names)
             {
                 ValidName(name);
                 var child = n.Entries[name];
-                if (child.IsDirectory) n.Links++;
+                if (child.IsDirectory) st.Links++;
                 Walk(child, n);
             }
         }
         Walk(root, root);
 
         long meta = Erofs.SlotBytes;
-        void Place(ErofsNode n, long size)
+        void Place(NodeState n, long size)
         {
-            long x = Erofs.XattrArea(n.Xattrs).Length;
+            long x = Erofs.XattrArea(n.Node.Xattrs).Length;
             long need = Erofs.InodeBytes + x + Erofs.InlineSize(size, x);
             if (meta % Erofs.BlockSize + need > Erofs.BlockSize) meta = (meta + Erofs.BlockSize - 1) & ~(long)(Erofs.BlockSize - 1);
             n.Nid = (uint)(meta / Erofs.SlotBytes);
@@ -327,25 +339,26 @@ internal sealed class ErofsBuilder : IDisposable
         }
         foreach (var n in nodes)
         {
-            switch (n.Mode & Erofs.ModeType)
+            switch (n.Node.Mode & Erofs.ModeType)
             {
-                case Erofs.ModeDirectory: Place(n, DirectorySize(n)); break;
-                case Erofs.ModeSymlink: Place(n, Encoding.UTF8.GetByteCount(n.Target)); break;
-                case Erofs.ModeRegular: Place(n, n.Content.Size); break;
+                case Erofs.ModeDirectory: Place(n, DirectorySize(n.Node)); break;
+                case Erofs.ModeSymlink: Place(n, Encoding.UTF8.GetByteCount(n.Node.Target)); break;
+                case Erofs.ModeRegular: Place(n, n.Node.Content.Size); break;
                 default: Place(n, 0); break;
             }
         }
-        if (root.Nid > 0xffff) throw new IOException("erofs: the root's inode is out of the superblock's reach");
+        var rootState = nodes[0];
+        if (rootState.Nid > 0xffff) throw new IOException("erofs: the root's inode is out of the superblock's reach");
 
         foreach (var n in nodes)
         {
-            switch (n.Mode & Erofs.ModeType)
+            switch (n.Node.Mode & Erofs.ModeType)
             {
-                case Erofs.ModeDirectory: n.Made = DirectoryContent(n); break;
-                case Erofs.ModeSymlink: n.Made = Encoding.UTF8.GetBytes(n.Target); break;
+                case Erofs.ModeDirectory: n.Made = DirectoryContent(n, states); break;
+                case Erofs.ModeSymlink: n.Made = Encoding.UTF8.GetBytes(n.Node.Target); break;
                 default: continue;
             }
-            long wholeLen = n.Made.Length - Erofs.InlineSize(n.Made.Length, Erofs.XattrArea(n.Xattrs).Length);
+            long wholeLen = n.Made.Length - Erofs.InlineSize(n.Made.Length, Erofs.XattrArea(n.Node.Xattrs).Length);
             n.Blocks = _next;
             if (wholeLen > 0)
             {
@@ -358,9 +371,10 @@ internal sealed class ErofsBuilder : IDisposable
         long metaStart = (long)metaBlock << Erofs.BlockBits;
         long written = 0;
         var inode = new byte[Erofs.InodeBytes];
-        foreach (var n in nodes)
+        foreach (var st in nodes)
         {
-            long at = (long)n.Nid * Erofs.SlotBytes;
+            var n = st.Node;
+            long at = (long)st.Nid * Erofs.SlotBytes;
             long size = 0;
             uint block = 0;
             byte[] inline = [];
@@ -369,9 +383,9 @@ internal sealed class ErofsBuilder : IDisposable
             {
                 case Erofs.ModeDirectory:
                 case Erofs.ModeSymlink:
-                    size = n.Made!.Length;
-                    block = n.Blocks;
-                    inline = n.Made.AsSpan((int)(size - Erofs.InlineSize(size, xattrs.Length))).ToArray();
+                    size = st.Made!.Length;
+                    block = st.Blocks;
+                    inline = st.Made.AsSpan((int)(size - Erofs.InlineSize(size, xattrs.Length))).ToArray();
                     break;
                 case Erofs.ModeRegular:
                     size = n.Content.Size;
@@ -391,14 +405,14 @@ internal sealed class ErofsBuilder : IDisposable
             BinaryPrimitives.WriteUInt16LittleEndian(inode.AsSpan(4), (ushort)n.Mode);
             BinaryPrimitives.WriteUInt64LittleEndian(inode.AsSpan(8), (ulong)size);
             BinaryPrimitives.WriteUInt32LittleEndian(inode.AsSpan(16), block);
-            BinaryPrimitives.WriteUInt32LittleEndian(inode.AsSpan(20), n.Ino);
+            BinaryPrimitives.WriteUInt32LittleEndian(inode.AsSpan(20), st.Ino);
             BinaryPrimitives.WriteUInt32LittleEndian(inode.AsSpan(24), n.Uid);
             BinaryPrimitives.WriteUInt32LittleEndian(inode.AsSpan(28), n.Gid);
             long seconds = n.Mtime.ToUnixTimeSeconds();
             uint nanos = (uint)((n.Mtime.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks - seconds * TimeSpan.TicksPerSecond) * 100);
             BinaryPrimitives.WriteUInt64LittleEndian(inode.AsSpan(32), (ulong)seconds);
             BinaryPrimitives.WriteUInt32LittleEndian(inode.AsSpan(40), nanos);
-            BinaryPrimitives.WriteUInt32LittleEndian(inode.AsSpan(44), n.Links);
+            BinaryPrimitives.WriteUInt32LittleEndian(inode.AsSpan(44), st.Links);
             var record = new byte[inode.Length + xattrs.Length + inline.Length];
             inode.CopyTo(record, 0);
             xattrs.CopyTo(record, inode.Length);
@@ -415,7 +429,7 @@ internal sealed class ErofsBuilder : IDisposable
         var super = new byte[128];
         BinaryPrimitives.WriteUInt32LittleEndian(super, Erofs.SuperMagic);
         super[12] = Erofs.BlockBits;
-        BinaryPrimitives.WriteUInt16LittleEndian(super.AsSpan(14), (ushort)root.Nid);
+        BinaryPrimitives.WriteUInt16LittleEndian(super.AsSpan(14), (ushort)rootState.Nid);
         BinaryPrimitives.WriteUInt64LittleEndian(super.AsSpan(16), (ulong)nodes.Count);
         long builtSeconds = built.ToUnixTimeSeconds();
         BinaryPrimitives.WriteUInt64LittleEndian(super.AsSpan(24), (ulong)builtSeconds);

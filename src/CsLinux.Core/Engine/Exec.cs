@@ -274,17 +274,67 @@ public sealed partial class DockerEngine
             w.Send(200);
             return;
         }
-        // The archive is made before the answer begins: a path that is not there is the API's "not found", not a broken archive.
-        var archive = new MemoryStream();
+        // The archive is sent as it is made, not kept in the host's memory. The answer begins with
+        // its first bytes: a path that is not there fails before any, and is the API's "not found".
+        var archive = new ArchiveResponse(w);
         try
         {
             await vm.CopyFromAsync(name, archive).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        catch (Exception e) when (!archive.Started && e is FileNotFoundException or DirectoryNotFoundException)
         {
             throw EngineException.NotFound($"Could not find the file {name} in container {r.Values["id"]}");
         }
-        w.Send(200, archive.GetBuffer().AsSpan(0, (int)archive.Length));
+        // A failure once the archive is in flight leaves it without its last chunk, and the
+        // connection is closed: the client does not take it for a whole transfer.
+        archive.End();
+    }
+
+    /// <summary>The archive of an answer, whose status (200) is sent with its first bytes.</summary>
+    private sealed class ArchiveResponse(HttpResponse w) : Stream
+    {
+        private ChunkedStream? _body;
+
+        public bool Started => _body is not null;
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (buffer.Length == 0) return;
+            _body ??= w.Stream(200, "application/x-tar");
+            _body.Write(buffer);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            Write(buffer.AsSpan(offset, count));
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Write(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+
+        public override void Flush() => _body?.Flush();
+
+        /// <summary>Ends the archive: its last chunk, or an empty answer when it had no bytes.</summary>
+        public void End()
+        {
+            if (_body is null) w.Send(200);
+            else _body.Dispose();
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     /// <summary>

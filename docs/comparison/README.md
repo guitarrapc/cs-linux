@@ -16,7 +16,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 
 | Project | Version |
 | --- | --- |
-| goccy/go-linux | fe2754f (2026-12-18), linuxwasm2go v0.2.0 |
+| goccy/go-linux | 4ea7def (2026-12-18, tag v0.2.0), linuxwasm2go v0.2.0 |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
 | mayuki/Rulidot | 50ccf42 (2026-12-18) for [rulidot-cs-linux.md](rulidot-cs-linux.md) (the commit in `upstream.json`); [speed.md](speed.md) names the version each measurement used |
 | cs-linux | this repository as it is (the kernel: the LinuxWasm2Cs package it references) |
