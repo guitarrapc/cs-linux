@@ -459,6 +459,9 @@ a processor with AVX2, BMI1/2 and FMA (Intel Haswell or AMD Excavator,
 2013, and later). Publish with `-p:IlcInstructionSet=x86-64-v2` for an
 older one.
 
+What runs on each host, with which back end, and which guest programs
+have been run is in [docs/compatibility.md](docs/compatibility.md).
+
 On Windows, as with go-linux:
 
 - A host directory (`-v`, `Mounts`) has no Linux permissions: the guest
@@ -468,7 +471,6 @@ On Windows, as with go-linux:
   space) is refused.
 - A symbolic link in a host directory needs Developer Mode (or an
   administrator).
-- The block JIT compiles to IL: its x64 machine code is Linux-only.
 
 A host path may hold a drive's colon: `--put C:\dir:/work` splits at the
 last colon and `--get /work:C:\dir` at the first.
