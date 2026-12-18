@@ -18,7 +18,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 | --- | --- |
 | goccy/go-linux | fe2754f (2026-12-18), linuxwasm2go v0.2.0 |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
-| mayuki/Rulidot | 50ccf42 (2026-12-18) for [rulidot-cs-linux.md](rulidot-cs-linux.md); [speed.md](speed.md) names the version each measurement used |
+| mayuki/Rulidot | 50ccf42 (2026-12-18) for [rulidot-cs-linux.md](rulidot-cs-linux.md) (the commit in `upstream.json`); [speed.md](speed.md) names the version each measurement used |
 | cs-linux | this repository as it is (the kernel: the LinuxWasm2Cs package it references) |
 
 ## Symbols
@@ -32,5 +32,5 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 
 - A change that adds or changes a feature updates its rows in the same PR.
 - Moving to a newer version of the other project updates "Versions compared" above.
-- A scheduled review, twice a week, reads the pull requests merged into this repository since `reviewed.commit` in `upstream.json`, fixes the rows they made stale (and rows for features no table has yet) in one pull request, and moves `reviewed` on to the commit it checked. It also reads mayuki/Rulidot's commits since the version in "Versions compared" and updates [rulidot-cs-linux.md](rulidot-cs-linux.md).
-- `upstream.json` records the upstream commit these documents were last checked against. When upstream moves, the `upstream-sync` workflow opens an issue labelled `upstream-sync` with the new commits; the pull request that closes it updates the rows they affect, `upstream.json` and "Versions compared" (see [docs/github-actions.md](../github-actions.md#following-upstream)).
+- A scheduled review, twice a week, reads the pull requests merged into this repository since `reviewed.commit` in `upstream.json`, fixes the rows they made stale (and rows for features no table has yet) in one pull request, and moves `reviewed` on to the commit it checked.
+- `upstream.json` records the commit of goccy/go-linux and of mayuki/Rulidot these documents were last checked against. When either moves, the `upstream-sync` workflow opens an issue labelled `upstream-sync` with the new commits; the pull request that closes it updates the rows they affect, `upstream.json` and "Versions compared" (see [docs/github-actions.md](../github-actions.md#following-upstream)). Rulidot's entry is `"kind": "competitor"`: its issue asks for the rows in [rulidot-cs-linux.md](rulidot-cs-linux.md) and, when its commits can change speed, for the workloads in [speed.md](speed.md) to be run again on both, side by side.
