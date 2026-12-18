@@ -199,7 +199,7 @@ internal sealed unsafe partial class BlockCpu
     {
         public readonly List<Block> Blocks = [];
         /// <summary>Unmanaged, for translated code: <see cref="Gen"/>.</summary>
-        public readonly ulong* Cell = cell;
+        public ulong* Cell = cell;
         /// <summary>The flush generation <see cref="Lin"/> was checked in (0: none): its blocks from Lin run until the next.</summary>
         public ulong Gen { get => *Cell; set => *Cell = value; }
         public ulong Lin;
@@ -392,7 +392,7 @@ internal sealed unsafe partial class BlockCpu
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
         if (s_trace && _nc != null && NativeCode.IsArm64) Console.Error.WriteLine($"bbjit: arm64 sites {_nc.SiteCount} linked {_nc.Links} far {_nc.FarLinks}");
-        else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links}");
+        else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links} unaligned {_nc.UnalignedLinks} guards {_nc.UnalignedGuards}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         // What the process allocated and how long collections stopped every thread (the guest's too).
         if (s_trace) Console.Error.WriteLine($"bbjit: gc allocated {GC.GetTotalAllocatedBytes() >> 20} MB, collections {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}, paused {GC.GetTotalPauseDuration().TotalMilliseconds:F0} ms");
@@ -1693,6 +1693,30 @@ internal sealed unsafe partial class BlockCpu
         }
     }
 
+    /// <summary>
+    /// Gives a virtual page that now maps another linear page a cell of its own. In a shared arena
+    /// the code made from the page it mapped before is not guarded when this CPU forgets it (another
+    /// CPU may run it for its own mapping), so this CPU's link slots that still name that code must
+    /// fail their check: they name the old cell, which is retired (zero) until the next epoch, and a
+    /// reset unlinks the slots before that (<see cref="NativeCode.UnlinkCpuSlots"/>).
+    /// </summary>
+    private void NewPageCell(VPage vp)
+    {
+        ulong* old = vp.Cell;
+        vp.Cell = NewCell();
+        foreach (var b in vp.Blocks)
+        {
+            if (b.Cell != old) continue;
+            b.Cell = vp.Cell;
+            // Its jump cache entries name the old cell: they miss once and are filled again.
+            int i = JumpIndex(b.Pc);
+            if (_jump[i].Block == b) _jump[i] = new JumpEntry { Tag = InvalidTag };
+            _native[4 * i] = InvalidTag;
+            _xjump[4 * i] = InvalidTag;
+        }
+        RetireCell(old);
+    }
+
     /// <summary>Forgets the blocks of virtual page vpn translated from linear page lin.</summary>
     /// <summary>
     /// Marks a virtual page as checked in this generation, mapping lin. Its cell says only that:
@@ -1718,6 +1742,7 @@ internal sealed unsafe partial class BlockCpu
                 if (b.Native != 0 && !Guard(b)) dropped = true;
             }
             if (dropped) Unlink("vpage");
+            if (_nc?.Shared == true && vp.Gen != 0) NewPageCell(vp);
         }
         (vp.Gen, vp.Lin) = (_gen, lin);
     }

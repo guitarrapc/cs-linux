@@ -510,6 +510,9 @@ internal sealed partial class NativeEmitter
         }
         // Cold paths may add others. They go apart from the hot code (NativeCode.Add), so that the
         // code that runs packs into fewer cache lines and pages.
+        // In a shared arena the cold part starts 4-byte aligned, as it goes to an aligned place:
+        // its link sites' rel32 stay aligned there (NativeCode.Link).
+        if (_code.Shared && s_split) a.AlignRel32(0);
         int hotEnd = a.Length;
         if (s_split) a.MarkCold();
         for (int i = 0; i < _cold.Count; i++) EmitCold(_cold[i]);
@@ -768,6 +771,9 @@ internal sealed partial class NativeEmitter
                 // page's cell holds (every way into translated code checks it, and it changes only
                 // outside translated code), and Link points the jmp only at a block the dispatcher
                 // found holding for this mapping, so the target holds too, or its entry guard stops it.
+                // A shared arena's sites are patched while other CPUs run the code: the rel32 aligned
+                // (NativeCode.Link writes it in one store).
+                if (_code.Shared) a.AlignRel32(1);
                 int at = a.Length;
                 a.Jmp(unlinked);
                 int sn = _code.ReserveSite();
@@ -802,6 +808,7 @@ internal sealed partial class NativeEmitter
     {
         var a = _a;
         int unlinked = a.NewLabel();
+        if (_code.Shared) a.AlignRel32(2);
         int at = a.Length;
         a.J(cc, unlinked);
         int sn = _code.ReserveSite();
@@ -1052,6 +1059,10 @@ internal sealed partial class NativeEmitter
                 a.Alu(X64.Cmp, R.Rdx, S(L.Gen));
                 a.J(CC.NE, call);
             }
+            // A shared arena's call's rel32 aligned (NativeCode.Link writes it in one store while
+            // other CPUs may run the code); the form is fixed, so the no-ops go before it: cmp rsp,
+            // [r15+HostLimit], jbe (rel32), mov rcx, push rcx. (Off by any, the site stays unlinked.)
+            if (_code.Shared) a.AlignRel32(3 + (L.HostLimit is >= -128 and <= 127 ? 1 : 4) + 6 + X64.MovImmLength(ret) + 1 + 1);
             a.Alu(X64.Cmp, R.Rsp, S(L.HostLimit));
             a.J(CC.BE, deep);
             a.MovImm(R.Rcx, ret);

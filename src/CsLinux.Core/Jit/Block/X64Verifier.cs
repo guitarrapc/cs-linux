@@ -540,6 +540,7 @@ internal sealed class X64Verifier
                 imm = d.W ? 8 : 4;
                 break;
             case 0x99 or 0xf5:
+            case 0x90 when !d.Rex && !d.P66 && !d.F3:
                 modrm = false;
                 break;
             case 0x51 or 0xc3 when !d.Rex:
@@ -1036,6 +1037,9 @@ internal sealed class X64Verifier
             }
             case 0x11f:
                 return d.At == 0 || Fail("nop not at the entry");
+            case 0x90:
+                // nop: a shared arena's link sites aligned (NativeEmitter, X64.AlignRel32).
+                return true;
             case >= 0x140 and <= 0x14f:
             {
                 if (d.IsMem) return Fail("cmov from memory");
