@@ -10,7 +10,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 | [go-linux-cs-linux-features.md](go-linux-cs-linux-features.md) | go-linux and cs-linux, feature by feature (what each can do) |
 | [go-linux-cs-linux-implementation.md](go-linux-cs-linux-implementation.md) | go-linux and cs-linux, implementation by implementation (how each does it) |
 | [rulidot-cs-linux.md](rulidot-cs-linux.md) | Rulidot and cs-linux: how each runs the kernel and the guest's CPU, isolation, features |
-| [speed.md](speed.md) | the same workloads on cs-linux, go-linux and Rulidot, with the results so far |
+| [speed.md](speed.md) | the same workloads on cs-linux, go-linux and Rulidot, each with its interpreter, JIT and hypervisor: charts, with the tables collapsed |
 
 ## Versions compared
 
