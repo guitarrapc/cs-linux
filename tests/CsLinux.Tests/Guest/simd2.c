@@ -2,10 +2,11 @@
 // and decoder): UDOT/SDOT (vector and by element), UADDLP/SADDLP/UADALP/SADALP, ABS, REV16/REV32,
 // USHL/SSHL by a register (shift counts around the element size), vector FADD/FSUB/FMUL/FDIV/
 // FADDP/FMIN/FMAX/FMINNM/FMAXNM/FCMEQ/FCMGE/FCMGT, FRINT*, FCVTZS/FCVTZU/SCVTF, and scalar
-// FRINT*, FCVT and FMIN/FMAX(NM), with NaNs, infinities, zeros of both signs and values out of
+// FRINT*, FCVT and FMIN/FMAX(NM), CMHI/CMHS/CMGT/CMGE .2D, PMULL .8H, UMULL/SMULL/UMLAL/SMLSL
+// (bytes, halfwords), scalar SCVTF/UCVTF from a V register, SHA512* and RAX1, with NaNs, infinities, zeros of both signs and values out of
 // range. Each result is folded into one hash: the interpreter and the block JIT must print the
 // same (FPSR's cumulative bits are not compared). -DTRACE prints each value instead. Built with:
-//   clang --target=aarch64-linux-gnu -march=armv8.2-a+dotprod -O2 -ffreestanding \
+//   clang --target=aarch64-linux-gnu -march=armv8.2-a+dotprod+aes+sha3 -O2 -ffreestanding \
 //     -nostdlib -static -fno-stack-protector -fuse-ld=lld simd2.c -o simd2 && llvm-strip simd2
 #include <arm_neon.h>
 typedef unsigned long u64; typedef unsigned int u32;
@@ -61,6 +62,21 @@ __attribute__((noinline)) static void ints(void){
   V2("ushl %0.16b, %1.16b, %2.16b", a, b); V2("sshl %0.16b, %1.16b, %2.16b", c, b);
   V2("ushl %0.2d, %1.2d, %2.2d", a, s64); V2("ushl %0.2d, %1.2d, %2.2d", b, c); V2("sshl %0.2d, %1.2d, %2.2d", c, s64);
   V2("ushl %0.8h, %1.8h, %2.8h", a, s16); V2("sshl %0.8h, %1.8h, %2.8h", b, s16); V2("ushl %0.4s, %1.4s, %2.4s", c, rs(32));
+  V2("ushl %0.4h, %1.4h, %2.4h", b, s16); V2("ushl %0.8h, %1.8h, %2.8h", c, a);
+  uint8x16_t e = vextq_u8(a, b, 8), f = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(0x8000000000000000ULL), vcreate_u64(0x7fffffffffffffffULL)));
+  V2("cmhi %0.2d, %1.2d, %2.2d", a, b); V2("cmhs %0.2d, %1.2d, %2.2d", a, e); V2("cmgt %0.2d, %1.2d, %2.2d", b, e); V2("cmge %0.2d, %1.2d, %2.2d", c, a);
+  V2("cmhi %0.2d, %1.2d, %2.2d", a, a); V2("cmhs %0.2d, %1.2d, %2.2d", b, b); V2("cmgt %0.2d, %1.2d, %2.2d", f, a); V2("cmge %0.2d, %1.2d, %2.2d", f, vextq_u8(f, f, 8)); V2("cmhi %0.2d, %1.2d, %2.2d", f, vextq_u8(f, f, 8));
+  V2("pmull %0.8h, %1.8b, %2.8b", a, b); V2("pmull2 %0.8h, %1.16b, %2.16b", a, c); V2("pmull %0.8h, %1.8b, %2.8b", f, f);
+  V2("umull %0.8h, %1.8b, %2.8b", a, b); V2("smull %0.8h, %1.8b, %2.8b", a, b); V2("umull2 %0.4s, %1.8h, %2.8h", b, c); V2("smull2 %0.4s, %1.8h, %2.8h", c, f);
+  VA("umlal %0.8h, %1.8b, %2.8b", c, a, b); VA("smlal2 %0.8h, %1.16b, %2.16b", c, a, b); VA("umlsl %0.4s, %1.4h, %2.4h", a, b, c); VA("smlsl2 %0.4s, %1.8h, %2.8h", b, f, c);
+  { union{float f; u32 u;} s; union{double d; u64 u;} r;
+    asm volatile("ucvtf %s0, %s1" : "=w"(s.f) : "w"(a)); mixl(s.u, __COUNTER__); asm volatile("scvtf %s0, %s1" : "=w"(s.f) : "w"(b)); mixl(s.u, __COUNTER__);
+    asm volatile("ucvtf %s0, %s1" : "=w"(s.f) : "w"(f)); mixl(s.u, __COUNTER__); asm volatile("scvtf %s0, %s1" : "=w"(s.f) : "w"(f)); mixl(s.u, __COUNTER__);
+    asm volatile("scvtf %d0, %d1" : "=w"(r.d) : "w"(c)); mixl(r.u, __COUNTER__); asm volatile("scvtf %d0, %d1" : "=w"(r.d) : "w"(f)); mixl(r.u, __COUNTER__);
+    asm volatile("ucvtf %d0, %d1" : "=w"(r.d) : "w"(c)); mixl(r.u, __COUNTER__); }
+  // SHA-512 and RAX1 (the arm64 back end runs them itself when the host has FEAT_SHA512 and FEAT_SHA3).
+  VA("sha512h %q0, %q1, %2.2d", c, a, b); VA("sha512h2 %q0, %q1, %2.2d", a, b, c); VA1("sha512su0 %0.2d, %1.2d", b, c); VA("sha512su1 %0.2d, %1.2d, %2.2d", c, a, b);
+  V2("rax1 %0.2d, %1.2d, %2.2d", a, b);
 }
 
 __attribute__((noinline)) static void fps(int special){
