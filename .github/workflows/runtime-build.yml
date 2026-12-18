@@ -24,6 +24,9 @@ on:
       tests:
         description: "libraries whose tests run after the build (e.g. System.Collections System.Text.Json)"
         default: ""
+      timeout:
+        description: "guest time limit in seconds (cslinux --timeout; lower it to see a hang sooner)"
+        default: "20000"
       env:
         description: "extra host environment for cslinux, space-separated NAME=value (e.g. CSLINUX_BBJIT_ARENA=cpu)"
         default: ""
@@ -68,7 +71,7 @@ jobs:
           REF: ${{ inputs.ref || 'main' }}
           SUBSETS: ${{ matrix.subsets }}
           CSLINUX_RUNTIME_CPUS: ${{ inputs.cpus || '4' }}
-          CSLINUX_RUNTIME_TIMEOUT: "20000"
+          CSLINUX_RUNTIME_TIMEOUT: ${{ inputs.timeout || '20000' }}
           EXTRA_ENV: ${{ inputs.env }}
           CSLINUX_RUNTIME_TESTS: ${{ inputs.tests }}
         run: |
@@ -91,6 +94,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/img" logs
           sudo mount -o loop,ro,noload "$RUNTIME_IMG" "$RUNNER_TEMP/img" || exit 0
           if [ -d "$RUNNER_TEMP/img/logs" ]; then cp -r "$RUNNER_TEMP/img/logs/." logs/; fi
+          # A guest killed by --timeout never copied its logs: take them from the disk's root.
+          for f in "$RUNNER_TEMP"/img/*.log; do [ -e "logs/${f##*/}" ] || cp "$f" logs/ 2>/dev/null || true; done
+          # The guest's watchdog (scripts/runtime-build/guest.sh): its last snapshots, for a hang.
+          if [ -f logs/ps.log ] && ! grep -q "^runtime-build: done" build.txt 2>/dev/null; then
+            echo "--- last watchdog snapshots (ps.log)"
+            awk '/^== /{s[++n]=NR} {l[NR]=$0} END{f=(n>2?s[n-2]:1); for(i=f;i<=NR;i++) print l[i]}' logs/ps.log | cut -c1-200
+          fi
           sudo umount "$RUNNER_TEMP/img"
           sudo chown -R "$USER" logs
           du -sh logs

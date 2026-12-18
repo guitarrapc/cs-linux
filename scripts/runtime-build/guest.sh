@@ -13,7 +13,7 @@ step "apt-get install"
 t=$(now)
 apt-get update >/dev/null 2>&1
 apt-get install -y --no-install-recommends cmake llvm lld clang build-essential python-is-python3 curl git \
-  libicu-dev liblttng-ust-dev libssl-dev libkrb5-dev ninja-build cpio zlib1g-dev ca-certificates >/dev/null 2>&1
+  libicu-dev liblttng-ust-dev libssl-dev libkrb5-dev ninja-build cpio zlib1g-dev ca-certificates procps >/dev/null 2>&1
 # The root overlay is memory: drop the downloaded packages and lists.
 apt-get clean && rm -rf /var/lib/apt/lists/*
 echo "apt-get install: $(( $(now) - t )) s"
@@ -34,6 +34,16 @@ if [ ! -d runtime ]; then
   cd /w
 fi
 cd runtime && git log --oneline -1
+
+# A watchdog for hangs: every 5 minutes every thread's state and wait channel (futex, pipe,
+# socket, epoll) to /w/ps.log, synced so that the host can read it after a timeout kills the
+# guest (.github/workflows/runtime-build.yml prints the last snapshots).
+(while sleep 300; do
+  { echo "== $(date +%s) loadavg $(cat /proc/loadavg)"
+    ps -eLo pid,tid,ppid,stat,wchan:32,etime,time,comm 2>&1 || ls /proc; } >> /w/ps.log
+  sync /w/ps.log 2>/dev/null || sync
+done) &
+dog=$!
 
 # The guest has at most 4 GiB and no swap. NuGet's static graph restore of a whole subset list
 # loads every project at once and was killed (exit 137) for clr+libs, so the subsets are built one
@@ -74,6 +84,8 @@ kill "$mon" 2>/dev/null || true
 # The failure report reads only the failed part's lines (build.log holds every part).
 [ "$code" = 0 ] || tail -n "+$from" /w/build.log > /w/part.log
 if [ "$code" != 0 ]; then
+  # The last watchdog snapshot shows what was still running or blocked.
+  awk '/^== /{n=NR} {l[NR]=$0} END{for(i=n;i<=NR;i++) print l[i]}' /w/ps.log 2>/dev/null | head -150 || true
   dmesg 2>/dev/null | grep -i -E "killed process|out of memory|segfault|traps:|unhandled" | tail -10 || true
   # Crashed processes (MSBuild nodes, the compiler server, ILLink) leave no "error" line.
   grep -a -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/part.log | head -20 || true
@@ -109,6 +121,7 @@ fi
 mkdir -p /w/logs
 cp /w/*.log /w/logs/ 2>/dev/null || true
 cp -r artifacts/log /w/logs/msbuild 2>/dev/null || true
+kill "$dog" 2>/dev/null || true
 # MSBuild's and the compiler servers' processes keep files open on the disk.
 [ -x .dotnet/dotnet ] && .dotnet/dotnet build-server shutdown >/dev/null 2>&1 || true
 pkill -f "MSBuild.dll|VBCSCompiler|dotnet" 2>/dev/null || true
