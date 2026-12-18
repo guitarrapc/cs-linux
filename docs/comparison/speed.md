@@ -26,7 +26,81 @@ How it is measured ([scripts/bench/compare.sh](../../scripts/bench/compare.sh)):
 Targets: the .NET SDK steps at a realistic speed first, 70% of the host's speed in the end, and faster than
 Rulidot.
 
-<!-- LATEST -->
+## 2026-12-18
+
+### macOS, Apple M4 (Mac mini, 10 cores)
+
+All eight engines on one machine: the only host where every tool has a hypervisor. cs-linux 1467309, go-linux
+4ea7def (with the JIT patch), Rulidot 10e78be (`rulic`, Native AOT, signed with the hypervisor entitlement);
+host .NET SDK 11.0.101. The Rulidot columns were measured in a second run on the same machine, right after the
+first.
+
+```mermaid
+xychart-beta horizontal
+  title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "cs-linux hypervisor", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "host"]
+  y-axis "seconds" 0 --> 24
+  bar [20.17, 1.68, 0.67, 23.25, 4.47, 12.24, 1.14, 0.62, 0.35]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | cs-linux hypervisor | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| boot (`true`) | 0.07 | 0.07 | 0.06 | 0.92 | 0.93 | 0.05 | 0.05 | 0.05 | 0.00 |
+| shell loop, 100,000 iterations | 7.20 | 0.50 | 0.14 | 7.91 | 1.47 | 4.48 | 0.29 | 0.13 | 0.21 |
+| `dd 32M \| sha256sum` | 2.45 | 0.25 | 0.17 | 3.46 | 1.18 | 2.52 | 0.17 | 0.15 | 0.02 |
+| `seq 1000000 \| gzip \| gunzip` | 10.52 | 0.93 | 0.36 | 11.88 | 1.82 | 5.24 | 0.68 | 0.34 | 0.12 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title ".NET SDK: new console + build + run (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "cs-linux hypervisor", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "host"]
+  y-axis "seconds" 0 --> 146
+  bar [138.8, 15.8, 4.3, 136.6, 89.6, 66.4, 9.6, 3.9, 2.2]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | cs-linux hypervisor | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet --version` | 0.3 | 0.1 | 0.0 | 0.3 | 0.2 | 0.2 | 0.1 | 0.0 | 0.0 |
+| `dotnet new console` | 29.9 | 5.8 | 2.4 | 29.6 | 19.5 | 17.0 | 3.5 | 1.7 | 0.6 |
+| `dotnet build` | 68.3 | 6.1 | 1.2 | 67.6 | 35.0 | 30.4 | 4.3 | 1.7 | 0.6 |
+| `dotnet run` | 40.6 | 3.9 | 0.7 | 39.4 | 35.1 | 19.0 | 1.8 | 0.5 | 1.0 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title "ASP.NET Core: new web + build + run to the first response (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "cs-linux hypervisor", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "cs-linux JIT --cpus 4", "host"]
+  y-axis "seconds" 0 --> 197
+  bar [187.2, 19.4, 4.4, 186, 77.2, 81.7, 10.4, 3.7, 19.6, 1.6]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | cs-linux hypervisor | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | cs-linux JIT --cpus 4 | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet new web` | 32.1 | 6.4 | 2.1 | 32.0 | 20.1 | 17.6 | 3.8 | 2.2 | 6.1 | 0.3 |
+| `dotnet build` (web) | 113.7 | 8.4 | 1.7 | 115.4 | 46.8 | 44.4 | 5.4 | 1.4 | 9.9 | 0.7 |
+| `dotnet run` to the first response | 41.4 | 4.6 | 0.6 | 38.6 | 10.3 | 19.7 | 1.2 | 0.1 | 3.6 | 0.6 |
+| a later request | 0.046 | 0.025 | 0.009 | 0.054 | 0.111 | 0.041 | 0.011 | 0.010 | 0.058 | 0.008 |
+
+</details>
+
+- With the hypervisor, cs-linux and Rulidot are close to each other and to the host: the .NET SDK rows total
+  4.3 s and 3.9 s against the host's 2.2 s (cs-linux is ahead on `dotnet build`, 1.2 against 1.7 s).
+- With the JIT, Rulidot takes 1.4 to 3.8 times less than cs-linux (SDK rows 9.6 against 15.8 s); cs-linux's JIT
+  takes 2.0 to 9.0 times less than go-linux's (89.6 s), which still interprets FP, vector arithmetic and atomics.
+- Rulidot's own interpreter takes about half the time of kwemu (cs-linux's and go-linux's) on the SDK rows, and
+  about the same on `sha256sum`.
+- "host" runs macOS's own shell and tools, so its shell rows are not BusyBox's.
+
+<!-- RUNNERS -->
 
 ## Earlier results
 
