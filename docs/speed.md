@@ -369,8 +369,10 @@ takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
 
 - **Memory.** The kernel's linear memory is the machine's memory at IPA 0, mapped once, with no
   copy. EL0's page tables (Arm's format, 4 KiB pages) are made from the guest's as accesses fault,
-  with the 15 neighbours of the page in the same 64 KiB; the kernel's flushes and a new address space
-  empty them, as they would a TLB.
+  with the 15 neighbours of the page in the same 64 KiB. Each address space (page table) keeps its
+  tables and an ASID while others run (16 of them; the least recently used goes). The kernel's range
+  flushes clear the current one's entries; since a flush does not say whose address space it is for,
+  any flush makes the others look their entries up again in the guest's tables when they come back.
 - **The stub.** A page of EL1 code (`HvfStub.s`) loads the registers from the guest's
   `struct kw_regs`, enters EL0, and on any exception from EL0 stores them back and leaves with HVC.
   The host reads no register of the processor.
