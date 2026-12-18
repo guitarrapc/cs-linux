@@ -5,5 +5,10 @@
       "branch": "main",
       "commit": "fe2754fbfc1d95805c7daa02b6be0adccf100e88"
     }
-  ]
+  ],
+  "reviewed": {
+    "commit": "5d2d521a9da4a39533035acfdd1372b1d96c0176",
+    "date": "2026-12-18",
+    "note": "this repository's main, up to which merged pull requests were checked against these documents"
+  }
 }
