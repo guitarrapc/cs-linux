@@ -110,10 +110,10 @@ go-linux and Rulidot: [comparison/speed.md](comparison/speed.md).
 The kernel reaches .NET as WebAssembly translated to C# by
 [wasm2cs](https://github.com/guitarrapc/wasm2cs). unkernel's kernels need little of WebAssembly beyond
 the MVP: bulk memory, and threads and atomics for the SMP kernel's shared memory. They use no
-SIMD, exception handling, tail calls or GC, so nothing wasm2cs lacks. wasm2cs on its
-own supports the WebAssembly 2.0 spec, SIMD, multi-memory, memory64, threads, exception handling
-and tail calls, but not GC, function references or extended constant expressions
+SIMD, exception handling, tail calls or GC. wasm2cs on its own supports the WebAssembly 2.0
+spec, SIMD, multi-memory, memory64, threads, exception handling, tail calls, extended constant
+expressions, typed function references and GC, each checked with the proposal's spec tests
 ([wasm2cs's feature table](https://github.com/guitarrapc/wasm2cs/blob/main/docs/comparison/wasm2go-wasm2cs-features.md#webassembly-features)).
-That does not limit what runs in the guest; it limits which other WebAssembly modules wasm2cs
-can translate: output of C, C++, Rust, Go and Zig translates, output of GC languages (Kotlin/Wasm,
-Dart, J2Wasm, wasm_of_ocaml, Hoot) does not yet.
+GC support means the spec tests pass; output of GC languages (Kotlin/Wasm, Dart, J2Wasm,
+wasm_of_ocaml, Hoot) has not been tried yet. None of this changes what runs in the guest, since
+the kernel uses none of these features.
