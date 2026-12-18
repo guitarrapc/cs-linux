@@ -152,6 +152,8 @@ internal sealed class P9Server
                 {
                     c.Handle(typ, r, reply);
                     err = r.Err;
+                    // No answer is larger than the session's msize (Tgetlock's client id could be).
+                    if (err == P9Errno.None && reply.Length > c.MSize) err = P9Errno.EOVERFLOW;
                 }
                 catch (Exception e)
                 {
@@ -404,6 +406,8 @@ internal sealed class P9Server
     private sealed class Session(P9Server server, Action conn)
     {
         private uint _msize = MaxMessage;
+        /// <summary>The largest message of this session, as Tversion agreed it.</summary>
+        public uint MSize => _msize;
         private Export? _export;
         private readonly Dictionary<uint, Fid> _fids = [];
         /// <summary>The fids with an open file.</summary>
@@ -536,6 +540,8 @@ internal sealed class P9Server
                 {
                     // The fid goes away as Tremove's does, and nothing is removed.
                     uint n = r.U32();
+                    // A request cut short is EPROTO, and takes no fid away.
+                    r.Check();
                     if (_fids.Remove(n, out var f)) CloseFileQuietly(f);
                     throw P9Errno.EROFS.Ex();
                 }
@@ -545,9 +551,12 @@ internal sealed class P9Server
             {
                 case Twalk:
                 {
-                    var f = GetFid(r.U32(), out var err);
+                    uint n = r.U32();
                     uint newfid = r.U32();
                     int count = r.U16();
+                    // A request cut short is EPROTO: no fid is bound or replaced by it.
+                    r.Check();
+                    var f = GetFid(n, out var err);
                     Fail(err);
                     string path = f!.Path;
                     var ftype = f.Type;
@@ -581,6 +590,7 @@ internal sealed class P9Server
                 case Tclunk or Tremove:
                 {
                     uint n = r.U32();
+                    r.Check();
                     var f = GetFid(n, out var err);
                     Fail(err);
                     _fids.Remove(n);
@@ -759,7 +769,12 @@ internal sealed class P9Server
                     }
                     r.Check();
                     if (from == "/") throw P9Errno.EBUSY.Ex();
-                    if (from == to) return;
+                    // Renaming a path to itself changes nothing, but the path has to be there (ENOENT).
+                    if (from == to)
+                    {
+                        fs.Stat(from);
+                        return;
+                    }
                     if (Under(to, from)) throw P9Errno.EINVAL.Ex();
                     fs.Rename(from, to);
                     // The fids below the old name follow it.
@@ -774,7 +789,11 @@ internal sealed class P9Server
                 {
                     var f = GetFid(r.U32(), out var err);
                     Fail(err);
-                    w.Str(fs.Readlink(f!.Path));
+                    string target = fs.Readlink(f!.Path);
+                    // A target that does not fit a string of 9P, or the session's msize, is not cut.
+                    int length = Encoding.UTF8.GetByteCount(target);
+                    if (length > 0xffff || HeaderSize + 2 + length > _msize) throw P9Errno.ENAMETOOLONG.Ex();
+                    w.Str(target);
                     return;
                 }
 

@@ -144,7 +144,7 @@ internal sealed partial class NetStack
                 }
                 i += Math.Max(2, size);
             }
-            c = new TcpConn(this, key, seq, (uint)Random.Shared.NextInt64(0, 1L << 32), Math.Max(mss, 64), wscale, scaled ? (byte)4 : (byte)0, window);
+            c = new TcpConn(this, key, seq, (uint)Random.Shared.NextInt64(0, 1L << 32), Math.Min(Math.Max(mss, 64), OwnMss), wscale, scaled ? (byte)4 : (byte)0, window);
             var addr = Remote(dst);
             if (addr == null || _tcp.Count >= MaxConnections)
             {
@@ -469,7 +469,7 @@ internal sealed partial class NetStack
                 Send(FlagRst, ack, 0, []);
                 return;
             }
-            if (SeqDiff(_sndUna, ack) <= 0) _sndWL = ack + ((uint)window << _sndWS);
+            if (SeqDiff(_sndUna, ack) <= 0 && SeqDiff(ack, _sndNxt) <= 0) _sndWL = ack + ((uint)window << _sndWS);
             if (_sndUna == _sndNxt) _retries = 0; // a window probe was answered
 
             // Data and FIN, in order only: anything else gets the same acknowledgment again.

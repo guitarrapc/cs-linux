@@ -117,6 +117,7 @@ internal enum P9Errno : uint
     ENOTEMPTY = 39,
     ELOOP = 40,
     EPROTO = 71,
+    EOVERFLOW = 75,
     EILSEQ = 84,
     EOPNOTSUPP = 95,
     ESTALE = 116,

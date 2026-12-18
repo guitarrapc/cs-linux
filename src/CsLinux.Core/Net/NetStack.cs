@@ -271,6 +271,7 @@ internal sealed partial class NetStack
         if (msg.Length < 8 || msg[0] != 8) return; // echo requests only
         if (dst == GatewayIP || dst == DnsIP)
         {
+            if (msg.Length > MaxPayload) return; // no fragments: a reply beyond the guest's MTU is lost
             var f = Frame(_guestMac, dst, src, ProtoIcmp, msg.Length);
             var p = f.AsSpan(34);
             msg.CopyTo(p);

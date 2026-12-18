@@ -146,10 +146,15 @@ public sealed partial class Machine
         return new Machine(config, snapshot);
     }
 
-    /// <summary>Puts a snapshot's memory and host state in place of the new instance's. The kernel image's own memory is cleared first.</summary>
+    /// <summary>
+    /// Puts a snapshot's memory and host state in place of the new instance's. The UP kernel's
+    /// instance was made without its data segments (<c>InstanceInit.Resume</c>), so its memory is
+    /// still the fresh reservation's zeros; the SMP kernel's CPU 0 initialised its image, which is
+    /// cleared first.
+    /// </summary>
     private unsafe void ApplySnapshot(MachineSnapshot s)
     {
-        new Span<byte>(_memory.Base, checked((int)KernelImageBytesFor(s.Cpus))).Clear();
+        if (s.Cpus > 1) new Span<byte>(_memory.Base, checked((int)KernelImageBytesFor(s.Cpus))).Clear();
         foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
         // Interrupts raised for the saved kernel are gone with their host.
         *(int*)(_memory.Base + _irqWord) = 0;

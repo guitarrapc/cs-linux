@@ -351,24 +351,17 @@ internal sealed partial class HostDirFs : IP9FileSystem
             if (attr.Size is not null) throw P9Errno.EINVAL.Ex();
             return;
         }
+        // A mode that grants the owner write is set before the size, so that making a read-only file
+        // writable and resizing it in one request works; one that takes write away is set after, so
+        // that the open for writing still can.
+        bool modeFirst = attr.Mode is uint m && (m & 0x80) != 0 && (attr.Size is null || TypeOf(fi) != P9FileType.Dir);
+        if (modeFirst) SetMode(local, attr.Mode!.Value);
         if (attr.Size is ulong size)
         {
             using var f = OpenFile(path, FileMode.Open, FileAccess.Write, false);
             f.Truncate(size);
         }
-        if (attr.Mode is uint mode)
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                // The owner's write bit sets or clears read-only; the rest is dropped.
-                var attrs = File.GetAttributes(local);
-                File.SetAttributes(local, (mode & 0x80) != 0 ? attrs & ~FileAttributes.ReadOnly : attrs | FileAttributes.ReadOnly);
-            }
-            else
-            {
-                File.SetUnixFileMode(local, (UnixFileMode)(mode & 0xFFF));
-            }
-        }
+        if (attr.Mode is uint mode && !modeFirst) SetMode(local, mode);
         bool isDir = TypeOf(fi) == P9FileType.Dir;
         if (attr.ATime is DateTime atime)
         {
@@ -379,6 +372,20 @@ internal sealed partial class HostDirFs : IP9FileSystem
         {
             if (isDir) Directory.SetLastWriteTimeUtc(local, mtime);
             else File.SetLastWriteTimeUtc(local, mtime);
+        }
+    }
+
+    private static void SetMode(string local, uint mode)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // The owner's write bit sets or clears read-only; the rest is dropped.
+            var attrs = File.GetAttributes(local);
+            File.SetAttributes(local, (mode & 0x80) != 0 ? attrs & ~FileAttributes.ReadOnly : attrs | FileAttributes.ReadOnly);
+        }
+        else
+        {
+            File.SetUnixFileMode(local, (UnixFileMode)(mode & 0xFFF));
         }
     }
 
