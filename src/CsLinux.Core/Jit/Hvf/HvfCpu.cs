@@ -82,7 +82,11 @@ internal sealed unsafe class HvfCpu
 
     // Counters for CSLINUX_HVF_TRACE.
     private long _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
-    private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE") == "1";
+    private static readonly string? s_traceEnv = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE");
+    private static readonly bool s_trace = s_traceEnv is not (null or "" or "0");
+    /// <summary>CSLINUX_HVF_TRACE=N (N > 1): the first N exits, one line each.</summary>
+    private static readonly long s_traceExits = long.TryParse(s_traceEnv, out long n) && n > 1 ? n : 0;
+    private long _lastReport = Stopwatch.GetTimestamp();
 
     /// <summary>Whether this host can have the machine at all (macOS on arm64).</summary>
     public static bool Supported => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
@@ -281,6 +285,13 @@ internal sealed unsafe class HvfCpu
             ulong ns = (Hv.mach_absolute_time() - t0) * _ticksNumer / _ticksDenom;
             _exits++;
             ulong kind = Ctl(CtlKind);
+            if (_exits <= s_traceExits)
+                Console.Error.WriteLine($"hvf: exit {_exits} kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x} sp {Le64(regs + 248):x} x0 {Le64(regs):x} {ns} ns left {left} pgd {Le64(cpu + CpuPgd):x} pool {_poolNext}");
+            if (s_trace && Stopwatch.GetTimestamp() - _lastReport > Stopwatch.Frequency * 2)
+            {
+                _lastReport = Stopwatch.GetTimestamp();
+                Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}");
+            }
             // The slice's time is its instructions: all of the budget when the timer ended it.
             ulong ran = kind == 2 && slice == left ? left : Math.Min(Math.Max(ns, 1), left);
             left -= ran;
