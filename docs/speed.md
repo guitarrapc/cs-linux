@@ -387,7 +387,7 @@ takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
 - **Limits.** One CPU (the UP kernel), not with `--deterministic`, one such machine per process.
   The executable needs the `com.apple.security.hypervisor` entitlement (an ad hoc signature does);
   `dotnet publish -r osx-arm64` on a Mac signs the binary so. `CSLINUX_HVF_TRACE=1` prints the
-  exits by kind when the machine stops.
+  exits by kind when the machine stops. `Machine.RunsInHypervisor` says whether a machine got the virtual machine.
 
 ## Benchmarks
 

@@ -185,7 +185,7 @@ public sealed unsafe partial class Machine : IDisposable
     internal LinearMemory Memory => _memory;
 
     /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
-    internal bool RunsInHypervisor => _hvf != null;
+    public bool RunsInHypervisor => _hvf != null;
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;
