@@ -1,25 +1,33 @@
 #!/usr/bin/env bash
 # Runs the same guest workloads on cs-linux, go-linux and Rulidot (each one
-# whose command is given) and on the host, and prints a Markdown table of the
-# fastest of RUNS runs, in seconds, for docs/comparison/speed.md.
+# whose command is given), each with its engines, and on the host, and prints
+# Markdown tables of the fastest of RUNS runs, in seconds, for
+# docs/comparison/speed.md.
 #
-#   CSLINUX=path/to/cslinux GOLINUX=path/to/golinux RULIDOT=path/to/Rulidot.Cli \
+#   CSLINUX=path/to/cslinux GOLINUX=path/to/golinux RULIDOT=path/to/rulic \
 #     scripts/bench/compare.sh [-n RUNS] [--dotnet]
+#
+# Columns, where the tool is given:
+#   cs-linux interpreter / JIT     --jit=none / --jit=block
+#   cs-linux hypervisor            --hypervisor, with CSLINUX_HV=1 (macOS on Apple silicon)
+#   go-linux interpreter / JIT     its CLI / its BasicBlockJIT, with GOLINUX_JIT=1: its CLI
+#                                  has no JIT flag, so GOLINUX must be built with
+#                                  scripts/bench/golinux-jit.patch (reads GOLINUX_JIT=block);
+#                                  its JITs run only on arm64 Linux and macOS hosts
+#   Rulidot interpreter / JIT      rulic (its docker-like CLI) with RULIDOT_CPU_BACKEND=none /
+#                                  its default engine
+#   Rulidot hypervisor             RULIDOT_HYPERVISOR=required, with RULIDOT_HV=1 (KVM on
+#                                  Linux x64, Hypervisor.framework on macOS, WHP on Windows)
 #
 # Each time is a whole command: boot, the workload and the stop (the "boot"
 # row is a command that does nothing). The columns take turns: each round
-# runs every column once. "cs-linux" is its interpreter (--jit=none; the
-# CLI's default is --jit=block). With GOLINUX_JIT=1, go-linux also runs with
-# its BasicBlockJIT: its CLI has no JIT flag, so GOLINUX must be built with
-# scripts/bench/golinux-jit.patch (GOLINUX_JIT=block in its environment), and
-# its JITs run only on arm64 Linux and macOS hosts. cs-linux and go-linux run the
-# workloads in the alpine image (from public.ecr.aws: Docker Hub limits
-# anonymous pulls, and go-linux asks the registry on every run); Rulidot in its own Alpine image (its default
-# distro). --dotnet adds the .NET SDK rows (mcr.microsoft.com/dotnet/sdk,
-# 2 GiB of guest memory): they take minutes per run. With them come the
-# ASP.NET Core rows: `dotnet new web`, its build, and `dotnet run` until the
-# app's first answer through a published port (-p WEB_PORT:8080), timed on
-# the host by polling it with curl.
+# runs every column once. Every tool runs the workloads in the same alpine
+# image (from public.ecr.aws: Docker Hub limits anonymous pulls, and go-linux
+# asks the registry on every run). --dotnet adds the .NET SDK rows
+# (mcr.microsoft.com/dotnet/sdk, 2 GiB of guest memory): they take minutes
+# per run. With them come the ASP.NET Core rows: `dotnet new web`, its build,
+# and `dotnet run` until the app's first answer through a published port
+# (-p WEB_PORT:8080), timed on the host by polling it with curl.
 set -euo pipefail
 
 RUNS=3
@@ -48,20 +56,37 @@ LABEL_loop='shell loop, 100,000 iterations'
 LABEL_sha256='`dd 32M \| sha256sum`'
 LABEL_gzip='`seq 1000000 \| gzip \| gunzip`'
 
-# The commands, one per column: "name|command prefix" where the workload is
-# appended as one argument.
-COLS=()
-if [ -n "${CSLINUX:-}" ]; then
-  COLS+=("cs-linux|$CSLINUX --jit=none --image $IMAGE -m $MEM -c")
-  COLS+=("cs-linux --jit=block|$CSLINUX --jit=block --image $IMAGE -m $MEM -c")
-fi
-[ -n "${GOLINUX:-}" ] && COLS+=("go-linux|$GOLINUX run -m $MEM $IMAGE sh -c")
-[ -n "${GOLINUX:-}" ] && [ "${GOLINUX_JIT:-}" = 1 ] &&
-  COLS+=("go-linux BasicBlockJIT|env GOLINUX_JIT=block $GOLINUX run -m $MEM $IMAGE sh -c")
-[ -n "${RULIDOT:-}" ] && COLS+=("Rulidot|$RULIDOT --mem $MEM --no-net --exec")
+# cols IMAGE MEM [PORT]: the commands, one per column, into COLS, as
+# "name|command prefix" where the workload is appended as one argument (with
+# PORT, the guest's port 8080 is published on the host's PORT).
+cols() {
+  local img="$1" mem="$2" port="${3:-}" cp="" gp="" rp=""
+  [ -n "$port" ] && { cp="-p $port:8080"; gp="-p $port:8080"; rp="-p $port:8080"; }
+  COLS=()
+  if [ -n "${CSLINUX:-}" ]; then
+    COLS+=("cs-linux interpreter|$CSLINUX --jit=none --image $img -m $mem $cp -c")
+    COLS+=("cs-linux JIT|$CSLINUX --jit=block --image $img -m $mem $cp -c")
+    [ "${CSLINUX_HV:-}" = 1 ] &&
+      COLS+=("cs-linux hypervisor|$CSLINUX --hypervisor --image $img -m $mem $cp -c")
+  fi
+  if [ -n "${GOLINUX:-}" ]; then
+    COLS+=("go-linux interpreter|$GOLINUX run -m $mem $gp $img sh -c")
+    [ "${GOLINUX_JIT:-}" = 1 ] &&
+      COLS+=("go-linux JIT|env GOLINUX_JIT=block $GOLINUX run -m $mem $gp $img sh -c")
+  fi
+  if [ -n "${RULIDOT:-}" ]; then
+    COLS+=("Rulidot interpreter|env RULIDOT_CPU_BACKEND=none $RULIDOT run --rm -m ${mem}m $rp $img sh -c")
+    COLS+=("Rulidot JIT|$RULIDOT run --rm -m ${mem}m $rp $img sh -c")
+    [ "${RULIDOT_HV:-}" = 1 ] &&
+      COLS+=("Rulidot hypervisor|env RULIDOT_HYPERVISOR=required $RULIDOT run --rm -m ${mem}m $rp $img sh -c")
+  fi
+  return 0
+}
+cols "$IMAGE" "$MEM"
 COLS+=("host|sh -c")
 
-now() { date +%s.%N; }
+# macOS's date has no %N.
+if [ "$(date +%N)" = N ]; then now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; else now() { date +%s.%N; }; fi
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
@@ -114,14 +139,8 @@ t() { s=$(date +%s.%N); "$@" >/dev/null 2>&1 || { echo "$1 FAIL"; return; }; e=$
 t dotnet --version && t dotnet new console -o app && cd app && t dotnet build && t dotnet run'
   names=('`dotnet --version`' '`dotnet new console`' '`dotnet build`' '`dotnet run`')
   declare -A RES
-  DCOLS=()
-  if [ -n "${CSLINUX:-}" ]; then
-    DCOLS+=("cs-linux|$CSLINUX --jit=none --image $SDK -m 2048 -c")
-    DCOLS+=("cs-linux --jit=block|$CSLINUX --jit=block --image $SDK -m 2048 -c")
-  fi
-  [ -n "${GOLINUX:-}" ] && DCOLS+=("go-linux|$GOLINUX run -m 2048 $SDK sh -c")
-  [ -n "${GOLINUX:-}" ] && [ "${GOLINUX_JIT:-}" = 1 ] &&
-    DCOLS+=("go-linux BasicBlockJIT|env GOLINUX_JIT=block $GOLINUX run -m 2048 $SDK sh -c")
+  cols "$SDK" 2048
+  DCOLS=("${COLS[@]}")
   command -v dotnet >/dev/null && DCOLS+=("host|bash -c")
   echo
   header="| |"; rule="| --- |"
@@ -169,17 +188,14 @@ t dotnet new web -o app && cd app && t dotnet build && echo run && exec dotnet r
     rm -f "$log"
   }
   wnames=('`dotnet new web`' '`dotnet build` (web)' '`dotnet run` to the first response' 'a later request')
+  cols "$SDK" 2048 "$WEB_PORT"
   WCOLS=()
+  for col in "${COLS[@]}"; do WCOLS+=("${col%%|*}|8080|${col#*|}"); done
   if [ -n "${CSLINUX:-}" ]; then
-    WCOLS+=("cs-linux|8080|$CSLINUX --jit=none --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
-    WCOLS+=("cs-linux --jit=block|8080|$CSLINUX --jit=block --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
     # Roslyn compiles on several threads: the SMP kernel, one guest CPU per host core (at most 4).
-    cpus=$(nproc); [ "$cpus" -gt 4 ] && cpus=4
-    [ "$cpus" -gt 1 ] && WCOLS+=("cs-linux --jit=block --cpus $cpus|8080|$CSLINUX --jit=block --cpus $cpus --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
+    cpus=$(nproc 2>/dev/null || sysctl -n hw.ncpu); [ "$cpus" -gt 4 ] && cpus=4
+    [ "$cpus" -gt 1 ] && WCOLS+=("cs-linux JIT --cpus $cpus|8080|$CSLINUX --jit=block --cpus $cpus --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
   fi
-  [ -n "${GOLINUX:-}" ] && WCOLS+=("go-linux|8080|$GOLINUX run -m 2048 -p $WEB_PORT:8080 $SDK sh -c")
-  [ -n "${GOLINUX:-}" ] && [ "${GOLINUX_JIT:-}" = 1 ] &&
-    WCOLS+=("go-linux BasicBlockJIT|8080|env GOLINUX_JIT=block $GOLINUX run -m 2048 -p $WEB_PORT:8080 $SDK sh -c")
   command -v dotnet >/dev/null && WCOLS+=("host|$WEB_PORT|bash -c")
   echo
   header="| |"; rule="| --- |"

@@ -98,6 +98,8 @@ if [ "$code" != 0 ]; then
   dmesg 2>/dev/null | grep -i -E "killed process|out of memory|segfault|traps:|unhandled" | tail -10 || true
   # Crashed processes (MSBuild nodes, the compiler server, ILLink) leave no "error" line.
   grep -a -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/part.log | head -20 || true
+  # A crashed compiler (clang, lld) prints its own stack dump: what it was doing and where.
+  grep -a -n -A30 "Stack dump:\|PLEASE submit a bug report" /w/part.log | grep -a -v "Program arguments" | cut -c1-300 | head -80 || true
 fi
 if [ "$code" != 0 ]; then
   # The first errors with what led to them (NuGet's retries name the URL), without stack frames.

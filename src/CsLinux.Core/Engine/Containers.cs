@@ -742,13 +742,13 @@ public sealed partial class DockerEngine
         var conn = w.Connection;
         if (r.Flag("stdin") && stdin != null)
         {
-            _ = Task.Run(() =>
+            _ = Task.Run(async () =>
             {
                 var buf = new byte[16384];
                 try
                 {
                     int n;
-                    while ((n = conn.Read(buf)) > 0) stdin.Write(buf.AsSpan(0, n));
+                    while ((n = await conn.ReadAsync(buf).ConfigureAwait(false)) > 0) stdin.Write(buf.AsSpan(0, n));
                 }
                 catch (Exception)
                 {

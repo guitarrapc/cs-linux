@@ -46,7 +46,7 @@ public sealed partial class Machine
         using var abandon = cancellationToken.Register(conn.Reset);
         try
         {
-            return await Task.Run(() => GuestProcess.Start(conn, command), CancellationToken.None).ConfigureAwait(false);
+            return await GuestProcess.StartAsync(conn, command).ConfigureAwait(false);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -72,8 +72,8 @@ public sealed partial class Machine
         p.CloseStdin();
         using var kill = ct.Register(() => Kill(p));
         var budget = new OutputBudget(_config.MaxExecOutputBytes, () => Kill(p));
-        var stdout = Task.Run(() => budget.ReadAll(p.Stdout), CancellationToken.None);
-        var stderr = Task.Run(() => budget.ReadAll(p.Stderr), CancellationToken.None);
+        var stdout = budget.ReadAllAsync(p.Stdout);
+        var stderr = budget.ReadAllAsync(p.Stderr);
         GuestExitStatus status;
         try
         {
@@ -105,12 +105,13 @@ public sealed partial class Machine
         private int _exceeded;
         public bool Exceeded => Volatile.Read(ref _exceeded) != 0;
 
-        public string ReadAll(Stream s)
+        /// <summary>Reads a stream to its end; it holds no thread while the program is quiet.</summary>
+        public async Task<string> ReadAllAsync(Stream s)
         {
             var kept = new MemoryStream();
             var buf = new byte[16384];
             int n;
-            while ((n = s.Read(buf)) > 0)
+            while ((n = await s.ReadAsync(buf).ConfigureAwait(false)) > 0)
             {
                 if (_limited)
                 {

@@ -240,6 +240,8 @@ public sealed class VsockConnection : Stream
     private readonly TaskCompletionSource _established = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Exception? _error; // why the connection ended; null while it lives
     private bool _connected;
+    /// <summary>Wakes async readers and writers, as Monitor.PulseAll wakes the others.</summary>
+    private AsyncSignal _changed;
 
     // Receiving: what the guest sent and Read has not taken.
     private readonly Queue<byte[]> _rx = new();
@@ -308,6 +310,7 @@ public sealed class VsockConnection : Stream
             _established.TrySetException(_error);
         }
         Monitor.PulseAll(_lock);
+        _changed.Set();
     }
 
     /// <summary>Takes one packet of the connection; returns whether the connection is over.</summary>
@@ -360,6 +363,7 @@ public sealed class VsockConnection : Stream
                     break;
             }
             Monitor.PulseAll(_lock);
+            _changed.Set();
             return false;
         }
     }
@@ -370,35 +374,59 @@ public sealed class VsockConnection : Stream
         if (buffer.IsEmpty) return 0;
         lock (_lock)
         {
-            while (_rxBytes == 0)
-            {
-                if (_closed) throw VsockException.Closed();
-                if (_error is EndOfStreamException || _peerSendDone) return 0;
-                if (_error is not null) throw _error;
-                Monitor.Wait(_lock);
-            }
-            int n = 0;
-            while (n < buffer.Length && _rx.Count > 0)
-            {
-                var head = _rx.Peek();
-                int take = Math.Min(head.Length - _rxOffset, buffer.Length - n);
-                head.AsSpan(_rxOffset, take).CopyTo(buffer[n..]);
-                n += take;
-                _rxOffset += take;
-                if (_rxOffset == head.Length)
-                {
-                    _rx.Dequeue();
-                    _rxOffset = 0;
-                }
-            }
-            _rxBytes -= n;
-            _fwdCnt += (uint)n;
-            // Tell the guest about the room once a quarter of the window was taken since it
-            // last heard, so a stream costs few updates.
-            if (_error is null && _fwdCnt - _fwdCntSent >= VsockHost.ReceiveWindow / 4)
-                Send(VsockHost.OpCreditUpdate, 0, []);
+            int n;
+            while (!TryRead(buffer, out n)) Monitor.Wait(_lock);
             return n;
         }
+    }
+
+    /// <summary>Reads what the guest sent without holding a thread while nothing arrived.</summary>
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+    {
+        if (buffer.IsEmpty) return 0;
+        while (true)
+        {
+            Task changed;
+            lock (_lock)
+            {
+                if (TryRead(buffer.Span, out int n)) return n;
+                changed = _changed.Next();
+            }
+            await changed.WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Takes what the guest sent, or the end; false when the reader has to wait. The lock is held.</summary>
+    private bool TryRead(Span<byte> buffer, out int n)
+    {
+        n = 0;
+        if (_rxBytes == 0)
+        {
+            if (_closed) throw VsockException.Closed();
+            if (_error is EndOfStreamException || _peerSendDone) return true;
+            if (_error is not null) throw _error;
+            return false;
+        }
+        while (n < buffer.Length && _rx.Count > 0)
+        {
+            var head = _rx.Peek();
+            int take = Math.Min(head.Length - _rxOffset, buffer.Length - n);
+            head.AsSpan(_rxOffset, take).CopyTo(buffer[n..]);
+            n += take;
+            _rxOffset += take;
+            if (_rxOffset == head.Length)
+            {
+                _rx.Dequeue();
+                _rxOffset = 0;
+            }
+        }
+        _rxBytes -= n;
+        _fwdCnt += (uint)n;
+        // Tell the guest about the room once a quarter of the window was taken since it
+        // last heard, so a stream costs few updates.
+        if (_error is null && _fwdCnt - _fwdCntSent >= VsockHost.ReceiveWindow / 4)
+            Send(VsockHost.OpCreditUpdate, 0, []);
+        return true;
     }
 
     /// <summary>Sends bytes to the guest, waiting for its credit as needed.</summary>
@@ -408,23 +436,59 @@ public sealed class VsockConnection : Stream
         {
             while (!buffer.IsEmpty)
             {
-                if (_closed || _sendDone) throw VsockException.Closed();
-                if (_error is EndOfStreamException || _peerRecvDone) throw VsockException.PeerClosedReceive();
-                if (_error is not null) throw _error;
-                int credit = (int)(_peerBufAlloc - (_txCnt - _peerFwdCnt));
-                if (credit <= 0)
+                int n = TrySend(buffer);
+                if (n == 0)
                 {
-                    // Ask the guest for its counters again until a packet of it arrives.
-                    Send(VsockHost.OpCreditRequest, 0, []);
                     Monitor.Wait(_lock, CreditRetry);
                     continue;
                 }
-                int n = Math.Min(Math.Min(buffer.Length, _maxPayload), credit);
-                _txCnt += (uint)n;
-                Send(VsockHost.OpReadWrite, 0, buffer[..n]);
                 buffer = buffer[n..];
             }
         }
+    }
+
+    /// <summary>Sends bytes to the guest without holding a thread while it waits for the guest's credit.</summary>
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+    {
+        while (!buffer.IsEmpty)
+        {
+            Task changed;
+            lock (_lock)
+            {
+                while (!buffer.IsEmpty)
+                {
+                    int n = TrySend(buffer.Span);
+                    if (n == 0) break;
+                    buffer = buffer[n..];
+                }
+                if (buffer.IsEmpty) return;
+                changed = _changed.Next();
+            }
+            // As Write: the credit request goes again until a packet of the guest arrives.
+            await Task.WhenAny(changed, Task.Delay(CreditRetry, ct)).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
+    /// <summary>
+    /// Sends as much of <paramref name="buffer"/> as the guest's credit allows in one packet;
+    /// 0 when it has none, after asking it for its counters again. The lock is held.
+    /// </summary>
+    private int TrySend(ReadOnlySpan<byte> buffer)
+    {
+        if (_closed || _sendDone) throw VsockException.Closed();
+        if (_error is EndOfStreamException || _peerRecvDone) throw VsockException.PeerClosedReceive();
+        if (_error is not null) throw _error;
+        int credit = (int)(_peerBufAlloc - (_txCnt - _peerFwdCnt));
+        if (credit <= 0)
+        {
+            Send(VsockHost.OpCreditRequest, 0, []);
+            return 0;
+        }
+        int n = Math.Min(Math.Min(buffer.Length, _maxPayload), credit);
+        _txCnt += (uint)n;
+        Send(VsockHost.OpReadWrite, 0, buffer[..n]);
+        return n;
     }
 
     /// <summary>Tells the guest the host sends no more: its reader sees end of file.</summary>
@@ -436,6 +500,7 @@ public sealed class VsockConnection : Stream
             _sendDone = true;
             if (_error is null) Send(VsockHost.OpShutdown, VsockHost.ShutdownSend, []);
             Monitor.PulseAll(_lock);
+            _changed.Set();
         }
     }
 
@@ -465,6 +530,7 @@ public sealed class VsockConnection : Stream
             alive = _error is null;
             if (alive) Send(VsockHost.OpShutdown, VsockHost.ShutdownReceive | VsockHost.ShutdownSend, []);
             Monitor.PulseAll(_lock);
+            _changed.Set();
         }
         if (!alive)
         {
@@ -489,9 +555,7 @@ public sealed class VsockConnection : Stream
     public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
     public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
-    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => new(Task.Run(() => Read(buffer.Span), ct));
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) => WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
-    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => new(Task.Run(() => Write(buffer.Span), ct));
     public override void Flush() { }
     public override bool CanRead => true;
     public override bool CanWrite => true;

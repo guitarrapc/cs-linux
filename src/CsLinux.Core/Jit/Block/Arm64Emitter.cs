@@ -358,6 +358,8 @@ internal sealed class Arm64Emitter
     {
         var a = _a;
         a.Nop();
+        Span<bool> check = _blocks.Length <= 256 ? stackalloc bool[_blocks.Length] : new bool[_blocks.Length];
+        NativeEmitter.BudgetChecks(_blocks, _returns, check);
         for (_bi = 0; _bi < _blocks.Length; _bi++)
         {
             (_pc0, _insns) = _blocks[_bi];
@@ -371,12 +373,16 @@ internal sealed class Arm64Emitter
             int n = _n;
             // The budget, without the flags (the guest's): negative is out. TBNZ reaches 32 KiB:
             // to a b to the cold path placed between blocks nearby (PlaceOuts).
+            // Only where a way in the region may come back (NativeEmitter.BudgetChecks).
             a.SubImm(Budget, Budget, n);
-            int @out = a.NewLabel();
-            if (_outs.Count == 0) _outsFrom = a.Count;
-            a.Tbnz(Budget, 63, @out);
-            _outs.Add((@out, nob));
-            _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: n, P: pc0));
+            if (check[_bi])
+            {
+                int @out = a.NewLabel();
+                if (_outs.Count == 0) _outsFrom = a.Count;
+                a.Tbnz(Budget, 63, @out);
+                _outs.Add((@out, nob));
+                _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: n, P: pc0));
+            }
             bool ended = false;
             for (_k = 0; _k < _n; _k++) ended = Insn(_insns[_k]);
             if (!ended) ExitNext(_pc0 + 4 * (ulong)_n, end: true);
@@ -675,6 +681,7 @@ internal sealed class Arm64Emitter
         long slot = _code.NewSlot(3);
         if (slot == 0)
         {
+            Untag();
             JumpEntry(T2);
             Chain(T2);
             return;
@@ -707,9 +714,18 @@ internal sealed class Arm64Emitter
             a.Ldr(T0, Ip0, 24);
             a.Br(T0);
             a.Bind(other);
+            // A tagged target matches no slot (they hold untagged pcs) and is untagged here only.
+            Untag();
             JumpEntry(T2);
             Link(T2, Ip0, dynamic: true);
         });
+    }
+
+    /// <summary>TBI: the top byte of the branch target in x17 is not part of it (A64.Untag). Uses T0.</summary>
+    private void Untag()
+    {
+        _a.Sbfx(T0, Ip1, 0, 56);
+        _a.And(Ip1, Ip1, T0);
     }
 
     /// <summary>
@@ -873,10 +889,10 @@ internal sealed class Arm64Emitter
                 return CondBranch(i);
             case Op.BR:
             {
+                // TBI: the top byte of a branch target is not part of it (A64.Untag), taken off
+                // where a target is looked up (ExitDynamic's cold part).
                 int t = R(i.Rn, Ip1);
-                // TBI: the top byte of a branch target is not part of it (A64.Untag).
-                a.Sbfx(T0, t, 0, 56);
-                a.And(Ip1, t, T0);
+                if (t != Ip1) a.Mov(Ip1, t);
                 if (Bits(w, 24, 21) == 1)
                 {
                     a.MovImm(Map[30], Pc + 4);
