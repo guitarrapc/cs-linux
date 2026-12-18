@@ -69,15 +69,37 @@ for s in $parts; do
   [ "$code" = 0 ] || break
 done
 kill "$mon" 2>/dev/null || true
-if [ "$code" != 0 ]; then dmesg 2>/dev/null | grep -i -E "killed process|out of memory" | tail -5 || true; fi
+if [ "$code" != 0 ]; then
+  dmesg 2>/dev/null | grep -i -E "killed process|out of memory|segfault|traps:|unhandled" | tail -10 || true
+  # Crashed processes (MSBuild nodes, the compiler server, ILLink) leave no "error" line.
+  grep -a -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/build.log | head -20 || true
+fi
 if [ "$code" != 0 ]; then
   # The first errors with what led to them (NuGet's retries name the URL), without stack frames.
-  grep -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/build.log | grep -v -E "^[0-9]+: +at " | head -60 || true
-  first=$(grep -n -m1 -E "error" /w/build.log | cut -d: -f1)
+  grep -a -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/build.log | grep -v -E "^[0-9]+: +at " | head -60 || true
+  first=$(grep -a -n -m1 -E "error" /w/build.log | cut -d: -f1)
   [ -n "$first" ] && sed -n "$(( first > 20 ? first - 20 : 1 )),$(( first + 10 ))p" /w/build.log
 fi
 tail -15 /w/build.log
 find artifacts/bin -maxdepth 3 -type d | head -20
+# The tests of the libraries named in $dir/tests (scripts/runtime-build.sh: CSLINUX_RUNTIME_TESTS),
+# each with its own log; the summary lines show what ran and failed.
+if [ "$code" = 0 ] && [ -s "$dir/tests" ]; then
+  for lib in $(cat "$dir/tests"); do
+    proj=$(find "src/libraries/$lib/tests" -name "$lib.Tests.csproj" 2>/dev/null | head -1)
+    [ -n "$proj" ] || { echo "runtime-test $lib: no $lib.Tests.csproj"; code=1; continue; }
+    step "test $lib"
+    t=$(now)
+    set +e
+    ./dotnet.sh build "$proj" -c Release /t:Test /m:2 /nr:false > "/w/test-$lib.log" 2>&1
+    tc=$?
+    set -e
+    pkill -f "MSBuild.dll|VBCSCompiler" 2>/dev/null || true
+    echo "runtime-test $lib: $(( $(now) - t )) s, exit $tc"
+    grep -a -E "Total: [0-9]+|Tests run:|\[FAIL\]|error :" "/w/test-$lib.log" | grep -v -E "^ +at " | head -30 || true
+    [ "$tc" = 0 ] || { tail -20 "/w/test-$lib.log"; code=1; }
+  done
+fi
 # MSBuild's and the compiler servers' processes keep files open on the disk.
 [ -x .dotnet/dotnet ] && .dotnet/dotnet build-server shutdown >/dev/null 2>&1 || true
 pkill -f "MSBuild.dll|VBCSCompiler|dotnet" 2>/dev/null || true

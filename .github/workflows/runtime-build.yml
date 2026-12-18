@@ -21,6 +21,9 @@ on:
       runner:
         description: "runner label"
         default: ubuntu-latest
+      tests:
+        description: "libraries whose tests run after the build (e.g. System.Collections System.Text.Json)"
+        default: ""
       env:
         description: "extra host environment for cslinux, space-separated NAME=value (e.g. CSLINUX_BBJIT_ARENA=cpu)"
         default: ""
@@ -65,6 +68,7 @@ jobs:
           CSLINUX_RUNTIME_CPUS: ${{ inputs.cpus || '4' }}
           CSLINUX_RUNTIME_TIMEOUT: "20000"
           EXTRA_ENV: ${{ inputs.env }}
+          CSLINUX_RUNTIME_TESTS: ${{ inputs.tests }}
         run: |
           set -o pipefail
           for kv in $EXTRA_ENV; do export "${kv?}"; done
@@ -75,4 +79,4 @@ jobs:
           start=$(date +%s)
           scripts/runtime-build.sh out-aot/cslinux "$dir/runtime.img" "$REF" "$SUBSETS" | tee build.txt
           echo "### dotnet/runtime $REF: $SUBSETS in $(( $(date +%s) - start )) s (guest CPUs: $CSLINUX_RUNTIME_CPUS${EXTRA_ENV:+, $EXTRA_ENV})" >> "$GITHUB_STEP_SUMMARY"
-          grep -E "^(apt-get install|git clone|build.sh[^:]*):" build.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^(apt-get install|git clone|build.sh[^:]*|runtime-test [^:]*):" build.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
