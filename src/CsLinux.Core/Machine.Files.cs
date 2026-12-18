@@ -83,12 +83,9 @@ public sealed partial class Machine
                 p.CloseStdin();
             }
         }, CancellationToken.None);
-        var output = Task.Run(() =>
-        {
-            if (stdout is not null) p.Stdout.CopyTo(stdout);
-            else p.Stdout.CopyTo(Stream.Null);
-        }, CancellationToken.None);
-        var error = Task.Run(() => new StreamReader(p.Stderr).ReadToEnd(), CancellationToken.None);
+        // The program's output is read without holding threads while it runs.
+        var output = p.Stdout.CopyToAsync(stdout ?? Stream.Null);
+        var error = new StreamReader(p.Stderr).ReadToEndAsync();
         GuestExitStatus status;
         try
         {

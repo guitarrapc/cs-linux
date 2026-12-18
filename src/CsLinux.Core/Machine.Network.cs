@@ -46,20 +46,17 @@ public sealed partial class Machine
         try
         {
             using var abandon = cancellationToken.Register(conn.Reset);
-            errno = await Task.Run(() =>
-            {
-                // No time limit of the guest's own (0): the token ends the wait by resetting the connection.
-                var request = new WireEncoder().String(network).String(address).U64(0).ToArray();
-                conn.Write(Frame(Wire.Dial, request));
-                Span<byte> header = stackalloc byte[Wire.HeaderBytes];
-                conn.ReadExactly(header);
-                uint op = BinaryPrimitives.ReadUInt32LittleEndian(header);
-                uint size = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
-                if (op != Wire.Reply || size < 4 || size > 64) throw new IOException("the guest's end answered a connection with something else");
-                var payload = new byte[size];
-                conn.ReadExactly(payload);
-                return BinaryPrimitives.ReadUInt32LittleEndian(payload);
-            }, CancellationToken.None).ConfigureAwait(false);
+            // No time limit of the guest's own (0): the token ends the wait by resetting the connection.
+            var request = new WireEncoder().String(network).String(address).U64(0).ToArray();
+            await conn.WriteAsync(Frame(Wire.Dial, request)).ConfigureAwait(false);
+            var header = new byte[Wire.HeaderBytes];
+            await conn.ReadExactlyAsync(header).ConfigureAwait(false);
+            uint op = BinaryPrimitives.ReadUInt32LittleEndian(header);
+            uint size = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8));
+            if (op != Wire.Reply || size < 4 || size > 64) throw new IOException("the guest's end answered a connection with something else");
+            var payload = new byte[size];
+            await conn.ReadExactlyAsync(payload).ConfigureAwait(false);
+            errno = BinaryPrimitives.ReadUInt32LittleEndian(payload);
         }
         catch (Exception e)
         {
@@ -203,8 +200,8 @@ public sealed partial class Machine
 public sealed class GuestConnection : Stream
 {
     private readonly VsockConnection _conn;
-    private readonly object _readLock = new();
-    private readonly object _writeLock = new();
+    /// <summary>One reader and one writer of datagrams at a time: each is a length and its bytes on the stream.</summary>
+    private readonly SemaphoreSlim _reading = new(1, 1), _writing = new(1, 1);
     private byte[]? _datagram;
 
     internal GuestConnection(VsockConnection conn, string network, string address, bool datagrams)
@@ -227,7 +224,8 @@ public sealed class GuestConnection : Stream
     public override int Read(Span<byte> buffer)
     {
         if (!IsDatagram) return _conn.Read(buffer);
-        lock (_readLock)
+        _reading.Wait();
+        try
         {
             Span<byte> length = stackalloc byte[2];
             int got = _conn.Read(length);
@@ -240,11 +238,39 @@ public sealed class GuestConnection : Stream
             datagram.AsSpan(0, copied).CopyTo(buffer);
             return copied;
         }
+        finally
+        {
+            _reading.Release();
+        }
     }
 
     public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        => IsDatagram ? new(Task.Run(() => Read(buffer.Span), cancellationToken)) : _conn.ReadAsync(buffer, cancellationToken);
+
+    /// <summary>Reads without holding a thread while nothing arrived.</summary>
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (!IsDatagram) return await _conn.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        await _reading.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var length = new byte[2];
+            int got = await _conn.ReadAsync(length, cancellationToken).ConfigureAwait(false);
+            if (got == 0) return 0;
+            // The rest of a datagram follows its length at once; it is read whole so the next one starts in place.
+            if (got == 1) await _conn.ReadExactlyAsync(length.AsMemory(1), CancellationToken.None).ConfigureAwait(false);
+            int n = BinaryPrimitives.ReadUInt16LittleEndian(length);
+            var datagram = _datagram ??= new byte[Machine.MaxDatagram];
+            await _conn.ReadExactlyAsync(datagram.AsMemory(0, n), CancellationToken.None).ConfigureAwait(false);
+            int copied = Math.Min(n, buffer.Length);
+            datagram.AsMemory(0, copied).CopyTo(buffer);
+            return copied;
+        }
+        finally
+        {
+            _reading.Release();
+        }
+    }
+
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
     public override void Write(ReadOnlySpan<byte> buffer)
@@ -254,17 +280,52 @@ public sealed class GuestConnection : Stream
             _conn.Write(buffer);
             return;
         }
-        if (buffer.Length > Machine.MaxDatagram) throw new ArgumentException($"a datagram of {buffer.Length} bytes is larger than {Machine.MaxDatagram}", nameof(buffer));
-        var framed = new byte[2 + buffer.Length];
-        BinaryPrimitives.WriteUInt16LittleEndian(framed, (ushort)buffer.Length);
-        buffer.CopyTo(framed.AsSpan(2));
-        lock (_writeLock) _conn.Write(framed);
+        var framed = Framed(buffer);
+        _writing.Wait();
+        try
+        {
+            _conn.Write(framed);
+        }
+        finally
+        {
+            _writing.Release();
+        }
     }
 
     public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
-    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-        => new(Task.Run(() => Write(buffer.Span), cancellationToken));
+
+    /// <summary>Writes without holding a thread while the guest has no room.</summary>
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (!IsDatagram)
+        {
+            await _conn.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        var framed = Framed(buffer.Span);
+        await _writing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // Whole, as a datagram goes: a part of one would end the framing of the rest.
+            await _conn.WriteAsync(framed, CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writing.Release();
+        }
+    }
+
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    /// <summary>A datagram as the stream carries it: its length (2 bytes, little-endian), then its bytes.</summary>
+    private static byte[] Framed(ReadOnlySpan<byte> datagram)
+    {
+        if (datagram.Length > Machine.MaxDatagram) throw new ArgumentException($"a datagram of {datagram.Length} bytes is larger than {Machine.MaxDatagram}", "buffer");
+        var framed = new byte[2 + datagram.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(framed, (ushort)datagram.Length);
+        datagram.CopyTo(framed.AsSpan(2));
+        return framed;
+    }
 
     /// <summary>Ends the host's side of the connection; the guest's server reads end of file.</summary>
     public void ShutdownWrite() => _conn.CloseWrite();
