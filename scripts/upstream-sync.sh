@@ -4,6 +4,11 @@
 # what changed. The issue is the work item for catching up: updating
 # docs/comparison, porting what applies, and moving the recorded commit forward.
 #
+# Each entry may set "kind": "port" (default) is a project this repository follows
+# and ports from; "competitor" is a project we compare against and must stay ahead
+# of on speed, so its issue asks for the comparison rows ("doc") and the speed
+# workloads ("speed") instead.
+#
 # Usage: scripts/upstream-sync.sh [--dry-run]
 # Needs: gh (GH_TOKEN or GITHUB_TOKEN with issues: write), jq.
 # Env:   GITHUB_REPOSITORY (owner/name of this repository; defaults to the origin remote)
@@ -32,7 +37,7 @@ ensure_label() {
 
 # Writes the issue body for one upstream to stdout.
 render_body() {
-  local up="$1" branch="$2" base="$3" head="$4" cmp="$5" tags="$6"
+  local up="$1" branch="$2" base="$3" head="$4" cmp="$5" tags="$6" kind="$7" doc="$8" speed="$9"
   local ahead files_total
   ahead="$(jq '.ahead_by' <<<"$cmp")"
   files_total="$(jq '.files | length' <<<"$cmp")"
@@ -98,6 +103,16 @@ MD
   echo
 
   local hints
+  if [[ "$kind" == "competitor" ]]; then
+  hints="$(jq -r --arg tags "$tags" --arg doc "$doc" --arg speed "$speed" '
+    [.files[].filename] as $f |
+    [ (if $tags != "" then "- New release tag: re-run the workloads in `\($speed)` against it." else empty end),
+      (if any($f[]; test("perf|bench|[Pp]erformance")) then "- Their performance docs or benchmarks changed: compare their numbers with ours in `\($speed)`." else empty end),
+      (if any($f[]; test("(^|/)(cpu|[Jj]it|[Ee]ngine|[Hh]ypervisor|[Kk]vm|[Hh]vf|[Ww]hp)")) then "- Their CPU engine or hypervisor code changed: this can move speed; re-measure and read what they did (ideas to adopt)." else empty end),
+      (if any($f[]; test("^README\\.md$|^docs/")) then "- Their README or docs changed: update the rows in `\($doc)`." else empty end),
+      (if any($f[]; test("^kernel/")) then "- Their kernel patches changed: check `\($doc)` and whether linuxwasm2cs should follow." else empty end)
+    ] | .[]' <<<"$cmp")"
+  else
   hints="$(jq -r '
     [.files[].filename] as $f |
     [ (if any($f[]; test("^README\\.md$")) then "- Upstream `README.md` changed: our README mirrors it section by section; port the change." else empty end),
@@ -105,6 +120,7 @@ MD
       (if any($f[]; test("^\\.github/")) then "- Upstream CI or release workflows changed: check whether ours should follow (see `docs/github-actions.md`)." else empty end),
       (if any($f[]; test("_test\\.go$")) then "- Upstream tests changed: they may describe behavior we should match or test too." else empty end)
     ] | .[]' <<<"$cmp")"
+  fi
   if [[ -n "$hints" ]]; then
     echo "### Hints"
     echo
@@ -112,6 +128,22 @@ MD
     echo
   fi
 
+  if [[ "$kind" == "competitor" ]]; then
+  cat <<MD
+### How to close this issue
+
+\`$up\` is a competitor, not a project we port from: this repository must stay faster than it.
+
+1. Read each commit and decide what it means: a feature or design change to note, a speed change to measure, an idea worth trying here, or nothing.
+2. Update the rows it affects in \`$doc\` (English).
+3. When the commits can change speed (CPU engine, JIT, hypervisor, start-up, a release), run the workloads in \`$speed\` on its new version and on this repository's main, side by side, and add the results there with the versions used. If it is now ahead on any workload, open an issue for closing that gap and link it here.
+4. In the last pull request, move \`commit\` for \`$up\` in \`docs/comparison/upstream.json\` to the commit that was reviewed, update "Versions compared" in \`docs/comparison/README.md\`, and write \`Closes #<this issue>\` in its description.
+
+If it moves again before this is closed, this issue is updated in place.
+This issue is opened and updated by \`.github/workflows/upstream-sync.yml\`.
+MD
+    return
+  fi
   cat <<MD
 ### How to close this issue
 
@@ -130,6 +162,9 @@ for ((i = 0; i < count; i++)); do
   up="$(jq -r ".upstreams[$i].repository" "$config")"
   base="$(jq -r ".upstreams[$i].commit" "$config")"
   branch="$(jq -r ".upstreams[$i].branch // empty" "$config")"
+  kind="$(jq -r ".upstreams[$i].kind // \"port\"" "$config")"
+  doc="$(jq -r ".upstreams[$i].doc // \"docs/comparison/\"" "$config")"
+  speed="$(jq -r ".upstreams[$i].speed // \"docs/comparison/\"" "$config")"
   [[ -z "$branch" ]] && branch="$(gh api "repos/$up" --jq .default_branch)"
 
   head="$(gh api "repos/$up/commits/$branch" --jq .sha)"
@@ -166,7 +201,7 @@ for ((i = 0; i < count; i++)); do
     jq -r --argjson s "$shas" --arg up "$up" '.[] | select(.commit.sha as $c | $s | index($c)) | "- [`\(.name)`](https://github.com/\($up)/releases/tag/\(.name))"')"
 
   title="Catch up with $up: $ahead new commit(s) (${base:0:7}..${head:0:7})"
-  body="$(render_body "$up" "$branch" "$base" "$head" "$cmp" "$tags")"
+  body="$(render_body "$up" "$branch" "$base" "$head" "$cmp" "$tags" "$kind" "$doc" "$speed")"
   if (( ${#body} > 60000 )); then
     body="${body:0:60000}"$'\n\n(truncated)'
   fi
