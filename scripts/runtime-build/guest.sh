@@ -61,7 +61,9 @@ for s in $parts; do
   # Managed parts: fewer MSBuild nodes and none that outlive the part. libs.oob runs ApiCompat
   # inside the main MSBuild process (1.6 GB), which was killed for memory with 4 and with 3 nodes.
   case $s in *.native) m="" ;; libs.oob) m="/m:1" ;; *) m="/m:3" ;; esac
-  ./build.sh -subset "$s" "$@" /nr:false $m >> /w/build.log 2>&1
+  from=$(( $(wc -l < /w/build.log) + 1 ))
+  # -bl: artifacts/log/<config>/Build.binlog, overwritten by each part (the failed one is kept).
+  ./build.sh -subset "$s" "$@" -bl /nr:false $m >> /w/build.log 2>&1
   code=$?
   set -e
   echo "build.sh -subset $s: $(( $(now) - t )) s, exit $code, lowest MemAvailable $(cat /w/memlow 2>/dev/null) MB"
@@ -69,16 +71,18 @@ for s in $parts; do
   [ "$code" = 0 ] || break
 done
 kill "$mon" 2>/dev/null || true
+# The failure report reads only the failed part's lines (build.log holds every part).
+[ "$code" = 0 ] || tail -n "+$from" /w/build.log > /w/part.log
 if [ "$code" != 0 ]; then
   dmesg 2>/dev/null | grep -i -E "killed process|out of memory|segfault|traps:|unhandled" | tail -10 || true
   # Crashed processes (MSBuild nodes, the compiler server, ILLink) leave no "error" line.
-  grep -a -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/build.log | head -20 || true
+  grep -a -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/part.log | head -20 || true
 fi
 if [ "$code" != 0 ]; then
   # The first errors with what led to them (NuGet's retries name the URL), without stack frames.
-  grep -a -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/build.log | grep -v -E "^[0-9]+: +at " | head -60 || true
-  first=$(grep -a -n -m1 -E "error" /w/build.log | cut -d: -f1)
-  [ -n "$first" ] && sed -n "$(( first > 20 ? first - 20 : 1 )),$(( first + 10 ))p" /w/build.log
+  grep -a -n -E "error|Retrying|NU1[0-9]{3}|NU3[0-9]{3}|Failed to build|Build FAILED" /w/part.log | grep -v -E "^[0-9]+: +at " | head -60 || true
+  first=$(grep -a -n -m1 -E "error" /w/part.log | cut -d: -f1)
+  [ -n "$first" ] && sed -n "$(( first > 20 ? first - 20 : 1 )),$(( first + 10 ))p" /w/part.log
 fi
 tail -15 /w/build.log
 find artifacts/bin -maxdepth 3 -type d | head -20
@@ -100,6 +104,11 @@ if [ "$code" = 0 ] && [ -s "$dir/tests" ]; then
     [ "$tc" = 0 ] || { tail -20 "/w/test-$lib.log"; code=1; }
   done
 fi
+# The logs for the workflow's artifact (.github/workflows/runtime-build.yml reads the disk image):
+# MSBuild's binary logs name the failing task even when the console log has no error line.
+mkdir -p /w/logs
+cp /w/*.log /w/logs/ 2>/dev/null || true
+cp -r artifacts/log /w/logs/msbuild 2>/dev/null || true
 # MSBuild's and the compiler servers' processes keep files open on the disk.
 [ -x .dotnet/dotnet ] && .dotnet/dotnet build-server shutdown >/dev/null 2>&1 || true
 pkill -f "MSBuild.dll|VBCSCompiler|dotnet" 2>/dev/null || true
