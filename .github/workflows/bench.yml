@@ -75,6 +75,9 @@ jobs:
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
             sudo udevadm control --reload-rules
             sudo udevadm trigger --name-match=kvm
+            sudo udevadm settle
+            # The rule may not have reached the node yet.
+            [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm
           fi
           if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
             echo "RULIDOT_HV=1" >> "$GITHUB_ENV"
@@ -95,7 +98,8 @@ jobs:
             CSLINUX=out-aot/cslinux GOLINUX="$RUNNER_TEMP/golinux" RULIDOT="${RULIDOT:-}" \
               scripts/bench/compare.sh -n 3 $DOTNET_ROWS
           } | tee speed.md
-          cat speed.md >> "$GITHUB_STEP_SUMMARY"
+          # Charts and collapsed tables, as docs/comparison/speed.md shows them.
+          python3 scripts/bench/charts.py < speed.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: speed-${{ matrix.rid }}
