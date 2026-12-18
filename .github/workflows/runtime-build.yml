@@ -94,6 +94,19 @@ jobs:
           sudo umount "$RUNNER_TEMP/img"
           sudo chown -R "$USER" logs
           du -sh logs
+      # A failed part can end without an error line in the console log (a crashed MSBuild process).
+      # Replaying its binary log on the runner shows the errors and the last targets that ran.
+      - name: Replay the failed part's binary log
+        if: ${{ failure() && env.RUNTIME_IMG != '' }}
+        run: |
+          b=$(find logs/msbuild -name '*.binlog' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
+          [ -n "$b" ] || { echo "no binary log"; exit 0; }
+          ls -l "$b"
+          dotnet msbuild "$b" -noconlog -flp:"v=n;logfile=logs/replay.log" || true
+          echo "--- errors"
+          grep -a -E ": error |error MSB|Unhandled|terminated|exited with code" logs/replay.log | cut -c1-400 | head -60 || true
+          echo "--- last lines"
+          tail -60 logs/replay.log | cut -c1-400
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && env.RUNTIME_IMG != '' }}
         with:
