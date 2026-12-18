@@ -96,42 +96,16 @@ public sealed class GuestProcess : IAsyncDisposable
     /// <summary>Completes with how the program ended, or faults when the session broke.</summary>
     public Task<GuestExitStatus> Exited => _exit.Task;
 
-    /// <summary>Opens a session on the connection and starts the command; the process owns the connection.</summary>
-    internal static GuestProcess Start(VsockConnection conn, GuestCommand cmd)
+    /// <summary>
+    /// Opens a session on the connection and starts the command; the process owns the connection.
+    /// Waiting for the guest's answer holds no thread.
+    /// </summary>
+    internal static async Task<GuestProcess> StartAsync(VsockConnection conn, GuestCommand cmd)
     {
         try
         {
-            if (cmd.Args.Count == 0 || string.IsNullOrEmpty(cmd.Args[0])) throw new ArgumentException("no program to run");
-            // OPEN: the protocol version, then the window's size in characters and pixels, which pipes ignore.
-            var open = new List<byte>(256);
-            Span<byte> u16 = stackalloc byte[2];
-            BinaryPrimitives.WriteUInt16LittleEndian(u16, ProtocolVersion);
-            open.AddRange(u16);
-            var window = new byte[8];
-            if (cmd.Terminal is { } term)
-            {
-                BinaryPrimitives.WriteUInt16LittleEndian(window, term.Rows);
-                BinaryPrimitives.WriteUInt16LittleEndian(window.AsSpan(2), term.Cols);
-            }
-            open.AddRange(window);
-            void Option(byte tag, string value)
-            {
-                var bytes = Encoding.UTF8.GetBytes(value);
-                if (bytes.Length > MaxFramePayload) throw new ArgumentException($"an option of {bytes.Length} bytes does not fit a frame");
-                open.Add(tag);
-                open.Add((byte)bytes.Length);
-                open.Add((byte)(bytes.Length >> 8));
-                open.AddRange(bytes);
-            }
-            if (cmd.Terminal is null) Option(OptionPipes | OptionCritical, "");
-            else if (!string.IsNullOrEmpty(cmd.Terminal.Term)) Option(OptionTerm, cmd.Terminal.Term);
-            Option(OptionUser | OptionCritical, cmd.User ?? "");
-            foreach (var kv in cmd.Env) Option(OptionEnv | OptionCritical, kv);
-            foreach (var a in cmd.Args) Option(OptionArg | OptionCritical, a);
-            if (!string.IsNullOrEmpty(cmd.Dir)) Option(OptionCwd | OptionCritical, cmd.Dir);
-
-            WriteFrame(conn, FrameOpen, [.. open]);
-            var (type, payload) = ReadFrame(conn) ?? throw new GuestSessionException("the connection ended before the guest opened the session");
+            await WriteFrameAsync(conn, FrameOpen, OpenPayload(cmd)).ConfigureAwait(false);
+            var (type, payload) = await ReadFrameAsync(conn).ConfigureAwait(false) ?? throw new GuestSessionException("the connection ended before the guest opened the session");
             if (type == FrameError) throw new GuestSessionException(Encoding.UTF8.GetString(payload));
             if (type != FrameOpened) throw new GuestSessionException($"the guest answered OPEN with a frame of type {type}");
             if (payload.Length < 14) throw new GuestSessionException("the guest's OPENED frame is short");
@@ -149,7 +123,45 @@ public sealed class GuestProcess : IAsyncDisposable
         }
     }
 
-    private static void WriteFrame(Stream s, byte type, ReadOnlySpan<byte> payload)
+    /// <summary>OPEN: the protocol version, the window's size, then the options of the command.</summary>
+    private static byte[] OpenPayload(GuestCommand cmd)
+    {
+        if (cmd.Args.Count == 0 || string.IsNullOrEmpty(cmd.Args[0])) throw new ArgumentException("no program to run");
+        // The window's size is in characters and pixels; pipes ignore it.
+        var open = new List<byte>(256);
+        Span<byte> u16 = stackalloc byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(u16, ProtocolVersion);
+        open.AddRange(u16);
+        var window = new byte[8];
+        if (cmd.Terminal is { } term)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(window, term.Rows);
+            BinaryPrimitives.WriteUInt16LittleEndian(window.AsSpan(2), term.Cols);
+        }
+        open.AddRange(window);
+        void Option(byte tag, string value)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            if (bytes.Length > MaxFramePayload) throw new ArgumentException($"an option of {bytes.Length} bytes does not fit a frame");
+            open.Add(tag);
+            open.Add((byte)bytes.Length);
+            open.Add((byte)(bytes.Length >> 8));
+            open.AddRange(bytes);
+        }
+        if (cmd.Terminal is null) Option(OptionPipes | OptionCritical, "");
+        else if (!string.IsNullOrEmpty(cmd.Terminal.Term)) Option(OptionTerm, cmd.Terminal.Term);
+        Option(OptionUser | OptionCritical, cmd.User ?? "");
+        foreach (var kv in cmd.Env) Option(OptionEnv | OptionCritical, kv);
+        foreach (var a in cmd.Args) Option(OptionArg | OptionCritical, a);
+        if (!string.IsNullOrEmpty(cmd.Dir)) Option(OptionCwd | OptionCritical, cmd.Dir);
+        return [.. open];
+    }
+
+    private static Task WriteFrameAsync(Stream s, byte type, byte[] payload) => s.WriteAsync(Frame(type, payload)).AsTask();
+
+    private static void WriteFrame(Stream s, byte type, ReadOnlySpan<byte> payload) => s.Write(Frame(type, payload));
+
+    private static byte[] Frame(byte type, ReadOnlySpan<byte> payload)
     {
         if (payload.Length > MaxFramePayload) throw new ArgumentException($"a payload of {payload.Length} bytes does not fit a frame");
         var frame = new byte[FrameHeaderSize + payload.Length];
@@ -157,7 +169,7 @@ public sealed class GuestProcess : IAsyncDisposable
         frame[1] = FlagCritical;
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2), (ushort)payload.Length);
         payload.CopyTo(frame.AsSpan(FrameHeaderSize));
-        s.Write(frame);
+        return frame;
     }
 
     private void Write(byte type, ReadOnlySpan<byte> payload)
@@ -175,8 +187,25 @@ public sealed class GuestProcess : IAsyncDisposable
         var payload = new byte[BinaryPrimitives.ReadUInt16LittleEndian(head[2..])];
         if (s.ReadAtLeast(payload, payload.Length, throwOnEndOfStream: false) < payload.Length)
             throw new GuestSessionException("the connection ended inside a frame");
-        byte type = head[0];
-        if ((head[1] & FlagCritical) != 0 && type is not (FrameOpened or FrameData or FrameExit or FrameError or FrameStderr))
+        return Checked(head[0], head[1], payload);
+    }
+
+    /// <summary>Reads one frame without holding a thread; null at a clean end of the connection.</summary>
+    private static async Task<(byte Type, byte[] Payload)?> ReadFrameAsync(Stream s)
+    {
+        var head = new byte[FrameHeaderSize];
+        int got = await s.ReadAtLeastAsync(head, FrameHeaderSize, throwOnEndOfStream: false).ConfigureAwait(false);
+        if (got == 0) return null;
+        if (got < FrameHeaderSize) throw new GuestSessionException("the connection ended inside a frame");
+        var payload = new byte[BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(2))];
+        if (await s.ReadAtLeastAsync(payload, payload.Length, throwOnEndOfStream: false).ConfigureAwait(false) < payload.Length)
+            throw new GuestSessionException("the connection ended inside a frame");
+        return Checked(head[0], head[1], payload);
+    }
+
+    private static (byte Type, byte[] Payload) Checked(byte type, byte flags, byte[] payload)
+    {
+        if ((flags & FlagCritical) != 0 && type is not (FrameOpened or FrameData or FrameExit or FrameError or FrameStderr))
             throw new GuestSessionException($"the guest sent a critical frame of unknown type {type}");
         return (type, payload);
     }
@@ -282,6 +311,8 @@ public sealed class GuestProcess : IAsyncDisposable
         private int _offset, _bytes;
         private bool _done;
         private Exception? _error;
+        /// <summary>Wakes async readers, as Monitor.PulseAll wakes the others.</summary>
+        private AsyncSignal _changed;
 
         public void Append(byte[] data)
         {
@@ -293,6 +324,7 @@ public sealed class GuestProcess : IAsyncDisposable
                 _chunks.Enqueue(data);
                 _bytes += data.Length;
                 Monitor.PulseAll(_lock);
+                _changed.Set();
             }
         }
 
@@ -305,6 +337,7 @@ public sealed class GuestProcess : IAsyncDisposable
                 _done = true;
                 _error = error;
                 Monitor.PulseAll(_lock);
+                _changed.Set();
             }
         }
 
@@ -313,38 +346,58 @@ public sealed class GuestProcess : IAsyncDisposable
             if (buffer.IsEmpty) return 0;
             lock (_lock)
             {
-                while (_bytes == 0)
-                {
-                    if (_done)
-                    {
-                        if (_error is not null) throw new IOException(_error.Message, _error);
-                        return 0;
-                    }
-                    Monitor.Wait(_lock);
-                }
-                int n = 0;
-                while (n < buffer.Length && _chunks.Count > 0)
-                {
-                    var head = _chunks.Peek();
-                    int take = Math.Min(head.Length - _offset, buffer.Length - n);
-                    head.AsSpan(_offset, take).CopyTo(buffer[n..]);
-                    n += take;
-                    _offset += take;
-                    if (_offset == head.Length)
-                    {
-                        _chunks.Dequeue();
-                        _offset = 0;
-                    }
-                }
-                _bytes -= n;
-                Monitor.PulseAll(_lock);
+                int n;
+                while (!TryRead(buffer, out n)) Monitor.Wait(_lock);
                 return n;
             }
         }
 
+        /// <summary>Reads without holding a thread while the stream is empty.</summary>
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (buffer.IsEmpty) return 0;
+            while (true)
+            {
+                Task changed;
+                lock (_lock)
+                {
+                    if (TryRead(buffer.Span, out int n)) return n;
+                    changed = _changed.Next();
+                }
+                await changed.WaitAsync(ct).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Takes what is buffered, or the end; false when the reader has to wait. The lock is held.</summary>
+        private bool TryRead(Span<byte> buffer, out int n)
+        {
+            n = 0;
+            if (_bytes == 0)
+            {
+                if (!_done) return false;
+                if (_error is not null) throw new IOException(_error.Message, _error);
+                return true;
+            }
+            while (n < buffer.Length && _chunks.Count > 0)
+            {
+                var head = _chunks.Peek();
+                int take = Math.Min(head.Length - _offset, buffer.Length - n);
+                head.AsSpan(_offset, take).CopyTo(buffer[n..]);
+                n += take;
+                _offset += take;
+                if (_offset == head.Length)
+                {
+                    _chunks.Dequeue();
+                    _offset = 0;
+                }
+            }
+            _bytes -= n;
+            Monitor.PulseAll(_lock);
+            return true;
+        }
+
         public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => Task.Run(() => Read(buffer, offset, count), ct);
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => new(Task.Run(() => Read(buffer.Span), ct));
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override void Flush() { }
         public override bool CanRead => true;

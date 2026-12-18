@@ -183,6 +183,9 @@ internal static class HttpConnection
         {
             while (!ct.IsCancellationRequested)
             {
+                // A client's connection is quiet between its requests most of the time: that wait
+                // holds no thread (a blocked thread-pool thread delays all else queued there).
+                if (!await conn.FillAsync().ConfigureAwait(false)) return;
                 var request = ReadRequest(conn);
                 if (request is null) return;
                 var response = new HttpResponse(conn);
@@ -284,6 +287,15 @@ internal sealed class BufferedReader(Stream inner) : Stream
         if (_pos < _end) return true;
         _pos = 0;
         _end = inner.Read(_buf, 0, _buf.Length);
+        return _end > 0;
+    }
+
+    /// <summary>Waits until a byte is buffered, holding no thread; false at the end of the connection.</summary>
+    public async ValueTask<bool> FillAsync()
+    {
+        if (_pos < _end) return true;
+        _pos = 0;
+        _end = await inner.ReadAsync(_buf).ConfigureAwait(false);
         return _end > 0;
     }
 
