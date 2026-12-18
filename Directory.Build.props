@@ -12,7 +12,7 @@
        The release workflow sets Version from the tag. -->
   <PropertyGroup>
     <Authors>guitarrapc</Authors>
-    <Copyright>Copyright (c) 2026 Ikiru Yoshizaki</Copyright>
+    <Copyright>Copyright (c) 2026 guitarrapc</Copyright>
     <PackageProjectUrl>https://github.com/guitarrapc/cs-linux</PackageProjectUrl>
     <RepositoryUrl>https://github.com/guitarrapc/cs-linux</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
