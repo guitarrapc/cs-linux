@@ -103,7 +103,7 @@ internal sealed unsafe class HvfCpu
 
     // Counters for CSLINUX_HVF_TRACE.
     private ulong _lastPte, _lastShadow;
-    private long _switches, _returns, _newSpaces, _revalidations, _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
+    private long _cmSkips, _switches, _returns, _newSpaces, _revalidations, _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
     private static readonly string? s_traceEnv = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE");
     private static readonly bool s_trace = s_traceEnv is not (null or "" or "0");
     /// <summary>CSLINUX_HVF_TRACE=N (N > 1): the first N exits, one line each.</summary>
@@ -214,7 +214,7 @@ internal sealed unsafe class HvfCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations}");
+            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips}");
         _stop = true;
         _go.Set();
         _thread.Join();
@@ -341,6 +341,15 @@ internal sealed unsafe class HvfCpu
             if ((ec == 0x24 || ec == 0x20) && Fault(cpu, regs, esr))
             {
                 if (*irq != 0) return Event(cpu, EvInterrupt, left);
+                continue;
+            }
+            if (ec == 0x24 && (esr & 1u << 8) != 0)
+            {
+                // A cache maintenance instruction (IC IVAU, DC by VA) on a page EL0 has no mapping
+                // for: kwemu does nothing there, so neither does the processor; the instruction is done.
+                _cmSkips++;
+                Put64(regs + 256, Le64(regs + 256) + 4);
+                Ctl(CtlFlags) |= FlagIc;
                 continue;
             }
             if (ec == 0x18 && IsDcClean(esr))
@@ -748,9 +757,9 @@ internal sealed unsafe class HvfCpu
             // TCR: T0SZ 16 and T1SZ 16 (48-bit VAs), 4 KiB granules, walks inner shareable
             // write-back, IPS 36 bits, TBI0 (the guest's EL0 addresses have tags, as kwemu's do).
             const ulong Tcr = 16 | 1UL << 8 | 1UL << 10 | 3UL << 12 | 16UL << 16 | 1UL << 24 | 1UL << 26 | 3UL << 28 | 2UL << 30 | 1UL << 32 | 1UL << 37;
-            // SCTLR: RES1 bits, M, C, I, DZE (DC ZVA at EL0), UCT (CTR_EL0 at EL0). UCI clear: IC
-            // IVAU and DC by VA trap (kwemu must see IC IVAU); nTWI/nTWE clear: WFI and WFE trap.
-            const ulong Sctlr = 0x30d00800UL | 1 | 4 | 1UL << 12 | 1UL << 14 | 1UL << 15;
+            // SCTLR: RES1 bits, M, C, I, DZE (DC ZVA at EL0), UCT (CTR_EL0 at EL0). UCI: IC IVAU
+            // and DC by VA run at EL0 (one CPU: no other CPU's translations to tell); nTWI/nTWE clear: WFI and WFE trap.
+            const ulong Sctlr = 0x30d00800UL | 1 | 4 | 1UL << 12 | 1UL << 14 | 1UL << 15 | 1UL << 26;
             Sys(Hv.Mair, 0xff);
             Sys(Hv.Tcr, Tcr);
             Sys(Hv.Ttbr0, 0); // each run's address space sets it (TakeSpace)
