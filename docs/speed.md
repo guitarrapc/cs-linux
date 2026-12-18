@@ -47,8 +47,8 @@ rounds: this host's slow memory phases, described below.)
 
 - `GuestJit.BasicBlock` (`--jit=block`) takes over the guest CPU's
   `kw_run` (wasm2cs's `--table-calls` routes the kernel's calls to it)
-  and translates each basic block of the guest's code that has run 16
-  times, with the hot blocks on its page that it branches or returns to
+  and translates each basic block of the guest's code that has run 4
+  times (8 on arm64 hosts; 16 for the IL path), with the hot blocks on its page that it branches or returns to
   (up to 32 blocks, 512 instructions). On Linux and Windows x64 it emits x64
   machine code straight into an executable arena, with sp, x30, x0-x3,
   x19, x20 and x29 kept in host registers and flags taken from the
