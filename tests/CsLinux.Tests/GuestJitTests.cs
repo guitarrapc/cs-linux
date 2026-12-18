@@ -122,7 +122,8 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     public async Task TheHypervisorPrintsWhatTheInterpreterPrints()
     {
         // macOS on Apple silicon, and a test host signed with the hypervisor entitlement
-        // (codesign --force --sign - --entitlements src/CsLinux.Cli/hypervisor.entitlements testhost);
+        // (dotnet test runs under the dotnet muxer: a copy of it signed with codesign --force --sign -
+        // --entitlements src/CsLinux.Cli/hypervisor.entitlements, as DOTNET_HOST_PATH or on PATH);
         // elsewhere the machine says why it has none and this test has nothing to check.
         if (!CsLinux.Jit.Hvf.HvfCpu.Supported) return;
         string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
