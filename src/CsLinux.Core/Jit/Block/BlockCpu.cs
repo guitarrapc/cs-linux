@@ -1506,7 +1506,7 @@ internal sealed unsafe partial class BlockCpu
     /// reads a register (or the flags) that it or a later one writes before the load or an earlier one
     /// has written it. Where the store cannot be made in the block, kwemu runs the sequence again.
     /// </summary>
-    private static bool Rerunnable(uint* words, int n) => Rerunnable(words, n, out _);
+    internal static bool Rerunnable(uint* words, int n) => Rerunnable(words, n, out _);
 
     /// <summary>
     /// As <see cref="Rerunnable(uint*, int)"/>; written: the registers (bit 32: the flags) the

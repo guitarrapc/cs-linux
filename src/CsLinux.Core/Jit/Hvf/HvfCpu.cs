@@ -82,7 +82,7 @@ internal sealed unsafe class HvfCpu
 
     // Counters for CSLINUX_HVF_TRACE.
     private ulong _lastPte, _lastShadow;
-    private long _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
+    private long _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
     private static readonly string? s_traceEnv = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE");
     private static readonly bool s_trace = s_traceEnv is not (null or "" or "0");
     /// <summary>CSLINUX_HVF_TRACE=N (N > 1): the first N exits, one line each.</summary>
@@ -193,7 +193,7 @@ internal sealed unsafe class HvfCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults}");
+            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns}");
         _stop = true;
         _go.Set();
         _thread.Join();
@@ -291,7 +291,7 @@ internal sealed unsafe class HvfCpu
             if (s_trace && Stopwatch.GetTimestamp() - _lastReport > Stopwatch.Frequency * 2)
             {
                 _lastReport = Stopwatch.GetTimestamp();
-                Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}, last fault's guest entry {_lastPte:x} shadow {_lastShadow:x}");
+                Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}, last fault's guest entry {_lastPte:x} shadow {_lastShadow:x}");
             }
             // The slice's time is its instructions: all of the budget when the timer ended it.
             ulong ran = kind == 2 && slice == left ? left : Math.Min(Math.Max(ns, 1), left);
@@ -330,14 +330,15 @@ internal sealed unsafe class HvfCpu
             // Everything else is kwemu's, one instruction: it gives the kernel the event.
             if (left == 0) return Event(cpu, EvBudget, 0);
             _kwemuSteps++;
-            Put64(cpu + CpuBudget, 1);
+            ulong steps = Math.Min((ulong)ExclusiveSteps(cpu, regs), left);
+            Put64(cpu + CpuBudget, steps);
             uint ev = (uint)Kwemu(cpu, regs);
-            ulong retired = 1 - Le64(cpu + CpuBudget);
+            ulong retired = steps - Le64(cpu + CpuBudget);
             left -= Math.Min(retired, left);
             // IC IVAU (or whatever kwemu ran) may have changed code: the processor's instruction
             // cache is emptied before it runs again.
             Ctl(CtlFlags) |= FlagIc;
-            if (ev != EvBudget || retired != 1)
+            if (ev != EvBudget || retired != steps)
             {
                 Put64(cpu + CpuBudget, left);
                 return ev;
@@ -345,6 +346,33 @@ internal sealed unsafe class HvfCpu
             if (*irq != 0) return Event(cpu, EvInterrupt, left);
             if (left == 0) return Event(cpu, EvBudget, 0);
         }
+    }
+
+    /// <summary>
+    /// The instructions kwemu runs for an exit at pc: 1, or, at an exclusive store, the sequence
+    /// from its exclusive load, with pc moved back to the load. The load ran here and kwemu's monitor
+    /// is not set: the store alone would fail in kwemu without the fault the processor took, and the
+    /// guest would loop for ever. As the block JIT does, the sequence runs again where it can.
+    /// </summary>
+    private int ExclusiveSteps(ulong cpu, ulong regs)
+    {
+        ulong pc = Le64(regs + 256);
+        if ((pc & 3) != 0 || !Walk(cpu, pc, out _, out ulong pte) || !Allows(pte, AccExec)) return 1;
+        ulong lin = Le64(cpu + CpuPhysBase) + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
+        if (lin > _size - 4096) return 1;
+        uint* page = (uint*)(_base + lin);
+        int at = (int)((pc & 0xfff) / 4);
+        if (Block.A64.Decode(page[at]) is not { Op: Block.Op.LoadStore, Excl: 1, Load: false }) return 1;
+        for (int j = at - 1; j >= Math.Max(0, at - 32); j--)
+        {
+            var d = Block.A64.Decode(page[j]);
+            if (d is not { Op: Block.Op.LoadStore, Excl: 1 }) continue;
+            if (!d.Load || !Block.BlockCpu.Rerunnable(page + j, at - j + 1)) return 1;
+            _exclusiveReruns++;
+            Put64(regs + 256, pc - 4 * (ulong)(at - j));
+            return at - j + 1;
+        }
+        return 1;
     }
 
     /// <summary>
