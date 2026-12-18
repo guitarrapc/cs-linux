@@ -468,6 +468,8 @@ internal sealed partial class NativeEmitter
         foreach (byte b in GuardNop) a.Byte(b);
         Prologue();
         var before = WrittenBefore();
+        Span<bool> check = _blocks.Length <= 256 ? stackalloc bool[_blocks.Length] : new bool[_blocks.Length];
+        BudgetChecks(_blocks, _returns, check);
         for (_bi = 0; _bi < _blocks.Length; _bi++)
         {
             (_pc0, _insns) = _blocks[_bi];
@@ -497,8 +499,11 @@ internal sealed partial class NativeEmitter
             ulong pc0 = _pc0;
             int n = _n;
             a.AluImm(X64.Sub, S(L.Budget), n);
-            a.J(CC.L, nob);
-            _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: n, P: pc0, M: m0));
+            if (check[_bi])
+            {
+                a.J(CC.L, nob);
+                _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: n, P: pc0, M: m0));
+            }
             bool ended = false;
             for (_k = 0; _k < _n; _k++)
             {
@@ -532,6 +537,44 @@ internal sealed partial class NativeEmitter
             }
         }
     }
+
+    /// <summary>
+    /// The blocks whose start looks at the budget (check): the entry, which every way into the
+    /// region takes, and the blocks a way inside the region may come back to (a branch or a
+    /// fall-through from a block at the same index or after it, or a return after a call). Every
+    /// loop inside the region goes through one of them, so the others only charge their
+    /// instructions: the budget goes below zero by at most the region's instructions, which the
+    /// dispatcher takes as spent (<see cref="BlockCpu.Run"/>). Deterministic runs and
+    /// CSLINUX_BBJIT_BUDGET=all look at it in every block, so that a run stops where its budget ends.
+    /// </summary>
+    internal static void BudgetChecks((ulong Pc, Insn[] Code)[] blocks, List<int> returns, Span<bool> check)
+    {
+        bool all = s_budgetAll;
+        for (int b = 0; b < check.Length; b++) check[b] = all || b == 0;
+        foreach (int j in returns) check[j] = true;
+        if (all) return;
+        for (int b = 0; b < blocks.Length; b++)
+        {
+            var (pc, code) = blocks[b];
+            for (int k = 0; k < code.Length; k++)
+            {
+                // Any instruction's next pc (a fall-through, a call's return, an exit after a
+                // group's first or in an exclusive sequence) and any direct branch's target.
+                ulong at = pc + 4 * (ulong)k;
+                Mark(blocks, check, b, at + 4);
+                if (code[k].Op is Op.B or Op.BCond or Op.CB or Op.TB) Mark(blocks, check, b, at + (ulong)code[k].Off);
+            }
+        }
+    }
+
+    private static void Mark((ulong Pc, Insn[] Code)[] blocks, Span<bool> check, int from, ulong pc)
+    {
+        int j = IndexOf(blocks, pc);
+        if (j >= 0 && j <= from) check[j] = true;
+    }
+
+    private static bool s_budgetAll => BlockCpu.s_deterministic || s_budgetEnv;
+    private static readonly bool s_budgetEnv = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_BUDGET") == "all";
 
     /// <summary>
     /// CSLINUX_BBJIT_COUNT=path (x64 profiling only, with CSLINUX_BBJIT_CHECK=0): every block counts its
@@ -927,14 +970,14 @@ internal sealed partial class NativeEmitter
     }
 
     /// <summary>Continues at the pc in rax: a return into the region, else through the jump cache (or out, for an SVC).</summary>
-    /// <summary>TBI: the top byte of a branch target (rax) is not part of it (A64.Untag). Uses rcx.</summary>
-    private void Untag()
+    /// <summary>TBI: the top byte of a branch target (rax) is not part of it (A64.Untag). Uses t.</summary>
+    private void Untag(R t = R.Rcx)
     {
         var a = _a;
-        a.Mov(R.Rcx, R.Rax);
-        a.Shift(X64.Shl, R.Rcx, 8);
-        a.Shift(X64.Sar, R.Rcx, 8);
-        a.Alu(X64.And, R.Rax, R.Rcx);
+        a.Mov(t, R.Rax);
+        a.Shift(X64.Shl, t, 8);
+        a.Shift(X64.Sar, t, 8);
+        a.Alu(X64.And, R.Rax, t);
     }
 
     private void ExitDynamic(bool chain = true, bool ret = false, bool untag = false)
@@ -965,8 +1008,10 @@ internal sealed partial class NativeEmitter
             a.Bind(other);
             if (pool) Prologue();
         }
-        if (untag) Untag();
         long slot = _code.NewSlot(3);
+        // A tagged target (TBI) is untagged in the cold part only: the slots hold untagged pcs, so
+        // a tagged one matches neither and goes there, and the hot path has no untag of its own.
+        if (untag && slot == 0) Untag();
         if (slot != 0)
         {
             // Two targets remembered, {code, cell, pc} each; a third one replaces the older.
@@ -994,6 +1039,7 @@ internal sealed partial class NativeEmitter
                 a.JmpMem(new Mem(R.Rcx, 24));
                 a.Bind(other);
                 Count(24);
+                if (untag) Untag(R.Rdx);
                 JumpEntry(R.R11);
                 Link(R.R11, R.Rcx, dynamic: true);
             });
@@ -1727,13 +1773,12 @@ internal sealed partial class NativeEmitter
                     ExitDynamic(ret: true, untag: true);
                     return true;
                 }
-                Untag();
                 if (Bits(w, 24, 21) == 1)
                 {
                     StConst(30, Pc + 4, R.Rcx);
-                    if (CallOut(Pc + 4, () => ExitDynamic())) return true;
+                    if (CallOut(Pc + 4, () => ExitDynamic(untag: true))) return true;
                 }
-                ExitDynamic();
+                ExitDynamic(untag: true);
                 return true;
             case Op.Svc:
                 a.StoreImm(S(L.Reason), Exit.Syscall, 4);
@@ -2307,8 +2352,14 @@ internal sealed partial class NativeEmitter
     {
         var a = _a;
         int alone = a.NewLabel();
-        a.Lea(R.R11, new Mem(R.Rcx, lo));
-        a.AluImm(X64.Cmp, R.R11, 4096 - (hi - lo));
+        // rcx is the offset in the page (0-4095): with lo >= 0 the group lies in it when rcx + hi
+        // does; below the first, rcx + lo must not go under the page either (unsigned compare).
+        if (lo >= 0) a.AluImm(X64.Cmp, R.Rcx, 4096 - hi);
+        else
+        {
+            a.Lea(R.R11, new Mem(R.Rcx, lo));
+            a.AluImm(X64.Cmp, R.R11, 4096 - (hi - lo));
+        }
         a.J(CC.A, alone);
         _host = false;
         Plain(i);
