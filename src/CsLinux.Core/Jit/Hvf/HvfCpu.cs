@@ -52,8 +52,29 @@ internal sealed unsafe class HvfCpu
     private const uint PoolTables = 16384;
     private const ulong HvSize = PoolOff + PoolTables * 4096UL;
     // The control page: words the stub and this class share (see HvfStub.s).
-    private const int CtlRegs = 0, CtlFlags = 8, CtlSlice = 16, CtlKind = 24, CtlEsr = 32, CtlFar = 40;
-    private const ulong FlagTlbi = 1, FlagIc = 2;
+    private const int CtlRegs = 0, CtlFlags = 8, CtlSlice = 16, CtlKind = 24, CtlEsr = 32, CtlFar = 40, CtlTtbr0 = 48;
+    private const ulong FlagTlbi = 1, FlagIc = 2, FlagTtbr0 = 4;
+
+    /// <summary>Address spaces whose EL0 tables are kept, each with an ASID of its own (1 to this).</summary>
+    private const int MaxSpaces = 16;
+
+    /// <summary>
+    /// An address space of the guest (a page table, by its pgd) whose EL0 tables are kept while
+    /// others run: back in it, its entries are looked up again only if the kernel flushed anything
+    /// since it was left, since the kernel's flushes say nothing of whose address space they are.
+    /// </summary>
+    private sealed class Space
+    {
+        public ulong Pgd, Root;
+        public int Asid;
+        public long Seq, LastUse;
+        /// <summary>The 2 MiB regions (their first addresses) with a last-level table.</summary>
+        public readonly List<ulong> Regions = [];
+    }
+
+    private readonly Space?[] _spaces = new Space?[MaxSpaces];
+    private Space? _cur;
+    private long _flushSeq, _useClock;
 
     // kwemu's page-table entries.
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128;
@@ -74,7 +95,7 @@ internal sealed unsafe class HvfCpu
     private Exception? _workerError;
     private volatile bool _stop;
     private bool _timerMasked;
-    private uint _poolNext = 1;
+    private uint _poolNext;
     private ulong _lastFaultPc = ulong.MaxValue, _lastFaultPage;
     private bool _freed;
     private volatile bool _hung;
@@ -82,7 +103,7 @@ internal sealed unsafe class HvfCpu
 
     // Counters for CSLINUX_HVF_TRACE.
     private ulong _lastPte, _lastShadow;
-    private long _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
+    private long _switches, _returns, _newSpaces, _revalidations, _exclusiveReruns, _refaults, _adSets, _runs, _exits, _syscalls, _faults, _fills, _kwemuSteps, _slices, _resets;
     private static readonly string? s_traceEnv = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE");
     private static readonly bool s_trace = s_traceEnv is not (null or "" or "0");
     /// <summary>CSLINUX_HVF_TRACE=N (N > 1): the first N exits, one line each.</summary>
@@ -103,7 +124,7 @@ internal sealed unsafe class HvfCpu
         Hv.mach_timebase_info(&tb);
         (_ticksNumer, _ticksDenom) = (tb.Numer, tb.Denom);
         _hv = (byte*)NativeMemory.AlignedAlloc((nuint)HvSize, 1 << 14);
-        NativeMemory.Clear(_hv, (nuint)(PoolOff + 4096));
+        NativeMemory.Clear(_hv, (nuint)PoolOff);
         HvfStub.Write(_hv + StubOff);
         // EL1's tables: 1 GiB blocks at KBase + IPA, EL1 only; the guest's memory not executable,
         // the stub's region executable.
@@ -193,7 +214,7 @@ internal sealed unsafe class HvfCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns}");
+            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations}");
         _stop = true;
         _go.Set();
         _thread.Join();
@@ -224,15 +245,15 @@ internal sealed unsafe class HvfCpu
     private static void SetPgdEntry(object self, long pgd)
     {
         var c = Unsafe.As<HvfCpu>(self);
+        // The next run takes the address space (Run): nothing here.
         ((delegate*<object, long, void>)c._setPgd.Fn)(c._setPgd.Instance, pgd);
-        c.ResetTables();
     }
 
     private static void FlushAllEntry(object self)
     {
         var c = Unsafe.As<HvfCpu>(self);
         ((delegate*<object, void>)c._flushAll.Fn)(c._flushAll.Instance);
-        c.ResetTables();
+        c.FlushAll();
     }
 
     private static void FlushRangeEntry(object self, long cpu, long start, long end)
@@ -266,6 +287,7 @@ internal sealed unsafe class HvfCpu
         if (left < ExactBudget) return (uint)Kwemu(cpu, regs);
         _runs++;
         Ctl(CtlRegs) = KBase + regs;
+        TakeSpace(cpu);
         while (true)
         {
             if (_machine.Exited) throw StackDropped.Instance;
@@ -287,11 +309,11 @@ internal sealed unsafe class HvfCpu
             _exits++;
             ulong kind = Ctl(CtlKind);
             if (_exits <= s_traceExits)
-                Console.Error.WriteLine($"hvf: exit {_exits} kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x} sp {Le64(regs + 248):x} x0 {Le64(regs):x} {ns} ns left {left} pgd {Le64(cpu + CpuPgd):x} pool {_poolNext}");
+                Console.Error.WriteLine($"hvf: exit {_exits} kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x} sp {Le64(regs + 248):x} x0 {Le64(regs):x} {ns} ns left {left} pgd {Le64(cpu + CpuPgd):x} asid {_cur?.Asid} pool {_poolNext}");
             if (s_trace && Stopwatch.GetTimestamp() - _lastReport > Stopwatch.Frequency * 2)
             {
                 _lastReport = Stopwatch.GetTimestamp();
-                Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}, last fault's guest entry {_lastPte:x} shadow {_lastShadow:x}");
+                Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}, last fault's guest entry {_lastPte:x} shadow {_lastShadow:x}");
             }
             // The slice's time is its instructions: all of the budget when the timer ended it.
             ulong ran = kind == 2 && slice == left ? left : Math.Min(Math.Max(ns, 1), left);
@@ -456,7 +478,8 @@ internal sealed unsafe class HvfCpu
         bool read = (pte & PteR) != 0, write = (pte & (PteW | PteD)) == (PteW | PteD), exec = (pte & PteX) != 0;
         // AP[2:1]: 01 EL0 read/write, 11 EL0 read-only, 00 EL0 none (execute-only).
         ulong ap = !read ? 0UL : write ? 1UL : 3UL;
-        return lin | 3 | ap << 6 | 3UL << 8 | 1UL << 10 | 1UL << 53 | (exec ? 0 : 1UL << 54);
+        // nG: the entry is the current ASID's.
+        return lin | 3 | ap << 6 | 3UL << 8 | 1UL << 10 | 1UL << 11 | 1UL << 53 | (exec ? 0 : 1UL << 54);
     }
 
     private static bool Allows(ulong pte, int access)
@@ -499,10 +522,12 @@ internal sealed unsafe class HvfCpu
         }
     }
 
-    /// <summary>EL0's last-level table for va in the pool (made if alloc), or null.</summary>
-    private ulong* ShadowTable(ulong va, bool alloc)
+    /// <summary>EL0's last-level table for va in the current address space (made if alloc), or null.</summary>
+    private ulong* ShadowTable(ulong va, bool alloc) => ShadowTable(_cur!, va, alloc);
+
+    private ulong* ShadowTable(Space sp, ulong va, bool alloc)
     {
-        ulong* t = (ulong*)(_hv + PoolOff);
+        ulong* t = (ulong*)(_hv + sp.Root);
         for (int level = 3; level > 0; level--)
         {
             ulong* e = t + (va >> (12 + 9 * level) & 511);
@@ -512,44 +537,173 @@ internal sealed unsafe class HvfCpu
                 if (_poolNext == PoolTables)
                 {
                     // The pool is used up: everything goes, and the access faults again.
-                    ResetTables();
+                    ResetAll(sp.Pgd);
                     return null;
                 }
-                ulong off = PoolOff + _poolNext++ * 4096UL;
-                NativeMemory.Clear(_hv + off, 4096);
-                *e = HvIpa + off | 3;
+                *e = HvIpa + NewTable() | 3;
+                if (level == 1) sp.Regions.Add(va & ~((1UL << 21) - 1));
             }
             t = (ulong*)(_hv + ((*e & 0x0000_ffff_ffff_f000) - HvIpa));
         }
         return t;
     }
 
-    /// <summary>EL0's tables emptied: a new address space, or the kernel flushed everything.</summary>
-    private void ResetTables()
+    /// <summary>A zeroed table from the pool: its offset in the region.</summary>
+    private ulong NewTable()
     {
-        _resets++;
-        NativeMemory.Clear(_hv + PoolOff, 4096);
-        _poolNext = 1;
-        _lastFaultPc = ulong.MaxValue;
-        Ctl(CtlFlags) |= FlagTlbi | FlagIc;
+        ulong off = PoolOff + _poolNext++ * 4096UL;
+        NativeMemory.Clear(_hv + off, 4096);
+        return off;
     }
 
+    /// <summary>Makes the address space of cpu's page table the processor's (its tables kept or made).</summary>
+    private void TakeSpace(ulong cpu)
+    {
+        ulong pgd = Le64(cpu + CpuPgd);
+        if (_cur is { } c && c.Pgd == pgd)
+        {
+            if (c.Seq != _flushSeq) Revalidate(cpu, c);
+            return;
+        }
+        _switches++;
+        if (_cur != null && _cur.Seq == _flushSeq) _cur.LastUse = ++_useClock;
+        Space? sp = null;
+        int free = -1, oldest = 0;
+        for (int i = 0; i < MaxSpaces; i++)
+        {
+            var s = _spaces[i];
+            if (s == null)
+            {
+                if (free < 0) free = i;
+                continue;
+            }
+            if (s.Pgd == pgd) sp = s;
+            if (_spaces[oldest] is { } o && s.LastUse < o.LastUse) oldest = i;
+        }
+        if (sp == null)
+        {
+            if (_poolNext + 1 >= PoolTables)
+            {
+                ResetAll(pgd);
+                return;
+            }
+            int slot = free >= 0 ? free : oldest;
+            // The slot's ASID may still have the last address space's entries in the TLB, and its
+            // tables stay in the pool until it is emptied.
+            sp = _spaces[slot] = new Space { Pgd = pgd, Root = NewTable(), Asid = slot + 1, Seq = _flushSeq };
+            Ctl(CtlFlags) |= FlagTlbi;
+            _newSpaces++;
+        }
+        else if (sp.Seq != _flushSeq)
+        {
+            _cur = sp;
+            Revalidate(cpu, sp);
+        }
+        else _returns++;
+        _cur = sp;
+        sp.LastUse = ++_useClock;
+        Ctl(CtlTtbr0) = (ulong)sp.Asid << 48 | HvIpa + sp.Root;
+        // Code pages are compared by the processor's instruction cache with what it holds: it is
+        // emptied when the address space changes, as on hardware an OS does for a new ASID's reuse.
+        Ctl(CtlFlags) |= FlagTtbr0 | FlagIc;
+        _lastFaultPc = ulong.MaxValue;
+    }
+
+    /// <summary>Looks each kept entry of sp up again in the guest's tables, and drops those that changed.</summary>
+    private void Revalidate(ulong cpu, Space sp)
+    {
+        _revalidations++;
+        ulong physBase = Le64(cpu + CpuPhysBase);
+        bool changed = false;
+        foreach (ulong region in sp.Regions)
+        {
+            ulong* l3 = ShadowTable(sp, region, alloc: false);
+            if (l3 == null) continue;
+            ulong t = GuestLeafTable(cpu, region);
+            for (int k = 0; k < 512; k++)
+            {
+                ulong e = l3[k];
+                if (e == 0) continue;
+                ulong a = physBase + t + (ulong)k * 8;
+                ulong d = t != ulong.MaxValue && a <= _size - 8 ? Leaf(physBase, Le64(a)) : 0;
+                if (d == e) continue;
+                l3[k] = 0;
+                changed = true;
+            }
+        }
+        if (changed) Ctl(CtlFlags) |= FlagTlbi | FlagIc;
+        sp.Seq = _flushSeq;
+    }
+
+    /// <summary>The guest's last-level table (a guest physical address) for the 2 MiB region of va, or ulong.MaxValue.</summary>
+    private ulong GuestLeafTable(ulong cpu, ulong va)
+    {
+        ulong physBase = Le64(cpu + CpuPhysBase), t = Le64(cpu + CpuPgd);
+        for (int level = 3; level > 0; level--)
+        {
+            ulong a = physBase + t + (va >> (12 + 9 * level) & 511) * 8;
+            if (a < physBase || a > _size - 8) return ulong.MaxValue;
+            ulong e = Le64(a);
+            if ((e & PteV) == 0 || (e & (PteR | PteW | PteX)) != 0) return ulong.MaxValue;
+            t = (e >> 10 & ((1UL << 44) - 1)) << 12;
+        }
+        return t;
+    }
+
+    /// <summary>Every address space's tables emptied and the pool with them (it is used up); pgd's is the current one.</summary>
+    private void ResetAll(ulong pgd)
+    {
+        _resets++;
+        Array.Clear(_spaces);
+        _poolNext = 0;
+        _flushSeq++;
+        _lastFaultPc = ulong.MaxValue;
+        var sp = _spaces[0] = new Space { Pgd = pgd, Root = NewTable(), Asid = 1, Seq = _flushSeq, LastUse = ++_useClock };
+        _cur = sp;
+        Ctl(CtlTtbr0) = (ulong)sp.Asid << 48 | HvIpa + sp.Root;
+        Ctl(CtlFlags) |= FlagTtbr0 | FlagTlbi | FlagIc;
+    }
+
+    /// <summary>kw_flush_tlb_all: every kept entry is looked up again before it is used.</summary>
+    private void FlushAll()
+    {
+        _flushSeq++;
+        _lastFaultPc = ulong.MaxValue;
+    }
+
+    /// <summary>
+    /// kw_flush_tlb_range: the current address space's entries in the range go; the others' are
+    /// looked up again when they come back (the range may be theirs).
+    /// </summary>
     private void FlushRange(ulong start, ulong end)
     {
         start &= ~0xfffUL;
         if (end <= start) return;
-        if (end - start > 64 * 4096UL)
-        {
-            ResetTables();
-            return;
-        }
-        for (ulong va = start; va < end; va += 4096)
-        {
-            ulong* l3 = ShadowTable(va, alloc: false);
-            if (l3 != null) l3[va >> 12 & 511] = 0;
-        }
+        bool exact = _cur != null && _cur.Seq == _flushSeq;
+        _flushSeq++;
         _lastFaultPc = ulong.MaxValue;
+        if (_cur == null) return;
+        if (end - start <= 64 * 4096UL)
+        {
+            for (ulong va = start; va < end; va += 4096)
+            {
+                ulong* l3 = ShadowTable(va, alloc: false);
+                if (l3 != null) l3[va >> 12 & 511] = 0;
+            }
+        }
+        else
+        {
+            foreach (ulong region in _cur.Regions)
+            {
+                ulong lo = Math.Max(region, start), hi = Math.Min(region + (1UL << 21), end);
+                if (lo >= hi) continue;
+                ulong* l3 = ShadowTable(region, alloc: false);
+                if (l3 == null) continue;
+                for (ulong va = lo; va < hi; va += 4096) l3[va >> 12 & 511] = 0;
+            }
+        }
         Ctl(CtlFlags) |= FlagTlbi;
+        if (exact) _cur.Seq = _flushSeq;
     }
 
     /// <summary>Whether a system instruction trapped from EL0 (EC 0x18) is DC CVAU, CVAC, CIVAC or CVAP.</summary>
@@ -599,7 +753,7 @@ internal sealed unsafe class HvfCpu
             const ulong Sctlr = 0x30d00800UL | 1 | 4 | 1UL << 12 | 1UL << 14 | 1UL << 15;
             Sys(Hv.Mair, 0xff);
             Sys(Hv.Tcr, Tcr);
-            Sys(Hv.Ttbr0, HvIpa + PoolOff);
+            Sys(Hv.Ttbr0, 0); // each run's address space sets it (TakeSpace)
             Sys(Hv.Ttbr1, HvIpa + El1L0Off);
             Sys(Hv.Vbar, Kv + StubOff);
             Sys(Hv.Cpacr, 3UL << 20);

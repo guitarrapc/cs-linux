@@ -1,5 +1,5 @@
 // EL1 stub of HvfCpu. TPIDR_EL1 = the control page; SP_EL1 = the guest's struct kw_regs (EL1 VA).
-// Control page: +0 regs, +8 flags (bit 0: TLBI VMALLE1, bit 1: IC IALLU), +16 slice ticks, +24 kind, +32 ESR, +40 FAR.
+// Control page: +0 regs, +8 flags (bit 0: TLBI VMALLE1, bit 1: IC IALLU, bit 2: TTBR0_EL1 from +48), +16 slice ticks, +24 kind, +32 ESR, +40 FAR.
 .text
 .balign 2048
 vectors:
@@ -44,6 +44,11 @@ enter:
   ldr x1, [x2, #8]
   cbz x1, 1f
   str xzr, [x2, #8]
+  tbz x1, #2, 5f
+  ldr x3, [x2, #48]
+  msr ttbr0_el1, x3
+  isb
+5:
   tbz x1, #0, 3f
   tlbi vmalle1
 3:
