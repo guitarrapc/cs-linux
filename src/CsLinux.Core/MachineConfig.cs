@@ -391,6 +391,16 @@ public sealed class MachineConfig
     public GuestJit Jit { get; set; }
 
     /// <summary>
+    /// Runs the guest's code unchanged in a virtual machine of the host's hypervisor, in place of
+    /// <see cref="Jit"/>: Hypervisor.framework on macOS on Apple silicon, one CPU (the UP kernel),
+    /// not with <see cref="Deterministic"/>. The executable must be signed with the
+    /// com.apple.security.hypervisor entitlement. Where there is no virtual machine, the machine
+    /// says why on stderr and runs the guest's code by <see cref="Jit"/>. The budgets of the guest
+    /// CPU count nanoseconds there, not instructions.
+    /// </summary>
+    public bool Hypervisor { get; set; }
+
+    /// <summary>
     /// With <see cref="GuestJit.BasicBlock"/>: guest instructions each CPU leaves to the interpreter
     /// before it translates anything (default 0). A short command is over before translating its
     /// code would pay for itself; the cslinux CLI uses 30 million. CSLINUX_BBJIT_WARMUP overrides it.

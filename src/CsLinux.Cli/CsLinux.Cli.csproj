@@ -62,6 +62,13 @@
          ("ld: unaligned pointer(s) for architecture x86_64"). Classic rebase/bind opcodes allow them. -->
     <LinkerArg Include="-Wl,-no_fixup_chains" />
   </ItemGroup>
+  <!-- The hypervisor option (Hypervisor.framework) needs the binary signed with the
+       com.apple.security.hypervisor entitlement; an ad hoc signature does, with no hardened runtime.
+       Signed as soon as ILC has linked it, on a Mac (codesign); -p:CslinuxSignHypervisor=false skips it. -->
+  <Target Name="CslinuxSignHypervisor" AfterTargets="LinkNative"
+          Condition="'$(RuntimeIdentifier)' == 'osx-arm64' and $([MSBuild]::IsOSPlatform('OSX')) and '$(CslinuxSignHypervisor)' != 'false'">
+    <Exec Command="codesign --force --sign - --entitlements &quot;$(MSBuildThisFileDirectory)hypervisor.entitlements&quot; &quot;$(NativeBinary)&quot;" />
+  </Target>
   <ItemGroup>
     <ProjectReference Include="../CsLinux.Core/CsLinux.Core.csproj" />
   </ItemGroup>

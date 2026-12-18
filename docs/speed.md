@@ -359,6 +359,36 @@ of a run after one divergence.
   `vm.memfd_noexec`, Windows ACG, a hardened-runtime macOS app without
   the allow-jit entitlement), cslinux falls back to the interpreter.
 
+## The guest's code in a virtual machine (macOS)
+
+On Apple silicon the host's instruction set is the guest's, so `--hypervisor` (`MachineConfig.Hypervisor`)
+runs the guest's user code unchanged at EL0 of a virtual processor of Hypervisor.framework
+(`src/CsLinux.Core/Jit/Hvf`), with nothing translated. The kernel stays where it is: the machine
+holds the guest's user space alone, and it takes the same four hooks of kwemu's that the block JIT
+takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
+
+- **Memory.** The kernel's linear memory is the machine's memory at IPA 0, mapped once, with no
+  copy. EL0's page tables (Arm's format, 4 KiB pages) are made from the guest's as accesses fault,
+  with the 15 neighbours of the page in the same 64 KiB; the kernel's flushes and a new address space
+  empty them, as they would a TLB.
+- **The stub.** A page of EL1 code (`HvfStub.s`) loads the registers from the guest's
+  `struct kw_regs`, enters EL0, and on any exception from EL0 stores them back and leaves with HVC.
+  The host reads no register of the processor.
+- **Exits.** SVC is the system call; a data or instruction abort that the guest's tables allow is
+  a fill; DC by VA (CVAU, CVAC, CIVAC) is done. Everything else is one instruction for kwemu, which
+  gives the kernel its event: faults, undefined instructions, BRK, WFI/WFE, system registers, the
+  counters, and IC IVAU (after which the processor's instruction cache is emptied).
+- **The budget.** Nothing counts the guest's instructions: a nanosecond counts as one, and the
+  virtual timer ends a slice (the kernel's budget of 200,000 is 200 µs). A budget under 256 is
+  kwemu's, exactly.
+- **Threads.** `hv_vcpu_run` must be called by the thread that made the processor, and the kernel
+  calls `kw_run` from whichever task's thread runs, so a thread of its own runs the processor and
+  `kw_run` hands it each run (spinning 50 µs, then asleep).
+- **Limits.** One CPU (the UP kernel), not with `--deterministic`, one such machine per process.
+  The executable needs the `com.apple.security.hypervisor` entitlement (an ad hoc signature does);
+  `dotnet publish -r osx-arm64` on a Mac signs the binary so. `CSLINUX_HVF_TRACE=1` prints the
+  exits by kind when the machine stops.
+
 ## Benchmarks
 
 `bench/CsLinux.Bench` runs go-linux's `BenchmarkGuest` workloads over
