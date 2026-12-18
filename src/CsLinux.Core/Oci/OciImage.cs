@@ -78,7 +78,7 @@ public sealed record CachedImage(string Id, IReadOnlyList<string> References, lo
 /// EROFS image, then a trailer with the configuration) is go-linux's: an image file either
 /// converted opens in the other. Only linux/arm64 images run in the guest.
 /// </remarks>
-public sealed class OciImage : MachineImage, IDisposable
+public sealed partial class OciImage : MachineImage, IDisposable
 {
     internal const int Conversion = 6;
     private const string TrailerMagic = "go-linux image\n";
@@ -497,42 +497,56 @@ public sealed class OciImage : MachineImage, IDisposable
             var index = Document(f, "index.json", OciJson.Default.Manifest);
             return LayoutSource(f, index.Doc, 0);
         }
-        if (!f.Exists("manifest.json"))
-            throw new InvalidDataException($"oci: {name}: neither an OCI image layout (index.json) nor a Docker archive (manifest.json)");
-        var images = Document(f, "manifest.json", OciJson.Default.ListDockerManifest).Doc;
         Exception? mismatch = null;
-        foreach (var image in images)
+        foreach (var image in DockerImages(f, name))
         {
-            var (config, raw) = Document(f, image.Config, OciJson.Default.ConfigDocument);
-            if (config.Os != "linux" || config.Architecture != "arm64")
+            try
             {
-                mismatch = new ImagePlatformException($"the image has no variant for linux/arm64: it is for {config.Os}/{config.Architecture}");
-                continue;
+                return DockerSource(f, image);
             }
-            using var key = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            key.AppendData(Encoding.ASCII.GetBytes($"{raw.Length}\n"));
-            key.AppendData(raw);
-            var layers = new List<Func<Stream>>();
-            foreach (var layer in image.Layers ?? [])
+            catch (ImagePlatformException e)
             {
-                using (var content = f.Open(layer))
-                {
-                    var buf = new byte[1 << 20];
-                    long size = 0;
-                    int got;
-                    while ((got = content.Read(buf)) > 0)
-                    {
-                        key.AppendData(buf, 0, got);
-                        size += got;
-                    }
-                    key.AppendData(Encoding.ASCII.GetBytes($"\n{size}\n"));
-                }
-                string l = layer;
-                layers.Add(() => f.Open(l));
+                mismatch = e;
             }
-            return (new ImageSource(raw, layers), "sha256:" + System.Convert.ToHexStringLower(key.GetHashAndReset()));
         }
         throw mismatch ?? new InvalidDataException("oci: the archive has no image");
+    }
+
+    private static List<DockerManifest> DockerImages(ImageFiles f, string name)
+    {
+        if (!f.Exists("manifest.json"))
+            throw new InvalidDataException($"oci: {name}: neither an OCI image layout (index.json) nor a Docker archive (manifest.json)");
+        return Document(f, "manifest.json", OciJson.Default.ListDockerManifest).Doc;
+    }
+
+    /// <summary>An image of a Docker archive, keyed by the hash of its configuration and layers.</summary>
+    private static (ImageSource, string) DockerSource(ImageFiles f, DockerManifest image)
+    {
+        var (config, raw) = Document(f, image.Config, OciJson.Default.ConfigDocument);
+        if (config.Os != "linux" || config.Architecture != "arm64")
+            throw new ImagePlatformException($"the image has no variant for linux/arm64: it is for {config.Os}/{config.Architecture}");
+        using var key = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        key.AppendData(Encoding.ASCII.GetBytes($"{raw.Length}\n"));
+        key.AppendData(raw);
+        var layers = new List<Func<Stream>>();
+        foreach (var layer in image.Layers ?? [])
+        {
+            using (var content = f.Open(layer))
+            {
+                var buf = new byte[1 << 20];
+                long size = 0;
+                int got;
+                while ((got = content.Read(buf)) > 0)
+                {
+                    key.AppendData(buf, 0, got);
+                    size += got;
+                }
+                key.AppendData(Encoding.ASCII.GetBytes($"\n{size}\n"));
+            }
+            string l = layer;
+            layers.Add(() => f.Open(l));
+        }
+        return (new ImageSource(raw, layers), "sha256:" + System.Convert.ToHexStringLower(key.GetHashAndReset()));
     }
 
     private static (ImageSource, string) LayoutSource(ImageFiles f, ManifestDocument index, int depth)
@@ -643,8 +657,8 @@ internal abstract class ImageFiles : IDisposable
             while (reader.GetNextEntry(copyData: false) is { } entry)
             {
                 if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)) continue;
-                // On a seekable archive the entry's data starts where the reader stands now.
-                _at[Clean(entry.Name)] = (file.Position, entry.Length);
+                // Where the entry's data starts in the archive (the reader may have moved past it).
+                _at[Clean(entry.Name)] = (entry.DataOffset, entry.Length);
             }
         }
 
@@ -822,6 +836,7 @@ internal sealed class Descriptor
     [JsonPropertyName("digest")] public string Digest { get; set; } = "";
     [JsonPropertyName("size")] public long Size { get; set; }
     [JsonPropertyName("platform")] public Platform? Platform { get; set; }
+    [JsonPropertyName("annotations")] public Dictionary<string, string>? Annotations { get; set; }
 }
 
 internal sealed class ManifestDocument
@@ -835,6 +850,7 @@ internal sealed class ManifestDocument
 internal sealed class DockerManifest
 {
     public string Config { get; set; } = "";
+    public List<string>? RepoTags { get; set; }
     public List<string>? Layers { get; set; }
 }
 
