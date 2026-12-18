@@ -35,12 +35,21 @@ if [ ! -d runtime ]; then
 fi
 cd runtime && git log --oneline -1
 
-# A watchdog for hangs: every 5 minutes every thread's state and wait channel (futex, pipe,
-# socket, epoll) to /w/ps.log, synced so that the host can read it after a timeout kills the
+# A watchdog for hangs: every 5 minutes every thread's state and the syscall it waits in (futex,
+# read, epoll) to /w/ps.log, synced so that the host can read it after a timeout kills the
 # guest (.github/workflows/runtime-build.yml prints the last snapshots).
 (while sleep 300; do
   { echo "== $(date +%s) loadavg $(cat /proc/loadavg)"
-    ps -eLo pid,tid,ppid,stat,wchan:32,etime,time,comm 2>&1 || ls /proc; } >> /w/ps.log
+    ps -eLo pid,tid,ppid,stat,etime,time,comm 2>&1 | awk '$1 != 2 && $3 != 2' || ls /proc
+    # The guest kernel has no wchan; /proc/<pid>/task/<tid>/syscall gives the syscall a thread
+    # waits in with its arguments (arm64 numbers: 98 futex, 63 read, 22 epoll_pwait, 73 ppoll,
+    # 260 wait4), "running" if it runs. Kernel threads (-1) are left out.
+    echo "-- pid/tid state comm: syscall args"
+    for t in /proc/[0-9]*/task/[0-9]*; do
+      c=$(cat "$t/syscall" 2>/dev/null) || continue
+      case $c in ""|-1*) continue ;; esac
+      echo "${t#/proc/} $(cut -d' ' -f3 "$t/stat" 2>/dev/null) $(cat "$t/comm" 2>/dev/null): $c"
+    done; } >> /w/ps.log
   sync /w/ps.log 2>/dev/null || sync
 done) &
 dog=$!
