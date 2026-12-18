@@ -26,6 +26,7 @@ workflows:
     '.github/workflows/runtime-build.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-dotnet@v6.1.0'
+        - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/upstream-sync.yml': []
 dependencies:
     'actions/attest-build-provenance@v4.2.2':
