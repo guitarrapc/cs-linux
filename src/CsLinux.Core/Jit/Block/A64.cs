@@ -937,6 +937,15 @@ internal static class A64
     public static bool IsIsb(uint w) => (w & 0xfffff0ff) == 0xd50330df;
 
     /// <summary>
+    /// CAS and the LSE atomics with both acquire and release (CASAL, LDADDAL, SWPAL, ...): these
+    /// order every earlier access before every later one, as a full barrier does, which an exclusive
+    /// loop (LDAXR/STLXR) does not: a later load may still pass an earlier store.
+    /// </summary>
+    public static bool FullyOrdered(uint w) =>
+        (w & 0x3fa07c00) == 0x08a07c00 ? (w >> 22 & 1) != 0 && (w >> 15 & 1) != 0
+        : (w & 0x3f200c00) == 0x38200000 && (w >> 22 & 3) == 3;
+
+    /// <summary>
     /// For DMB and DSB, the accesses they order (their CRm's low bits: 1 loads, 2 stores, 3 all);
     /// 0 for any other instruction (and the CRm forms with no access type).
     /// </summary>

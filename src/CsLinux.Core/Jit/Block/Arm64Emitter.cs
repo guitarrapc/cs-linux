@@ -1423,7 +1423,10 @@ internal sealed class Arm64Emitter
         _exitK = _exK = -1;
     }
 
-    /// <summary>CAS and the LSE atomics, as exclusive loops (any host): a misaligned address goes to kwemu.</summary>
+    /// <summary>
+    /// CAS and the LSE atomics, as exclusive loops (any host), with a barrier after the fully ordered
+    /// forms on SMP (<see cref="FullBarrier"/>): a misaligned address goes to kwemu.
+    /// </summary>
     private void Atomic(Insn i)
     {
         var a = _a;
@@ -1451,6 +1454,7 @@ internal sealed class Arm64Emitter
             a.Bind(miss);
             a.Clrex();
             a.Bind(done);
+            FullBarrier(i);
             Wr(i.Rs, T0);
             return;
         }
@@ -1468,7 +1472,19 @@ internal sealed class Arm64Emitter
         }
         a.Stlxr(size, T2, val, Ip0);
         a.Cbnz(T2, again, false);
+        FullBarrier(i);
         Wr(i.Rt, T0);
+    }
+
+    /// <summary>
+    /// With other CPUs on the memory, a DMB ISH after the loop of an acquire-and-release atomic
+    /// (CASAL, LDADDAL, SWPAL, ...): the guest's atomic orders a later load after an earlier store, which
+    /// LDAXR/STLXR alone does not (the load may pass the store in the loop's STLXR). Guests count on it:
+    /// .NET's Interlocked and glibc's locks are such atomics with no barrier of their own.
+    /// </summary>
+    private void FullBarrier(Insn i)
+    {
+        if (_code.Smp && A64.FullyOrdered(i.W)) _a.Dmb(3);
     }
 
     // ---- SIMD and floating point --------------------------------------------------
