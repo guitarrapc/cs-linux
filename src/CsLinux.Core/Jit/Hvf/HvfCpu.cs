@@ -68,21 +68,56 @@ internal sealed unsafe class HvfCpu
         public ulong Pgd, Root;
         public int Asid;
         public long Seq, LastUse;
+        /// <summary>With several CPUs: the machine's counts of flushes of this address space and of all, when it was last checked.</summary>
+        public long PgdSeq, AllSeq;
         /// <summary>The 2 MiB regions (their first addresses) with a last-level table.</summary>
         public readonly List<ulong> Regions = [];
     }
 
     private readonly Space?[] _spaces = new Space?[MaxSpaces];
     private Space? _cur;
-    private long _flushSeq, _useClock;
+    private long _useClock;
+    /// <summary>The count of this CPU's flushes, which the current address space's entries are checked against.</summary>
+    private long _seq;
+    private long FlushSeq => _seq;
+    private long NextFlush() => ++_seq;
+
+    // With several CPUs, a flush of an address space reaches only the CPUs that run it now: one that
+    // keeps it but runs another looks, when it comes back to it, at the machine's counts of flushes of
+    // each address space (by its pgd, hashed: a shared slot only costs a check) and of all.
+    private static readonly long[] s_pgdSeq = new long[4096];
+    private static long s_allSeq;
+    private static ref long PgdSeqOf(ulong pgd) => ref s_pgdSeq[(int)(pgd >> 12 ^ pgd >> 24) & 4095];
+
+    /// <summary>Whether sp, kept but not current, may come back without a check.</summary>
+    private bool Current(Space sp) => _smp
+        ? sp.PgdSeq == Volatile.Read(ref PgdSeqOf(sp.Pgd)) && sp.AllSeq == Volatile.Read(ref s_allSeq)
+        : sp.Seq == _seq;
+
+    private static void Checked(Space sp, long seq, long pgdSeq, long allSeq)
+    {
+        sp.Seq = seq;
+        sp.PgdSeq = pgdSeq;
+        sp.AllSeq = allSeq;
+    }
 
     // kwemu's page-table entries.
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128;
     private const int AccRead = 0, AccWrite = 1, AccExec = 2;
 
-    private static int s_vmInUse;
+    // The virtual machine: one in the process, for the CPUs of one machine. Each CPU has a region
+    // of its own (1 GiB apart from HvIpa) and ASIDs of its own (MaxSpaces from its number's).
+    private static readonly object s_vmLock = new();
+    private static Machine? s_vmOwner;
+    private static int s_vmCpus;
+    /// <summary>The most CPUs one machine runs here: their ASIDs (8 bits) do not overlap.</summary>
+    public const int MaxCpus = 255 / MaxSpaces - 1;
 
     private readonly Machine _machine;
+    private readonly int _number;
+    private readonly bool _smp;
+    /// <summary>This CPU's region (its IPA) and EL1's address of it.</summary>
+    private readonly ulong _ipa, _kv;
     private readonly byte* _base;
     private readonly ulong _size;
     private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
@@ -104,6 +139,43 @@ internal sealed unsafe class HvfCpu
     // Counters for CSLINUX_HVF_TRACE.
     private ulong _lastPte, _lastShadow;
     private bool _guestFault;
+
+    // With several CPUs, an interrupt another CPU raises for this one (an IPI: a TLB flush it waits
+    // for, a reschedule) ends the run at once instead of at the slice's end: a thread of the
+    // machine's looks at each running CPU's word of pending interrupts every 50 µs.
+    private int _inVm;
+    private int* _runIrq;
+    private static readonly List<HvfCpu> s_kickable = [];
+    private static Thread? s_kicker;
+    private long _kicks;
+
+    private static void Kicker()
+    {
+        HvfCpu[] cpus = [];
+        int version = -1;
+        while (true)
+        {
+            lock (s_kickable)
+            {
+                if (s_kickable.Count == 0)
+                {
+                    s_kicker = null;
+                    return;
+                }
+                if (version != s_kickable.Count) (cpus, version) = ([.. s_kickable], s_kickable.Count);
+            }
+            foreach (var c in cpus)
+            {
+                if (Volatile.Read(ref c._inVm) == 0 || *c._runIrq == 0) continue;
+                // Once a run: the run ends, and the next one is the kernel's after the interrupt.
+                if (Interlocked.Exchange(ref c._inVm, 0) == 0) continue;
+                ulong v = c._vcpu;
+                Hv.hv_vcpus_exit(&v, 1);
+                c._kicks++;
+            }
+            Hv.usleep(50);
+        }
+    }
     private ulong _pendingVa = ulong.MaxValue, _pendingPgd;
     private int _pendingAccess;
     private long _prefills;
@@ -117,9 +189,13 @@ internal sealed unsafe class HvfCpu
     /// <summary>Whether this host can have the machine at all (macOS on arm64).</summary>
     public static bool Supported => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
 
-    private HvfCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange)
+    private HvfCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange, int number, bool smp)
     {
         _machine = machine;
+        _number = number;
+        _smp = smp;
+        _ipa = HvIpa + ((ulong)number << 30);
+        _kv = KBase + _ipa;
         _base = machine.Memory.Base;
         _size = machine.Memory.Size;
         (_run, _setPgd, _flushAll, _flushRange) = (run, setPgd, flushAll, flushRange);
@@ -133,22 +209,35 @@ internal sealed unsafe class HvfCpu
         // EL1's tables: 1 GiB blocks at KBase + IPA, EL1 only; the guest's memory not executable,
         // the stub's region executable.
         ulong* l0 = (ulong*)(_hv + El1L0Off), l1 = (ulong*)(_hv + El1L1Off);
-        l0[0] = HvIpa + El1L1Off | 3;
+        l0[0] = _ipa + El1L1Off | 3;
         const ulong Block = 1 | 3UL << 8 | 1UL << 10 | 1UL << 54; // block, inner shareable, AF, UXN
         for (ulong g = 0; g < (_size + (1UL << 30) - 1) >> 30; g++) l1[g] = g << 30 | Block | 1UL << 53;
-        l1[HvIpa >> 30] = HvIpa | Block;
+        l1[_ipa >> 30] = _ipa | Block;
 
-        int r = Hv.hv_vm_create(null);
-        if (r != Hv.Success)
+        lock (s_vmLock)
         {
-            NativeMemory.AlignedFree(_hv);
-            throw new InvalidOperationException("hvf: hv_vm_create failed: " + Hv.Error(r));
+            if (s_vmCpus == 0)
+            {
+                int r = Hv.hv_vm_create(null);
+                if (r != Hv.Success)
+                {
+                    NativeMemory.AlignedFree(_hv);
+                    throw new InvalidOperationException("hvf: hv_vm_create failed: " + Hv.Error(r));
+                }
+                r = Hv.hv_vm_map(_base, 0, (nuint)_size, Hv.MemRead | Hv.MemWrite | Hv.MemExec);
+                if (r != Hv.Success)
+                {
+                    Hv.hv_vm_destroy();
+                    NativeMemory.AlignedFree(_hv);
+                    throw new InvalidOperationException("hvf: hv_vm_map of the guest's memory failed: " + Hv.Error(r));
+                }
+            }
+            s_vmCpus++;
         }
         try
         {
-            Hv.Check(Hv.hv_vm_map(_base, 0, (nuint)_size, Hv.MemRead | Hv.MemWrite | Hv.MemExec), "hv_vm_map of the guest's memory");
-            Hv.Check(Hv.hv_vm_map(_hv, HvIpa, (nuint)HvSize, Hv.MemRead | Hv.MemWrite | Hv.MemExec), "hv_vm_map of the stub");
-            _thread = new Thread(Worker, 1 << 20) { IsBackground = true, Name = "hvf-vcpu" };
+            Hv.Check(Hv.hv_vm_map(_hv, _ipa, (nuint)HvSize, Hv.MemRead | Hv.MemWrite | Hv.MemExec), "hv_vm_map of the stub");
+            _thread = new Thread(Worker, 1 << 20) { IsBackground = true, Name = $"hvf-vcpu{number}" };
             _thread.Start();
             if (!_done.Wait(s_hang))
             {
@@ -162,9 +251,22 @@ internal sealed unsafe class HvfCpu
         }
         catch
         {
-            Hv.hv_vm_destroy();
+            Hv.hv_vm_unmap(_ipa, (nuint)HvSize);
+            ReleaseVm();
             NativeMemory.AlignedFree(_hv);
             throw;
+        }
+    }
+
+    /// <summary>One CPU less: the last gives back the virtual machine.</summary>
+    private void ReleaseVm()
+    {
+        lock (s_vmLock)
+        {
+            if (--s_vmCpus != 0) return;
+            Hv.hv_vm_unmap(0, (nuint)_size);
+            Hv.hv_vm_destroy();
+            s_vmOwner = null;
         }
     }
 
@@ -172,15 +274,25 @@ internal sealed unsafe class HvfCpu
     /// Takes the UP kernel's kw_run and TLB hooks for a virtual machine of Hypervisor.framework, or
     /// says why it cannot on stderr and returns null (another engine then runs the guest's code).
     /// </summary>
-    public static HvfCpu? Install(Machine machine)
+    public static HvfCpu? Install(Machine machine) =>
+        Install(machine, machine.Kernel.__indirect_function_table, (uint)Block.BlockCpu.KwRunSlot, 0, smp: false);
+
+    /// <summary>
+    /// The same for CPU <paramref name="number"/> of the SMP kernel, in its instance's table: every
+    /// CPU of the machine is a virtual processor of the one virtual machine.
+    /// </summary>
+    public static HvfCpu? Install(Machine machine, Table table, uint slot, int number, bool smp)
     {
         if (!Supported)
         {
             Console.Error.WriteLine("cslinux: --hypervisor needs macOS on Apple silicon; the guest's code runs as without it");
             return null;
         }
-        var table = machine.Kernel.__indirect_function_table;
-        uint slot = (uint)Block.BlockCpu.KwRunSlot;
+        if (number > MaxCpus)
+        {
+            Console.Error.WriteLine($"cslinux: --hypervisor runs {MaxCpus + 1} CPUs at most; CPU {number}'s code runs as without it");
+            return null;
+        }
         FuncRef? Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : null;
         var run = Slot(slot, "kw_run");
         var setPgd = Slot(slot + 1, "kw_set_pgd");
@@ -188,27 +300,54 @@ internal sealed unsafe class HvfCpu
         var flushRange = Slot(slot + 3, "kw_flush_tlb_range");
         if (run == null || setPgd == null || flushAll == null || flushRange == null)
             throw new InvalidOperationException($"the kernel's table has no kw_run, kw_set_pgd, kw_flush_tlb_all and kw_flush_tlb_range at slots {slot}..{slot + 3}");
-        if (Interlocked.CompareExchange(ref s_vmInUse, 1, 0) != 0)
+        lock (s_vmLock)
         {
-            Console.Error.WriteLine("cslinux: --hypervisor: another machine of this process has the virtual machine; the guest's code runs as without it");
-            return null;
+            if (s_vmOwner != null && s_vmOwner != machine)
+            {
+                Console.Error.WriteLine("cslinux: --hypervisor: another machine of this process has the virtual machine; the guest's code runs as without it");
+                return null;
+            }
+            s_vmOwner = machine;
         }
         HvfCpu cpu;
         try
         {
-            cpu = new HvfCpu(machine, run, setPgd, flushAll, flushRange);
+            cpu = new HvfCpu(machine, run, setPgd, flushAll, flushRange, number, smp);
         }
         catch (Exception e) when (e is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
         {
-            Volatile.Write(ref s_vmInUse, 0);
+            lock (s_vmLock)
+            {
+                if (s_vmCpus == 0) s_vmOwner = null;
+            }
             Console.Error.WriteLine($"cslinux: no hypervisor, the guest's code runs as without --hypervisor ({e.Message})");
             return null;
         }
         table.Set(slot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "hvf.kw_run"));
-        table.Set(slot + 1, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "hvf.kw_set_pgd"));
-        table.Set(slot + 2, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "hvf.kw_flush_tlb_all"));
+        if (smp)
+        {
+            table.Set(slot + 1, new FuncRef((nint)(delegate*<object, long, long, void>)&SetPgdEntrySmp, cpu, setPgd.TypeId, "hvf.kw_set_pgd"));
+            table.Set(slot + 2, new FuncRef((nint)(delegate*<object, long, void>)&FlushAllEntrySmp, cpu, flushAll.TypeId, "hvf.kw_flush_tlb_all"));
+        }
+        else
+        {
+            table.Set(slot + 1, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "hvf.kw_set_pgd"));
+            table.Set(slot + 2, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "hvf.kw_flush_tlb_all"));
+        }
         table.Set(slot + 3, new FuncRef((nint)(delegate*<object, long, long, long, void>)&FlushRangeEntry, cpu, flushRange.TypeId, "hvf.kw_flush_tlb_range"));
-        if (s_trace) Console.Error.WriteLine($"hvf: virtual machine with {cpu._size >> 20} MiB of guest memory");
+        if (s_trace && number == 0) Console.Error.WriteLine($"hvf: virtual machine with {cpu._size >> 20} MiB of guest memory");
+        if (smp)
+        {
+            lock (s_kickable)
+            {
+                s_kickable.Add(cpu);
+                if (s_kicker == null)
+                {
+                    s_kicker = new Thread(Kicker) { IsBackground = true, Name = "hvf-kicker" };
+                    s_kicker.Start();
+                }
+            }
+        }
         return cpu;
     }
 
@@ -218,15 +357,14 @@ internal sealed unsafe class HvfCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"hvf: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills}");
+            Console.Error.WriteLine($"hvf: {(_smp ? $"cpu {_number} " : "")}runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills} kicks {_kicks}");
+        lock (s_kickable) s_kickable.Remove(this);
         _stop = true;
         _go.Set();
         _thread.Join();
-        Hv.hv_vm_unmap(0, (nuint)_size);
-        Hv.hv_vm_unmap(HvIpa, (nuint)HvSize);
-        Hv.hv_vm_destroy();
+        Hv.hv_vm_unmap(_ipa, (nuint)HvSize);
+        ReleaseVm();
         NativeMemory.AlignedFree(_hv);
-        Volatile.Write(ref s_vmInUse, 0);
     }
 
     /// <summary>
@@ -260,14 +398,34 @@ internal sealed unsafe class HvfCpu
         c.FlushAll();
     }
 
+    // The SMP kernel's hooks name the CPU (its struct kw_cpu) first: kw_set_pgd(cpu, pgd), kw_flush_tlb_all(cpu).
+    private static void SetPgdEntrySmp(object self, long cpu, long pgd)
+    {
+        var c = Unsafe.As<HvfCpu>(self);
+        ((delegate*<object, long, long, void>)c._setPgd.Fn)(c._setPgd.Instance, cpu, pgd);
+    }
+
+    private static void FlushAllEntrySmp(object self, long cpu)
+    {
+        var c = Unsafe.As<HvfCpu>(self);
+        ((delegate*<object, long, void>)c._flushAll.Fn)(c._flushAll.Instance, cpu);
+        c.FlushAll();
+    }
+
     private static void FlushRangeEntry(object self, long cpu, long start, long end)
     {
         var c = Unsafe.As<HvfCpu>(self);
         ((delegate*<object, long, long, long, void>)c._flushRange.Fn)(c._flushRange.Instance, cpu, start, end);
-        c.FlushRange((ulong)start, (ulong)end);
+        c.FlushRange(c.Le64((ulong)cpu + CpuPgd), (ulong)start, (ulong)end);
     }
 
-    private int Kwemu(ulong cpu, ulong regs) => ((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+    private int Kwemu(ulong cpu, ulong regs)
+    {
+        // With several CPUs, code another CPU changed (its IC IVAU ran in the processor, which kwemu
+        // does not see) may be in kwemu's decoded blocks: a flush has it check them before they run.
+        if (_smp) ((delegate*<object, long, void>)_flushAll.Fn)(_flushAll.Instance, (long)cpu);
+        return ((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+    }
 
     // ---- memory ------------------------------------------------------------------
 
@@ -310,8 +468,15 @@ internal sealed unsafe class HvfCpu
             ulong slice = Math.Min(left, MaxSlice);
             Ctl(CtlSlice) = Math.Max(1, slice * _ticksDenom / _ticksNumer);
             ulong t0 = Hv.mach_absolute_time();
+            if (_smp)
+            {
+                _runIrq = irq;
+                Volatile.Write(ref _inVm, 1);
+            }
             _go.Set();
-            if (!_done.Wait(s_hang))
+            bool finished = _done.Wait(s_hang);
+            if (_smp) Volatile.Write(ref _inVm, 0);
+            if (!finished)
             {
                 // A run is a slice of milliseconds at most: the processor is stuck. Stopped, and
                 // what it was doing becomes the error.
@@ -401,7 +566,10 @@ internal sealed unsafe class HvfCpu
             _kwemuSteps++;
             ulong steps = Math.Min((ulong)ExclusiveSteps(cpu, regs), left);
             Put64(cpu + CpuBudget, steps);
+            ulong evPc = Le64(regs + 256);
             uint ev = (uint)Kwemu(cpu, regs);
+            if (s_trace && ev == 3)
+                Console.Error.WriteLine($"hvf: cpu {_number} kwemu illegal at {evPc:x} insn {Le64(cpu + CpuEvInsn):x} after exit esr {esr:x} far {Ctl(CtlFar):x}");
             ulong retired = steps - Le64(cpu + CpuBudget);
             left -= Math.Min(retired, left);
             // IC IVAU (or whatever kwemu ran) may have changed code: the processor's instruction
@@ -485,8 +653,11 @@ internal sealed unsafe class HvfCpu
                 _guestFault = true;
                 return false;
             }
+            ulong* entry = (ulong*)(_base + Le64(cpu + CpuPhysBase) + table + (va >> 12 & 511) * 8);
+            // Another CPU's kernel may change the entry meanwhile: the bits go in only if it is
+            // still the one walked, and otherwise the access faults again.
+            if (Interlocked.CompareExchange(ref *entry, pte | ad, pte) != pte) return false;
             pte |= ad;
-            Put64(Le64(cpu + CpuPhysBase) + table + (va >> 12 & 511) * 8, pte);
             _adSets++;
         }
         _lastFaultPc = pc;
@@ -593,10 +764,10 @@ internal sealed unsafe class HvfCpu
                     ResetAll(sp.Pgd);
                     return null;
                 }
-                *e = HvIpa + NewTable() | 3;
+                *e = _ipa + NewTable() | 3;
                 if (level == 1) sp.Regions.Add(va & ~((1UL << 21) - 1));
             }
-            t = (ulong*)(_hv + ((*e & 0x0000_ffff_ffff_f000) - HvIpa));
+            t = (ulong*)(_hv + ((*e & 0x0000_ffff_ffff_f000) - _ipa));
         }
         return t;
     }
@@ -615,11 +786,11 @@ internal sealed unsafe class HvfCpu
         ulong pgd = Le64(cpu + CpuPgd);
         if (_cur is { } c && c.Pgd == pgd)
         {
-            if (c.Seq != _flushSeq) Revalidate(cpu, c);
+            if (c.Seq != FlushSeq) Revalidate(cpu, c);
             return;
         }
         _switches++;
-        if (_cur != null && _cur.Seq == _flushSeq) _cur.LastUse = ++_useClock;
+        if (_cur != null && _cur.Seq == FlushSeq) _cur.LastUse = ++_useClock;
         Space? sp = null;
         int free = -1, oldest = 0;
         for (int i = 0; i < MaxSpaces; i++)
@@ -643,11 +814,12 @@ internal sealed unsafe class HvfCpu
             int slot = free >= 0 ? free : oldest;
             // The slot's ASID may still have the last address space's entries in the TLB, and its
             // tables stay in the pool until it is emptied.
-            sp = _spaces[slot] = new Space { Pgd = pgd, Root = NewTable(), Asid = slot + 1, Seq = _flushSeq };
+            sp = _spaces[slot] = new Space { Pgd = pgd, Root = NewTable(), Asid = _number * MaxSpaces + slot + 1 };
+            Checked(sp, _seq, Volatile.Read(ref PgdSeqOf(pgd)), Volatile.Read(ref s_allSeq));
             Ctl(CtlFlags) |= FlagTlbi;
             _newSpaces++;
         }
-        else if (sp.Seq != _flushSeq)
+        else if (!Current(sp))
         {
             _cur = sp;
             Revalidate(cpu, sp);
@@ -655,7 +827,7 @@ internal sealed unsafe class HvfCpu
         else _returns++;
         _cur = sp;
         sp.LastUse = ++_useClock;
-        Ctl(CtlTtbr0) = (ulong)sp.Asid << 48 | HvIpa + sp.Root;
+        Ctl(CtlTtbr0) = (ulong)sp.Asid << 48 | _ipa + sp.Root;
         // Code pages are compared by the processor's instruction cache with what it holds: it is
         // emptied when the address space changes, as on hardware an OS does for a new ASID's reuse.
         Ctl(CtlFlags) |= FlagTtbr0 | FlagIc;
@@ -666,6 +838,7 @@ internal sealed unsafe class HvfCpu
     private void Revalidate(ulong cpu, Space sp)
     {
         _revalidations++;
+        long seq = _seq, pgdSeq = Volatile.Read(ref PgdSeqOf(sp.Pgd)), allSeq = Volatile.Read(ref s_allSeq);
         ulong physBase = Le64(cpu + CpuPhysBase);
         bool changed = false;
         foreach (ulong region in sp.Regions)
@@ -685,7 +858,7 @@ internal sealed unsafe class HvfCpu
             }
         }
         if (changed) Ctl(CtlFlags) |= FlagTlbi | FlagIc;
-        sp.Seq = _flushSeq;
+        Checked(sp, seq, pgdSeq, allSeq);
     }
 
     /// <summary>The guest's last-level table (a guest physical address) for the 2 MiB region of va, or ulong.MaxValue.</summary>
@@ -709,18 +882,20 @@ internal sealed unsafe class HvfCpu
         _resets++;
         Array.Clear(_spaces);
         _poolNext = 0;
-        _flushSeq++;
+        long seq = NextFlush();
         _lastFaultPc = ulong.MaxValue;
-        var sp = _spaces[0] = new Space { Pgd = pgd, Root = NewTable(), Asid = 1, Seq = _flushSeq, LastUse = ++_useClock };
+        var sp = _spaces[0] = new Space { Pgd = pgd, Root = NewTable(), Asid = _number * MaxSpaces + 1, LastUse = ++_useClock };
+        Checked(sp, seq, Volatile.Read(ref PgdSeqOf(pgd)), Volatile.Read(ref s_allSeq));
         _cur = sp;
-        Ctl(CtlTtbr0) = (ulong)sp.Asid << 48 | HvIpa + sp.Root;
+        Ctl(CtlTtbr0) = (ulong)sp.Asid << 48 | _ipa + sp.Root;
         Ctl(CtlFlags) |= FlagTtbr0 | FlagTlbi | FlagIc;
     }
 
     /// <summary>kw_flush_tlb_all: every kept entry is looked up again before it is used.</summary>
     private void FlushAll()
     {
-        _flushSeq++;
+        NextFlush();
+        if (_smp) Interlocked.Increment(ref s_allSeq);
         _lastFaultPc = ulong.MaxValue;
     }
 
@@ -728,12 +903,18 @@ internal sealed unsafe class HvfCpu
     /// kw_flush_tlb_range: the current address space's entries in the range go; the others' are
     /// looked up again when they come back (the range may be theirs).
     /// </summary>
-    private void FlushRange(ulong start, ulong end)
+    private void FlushRange(ulong pgd, ulong start, ulong end)
     {
         start &= ~0xfffUL;
         if (end <= start) return;
-        bool exact = _cur != null && _cur.Seq == _flushSeq;
-        _flushSeq++;
+        bool exact = _cur != null && _cur.Seq == _seq && (!_smp || _cur.Pgd == pgd);
+        long seq = NextFlush();
+        if (_smp)
+        {
+            // The current address space stays checked when no other flush of it came between.
+            long p = Interlocked.Increment(ref PgdSeqOf(pgd));
+            if (exact && _cur!.PgdSeq == p - 1) _cur.PgdSeq = p;
+        }
         _lastFaultPc = ulong.MaxValue;
         if (_cur == null) return;
         if (end - start <= 64 * 4096UL)
@@ -756,7 +937,7 @@ internal sealed unsafe class HvfCpu
             }
         }
         Ctl(CtlFlags) |= FlagTlbi;
-        if (exact) _cur.Seq = _flushSeq;
+        if (exact) _cur.Seq = seq;
     }
 
     /// <summary>Whether a system instruction trapped from EL0 (EC 0x18) is DC CVAU, CVAC, CIVAC or CVAP.</summary>
@@ -811,17 +992,17 @@ internal sealed unsafe class HvfCpu
             Hv.Check(Hv.hv_vcpu_create(box, (void**)(box + 1), null), "hv_vcpu_create");
             _vcpu = box[0];
             _exit = (void*)box[1];
-            const ulong Kv = KBase + HvIpa;
+            ulong Kv = _kv;
             // TCR: T0SZ 16 and T1SZ 16 (48-bit VAs), 4 KiB granules, walks inner shareable
             // write-back, IPS 36 bits, TBI0 (the guest's EL0 addresses have tags, as kwemu's do).
             const ulong Tcr = 16 | 1UL << 8 | 1UL << 10 | 3UL << 12 | 16UL << 16 | 1UL << 24 | 1UL << 26 | 3UL << 28 | 2UL << 30 | 1UL << 32 | 1UL << 37;
             // SCTLR: RES1 bits, M, C, I, DZE (DC ZVA at EL0), UCT (CTR_EL0 at EL0). UCI: IC IVAU
-            // and DC by VA run at EL0 (one CPU: no other CPU's translations to tell); nTWI/nTWE clear: WFI and WFE trap.
+            // and DC by VA run at EL0 (the processor's own, broadcast to the others; kwemu checks its blocks, Kwemu); nTWI/nTWE clear: WFI and WFE trap.
             const ulong Sctlr = 0x30d00800UL | 1 | 4 | 1UL << 12 | 1UL << 14 | 1UL << 15 | 1UL << 26;
             Sys(Hv.Mair, 0xff);
             Sys(Hv.Tcr, Tcr);
             Sys(Hv.Ttbr0, 0); // each run's address space sets it (TakeSpace)
-            Sys(Hv.Ttbr1, HvIpa + El1L0Off);
+            Sys(Hv.Ttbr1, _ipa + El1L0Off);
             Sys(Hv.Vbar, Kv + StubOff);
             Sys(Hv.Cpacr, 3UL << 20);
             Sys(Hv.TpidrEl1, Kv + ControlOff);
@@ -830,7 +1011,7 @@ internal sealed unsafe class HvfCpu
             Sys(Hv.Cntkctl, 0);
             // The processor reaches the stub's HVC #2: at its IPA with the MMU off, then at its
             // EL1 address with the MMU on (a mistake in EL1's tables would loop in the vectors).
-            Probe(HvIpa + StubOff + HvfStub.Probe, "with the MMU off");
+            Probe(_ipa + StubOff + HvfStub.Probe, "with the MMU off");
             Sys(Hv.Sctlr, Sctlr);
             Probe(Kv + StubOff + HvfStub.Probe, "at EL1's address of the stub");
             Hv.Check(Hv.hv_vcpu_set_reg(_vcpu, Hv.RegPc, Kv + StubOff + HvfStub.Enter), "hv_vcpu_set_reg pc");

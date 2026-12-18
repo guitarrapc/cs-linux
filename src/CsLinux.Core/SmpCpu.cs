@@ -85,7 +85,8 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
             if (*(int*)(machine.Memory.Base + (ulong)_initFlag) != 2)
                 throw new InvalidOperationException($"CPU {cpu}: the kernel's data-segment flag is not 2: a new instance would initialise the memory again");
             var k = c.Instantiate(machine.Memory);
-            if (_shared != null) c.InstallBlocks(_shared);
+            if (_hvf) c.InstallHvf(_shared);
+            else if (_shared != null) c.InstallBlocks(_shared);
             if (machine.Exited) throw StackDropped.Instance;
             if (resume) k.kw_secondary_resume(idle);
             else k.kw_secondary_entry(idle);
@@ -124,6 +125,30 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
         _shared ??= new SharedCode();
         _cpus[cpu].InstallBlocks(_shared);
     }
+
+    private bool _hvf;
+
+    /// <summary>
+    /// Puts a virtual processor of Hypervisor.framework in CPU <paramref name="cpu"/>'s instance (0,
+    /// once the memory has its size), and in each CPU started from now on; false if CPU 0 cannot
+    /// have one. A later CPU that cannot runs on the block JIT, <paramref name="blocks"/> or not.
+    /// </summary>
+    public bool InstallHvf(int cpu, bool blocks)
+    {
+        if (blocks) _shared ??= new SharedCode();
+        if (!_cpus[cpu].InstallHvf(cpu == 0 ? null : _shared)) return false;
+        _hvf = true;
+        return true;
+    }
+
+    /// <summary>Gives back every CPU's virtual processor, once no CPU runs (<see cref="Join"/>).</summary>
+    public void FreeHvf()
+    {
+        foreach (var c in Started()) c.FreeHvf();
+    }
+
+    /// <summary>A CPU's virtual processor, for what concerns the one virtual machine (<see cref="Jit.Hvf.HvfCpu.Remapped"/>).</summary>
+    public Jit.Hvf.HvfCpu? AnyHvf => Started().Select(c => c.Hvf).FirstOrDefault(h => h != null);
 
     /// <summary>The block JIT's work on every CPU, added up.</summary>
     public GuestJitStats BlockStats()
@@ -208,6 +233,24 @@ internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, i
     {
         Blocks?.Free();
         Blocks = null;
+    }
+
+    /// <summary>This CPU's virtual processor (<see cref="SmpCpus.InstallHvf"/>), or null.</summary>
+    public Jit.Hvf.HvfCpu? Hvf { get; private set; }
+
+    /// <summary>A virtual processor in this CPU's instance; false if it cannot have one (then the block JIT, given shared).</summary>
+    public bool InstallHvf(SharedCode? shared)
+    {
+        Hvf = Jit.Hvf.HvfCpu.Install(machine, Kernel!.__indirect_function_table, (uint)KernelSmp.KwRunSlot, number, smp: true);
+        if (Hvf != null) return true;
+        if (shared != null) InstallBlocks(shared);
+        return false;
+    }
+
+    public void FreeHvf()
+    {
+        Hvf?.Free();
+        Hvf = null;
     }
 
     public KernelSmp Instantiate(LinearMemory memory)
