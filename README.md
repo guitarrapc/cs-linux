@@ -457,7 +457,7 @@ nuget.org as the package `LinuxWasm2Cs`.
 ```sh
 git clone https://github.com/guitarrapc/cs-linux
 cd cs-linux
-dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~48 MB)
+dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~46 MB)
 out/cslinux
 # ReadyToRun on the .NET runtime instead (the Region JIT needs it):
 #   dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out

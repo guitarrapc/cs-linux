@@ -27,6 +27,30 @@ How it is measured ([scripts/bench/compare.sh](../../scripts/bench/compare.sh)):
 Targets: the .NET SDK steps at a realistic speed first, 70% of the host's speed in the end, and faster than
 Rulidot.
 
+## Size
+
+What each tool weighs on disk, linux-x64, measured 2026-12-19 in a cloud container. One executable each, the
+kernel inside; cs-linux's carries two translated kernels (UP, and SMP for `--cpus`), Rulidot's two as well.
+
+| | executable | stripped | gzip -9 | installed as a .NET tool |
+| --- | ---: | ---: | ---: | ---: |
+| cs-linux (this repository, NativeAOT) | 45.6 MB | (is) | 24.2 MB | 95 MB |
+| cs-linux nightly-20261219 | 48.2 MB | (is) | 24.4 MB | ― |
+| cs-linux 0.1.0-rc.3 (NuGet) | 50.0 MB | (is) | ― | 157 MB |
+| go-linux 063ee59 (`go build ./cmd/golinux`, no release binaries) | 91.4 MB | 61.2 MB (`-ldflags="-s -w"`) | 25.5 MB | ― |
+| Rulidot `rulic` 0.2.0 (NuGet, Native AOT) | 54.9 MB | (is) | 25.8 MB | 108 MB |
+| kakuji v0.1.0 (release) | 35.5 MB | (is) | 15.8 MB | ― |
+
+- "installed as a .NET tool": `dotnet tool install --tool-path`, the whole directory. The tool's store keeps the
+  extracted files and two copies of the package's `.nupkg`, so it is about the executable plus twice the
+  compressed package. Up to 0.1.0-rc.3 cs-linux's package also carried the native debug symbols (`cslinux.dbg`,
+  37 MB); now the publish directory has none.
+- What makes up cs-linux's executable: the two kernels' machine code (11.5 MB UP, 14.1 MB SMP), the .NET
+  libraries it uses (about 8 MB with their metadata and type data), cs-linux itself (1 MB of code), and the
+  embedded files (2.7 MB: the kernels' data, the initramfs, the guest's end of host programs and the display
+  viewer's scripts, the last two deflated at build time). The UP kernel stays: running the SMP kernel on one CPU
+  instead took 75 ms more to start and twice as long per system call.
+
 ## 2026-12-19, GitHub's runners, Rulidot 8e56204
 
 After Rulidot's `#70` to `#77` (its interpreter's dispatch and allocations, SHA-256 and other forms in its
