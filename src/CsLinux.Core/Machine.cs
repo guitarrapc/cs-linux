@@ -67,6 +67,7 @@ public sealed unsafe partial class Machine : IDisposable
         ulong pages = ((snapshot?.MemoryBytes ?? _config.MemoryBytes) + PageSize - 1) / PageSize;
         // A restored machine has the saved one's CPUs (Restore checks the config against them).
         _cpus = snapshot?.Cpus ?? _config.Cpus;
+        if (!Enum.IsDefined(_config.Jit)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Jit), _config.Jit, "not a GuestJit");
         if (_cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
         bool smp = _cpus > 1;
         if (_config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1")
