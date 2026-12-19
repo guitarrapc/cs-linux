@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- An Apache httpd container served from AWS Lambda Web Functions: a NativeAOT binary that runs
+       the image in a cs-linux machine and publishes its port on AWS_LAMBDA_HTTP_ENDPOINT. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>main</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- As the CLI: a collection stops the guest's CPU too, and translating guest code allocates in bursts. -->
+    <IlcArg Include="--runtimeopt:GCgen0size=10000000" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SysRoot)' != '' and '$(RuntimeIdentifier)' == 'linux-arm64'">
+    <!-- Cross builds against an old glibc (package.sh: the .NET cross-build image's Ubuntu 18.04
+         root, glibc 2.27, older than Amazon Linux 2023's 2.34): LinuxWasm2Cs's guard library was
+         compiled by a GCC with outline atomics, whose helpers (__aarch64_cas8_acq_rel, ...) that
+         root's libgcc does not have. Clang's own builtins do. -->
+    <LinkerArg Include="-rtlib=compiler-rt" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CsLinux.Core/CsLinux.Core.csproj" />
+  </ItemGroup>
+</Project>
