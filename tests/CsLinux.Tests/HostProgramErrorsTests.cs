@@ -3,8 +3,8 @@ using Xunit;
 
 namespace CsLinux.Tests;
 
-/// <summary>go-linux's process_errors_test.go: what a host program's process refuses, and the errors it passes on.</summary>
-public sealed class HostProgramErrorsTests : IDisposable
+/// <summary>Machines with one host program each, /usr/local/bin/hosted, as go-linux's tests of the root package boot them.</summary>
+public abstract class HostedTestBase : IDisposable
 {
     private readonly List<IDisposable> _open = [];
 
@@ -13,13 +13,14 @@ public sealed class HostProgramErrorsTests : IDisposable
         for (int i = _open.Count - 1; i >= 0; i--) _open[i].Dispose();
     }
 
-    private static CancellationToken Deadline() => new CancellationTokenSource(TimeSpan.FromMinutes(2)).Token;
+    protected static CancellationToken Deadline() => new CancellationTokenSource(TimeSpan.FromMinutes(2)).Token;
 
     /// <summary>A machine with one host program, /usr/local/bin/hosted.</summary>
-    private Machine Boot(Func<HostProgramProcess, CancellationToken, Task<int>> run)
+    protected Machine Boot(Func<HostProgramProcess, CancellationToken, Task<int>> run, Action<MachineConfig>? configure = null)
     {
         var config = new MachineConfig { ExecTimeout = TimeSpan.FromMinutes(2) };
         config.Programs.Add(new HostProgram("/usr/local/bin/hosted", run));
+        configure?.Invoke(config);
         var m = new Machine(config);
         _open.Add(m);
         _ = m.RunAsync();
@@ -27,7 +28,7 @@ public sealed class HostProgramErrorsTests : IDisposable
     }
 
     /// <summary>Runs <paramref name="script"/> as root and returns its output; a failure, or anything on its standard error, fails the test.</summary>
-    private static async Task<string> OutputAsync(Machine vm, string script)
+    protected static async Task<string> OutputAsync(Machine vm, string script)
     {
         var res = await vm.ExecAsync(new GuestCommand("sh", "-c", script) { User = "root" }, Deadline());
         Assert.True(res.ExitCode == 0 && res.Stderr.Length == 0, $"{script}: exit {res.ExitCode}, stderr {res.Stderr}");
@@ -35,7 +36,7 @@ public sealed class HostProgramErrorsTests : IDisposable
     }
 
     /// <summary>Runs a host program as root in a machine of its own and returns what it wrote; a step that fails writes to its standard error, which fails the test.</summary>
-    private async Task<string> HostedAsync(Func<HostProgramProcess, Task> run)
+    protected async Task<string> HostedAsync(Func<HostProgramProcess, Task> run, Action<MachineConfig>? configure = null)
         => await OutputAsync(Boot(async (p, ct) =>
         {
             try
@@ -48,9 +49,13 @@ public sealed class HostProgramErrorsTests : IDisposable
                 await p.Stderr.WriteAsync(Encoding.UTF8.GetBytes(e + "\n"), ct);
                 return 1;
             }
-        }), "hosted");
+        }, configure), "hosted");
 
-    private static async Task<Exception?> ErrorOf(Func<Task> what)
+    /// <summary>Writes a line to a host program's standard output.</summary>
+    protected static Task WriteLineAsync(HostProgramProcess p, string line) => p.Stdout.WriteAsync(Encoding.UTF8.GetBytes(line + "\n")).AsTask();
+
+    /// <summary>The exception <paramref name="what"/> throws, or null.</summary>
+    protected static async Task<Exception?> ErrorOf(Func<Task> what)
     {
         try
         {
@@ -62,7 +67,11 @@ public sealed class HostProgramErrorsTests : IDisposable
             return e;
         }
     }
+}
 
+/// <summary>go-linux's process_errors_test.go: what a host program's process refuses, and the errors it passes on.</summary>
+public sealed class HostProgramErrorsTests : HostedTestBase
+{
     /// <summary>
     /// A process refuses what cannot be a path, a program or an address of the guest before the
     /// guest is asked, as the guest's kernel would refuse it, and passes on the errors the guest's
