@@ -67,6 +67,7 @@ public sealed unsafe partial class Machine : IDisposable
         ulong pages = ((snapshot?.MemoryBytes ?? _config.MemoryBytes) + PageSize - 1) / PageSize;
         // A restored machine has the saved one's CPUs (Restore checks the config against them).
         _cpus = snapshot?.Cpus ?? _config.Cpus;
+        if (!Enum.IsDefined(_config.Jit)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Jit), _config.Jit, "not a GuestJit");
         if (_cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
         bool smp = _cpus > 1;
         if (_config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1")
@@ -86,6 +87,8 @@ public sealed unsafe partial class Machine : IDisposable
         ResolveVolumes();
         ResolveMounts();
         ResolvePrograms();
+        if (_config.Network.Join is null && (_config.Network.Name != null || _config.Network.Aliases.Count > 0 || _config.Network.Disconnected))
+            throw new ArgumentException("Network.Name, Aliases and Disconnected are a machine's on a network it joins: Network.Join is not set");
 
         // The kernel imports its memory: the host decides its size, and the kernel sizes its RAM
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
@@ -395,6 +398,7 @@ public sealed unsafe partial class Machine : IDisposable
         _kernel?.Interrupt();
         _smp?.Interrupt();
         _p9Listener?.Dispose();
+        ClosePublished();
         _programListener?.Dispose();
         _gl?.Dispose();
         _va?.Dispose();

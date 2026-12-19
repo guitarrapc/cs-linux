@@ -76,6 +76,10 @@ public sealed class NetworkConfig
     /// </summary>
     public bool Disconnected { get; set; }
 
+    /// <summary>The host's resolver and sockets in place of the real ones (tests: go-linux's NewOnNetwork).</summary>
+    internal Func<string, CancellationToken, Task<IPAddress[]>>? HostLookup { get; set; }
+    internal Func<string, IPEndPoint, CancellationToken, Task<Net.INetConn>>? HostDial { get; set; }
+
     /// <summary>Whether the guest gets a network interface at all.</summary>
     internal bool Enabled => Allow.Count > 0 || Permit != null || Join != null;
 }

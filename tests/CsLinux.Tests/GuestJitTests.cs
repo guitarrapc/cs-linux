@@ -58,6 +58,14 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>go-linux's TestUnknownJITIsRefused.</summary>
+    [Fact]
+    public void AnUnknownJitIsRefused()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Machine(new MachineConfig { Jit = (GuestJit)3 }).Dispose());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Machine(new MachineConfig { Jit = (GuestJit)(-1) }).Dispose());
+    }
+
     [Fact]
     public async Task BasicBlocksPrintWhatTheInterpreterPrints()
     {
