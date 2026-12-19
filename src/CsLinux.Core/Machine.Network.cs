@@ -157,6 +157,33 @@ public sealed partial class Machine
     {
         ArgumentNullException.ThrowIfNull(hostEndPoint);
         SplitHostPort(guestAddress);
+        if (network is not ("tcp" or "udp")) throw new NotSupportedException($"network {network} cannot be published (tcp or udp)");
+        if (Exited) throw Stopped();
+        var port = Listen(network, hostEndPoint, guestAddress);
+        // The machine's end is the port's: a port published as it stopped is closed here.
+        lock (_published) _published.Add(port);
+        if (Exited) _ = port.DisposeAsync().AsTask();
+        return port;
+    }
+
+    /// <summary>The ports published on the machine and not disposed yet: the machine's end closes them.</summary>
+    private readonly List<PublishedPort> _published = [];
+
+    internal void Unpublish(PublishedPort port)
+    {
+        lock (_published) _published.Remove(port);
+    }
+
+    /// <summary>Closes the published ports at the machine's end; any thread may call it.</summary>
+    private void ClosePublished()
+    {
+        PublishedPort[] ports;
+        lock (_published) ports = [.. _published];
+        foreach (var p in ports) _ = p.DisposeAsync().AsTask();
+    }
+
+    private PublishedPort Listen(string network, IPEndPoint hostEndPoint, string guestAddress)
+    {
         switch (network)
         {
             case "tcp":
@@ -593,6 +620,7 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
     {
         if (_stop.IsCancellationRequested) return;
         _stop.Cancel();
+        _machine.Unpublish(this);
         _listener?.Stop();
         _udp?.Dispose();
         await _accepting.ConfigureAwait(false);
