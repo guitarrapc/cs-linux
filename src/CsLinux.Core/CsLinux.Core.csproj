@@ -16,10 +16,44 @@
     <PackageReference Include="LinuxWasm2Cs" Version="0.17.0" />
   </ItemGroup>
   <ItemGroup>
-    <!-- go-linux's internal/hostprog/guest.linux-arm64 (MIT), see THIRD-PARTY.md. -->
-    <EmbeddedResource Include="Resources/hostprog.linux-arm64" LogicalName="hostprog" />
-    <EmbeddedResource Include="Viewer/Assets/unkernel.js" LogicalName="viewer/unkernel.js" />
-    <EmbeddedResource Include="Viewer/Assets/wland.js" LogicalName="viewer/wland.js" />
-    <EmbeddedResource Include="Viewer/Assets/wland.wasm" LogicalName="viewer/wland.wasm" />
+    <!-- Embedded deflated (Assets.cs reads them back): the guest's end alone is 2.6 MiB, 1 MiB deflated.
+         go-linux's internal/hostprog/guest.linux-arm64 (MIT), see THIRD-PARTY.md. -->
+    <CompressedAsset Include="Resources/hostprog.linux-arm64" LogicalName="hostprog" />
+    <CompressedAsset Include="Viewer/Assets/unkernel.js" LogicalName="viewer/unkernel.js" />
+    <CompressedAsset Include="Viewer/Assets/wland.js" LogicalName="viewer/wland.js" />
+    <CompressedAsset Include="Viewer/Assets/wland.wasm" LogicalName="viewer/wland.wasm" />
   </ItemGroup>
+  <!-- Deflates each CompressedAsset into obj/ and embeds that instead. Deflate (not Brotli) so that the
+       build also works in .NET Framework MSBuild (Visual Studio). -->
+  <UsingTask TaskName="CsLinuxDeflate" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // SmallestSize where the runtime has it (.NET 6 and later), Optimal on .NET Framework.
+        CompressionLevel level;
+        if (!Enum.TryParse("SmallestSize", out level)) level = CompressionLevel.Optimal;
+        Directory.CreateDirectory(Path.GetDirectoryName(Destination));
+        string tmp = Destination + ".tmp";
+        using (var input = File.OpenRead(Source))
+        using (var output = File.Create(tmp))
+        using (var deflate = new DeflateStream(output, level))
+            input.CopyTo(deflate);
+        if (File.Exists(Destination)) File.Delete(Destination);
+        File.Move(tmp, Destination);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="CsLinuxCompressAssets" Inputs="@(CompressedAsset)" Outputs="@(CompressedAsset->'$(IntermediateOutputPath)assets/%(Filename)%(Extension).deflate')">
+    <CsLinuxDeflate Source="%(CompressedAsset.FullPath)" Destination="$(IntermediateOutputPath)assets/%(CompressedAsset.Filename)%(CompressedAsset.Extension).deflate" />
+  </Target>
+  <Target Name="CsLinuxEmbedAssets" BeforeTargets="AssignTargetPaths" DependsOnTargets="CsLinuxCompressAssets">
+    <ItemGroup>
+      <EmbeddedResource Include="@(CompressedAsset->'$(IntermediateOutputPath)assets/%(Filename)%(Extension).deflate')" LogicalName="%(CompressedAsset.LogicalName)" WithCulture="false" Type="Non-Resx" />
+    </ItemGroup>
+  </Target>
 </Project>

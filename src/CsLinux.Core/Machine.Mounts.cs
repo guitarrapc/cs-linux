@@ -46,6 +46,8 @@ public sealed partial class Machine
     private async Task PrepareAllAsync()
     {
         _preparing.Value = true;
+        // The guest's end inflates while the guest boots.
+        if (OciRoot is not null || _programs.Count > 0) _ = GuestEndExecutable();
         // The order: the guest's end, which an image's root needs; the root; and in it the volumes, the mounts
         // and the programs' files.
         if (_restoredFrom is { } saved)

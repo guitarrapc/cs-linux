@@ -60,22 +60,18 @@ public sealed partial class Machine
     {
         await RunFileCommandAsync("install the guest's end of host programs",
             new GuestCommand("sh", "-c", InstallGuestEnd, "sh", GuestEnd, GuestEndRule, GuestEndRegistration()) { User = "root", Dir = "/", Scope = GuestScope.System },
-            new MemoryStream(GuestEndExecutable(), writable: false), null, _done.Token).ConfigureAwait(false);
+            new MemoryStream(await GuestEndExecutable().ConfigureAwait(false), writable: false), null, _done.Token).ConfigureAwait(false);
         _guestEndInstalled = true;
     }
 
     /// <summary>
     /// The guest's end of host programs: go-linux's internal/hostprog/guest (MIT, Copyright (c)
-    /// Masaaki Goshima), an arm64 Linux executable embedded from Resources/hostprog.linux-arm64.
+    /// Masaaki Goshima), an arm64 Linux executable embedded deflated from Resources/hostprog.linux-arm64.
+    /// Inflated once per process, on the thread pool: <see cref="PrepareAllAsync"/> starts it before
+    /// it waits for the guest to boot, so it is ready by the time the guest asks for it.
     /// </summary>
-    private static byte[] GuestEndExecutable()
-    {
-        using var s = typeof(Machine).Assembly.GetManifestResourceStream("hostprog")
-            ?? throw new InvalidOperationException("embedded resource hostprog is missing");
-        var b = new byte[s.Length];
-        s.ReadExactly(b);
-        return b;
-    }
+    private static Task<byte[]> GuestEndExecutable() => s_guestEnd.Value;
+    private static readonly Lazy<Task<byte[]>> s_guestEnd = new(static () => Task.Run(static () => Assets.Read("hostprog")));
 
     /// <summary>Whether the guest has the guest's end (installed here, or in the machine a snapshot saved).</summary>
     private volatile bool _guestEndInstalled;
