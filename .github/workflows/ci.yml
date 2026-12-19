@@ -57,6 +57,10 @@ jobs:
           done
       - name: Block JIT checks (shadow runs, divergence bundles, repro, deterministic mode)
         run: scripts/jit-safety-test.sh alone/cslinux
+      - name: Block JIT differential fuzz (4 fixed seeds; compat.yml runs 40 new ones daily)
+        # tests/CsLinux.Tests/Guest/fuzz.c: random instruction sequences, translated against kwemu; a
+        # failure prints the case and how to rerun it. About 10 s.
+        run: scripts/jit-fuzz.sh alone/cslinux 1 4 3000
       - name: Publish (ReadyToRun)
         run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out
       - name: Smoke test
@@ -170,5 +174,9 @@ jobs:
           scripts/smoke-test.sh $bin
       - name: Block JIT checks (shadow runs, divergence bundles, repro, deterministic mode)
         run: scripts/jit-safety-test.sh out-aot/cslinux
+      - name: Block JIT differential fuzz (4 fixed seeds; compat.yml runs 40 new ones daily)
+        # tests/CsLinux.Tests/Guest/fuzz.c: random instruction sequences, translated against kwemu; a
+        # failure prints the case and how to rerun it. About 10 s.
+        run: scripts/jit-fuzz.sh out-aot/cslinux 1 4 3000
       - name: Test (JIT)
         run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64"
