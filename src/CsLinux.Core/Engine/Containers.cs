@@ -147,23 +147,8 @@ internal sealed class CreateRequest
     /// <summary>Reads a bind as the API writes one: HOSTDIR:PATH[:OPTIONS].</summary>
     public static Bind ParseBind(string text)
     {
-        // The host's path may hold a colon itself (C:\dir): the container's path is the part that starts with '/'.
-        string host, rest;
-        int split = text.IndexOf(":/", StringComparison.Ordinal);
-        if (split > 0 && Path.IsPathFullyQualified(text[..split]))
-        {
-            host = text[..split];
-            rest = text[(split + 1)..];
-        }
-        else
-        {
-            int colon = text.IndexOf(':');
-            if (colon <= 0) throw EngineException.BadRequest($"the bind \"{text}\" is not HOSTDIR:PATH[:OPTIONS]");
-            host = text[..colon];
-            rest = text[(colon + 1)..];
-        }
-        var parts = rest.Split(':');
-        if (parts.Length > 2 || parts[0] == "") throw EngineException.BadRequest($"the bind \"{text}\" is not HOSTDIR:PATH[:OPTIONS]");
+        if (!BindSpec.Split(text, out string host, out var parts) || parts.Length > 2 || parts[0] == "")
+            throw EngineException.BadRequest($"the bind \"{text}\" is not HOSTDIR:PATH[:OPTIONS]");
         bool readOnly = false, noCopy = false;
         // As docker's: a comma list of options, of which ro (and nocopy, for a volume) matter here;
         // SELinux's labels, a desktop's file sharing and propagation have nothing to change on a machine.

@@ -68,7 +68,7 @@ public sealed partial class Machine
     /// The guest's end of host programs: go-linux's internal/hostprog/guest (MIT, Copyright (c)
     /// Masaaki Goshima), an arm64 Linux executable embedded from Resources/hostprog.linux-arm64.
     /// </summary>
-    private static byte[] GuestEndExecutable()
+    internal static byte[] GuestEndExecutable()
     {
         using var s = typeof(Machine).Assembly.GetManifestResourceStream("hostprog")
             ?? throw new InvalidOperationException("embedded resource hostprog is missing");

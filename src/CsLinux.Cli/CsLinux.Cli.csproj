@@ -38,6 +38,7 @@
     <IlcArg Include="--runtimeopt:GCgen0size=10000000" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\CsLinux.Core\BindSpec.cs" Link="BindSpec.cs" />
     <!-- The release's version (the tag's, without its v), which the release workflow passes as
          -p:CslinuxVersion=...; `cslinux version` prints it, or "(devel)" without one. -->
     <AssemblyMetadata Include="CslinuxVersion" Value="$(CslinuxVersion)" Condition="'$(CslinuxVersion)' != ''" />

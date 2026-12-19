@@ -200,14 +200,23 @@ internal sealed class HostProgramSession
         return s;
     }
 
-    private static (uint Op, uint Id, byte[] Payload) ReadFrame(Stream conn)
+    internal static (uint Op, uint Id, byte[] Payload) ReadFrame(Stream conn)
     {
         Span<byte> header = stackalloc byte[Wire.HeaderBytes];
         conn.ReadExactly(header);
         uint size = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
         if (size > Wire.MaxFrame) throw new IOException($"hostprog: a frame of {size} bytes");
-        var payload = new byte[size];
-        conn.ReadExactly(payload);
+        // The payload's memory follows what arrives, not what the header announces: a guest that
+        // announces a large frame and sends little of it holds little.
+        var payload = new byte[Math.Min(size, 64u << 10)];
+        int got = 0;
+        while (got < size)
+        {
+            if (got == payload.Length) Array.Resize(ref payload, (int)Math.Min(size, (uint)payload.Length * 2));
+            int n = conn.Read(payload, got, payload.Length - got);
+            if (n == 0) throw new EndOfStreamException($"hostprog: a frame cut short after {got} of its {size} bytes");
+            got += n;
+        }
         return (BinaryPrimitives.ReadUInt32LittleEndian(header), BinaryPrimitives.ReadUInt32LittleEndian(header[4..]), payload);
     }
 
@@ -222,8 +231,10 @@ internal sealed class HostProgramSession
                 {
                     var (op, id, payload) = ReadFrame(_conn);
                     if (op != Wire.Reply) throw new IOException($"hostprog: operation {op} where a reply belongs");
-                    if (!_waiting.TryRemove(id, out var asked)) throw new IOException("hostprog: a reply to no request");
+                    // A reply too short to hold its error number ends the session before its
+                    // request is taken from those waiting, so that the request fails with the rest.
                     if (payload.Length < 4) throw new IOException("hostprog: a reply without its error number");
+                    if (!_waiting.TryRemove(id, out var asked)) throw new IOException("hostprog: a reply to no request");
                     asked.TrySetResult((BinaryPrimitives.ReadUInt32LittleEndian(payload), payload[4..]));
                 }
             }

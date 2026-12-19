@@ -762,12 +762,13 @@ static (string, System.Net.IPEndPoint, string) ParsePublish(string spec)
 // Volume.Directory, or a file (*.img, or one that exists).
 static object ParseVolume(string v)
 {
-    bool readOnly = false;
-    if (v.EndsWith(":ro", StringComparison.Ordinal)) { readOnly = true; v = v[..^3]; }
-    else if (v.EndsWith(":rw", StringComparison.Ordinal)) v = v[..^3];
-    int i = v.LastIndexOf(':');
-    if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <host>:<guest>[:ro] or <volume>:<guest>[:ro], got '{v}'");
-    string source = v[..i], guest = v[(i + 1)..];
+    // As docker's: the host part ends at the first colon past a drive's (C:\dir), then the guest
+    // path, then ro or rw.
+    if (!BindSpec.Split(v, out string source, out var parts) || source == "" || parts.Length > 2 || !parts[0].StartsWith('/')
+        || (parts.Length == 2 && parts[1] is not ("ro" or "rw")))
+        throw new ArgumentException($"expected <host>:<guest>[:ro] or <volume>:<guest>[:ro], got '{v}'");
+    string guest = parts[0];
+    bool readOnly = parts.Length == 2 && parts[1] == "ro";
     if (Volume.IsName(source) && !Directory.Exists(source) && !File.Exists(source) && !source.EndsWith(".img", StringComparison.Ordinal))
         return Volume.Named(source, guest, readOnly);
     if (File.Exists(source) || source.EndsWith(".img", StringComparison.Ordinal)) return new Volume(source, guest, readOnly);
