@@ -19,7 +19,7 @@ namespace CsLinux;
 /// </summary>
 /// <remarks>
 /// Symbolic links are listed and read as links and never followed here: the guest resolves them
-/// itself, inside its own tree. Permission bits, sizes and times are the host's.  On Unix a file's
+/// itself, inside its own tree. Permission bits, sizes and times are the host's. On Unix a file's
 /// identity is the host's device and inode; .NET exposes no link counts, so a file shows one link.
 /// On Windows only the read-only attribute stands for the permission bits.
 /// </remarks>
