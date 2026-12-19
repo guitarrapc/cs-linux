@@ -291,7 +291,7 @@ public sealed partial class DockerEngine
     }
 
     /// <summary>The archive of an answer, whose status (200) is sent with its first bytes.</summary>
-    private sealed class ArchiveResponse(HttpResponse w) : Stream
+    internal sealed class ArchiveResponse(HttpResponse w) : Stream
     {
         private ChunkedStream? _body;
 
@@ -302,6 +302,10 @@ public sealed partial class DockerEngine
             if (buffer.Length == 0) return;
             _body ??= w.Stream(200, "application/x-tar");
             _body.Write(buffer);
+            // Sent at once: a buffered connection would otherwise hold the tail of what the guest
+            // has written until more comes, for as long as the guest takes to read the next file,
+            // and for good when that read waits on the client.
+            _body.Flush();
         }
 
         public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));

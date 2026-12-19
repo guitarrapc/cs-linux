@@ -18,7 +18,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 
 | Project | Version |
 | --- | --- |
-| goccy/go-linux | 4ea7def (2026-12-18, tag v0.2.0), linuxwasm2go v0.2.0 |
+| goccy/go-linux | 063ee59 (2026-12-19, v0.2.0 + 1), linuxwasm2go v0.2.0 |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
 | mayuki/Rulidot | 69f25d8 (2026-12-18) for [rulidot-cs-linux.md](rulidot-cs-linux.md) (the commit in `upstream.json`); [speed.md](speed.md) names the version each measurement used |
 | nwtgck/kakuji | 156f4d0 (`develop`, 2026-12-19; release v0.1.0 = 368f0cb) for [kakuji-cs-linux.md](kakuji-cs-linux.md); [speed.md](speed.md) names the version each measurement used |
