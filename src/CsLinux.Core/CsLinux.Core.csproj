@@ -13,7 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- The translated kernel, with the Wasm2Cs.Runtime it runs on (guitarrapc/linuxwasm2cs). -->
-    <PackageReference Include="LinuxWasm2Cs" Version="0.17.0" />
+    <PackageReference Include="LinuxWasm2Cs" Version="0.18.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- Embedded deflated (Assets.cs reads them back): the guest's end alone is 2.6 MiB, 1 MiB deflated.

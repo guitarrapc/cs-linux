@@ -34,7 +34,7 @@ kernel inside; cs-linux's carries two translated kernels (UP, and SMP for `--cpu
 
 | | executable | stripped | gzip -9 | installed as a .NET tool |
 | --- | ---: | ---: | ---: | ---: |
-| cs-linux (this repository, NativeAOT) | 45.6 MB | (is) | 24.2 MB | 95 MB |
+| cs-linux (this repository, NativeAOT) | 44.4 MB | (is) | 23.9 MB | 94 MB |
 | cs-linux nightly-20261219 | 48.2 MB | (is) | 24.4 MB | ― |
 | cs-linux 0.1.0-rc.3 (NuGet) | 50.0 MB | (is) | ― | 157 MB |
 | go-linux 063ee59 (`go build ./cmd/golinux`, no release binaries) | 91.4 MB | 61.2 MB (`-ldflags="-s -w"`) | 25.5 MB | ― |
@@ -45,7 +45,7 @@ kernel inside; cs-linux's carries two translated kernels (UP, and SMP for `--cpu
   extracted files and two copies of the package's `.nupkg`, so it is about the executable plus twice the
   compressed package. Up to 0.1.0-rc.3 cs-linux's package also carried the native debug symbols (`cslinux.dbg`,
   37 MB); now the publish directory has none.
-- What makes up cs-linux's executable: the two kernels' machine code (11.5 MB UP, 14.1 MB SMP), the .NET
+- What makes up cs-linux's executable: the two kernels' machine code (11.0 MB UP, 13.2 MB SMP; kwemu's own JIT, which NativeAOT never enters, is left out of both), the .NET
   libraries it uses (about 8 MB with their metadata and type data), cs-linux itself (1 MB of code), and the
   embedded files (2.7 MB: the kernels' data, the initramfs, the guest's end of host programs and the display
   viewer's scripts, the last two deflated at build time). The UP kernel stays: running the SMP kernel on one CPU
