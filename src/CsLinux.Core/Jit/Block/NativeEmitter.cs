@@ -347,6 +347,10 @@ internal sealed partial class NativeEmitter
                 all[b] |= Writes(i);
                 if (i.Op is Op.B or Op.BCond or Op.CB or Op.TB && index.TryGetValue(pc + 4 * (ulong)k + (ulong)i.Off, out int t)) list.Add(t);
                 else if (i.Op == Op.BR) list.AddRange(_returns);
+                // A group's first on two pages goes on at the next instruction (First), which may
+                // be another block's start (blocks overlap): that block is reached with this
+                // block's writes too.
+                else if (i.Op == Op.LoadStore && k + 1 < code.Length && index.TryGetValue(pc + 4 * (ulong)k + 4, out int m)) list.Add(m);
             }
         }
         for (bool changed = true; changed;)

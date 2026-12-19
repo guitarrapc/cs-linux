@@ -34,7 +34,8 @@ namespace CsLinux.Jit.Block;
 /// The memory a run touches is found through the TLB: it is emptied before the translated run, so
 /// each page's first access misses and <see cref="Snapshot"/> copies the page before the access.
 /// Only one CPU: on an SMP machine other CPUs write the same memory meanwhile, so there only blocks that
-/// write no memory are checked (<see cref="Block.Pure"/>). A device may write a page the run also
+/// write no memory are checked (<see cref="Block.Pure"/>), and a run that would store (in a region
+/// it links to) leaves for kwemu at the store. A device may write a page the run also
 /// wrote (a virtqueue's): the page is put back word by word, only the words the run changed.
 /// </para>
 /// </remarks>
@@ -168,6 +169,10 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>A shadow run's first access to a page: its copy, before it changes; false once a run has touched too many.</summary>
     private bool Snapshot(ulong va, ulong lin, bool write)
     {
+        // On an SMP machine the run makes no store: putting a page back would undo what other CPUs
+        // stored meanwhile (a lock word: guests hung). A region without stores is all that is
+        // checked there, but with links on the run goes on into others: it leaves for kwemu here.
+        if (write && _shared != null) return false;
         foreach (var s in _snaps!)
             if (s.Lin == lin)
             {
@@ -269,6 +274,15 @@ internal sealed unsafe partial class BlockCpu
         // accessed bit without a TLB flush (as hardware lets it), so kwemu, whose TLB starts empty
         // here, faults where the translated run's TLB still held the page.
         bool comparable = ev != EvInterrupt && !(ev == EvFault && retired < ran);
+        // On an SMP machine neither run stores (Snapshot), so a page that changed since its copy
+        // was written by another CPU meanwhile: the two runs may have read different values.
+        if (comparable && _shared != null)
+            foreach (var s in snaps)
+                if (!new ReadOnlySpan<byte>(_base + s.Lin, PageSize).SequenceEqual(s.Before))
+                {
+                    comparable = false;
+                    break;
+                }
         bool syscall = ev == EvSyscall && reason == Exit.Syscall && retired == ran;
         if (comparable)
         {

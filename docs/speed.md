@@ -64,8 +64,7 @@ rounds: this host's slow memory phases, described below.)
   found, with one compare. The x64 load or store then addresses the page
   plus the offset in it (`[page + offset]`), without adding them first,
   and the TLB's set comes from one BMI2 `rorx` where the host has it
-  (`CSLINUX_BBJIT_BMI2=0`: not). On arm64 hosts (off by default on
-  x64, where guest clang crashed with them), loads, or stores, one after another
+  (`CSLINUX_BBJIT_BMI2=0`: not). Loads, or stores, one after another
   through one base register within 256 bytes share one look-up: the
   first tests that the group's bytes lie in the page it found (else it
   runs alone and the block is left after it), the others take their
@@ -219,7 +218,10 @@ it keeps a record that reproduces the disagreement without the workload:
   divergence in sample mode every region is checked alone for 200,000
   entries, so that one that goes wrong again is found by itself rather
   than in a chain. On an SMP machine other CPUs write memory meanwhile,
-  so only regions that write no memory are checked there.
+  so only regions that write no memory are checked there, and a run
+  that links on into one that stores leaves for kwemu at the store
+  (putting the page back would undo other CPUs' stores); a run whose
+  pages another CPU changed meanwhile is not compared.
 - **On a divergence** cslinux prints the region, its words and what
   differs, and writes a bundle (JSON: the region's words at their
   addresses, its input registers, every page it touched as it was before,
