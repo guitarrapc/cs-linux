@@ -415,7 +415,7 @@ public sealed class MachineConfig
     /// <summary>
     /// With <see cref="GuestJit.BasicBlock"/>: guest instructions each CPU leaves to the interpreter
     /// before it translates anything (default 0). A short command is over before translating its
-    /// code would pay for itself; the cslinux CLI uses 30 million. CSLINUX_BBJIT_WARMUP overrides it.
+    /// code would pay for itself; the cslinux CLI uses 5 million. CSLINUX_BBJIT_WARMUP overrides it.
     /// </summary>
     public long JitWarmup { get; set; }
 

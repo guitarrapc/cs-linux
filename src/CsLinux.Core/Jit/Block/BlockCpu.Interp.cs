@@ -39,8 +39,26 @@ internal sealed unsafe partial class BlockCpu
     /// the budget: true if it ran to its end (a branch, _pc its target), false if it stopped
     /// before an instruction it does not take (_pc that instruction's).
     /// </summary>
-    private bool Interp(ulong lin, int n, ref ulong left)
+    private const int DecodedBits = 14;
+
+    /// <summary>
+    /// Decoded instructions by their word (direct-mapped, tagged by <see cref="Insn.W"/>): an
+    /// instruction's decoding depends on its word alone, and the word is read from the page at
+    /// every run, so code that changes is decoded again without any invalidation.
+    /// </summary>
+    private readonly Insn[] _decoded = NewDecoded();
+
+    private static Insn[] NewDecoded()
     {
+        var t = new Insn[1 << DecodedBits];
+        var zero = Decode(0);
+        Array.Fill(t, zero);
+        return t;
+    }
+
+    private bool Interp(ulong lin, int n, ref ulong left, ref int hops)
+    {
+        if (s_fast) return Fast(lin, n, ref left, ref hops);
         ulong* x = (ulong*)(_s + L.X);
         uint* code = (uint*)(_base + lin + (_pc & 0xfff));
         ulong pc = _pc;
@@ -48,7 +66,8 @@ internal sealed unsafe partial class BlockCpu
         {
             if (left == 0) break;
             uint w = code[k];
-            var i = Decode(w);
+            ref Insn i = ref _decoded[(int)((w * 0x9E3779B1u) >> (32 - DecodedBits))];
+            if (i.W != w) i = Decode(w);
             int r = Step(ref i, x, pc);
             if (r == 0) break;
             left--;
@@ -61,12 +80,14 @@ internal sealed unsafe partial class BlockCpu
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong Rd(ulong* x, int r, bool sp, bool is64)
     {
         ulong v = r == 31 && !sp ? 0 : x[r];
         return is64 ? v : (uint)v;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Wr(ulong* x, int r, bool sp, bool is64, ulong v)
     {
         if (r == 31 && !sp) return;
@@ -104,8 +125,10 @@ internal sealed unsafe partial class BlockCpu
         return (cond & 1) != 0 ? !h : h;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong Ror(ulong v, int a, bool sf) => sf ? BitOperations.RotateRight(v, a) : BitOperations.RotateRight((uint)v, a);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong ShiftReg(uint w, ulong* x, int rm, bool sf)
     {
         uint type = Bits(w, 23, 22);
@@ -121,6 +144,7 @@ internal sealed unsafe partial class BlockCpu
         };
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong ExtendReg(ulong v, int option, int shift)
     {
         v = option switch
@@ -366,6 +390,7 @@ internal sealed unsafe partial class BlockCpu
                     case 1: v = *(ulong*)(_s + L.Tpidr); break;
                     case 2: v = (uint)BlockOps.LoadFlags((nint)_s); break;
                     case 3: v = i.Const; break;
+                    case 4: v = *(uint*)(*(byte**)(_s + L.VRegs) - (int)(RegsV - RegsFpcr)); break;
                     default: return 0;
                 }
                 Wr(x, i.Rt, false, true, v);
@@ -376,8 +401,17 @@ internal sealed unsafe partial class BlockCpu
                 else if (i.Sys == 2) SetNzcv((uint)Rd(x, i.Rt, false, true) & 0xf0000000);
                 else return 0;
                 return 1;
+            case Op.DcZva:
+            {
+                // As the native code: the 64-byte block (DCZID_EL0 4) through the write TLB.
+                byte* p = At(Rd(x, i.Rt, false, true) & ~63UL, 64, true);
+                if (p == null) return 0;
+                new Span<byte>(p, 64).Clear();
+                return 1;
+            }
             case Op.LoadStore:
                 if (i.Excl is 3 or 4) return AtomicOp(ref i, x);
+                if (i.Excl == 1) return ExclusiveOp(ref i, x);
                 return i.Excl is 0 or 2 && (!i.Simd || i.Excl == 0) && i.Count == 0 && i.Selem == 0 && !i.PostRm ? Access(ref i, x, pc) : 0;
             case Op.Simd when i.Sop == SimdOp.Helper:
             {
@@ -469,6 +503,55 @@ internal sealed unsafe partial class BlockCpu
         }
         if (i.Mode == Mode.Pre) x[i.Rn] = va;
         else if (i.Mode == Mode.Post) x[i.Rn] = va + (ulong)i.Imm;
+        return 1;
+    }
+
+    /// <summary>
+    /// LDXR, LDAXR, STXR and STLXR as the native code runs them (NativeEmitter.Exclusive): the load
+    /// sets the monitor (the address and the value read), the store succeeds where the address is
+    /// the monitor's and the memory still holds that value (one compare-exchange, so it stays
+    /// atomic against the other CPUs' threads); a store at another address is kwemu's.
+    /// </summary>
+    private int ExclusiveOp(ref Insn i, ulong* x)
+    {
+        int bytes = 1 << i.Size;
+        ulong va = Rd(x, i.Rn, true, true);
+        if ((va & (ulong)(bytes - 1)) != 0) return 0;
+        if (i.Load)
+        {
+            // Only where the write TLB already has the page: the store that follows must find it
+            // writable here too, or kwemu (whose own monitor this does not set) would fail it
+            // without ever taking the fault that makes the page writable, and the guest's retry
+            // would come back here for good. kwemu runs the load otherwise, and then the store.
+            ulong vpn = va >> 12;
+            ulong* e = (ulong*)(_s + L.Tlb + (int)(vpn & (L.TlbSets - 1)) * L.TlbEntry + 16);
+            if (e[0] != vpn) return 0;
+            byte* p = (byte*)(e[1] + (va & 0xfff));
+            ulong v = i.Size switch
+            {
+                0 => Volatile.Read(ref *p),
+                1 => Volatile.Read(ref *(ushort*)p),
+                2 => Volatile.Read(ref *(uint*)p),
+                _ => Volatile.Read(ref *(ulong*)p),
+            };
+            *(ulong*)(_s + L.ExAddr) = va;
+            *(ulong*)(_s + L.ExVal) = v;
+            Wr(x, i.Rt, false, true, v);
+            return 1;
+        }
+        if (va != *(ulong*)(_s + L.ExAddr)) return 0;
+        byte* q = At(va, bytes, true);
+        if (q == null) return 0;
+        ulong old = *(ulong*)(_s + L.ExVal), nv = Rd(x, i.Rt, false, true);
+        bool ok = i.Size switch
+        {
+            0 => Interlocked.CompareExchange(ref *q, (byte)nv, (byte)old) == (byte)old,
+            1 => Interlocked.CompareExchange(ref *(ushort*)q, (ushort)nv, (ushort)old) == (ushort)old,
+            2 => Interlocked.CompareExchange(ref *(uint*)q, (uint)nv, (uint)old) == (uint)old,
+            _ => Interlocked.CompareExchange(ref *(ulong*)q, nv, old) == old,
+        };
+        Wr(x, i.Rs, false, true, ok ? 0UL : 1UL);
+        *(ulong*)(_s + L.ExAddr) = ulong.MaxValue;
         return 1;
     }
 
