@@ -203,6 +203,155 @@ cs-linux 48c9545 (#244: templates copied into the machine's memory), go-linux 06
 - Rulidot and kakuji are not in this table yet. Rulidot embeds through `LinuxMachine` (with `Precompile`); kakuji
   is driven as a child process over JSON lines.
 
+## 2026-12-19 (late), GitHub's runners, Rulidot e63131e
+
+After Rulidot's `#78` to `#88` (an in-kernel TCP relay for connections into the guest, fewer 9P allocations, a
+sandbox template that keeps its agent running). cs-linux a9a372d, go-linux 063ee59, Rulidot e63131e (`rulic`,
+Native AOT), kakuji v0.1.0 (release), [bench run 50549447195](https://github.com/guitarrapc/cs-linux/actions/runs/50549447195).
+The x64 runner was an AMD EPYC 7763 this time (the run below had an EPYC 9V74), so compare the columns within
+the run, not rows with the runs below.
+
+### GitHub's linux-x64 runner (AMD EPYC 7763, 4 cores)
+
+```mermaid
+xychart-beta horizontal
+  title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "kakuji interpreter", "host"]
+  y-axis "seconds" 0 --> 63
+  bar [59.81, 4.44, 58.02, 26.04, 3.68, 3.2, 59.5, 0.43]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | kakuji interpreter | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| boot (`true`) | 0.07 | 0.08 | 0.27 | 0.06 | 0.07 | 0.09 | 0.52 | 0.00 |
+| shell loop, 100,000 iterations | 16.96 | 1.31 | 16.05 | 8.46 | 0.95 | 0.80 | 16.94 | 0.13 |
+| `dd 32M \| sha256sum` | 6.25 | 0.48 | 7.16 | 2.86 | 0.71 | 0.81 | 8.90 | 0.04 |
+| `seq 1000000 \| gzip \| gunzip` | 36.60 | 2.65 | 34.81 | 14.72 | 2.02 | 1.59 | 33.66 | 0.26 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title ".NET SDK: new console + build + run (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "host"]
+  y-axis "seconds" 0 --> 510
+  bar [393.1, 84.8, 486, 168, 29.9, 28.9, 7.6]
+```
+
+Not in the chart (not measured or failed): kakuji interpreter.
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | kakuji interpreter | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet --version` | 0.7 | 0.4 | 0.7 | 0.4 | 0.1 | 0.2 | 1.2 | 0.0 |
+| `dotnet new console` | 82.2 | 20.6 | 120.1 | 49.6 | 9.9 | 8.0 | dotnet FAIL | 4.5 |
+| `dotnet build` | 215.7 | 36.5 | 239.3 | 70.6 | 12.3 | 14.4 | FAIL | 1.9 |
+| `dotnet run` | 95.2 | 27.7 | 126.6 | 47.8 | 7.7 | 6.5 | FAIL | 1.2 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title "ASP.NET Core: new web + build + run to the first response (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "cs-linux JIT --cpus 4", "host"]
+  y-axis "seconds" 0 --> 648
+  bar [594.7, 120.1, 617.2, 195.9, 34.5, 32.2, 85.6, 7.8]
+```
+
+Not in the chart (not measured or failed): kakuji interpreter.
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | kakuji interpreter | cs-linux JIT --cpus 4 | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet new web` | 87.9 | 23.1 | 127.9 | 38.1 | 10.4 | 9.4 | FAIL | 24.2 | 1.5 |
+| `dotnet build` (web) | 383.5 | 72.4 | 336.9 | 114.5 | 17.1 | 15.8 | FAIL | 41.1 | 4.0 |
+| `dotnet run` to the first response | 123.3 | 24.6 | 152.4 | 43.3 | 7.0 | 7.0 | FAIL | 20.3 | 2.3 |
+| a later request | 0.037 | 0.209 | 0.032 | 0.051 | 0.020 | 0.016 | FAIL | 0.148 | 0.013 |
+
+</details>
+
+### GitHub's linux-arm64 runner (4 cores)
+
+```mermaid
+xychart-beta horizontal
+  title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "kakuji interpreter", "host"]
+  y-axis "seconds" 0 --> 30
+  bar [28.42, 2.29, 28.39, 3.91, 14.36, 1.71, 26.11, 0.31]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | kakuji interpreter | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| boot (`true`) | 0.03 | 0.04 | 0.20 | 0.46 | 0.05 | 0.06 | 0.24 | 0.00 |
+| shell loop, 100,000 iterations | 6.72 | 0.70 | 6.60 | 1.31 | 3.32 | 0.47 | 6.62 | 0.09 |
+| `dd 32M \| sha256sum` | 4.21 | 0.25 | 4.68 | 0.76 | 2.85 | 0.21 | 4.93 | 0.03 |
+| `seq 1000000 \| gzip \| gunzip` | 17.49 | 1.34 | 17.11 | 1.84 | 8.19 | 1.03 | 14.56 | 0.19 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title ".NET SDK: new console + build + run (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "host"]
+  y-axis "seconds" 0 --> 323
+  bar [212.2, 35.8, 211.6, 307.5, 78.8, 17.2, 6.5]
+```
+
+Not in the chart (not measured or failed): kakuji interpreter.
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | kakuji interpreter | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet --version` | 0.4 | 0.1 | 0.4 | 0.4 | 0.2 | 0.1 | 0.6 | 0.0 |
+| `dotnet new console` | 56.9 | 10.0 | 55.1 | 40.0 | 19.4 | 5.3 | dotnet FAIL | 5.0 |
+| `dotnet build` | 104.5 | 14.6 | 102.2 | 198.1 | 36.9 | 8.3 | FAIL | 0.9 |
+| `dotnet run` | 50.8 | 11.2 | 54.3 | 69.4 | 22.5 | 3.6 | FAIL | 0.6 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title "ASP.NET Core: new web + build + run to the first response (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "cs-linux JIT --cpus 4", "host"]
+  y-axis "seconds" 0 --> 289
+  bar [274.9, 47.4, 267.1, 209.5, 87.5, 19.7, 37.5, 4.4]
+```
+
+Not in the chart (not measured or failed): kakuji interpreter.
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | kakuji interpreter | cs-linux JIT --cpus 4 | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet new web` | 60.4 | 10.8 | 58.3 | 42.7 | 20.4 | 6.5 | FAIL | 11.1 | 0.9 |
+| `dotnet build` (web) | 162.0 | 27.1 | 157.4 | 134.4 | 56.6 | 9.7 | FAIL | 19.0 | 2.4 |
+| `dotnet run` to the first response | 52.5 | 9.5 | 51.4 | 32.4 | 10.5 | 3.5 | FAIL | 7.4 | 1.1 |
+| a later request | 0.026 | 0.047 | 0.053 | 0.130 | 0.022 | 0.010 | FAIL | 0.043 | 0.005 |
+
+</details>
+
+### Where cs-linux stands
+
+- **Rulidot's JIT is still ahead on most rows**: the .NET SDK rows take it 29.9 s against cs-linux's 84.8 s on
+  x64 (2.8×) and 17.2 against 35.8 s on arm64 (2.1×); the ASP.NET Core rows 34.5 against 120.1 s (3.5×) and 19.7
+  against 47.4 s (2.4×); the shell rows 3.68 against 4.44 s (1.2×) and 1.71 against 2.29 s (1.3×), closer than
+  in the run below (1.5×, 1.6×).
+- **cs-linux is ahead on two rows for the first time**: `dd 32M | sha256sum` with the JIT on x64 (0.48 s against
+  Rulidot's 0.71 s; its hypervisor 0.81 s) and boot on arm64 (0.04 s against 0.06 s; boot templates, #244).
+  x64 boot is 0.08 against 0.07 s.
+- Interpreters: Rulidot's own is 2.3× as fast as kwemu on the x64 shell rows and 2.0× on arm64; kakuji's
+  interpreter now matches kwemu (59.5 against 59.8 s on x64) and is ahead of it on arm64 (26.1 against
+  28.4 s; `gzip` 14.6 against 17.5 s).
+- Against go-linux: cs-linux's JIT is 1.7 times as fast on the arm64 shell rows and 8.6 times on the SDK rows.
+- Closing the gap with Rulidot: [#224](https://github.com/guitarrapc/cs-linux/issues/224).
+
 ## 2026-12-19, GitHub's runners, Rulidot 8e56204
 
 After Rulidot's `#70` to `#77` (its interpreter's dispatch and allocations, SHA-256 and other forms in its
