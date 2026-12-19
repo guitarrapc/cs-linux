@@ -150,7 +150,9 @@ internal sealed class RegistryClient
             // A blob's answer is read as it comes: its headers are enough to go on.
             var response = _client.Send(request, HttpCompletionOption.ResponseHeadersRead, _ct);
             if (response.StatusCode == HttpStatusCode.OK) return response;
-            string? challenge = response.Headers.WwwAuthenticate.FirstOrDefault()?.ToString();
+            // The header as the registry wrote it: .NET's parsed form drops a challenge with a
+            // parameter of no value ("flag"), which registries may send.
+            string? challenge = response.Headers.NonValidated.TryGetValues("WWW-Authenticate", out var raw) ? raw.FirstOrDefault() : null;
             var status = response.StatusCode;
             response.Dispose();
             if (status != HttpStatusCode.Unauthorized || attempt > 0 || challenge is null)

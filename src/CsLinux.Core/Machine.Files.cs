@@ -1,7 +1,7 @@
 namespace CsLinux;
 
-// Files of the guest, carried by programs of its base system (busybox tar and cat) over the
-// session service: no helper of the host's needs to be installed in the guest.
+// Files of the guest, carried over the session service: archives by the guest's end's copy tool
+// (go-linux's, which keeps extended attributes), single files by the base system's cat.
 public sealed partial class Machine
 {
     /// <summary>
@@ -13,8 +13,7 @@ public sealed partial class Machine
     {
         CheckPath(guestDir);
         return RunFileCommandAsync($"copy to {guestDir}",
-            new GuestCommand("sh", "-c", "mkdir -p -- \"$1\" && exec tar -x -f - -C \"$1\"", "sh", guestDir) { User = "root", Scope = GuestScope.Root },
-            tarArchive, null, cancellationToken);
+            Copy("in", guestDir), tarArchive, null, cancellationToken, ensureGuestEnd: true);
     }
 
     /// <summary>
@@ -25,8 +24,30 @@ public sealed partial class Machine
     {
         CheckPath(guestPath);
         return RunFileCommandAsync($"copy from {guestPath}",
-            new GuestCommand("sh", "-c", "[ -e \"$1\" ] || [ -L \"$1\" ] || { echo \"$1: No such file or directory\" >&2; exit 2; }; exec tar -c -f - -C \"$(dirname -- \"$1\")\" -- \"$(basename -- \"$1\")\"", "sh", guestPath) { User = "root", Scope = GuestScope.Root },
-            null, tarArchive, cancellationToken);
+            Copy("out", guestPath), null, tarArchive, cancellationToken, ensureGuestEnd: true);
+    }
+
+    private const string GuestCopy = "/usr/lib/cs-linux/copy";
+
+    /// <summary>The guest's end's copy: <c>copy ROOT in DIR</c> or <c>copy ROOT out NAME</c>, in the image's root when there is one.</summary>
+    private GuestCommand Copy(string way, string path)
+        => new(GuestCopy, ImageRootPrefix, way, path) { User = "root", Dir = "/", Scope = GuestScope.System };
+
+    private readonly SemaphoreSlim _guestEndStart = new(1, 1);
+
+    /// <summary>Installs the guest's end once, for a machine that had no need of it at boot.</summary>
+    private async Task EnsureGuestEndAsync(CancellationToken ct)
+    {
+        if (_guestEndInstalled) return;
+        await _guestEndStart.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!_guestEndInstalled) await InstallGuestEndAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _guestEndStart.Release();
+        }
     }
 
     /// <summary>Writes a file of the guest (made or truncated), and its parent directories as needed.</summary>
@@ -59,10 +80,15 @@ public sealed partial class Machine
     }
 
     /// <summary>Runs a program with the given stdin and stdout; a non-zero exit fails with its stderr.</summary>
-    private async Task RunFileCommandAsync(string operation, GuestCommand command, Stream? stdin, Stream? stdout, CancellationToken ct)
+    private async Task RunFileCommandAsync(string operation, GuestCommand command, Stream? stdin, Stream? stdout, CancellationToken ct, bool ensureGuestEnd = false)
     {
+        if (ensureGuestEnd) await EnsureGuestEndAsync(ct).ConfigureAwait(false);
         await using var p = await StartProcessAsync(command, ct).ConfigureAwait(false);
         using var kill = ct.Register(() => Kill(p));
+        // A source that fails to be read fails the operation with its error: the program is
+        // killed, not given an end of its input, which could look whole (an archive that broke
+        // between two entries).
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? sourceFailed = null;
         var input = Task.Run(() =>
         {
             try
@@ -70,16 +96,28 @@ public sealed partial class Machine
                 if (stdin is not null)
                 {
                     var buf = new byte[60000];
-                    int n;
-                    while ((n = stdin.Read(buf)) > 0) p.WriteStdin(buf.AsSpan(0, n));
+                    while (true)
+                    {
+                        int n;
+                        try
+                        {
+                            n = stdin.Read(buf);
+                        }
+                        catch (Exception e)
+                        {
+                            sourceFailed = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+                            Kill(p);
+                            return;
+                        }
+                        if (n == 0) break;
+                        p.WriteStdin(buf.AsSpan(0, n));
+                    }
                 }
+                p.CloseStdin();
             }
             catch (IOException)
             {
                 // The program stopped reading: its exit tells why.
-            }
-            finally
-            {
                 p.CloseStdin();
             }
         }, CancellationToken.None);
@@ -96,6 +134,7 @@ public sealed partial class Machine
             throw Stopped();
         }
         await Task.WhenAll(input, output).ConfigureAwait(false);
+        sourceFailed?.Throw();
         string stderr = (await error.ConfigureAwait(false)).Trim();
         if (status.ExitCode != 0 || status.Signal != 0)
             throw MapError(new GuestCommandException(operation, status.Signal != 0 ? 128 + status.Signal : status.ExitCode, stderr));

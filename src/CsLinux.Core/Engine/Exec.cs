@@ -234,9 +234,14 @@ public sealed partial class DockerEngine
         {
             info = await vm.StatAsync(name).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        catch (FileNotFoundException)
         {
             throw EngineException.NotFound($"Could not find the file {name} in container {r.Values["id"]}");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // ENOTDIR: a path through a file, as docker's ends it.
+            throw new EngineException(500, $"extract {name}: not a directory");
         }
         if (!info.IsDirectory)
         {
@@ -564,7 +569,7 @@ public sealed partial class DockerEngine
         lock (_lock)
         {
             // As docker does, a network keeps while a container runs on it.
-            if (_containers.Values.Any(c => c.Network == n && c.Running))
+            if (_containers.Values.Any(c => (c.Network == n && c.Running) || c.StartingOn == n))
                 throw new EngineException(403, $"error while removing network: network {n.Name} id {n.Id} has active endpoints");
             _networks.Remove(n.Id);
         }

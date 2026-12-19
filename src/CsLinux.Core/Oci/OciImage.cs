@@ -87,11 +87,21 @@ public sealed partial class OciImage : MachineImage, IDisposable
     internal const int MaxIndexDepth = 8;
     private static readonly string ImageSuffix = "." + Conversion + ".erofs";
 
-    private readonly FileStream _file;
+    // The converted image: a file of the host's (owned), or a stream the caller gave (not owned).
+    private readonly IDisposable? _owned;
+    private readonly ReadAt _readAt;
+
+    internal delegate int ReadAt(Span<byte> buffer, long offset);
 
     private OciImage(FileStream file, long size, ImageConfig config, string? id)
+        : this(file, (b, at) => RandomAccess.Read(file.SafeFileHandle, b, at), size, config, id)
     {
-        _file = file;
+    }
+
+    private OciImage(IDisposable? owned, ReadAt readAt, long size, ImageConfig config, string? id)
+    {
+        _owned = owned;
+        _readAt = readAt;
         Size = size;
         Config = config;
         Id = id;
@@ -103,10 +113,13 @@ public sealed partial class OciImage : MachineImage, IDisposable
     /// <summary>The image's id in the cache, or null for one opened from elsewhere.</summary>
     public string? Id { get; }
 
-    public void Dispose() => _file.Dispose();
+    public void Dispose() => _owned?.Dispose();
 
-    /// <summary>The file system, read-only, for the machine's first disk.</summary>
-    internal override Stream OpenFileSystem() => new WindowStream(new FileStream(_file.Name, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete), Size);
+    /// <summary>
+    /// The file system, read-only, for the machine's first disk: reads of the image's own file (or
+    /// stream), so that a machine started after the image left the cache still has it.
+    /// </summary>
+    internal override Stream OpenFileSystem() => new ReadAtStream(_readAt, Size);
 
     /// <summary>Writes the converted image, which <see cref="Read"/> opens again.</summary>
     public void WriteTo(Stream output)
@@ -143,6 +156,29 @@ public sealed partial class OciImage : MachineImage, IDisposable
             file.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Opens a converted image (one <see cref="WriteTo"/> wrote) from a seekable stream, as a
+    /// program embeds one (a resource, bytes in memory): nothing is converted and no cache is used.
+    /// The stream stays the caller's, and must stay open while machines use the image.
+    /// </summary>
+    public static OciImage Read(Stream convertedImage)
+    {
+        ArgumentNullException.ThrowIfNull(convertedImage);
+        if (!convertedImage.CanSeek || !convertedImage.CanRead) throw new ArgumentException("the stream must be readable and seekable", nameof(convertedImage));
+        var gate = new object();
+        int ReadAt(Span<byte> b, long at)
+        {
+            lock (gate)
+            {
+                if (at >= convertedImage.Length) return 0;
+                convertedImage.Position = at;
+                return convertedImage.Read(b);
+            }
+        }
+        var (size, config) = ReadConverted(new ReadAtStream(ReadAt, convertedImage.Length));
+        return new OciImage(null, ReadAt, size, config, null);
     }
 
     /// <summary>
@@ -389,7 +425,11 @@ public sealed partial class OciImage : MachineImage, IDisposable
         if (r.ReadAtLeast(head, head.Length, throwOnEndOfStream: false) < head.Length)
             throw new InvalidDataException(r.Length < size ? "not a converted image: its file system is cut short" : "not a converted image: nothing follows the file system");
         if (Encoding.ASCII.GetString(head, 0, TrailerMagic.Length) != TrailerMagic)
+        {
+            if (EarlierConversion(r, size) is { } earlier)
+                throw new ImageConversionException($"an image converted another way (conversion {earlier}, this cs-linux makes {Conversion}): convert it again");
             throw new InvalidDataException("not a converted image: what follows the file system is no image's configuration");
+        }
         ulong conversion = BinaryPrimitives.ReadUInt64LittleEndian(head.AsSpan(TrailerMagic.Length));
         if (conversion != Conversion)
             throw new ImageConversionException($"an image converted another way (conversion {conversion}, this cs-linux makes {Conversion}): convert it again");
@@ -400,6 +440,33 @@ public sealed partial class OciImage : MachineImage, IDisposable
             throw new InvalidDataException("not a converted image: its configuration is cut short");
         var said = JsonSerializer.Deserialize(raw, OciJson.Default.TrailerConfig) ?? new TrailerConfig();
         return (size, said.ToImageConfig());
+    }
+
+    /// <summary>
+    /// The conversion of a file go-linux wrote before conversion 6, whose file system the
+    /// configuration followed as JSON, then the JSON's length (u64), the conversion (u64) and the
+    /// trailer's line; null for any other file.
+    /// </summary>
+    private static ulong? EarlierConversion(Stream r, long size)
+    {
+        r.Position = size;
+        var rest = new byte[(int)Math.Min(MaxDocument, Math.Max(0, r.Length - size))];
+        int n = r.ReadAtLeast(rest, rest.Length, throwOnEndOfStream: false);
+        var reader = new Utf8JsonReader(rest.AsSpan(0, n));
+        try
+        {
+            if (!reader.Read() || !reader.TrySkip()) return null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        long length = reader.BytesConsumed;
+        var tail = new byte[16 + TrailerMagic.Length];
+        r.Position = size + length;
+        if (r.ReadAtLeast(tail, tail.Length, throwOnEndOfStream: false) < tail.Length) return null;
+        if (Encoding.ASCII.GetString(tail, 16, TrailerMagic.Length) != TrailerMagic || BinaryPrimitives.ReadUInt64LittleEndian(tail) != (ulong)length) return null;
+        return BinaryPrimitives.ReadUInt64LittleEndian(tail.AsSpan(8));
     }
 
     private static byte[] TrailerOf(ImageConfig config)
@@ -640,7 +707,7 @@ internal abstract class ImageFiles : IDisposable
             return full;
         }
 
-        public override bool Exists(string name) => File.Exists(Resolve(name));
+        public override bool Exists(string name) => File.Exists(Resolve(name)) || Directory.Exists(Resolve(name));
         public override Stream Open(string name) => new FileStream(Resolve(name), FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
@@ -675,6 +742,38 @@ internal abstract class ImageFiles : IDisposable
             return new WindowStream(file, at.Start + at.Length) { Start = at.Start };
         }
     }
+}
+
+/// <summary>A read-only stream of its own, of the first length bytes that readAt reads (positional reads).</summary>
+internal sealed class ReadAtStream(OciImage.ReadAt readAt, long length) : Stream
+{
+    private long _position;
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (_position >= length) return 0;
+        int n = readAt(buffer[..(int)Math.Min(buffer.Length, length - _position)], _position);
+        _position += n;
+        return n;
+    }
+
+    public override long Seek(long offset, SeekOrigin origin)
+        => Position = origin switch { SeekOrigin.Begin => offset, SeekOrigin.Current => _position + offset, _ => length + offset };
+
+    public override bool CanRead => true;
+    public override bool CanSeek => true;
+    public override bool CanWrite => false;
+    public override long Length => length;
+    public override long Position
+    {
+        get => _position;
+        set => _position = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
+    }
+    public override void Flush() { }
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }
 
 /// <summary>A read-only window of a seekable stream, from <see cref="Start"/> to an end; disposes the stream.</summary>

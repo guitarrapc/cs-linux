@@ -41,12 +41,15 @@ public sealed partial class Machine
         if (Volatile.Read(ref _started) == 0) throw new InvalidOperationException("the machine is not running: call RunAsync first");
         // The configured mounts are made first, once (their own programs skip this).
         await PrepareAsync(cancellationToken).ConfigureAwait(false);
+        bool imageProgram = OciRoot is not null && command.Scope is not (GuestScope.System or GuestScope.Root);
         command = InImage(command);
         var conn = await DialVsockAsync(GuestProcess.Port, cancellationToken).ConfigureAwait(false);
         using var abandon = cancellationToken.Register(conn.Reset);
         try
         {
-            return await GuestProcess.StartAsync(conn, command).ConfigureAwait(false);
+            var p = await GuestProcess.StartAsync(conn, command).ConfigureAwait(false);
+            if (imageProgram) AddImageProgram(p);
+            return p;
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {

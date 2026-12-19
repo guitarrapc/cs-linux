@@ -135,9 +135,46 @@ public sealed partial class Machine
     public async Task KillImageProgramsAsync(CancellationToken cancellationToken = default)
     {
         if (OciRoot is null) return;
+        // The programs StartProcessAsync started before this call: their sessions' processes are
+        // ended too, for a program the image's init has not been asked for yet.
+        GuestProcess[] started;
+        lock (_imagePrograms) started = [.. _imagePrograms];
         await PrepareAsync(cancellationToken).ConfigureAwait(false);
         await RunFileCommandAsync("kill the image's programs",
             new GuestCommand(GuestKillAll, ImageRoot) { User = "root", Dir = "/", Scope = GuestScope.System },
             null, null, cancellationToken).ConfigureAwait(false);
+        foreach (var p in started)
+        {
+            if (p.Exited.IsCompleted) continue;
+            try
+            {
+                p.Signal("KILL");
+            }
+            catch (Exception)
+            {
+                // A program that ends takes no signal (the kill above may have ended it, and its
+                // session ends after it).
+            }
+            try
+            {
+                await p.Exited.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A broken session has ended too.
+            }
+        }
+    }
+
+    private readonly List<GuestProcess> _imagePrograms = [];
+
+    /// <summary>Records a program started in the image, for <see cref="KillImageProgramsAsync"/>, and lets go of those that ended.</summary>
+    private void AddImageProgram(GuestProcess p)
+    {
+        lock (_imagePrograms)
+        {
+            _imagePrograms.RemoveAll(q => q.Exited.IsCompleted);
+            _imagePrograms.Add(p);
+        }
     }
 }

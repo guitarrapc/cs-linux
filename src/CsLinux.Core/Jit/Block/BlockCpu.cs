@@ -54,7 +54,7 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>The most instructions translated code runs before the dispatcher looks at the machine.</summary>
     private const long MaxRun = 1 << 16;
 
-    private const int MaxBlock = 64, PageSize = 4096;
+    internal const int MaxBlock = 64, PageSize = 4096;
 
     /// <summary>How many times a block starts on kwemu before it is translated to IL (.NET compiles it).</summary>
     public const int Threshold = 16;
@@ -1473,9 +1473,21 @@ internal sealed unsafe partial class BlockCpu
 
     /// <summary>The instructions of the block at pc, in page lin: null where kwemu runs the first.</summary>
     private Insn[]? Translate(ulong pc, ulong lin)
+        => Scan((uint*)(_base + lin + (pc & 0xfff)), (int)Math.Min((PageSize - (pc & 0xfff)) / 4, MaxBlock), _shared != null, pc);
+
+    /// <summary>
+    /// The instructions of the block of the n words at words (at most to the end of its page), at
+    /// pc: null where kwemu runs the first. shared: the CPUs share their code, so an ISB ends the
+    /// block before it.
+    /// </summary>
+    internal static Insn[]? Scan(ReadOnlySpan<uint> words, bool shared, ulong pc = 0)
     {
-        uint* words = (uint*)(_base + lin + (pc & 0xfff));
-        int n = (int)Math.Min((PageSize - (pc & 0xfff)) / 4, MaxBlock);
+        fixed (uint* w = words) return Scan(w, words.Length, shared, pc);
+    }
+
+    internal static Insn[]? Scan(uint* words, int n, bool shared, ulong pc = 0)
+    {
+        n = Math.Min(n, MaxBlock);
         Span<Insn> buf = stackalloc Insn[MaxBlock];
         int k = 0;
         while (k < n)
@@ -1483,7 +1495,7 @@ internal sealed unsafe partial class BlockCpu
             var i = A64.Decode(s_inject && (words[k] & ~31u) == InjectWord ? words[k] ^ 0x20 : words[k]);
             if (i.Op == Op.LoadStore && i.Excl == 1 && (!i.Load || !Rerunnable(words + k, n - k)))
                 i.Op = Op.Fallback; // kwemu runs it, with its own monitor
-            else if (_shared != null && A64.IsIsb(words[k]))
+            else if (shared && A64.IsIsb(words[k]))
                 i.Op = Op.Fallback; // back to the dispatcher, which takes the other CPUs' code changes
             if (i.Op == Op.Fallback)
             {
@@ -1594,7 +1606,7 @@ internal sealed unsafe partial class BlockCpu
     /// one method, and pages besides the entry's (0, the default: regions on other pages measured no
     /// faster, and cost more to compile).
     /// </summary>
-    private static readonly int MaxRegionBlocks = Env("CSLINUX_BBJIT_BLOCKS", 32), MaxRegionInsns = Env("CSLINUX_BBJIT_INSNS", 512), MaxRegionPages = Env("CSLINUX_BBJIT_PAGES", 0);
+    internal static readonly int MaxRegionBlocks = Env("CSLINUX_BBJIT_BLOCKS", 32), MaxRegionInsns = Env("CSLINUX_BBJIT_INSNS", 512), MaxRegionPages = Env("CSLINUX_BBJIT_PAGES", 0);
     private static int Env(string name, int value) => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : value;
 
     /// <summary>

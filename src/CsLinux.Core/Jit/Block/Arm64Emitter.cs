@@ -343,6 +343,17 @@ internal sealed class Arm64Emitter
         return at;
     }
 
+    /// <summary>
+    /// Why the checker refuses the code the emitter makes of the region (null: it passes; "" when
+    /// its branches do not reach, which Emit leaves to kwemu), made but not added: for tests.
+    /// </summary>
+    internal static string? Check(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    {
+        var e = new Arm64Emitter(code, jump, blocks);
+        e.EmitAll();
+        return e._a.Resolve() ? code.Arm64Checker.Verify(e._a.Words, jump) : "";
+    }
+
     /// <summary>The no-op every region's code starts with, which a guard makes a b to its stale tail.</summary>
     public const uint GuardNop = 0xd503201f;
 

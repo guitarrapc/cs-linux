@@ -154,6 +154,22 @@ internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, Can
     private readonly Dictionary<IPAddress, List<string>> _resolved = [];
     private readonly Queue<IPAddress> _order = new();
 
+    /// <summary>The host's resolver and sockets in place of the real ones (tests: go-linux's egress.NewWith).</summary>
+    internal Func<string, CancellationToken, Task<IPAddress[]>>? HostLookup { get; init; }
+    internal Func<string, IPEndPoint, CancellationToken, Task<INetConn>>? HostDial { get; init; }
+
+    internal const int MaxResolvedForTests = MaxResolved;
+
+    internal (int Count, bool Knows) Resolved(IPAddress a)
+    {
+        lock (_mu) return (_resolved.Count, _resolved.ContainsKey(a));
+    }
+
+    internal void RememberForTests(IPAddress a, string name)
+    {
+        lock (_mu) Remember(a, name);
+    }
+
     public async Task<IPAddress[]> LookupAsync(string name, CancellationToken ct)
     {
         switch (rules.NameVerdict(name))
@@ -169,7 +185,9 @@ internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, Can
         IPAddress[] addrs;
         try
         {
-            addrs = await Dns.GetHostAddressesAsync(name, AddressFamily.InterNetwork, ct).ConfigureAwait(false);
+            addrs = HostLookup is { } lookup
+                ? await lookup(name, ct).ConfigureAwait(false)
+                : await Dns.GetHostAddressesAsync(name, AddressFamily.InterNetwork, ct).ConfigureAwait(false);
         }
         catch (SocketException e) when (e.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData)
         {
@@ -284,6 +302,7 @@ internal sealed class EgressBackend(NetRules rules, Func<NetworkDestination, Can
             if (placeholder && names.Length == 0) throw new DestinationDeniedException();
             return new StreamConn(await ProxyConnectAsync(proxy, placeholder ? names[^1] : to.Address.ToString(), to.Port, timeout.Token).ConfigureAwait(false));
         }
+        if (HostDial is { } dial) return await dial(network, to, ct).ConfigureAwait(false);
         var s = network == "tcp"
             ? new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true }
             : new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);

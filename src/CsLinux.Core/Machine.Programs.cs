@@ -70,7 +70,7 @@ public sealed partial class Machine
     /// Inflated once per process, on the thread pool: <see cref="PrepareAllAsync"/> starts it before
     /// it waits for the guest to boot, so it is ready by the time the guest asks for it.
     /// </summary>
-    private static Task<byte[]> GuestEndExecutable() => s_guestEnd.Value;
+    internal static Task<byte[]> GuestEndExecutable() => s_guestEnd.Value;
     private static readonly Lazy<Task<byte[]>> s_guestEnd = new(static () => Task.Run(static () => Assets.Read("hostprog")));
 
     /// <summary>Whether the guest has the guest's end (installed here, or in the machine a snapshot saved).</summary>

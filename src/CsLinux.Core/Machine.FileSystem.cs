@@ -227,11 +227,18 @@ public sealed partial class Machine
     /// <summary>The .NET exception for what the guest's program said.</summary>
     private static IOException MapError(GuestCommandException e)
     {
+        // busybox's texts ("No such file or directory") and the copy tool's, which are Go's
+        // ("no such file or directory"); the copy tool's exit code also carries the errno.
         string m = e.Message;
-        if (m.Contains("No such file or directory", StringComparison.Ordinal)) return new FileNotFoundException(m, e);
-        if (m.Contains("Not a directory", StringComparison.Ordinal)) return new DirectoryNotFoundException(m, e);
-        if (m.Contains("Permission denied", StringComparison.Ordinal) || m.Contains("Operation not permitted", StringComparison.Ordinal))
+        int errno = e.ExitCode is > CopyErrnoBase and < CopyWithoutErrno ? e.ExitCode - CopyErrnoBase : 0;
+        if (errno == 2 || m.Contains("No such file or directory", StringComparison.OrdinalIgnoreCase)) return new FileNotFoundException(m, e);
+        if (errno == 20 || m.Contains("Not a directory", StringComparison.OrdinalIgnoreCase)) return new DirectoryNotFoundException(m, e);
+        if (errno is 1 or 13 || m.Contains("Permission denied", StringComparison.OrdinalIgnoreCase) || m.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase))
             return new IOException(m, new UnauthorizedAccessException(m, e));
         return e;
     }
+
+    // wire.CopyErrnoBase and wire.CopyWithoutErrno of go-linux's guest end.
+    private const int CopyErrnoBase = 64;
+    private const int CopyWithoutErrno = 255;
 }

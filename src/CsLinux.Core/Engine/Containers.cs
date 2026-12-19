@@ -147,23 +147,11 @@ internal sealed class CreateRequest
     /// <summary>Reads a bind as the API writes one: HOSTDIR:PATH[:OPTIONS].</summary>
     public static Bind ParseBind(string text)
     {
-        // The host's path may hold a colon itself (C:\dir): the container's path is the part that starts with '/'.
-        string host, rest;
-        int split = text.IndexOf(":/", StringComparison.Ordinal);
-        if (split > 0 && Path.IsPathFullyQualified(text[..split]))
-        {
-            host = text[..split];
-            rest = text[(split + 1)..];
-        }
-        else
-        {
-            int colon = text.IndexOf(':');
-            if (colon <= 0) throw EngineException.BadRequest($"the bind \"{text}\" is not HOSTDIR:PATH[:OPTIONS]");
-            host = text[..colon];
-            rest = text[(colon + 1)..];
-        }
-        var parts = rest.Split(':');
-        if (parts.Length > 2 || parts[0] == "") throw EngineException.BadRequest($"the bind \"{text}\" is not HOSTDIR:PATH[:OPTIONS]");
+        if (!BindSpec.Split(text, out string host, out var parts) || parts.Length > 2 || parts[0] == "")
+            throw EngineException.BadRequest($"the bind \"{text}\" is not HOSTDIR:PATH[:OPTIONS]");
+        // As docker's: the container's path is absolute ("invalid volume specification").
+        if (!parts[0].StartsWith('/'))
+            throw EngineException.BadRequest($"the bind \"{text}\": the container's path \"{parts[0]}\" is not absolute");
         bool readOnly = false, noCopy = false;
         // As docker's: a comma list of options, of which ro (and nocopy, for a volume) matter here;
         // SELinux's labels, a desktop's file sharing and propagation have nothing to change on a machine.
@@ -233,6 +221,9 @@ internal sealed class Container(DockerEngine engine, string id, string name, Cre
     public static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public bool Running => State == "running";
+
+    /// <summary>The network of a start on its way (set and cleared under the engine's lock): it is not removed meanwhile.</summary>
+    public EngineNetwork? StartingOn { get; set; }
     public bool IsRemoved => Removed.Task.IsCompleted;
 
     /// <summary>
@@ -531,13 +522,19 @@ public sealed partial class DockerEngine
             if (c.IsRemoved) throw EngineException.NotFound("No such container: " + c.Id);
             var args = c.Command();
             if (args.Length == 0) throw EngineException.BadRequest("no command specified");
-            if (c.Vm is null) Boot(c);
-            else if (c.Network is { } on)
+            // (A container that never ran is on the network its request names.)
+            if ((c.Vm is null ? NetworkOf(c.Request) : c.Network) is { } on)
             {
-                // A restart is on the network the machine is on, which may have been removed since: as docker's, the container does not start.
+                // The network may have been removed since the container was made (or ran): as
+                // docker's, the container does not start. The start is claimed under the lock
+                // a network's removal takes, so that only one of the two is done.
                 lock (_lock)
+                {
                     if (!_networks.ContainsKey(on.Id)) throw EngineException.NotFound($"network {on.Name} not found");
+                    c.StartingOn = on;
+                }
             }
+            if (c.Vm is null) Boot(c);
             var (listening, ports) = Publish(c);
             var request = c.Request;
             var command = new GuestCommand(args[0], args[1..])
@@ -550,8 +547,9 @@ public sealed partial class DockerEngine
             InputPipe? input = null;
             if (request.OpenStdin)
             {
+                // The run's input, which a client that attaches while it runs writes to too.
                 input = c.Input ?? new InputPipe();
-                c.Input = null;
+                c.Input = input;
             }
             // Those who follow the output of a restarted container follow the new run; what it wrote before stays.
             c.Out.Resume();
@@ -589,6 +587,9 @@ public sealed partial class DockerEngine
         }
         finally
         {
+            if (c.StartingOn != null)
+                lock (_lock)
+                    c.StartingOn = null;
             // A start wakes those who wait for one (an attach before it), and so does one that failed: there is none to wait for.
             if (failed || woke)
             {

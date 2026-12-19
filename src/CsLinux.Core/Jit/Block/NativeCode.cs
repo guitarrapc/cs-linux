@@ -611,6 +611,11 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>The checker of x64 regions (null if CSLINUX_BBJIT_CHECK=0 turns it off).</summary>
     public X64Verifier? X64Check => CodeCheck.Enabled ? _x64Check.Value : null;
 
+    /// <summary>The arena's checkers, whether or not the check is on: for tests.</summary>
+    internal Arm64Verifier Arm64Checker => _verifier.Value;
+
+    internal X64Verifier X64Checker => _x64Check.Value;
+
     private readonly ThreadLocal<Arm64Verifier> _verifier;
     private readonly ThreadLocal<X64Verifier> _x64Check;
 

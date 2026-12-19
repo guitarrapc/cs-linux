@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CsLinux.Cli;
 using CsLinux;
 
 const string Usage = """
@@ -167,6 +168,11 @@ if (args.Length > 0 && args[0] == "dockerd")
     for (int i = 1; i < args.Length; i++)
     {
         if (args[i] is "-H" or "--host" && i + 1 < args.Length) address = args[++i];
+        else if (args[i] is "-h" or "--help")
+        {
+            Console.WriteLine(Usage);
+            return 0;
+        }
         else
         {
             Console.Error.WriteLine($"cslinux: dockerd: unexpected argument {args[i]}");
@@ -240,7 +246,7 @@ try
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
             case "--replay": config.Deterministic = true; config.DeterministicReplay = Next(); break;
             case "-v" or "--volume":
-                switch (ParseVolume(Next()))
+                switch (CliArgs.ParseVolume(Next()))
                 {
                     case Mount m: config.Mounts.Add(m); break;
                     case Volume v: config.Volumes.Add(v); break;
@@ -250,11 +256,11 @@ try
             case "-e" or "--env": env.Add(Next()); break;
             case "-w" or "--workdir": workdir = Next(); break;
             case "-u" or "--user": user = Next(); break;
-            case "-p" or "--publish": publish.Add(ParsePublish(Next())); break;
+            case "-p" or "--publish": publish.Add(CliArgs.ParsePublish(Next())); break;
             case "--allow": allow.Add(Next()); break;
             case "--deny": deny.Add(Next()); break;
             case "--allow-private-ip": allowPrivate = true; break;
-            case "--proxy": config.Network.Proxy = ParseProxy(Next()); break;
+            case "--proxy": config.Network.Proxy = CliArgs.ParseProxy(Next()); break;
             case "--console": showConsole = true; break;
             case "--save-snapshot": saveSnapshot = Next(); break;
             case "--restore":
@@ -263,15 +269,15 @@ try
             case "--display": config.Display = DisplaySize.Default; break;
             case "--display=window": config.Display = DisplaySize.Default; config.Wayland = true; break;
             case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
-            case "--display-listen": displayListen = ParseListen(Next()); break;
+            case "--display-listen": displayListen = CliArgs.ParseListen(Next()); break;
             case "--display-wait": displayWait = true; break;
             case "--sound": config.Sound = true; break;
             case "--gpu": config.Gpu = true; break;
             case "--gl": config.Gl = true; break;
             case "--va": config.Va = config.Gpu = true; break;
             case "-t" or "--tty": tty = true; break;
-            case "--put": { var (a, b) = SplitPair(Next(), hostFirst: true); puts.Add((a, b)); break; }
-            case "--get": { var (a, b) = SplitPair(Next(), hostFirst: false); gets.Add((a, b)); break; }
+            case "--put": { var (a, b) = CliArgs.SplitPair(Next(), hostFirst: true); puts.Add((a, b)); break; }
+            case "--get": { var (a, b) = CliArgs.SplitPair(Next(), hostFirst: false); gets.Add((a, b)); break; }
             case "--timeout": timeout = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--" when !runMode: program = args[(i + 1)..]; i = args.Length; break;
             case "--entrypoint" when runMode: entrypoint = Next(); break;
@@ -301,8 +307,8 @@ try
         program = [.. c.Entrypoint, .. c.Cmd];
         if (program.Length == 0) throw new ArgumentException("the image names no program (no Entrypoint or Cmd): give one with -c or --");
     }
-    foreach (var spec in allow) config.Network.Allow.Add(ParseRule("--allow", spec, allowPrivate));
-    foreach (var spec in deny) config.Network.Deny.Add(ParseRule("--deny", spec, false));
+    foreach (var spec in allow) config.Network.Allow.Add(CliArgs.ParseRule("--allow", spec, allowPrivate));
+    foreach (var spec in deny) config.Network.Deny.Add(CliArgs.ParseRule("--deny", spec, false));
     if (allowPrivate && allow.Count == 0) throw new ArgumentException("--allow-private-ip needs --allow");
     if (config.Network.Proxy is not null && allow.Count == 0) throw new ArgumentException("--proxy needs --allow");
     if (displayListen.Port != 6080 || !displayListen.Address.Equals(System.Net.IPAddress.Loopback))
@@ -329,7 +335,7 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     Console.Error.WriteLine("cslinux: " + e.Message);
     // The usage helps with a wrong argument, not with a file or an image that failed.
     if (e is ArgumentException or FormatException) Console.Error.WriteLine(Usage);
-    return 2;
+    return e is ArgumentException or FormatException ? 2 : 1;
 }
 
 // Where a package manager would not work, say why once (on stderr, before the machine starts).
@@ -353,6 +359,12 @@ catch (ArgumentException e) when (restore != null)
 {
     Console.Error.WriteLine("cslinux: --restore: " + e.Message);
     return 2;
+}
+catch (ArgumentException e)
+{
+    // A configuration the machine cannot have (too little memory for the kernel): told, not a crash.
+    Console.Error.WriteLine("cslinux: " + e.Message);
+    return 1;
 }
 using var _machine = machine;
 using var viewer = config.Display is null ? null : StartViewer(machine, displayListen);
@@ -492,6 +504,7 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
                 var stdin = Console.OpenStandardInput();
                 var buf = new byte[16384];
                 int n;
+                bool lineStart = true;
                 try
                 {
                     while ((n = stdin.Read(buf)) > 0)
@@ -499,15 +512,17 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
                     // Ctrl-] hangs the session up (on a terminal the program gets Ctrl-C itself).
                     if (raw && Array.IndexOf(buf, (byte)0x1d, 0, n) >= 0) { _ = p.DisposeAsync(); return; }
                     p.WriteStdin(buf.AsSpan(0, n));
+                    lineStart = buf[n - 1] == (byte)'\n';
                 }
                 }
                 catch (IOException)
                 {
                 }
-                // A terminal's input has no end: Ctrl-D at the start of a line is its end of file.
+                // A terminal's input has no end: Ctrl-D at the start of a line is its end of file
+                // (a line is ended first only if the input left one open: the terminal echoes it).
                 if (tty)
                 {
-                    try { p.WriteStdin("\n\x04"u8); } catch (IOException) { }
+                    try { p.WriteStdin(lineStart ? "\x04"u8 : "\n\x04"u8); } catch (IOException) { }
                 }
                 p.CloseStdin();
             });
@@ -670,8 +685,10 @@ static int ImageCommand(string name, string[] args)
         }
         case "images":
             if (args.Length != 0) throw new ArgumentException("images takes no arguments");
+            // Listed before the header: a cache that cannot be read prints nothing but its error.
+            var listed = CsLinux.Oci.OciImage.List(options).ToList();
             Console.WriteLine($"{"IMAGE ID",-14}{"SIZE",-12}{"CONVERTED",-22}REFERENCES");
-            foreach (var i in CsLinux.Oci.OciImage.List(options))
+            foreach (var i in listed)
             {
                 Console.WriteLine($"{i.Id[..Math.Min(12, i.Id.Length)],-14}{$"{i.Size / (1024.0 * 1024):F1} MiB",-12}{i.Converted.ToLocalTime():yyyy-MM-dd HH:mm:ss}{"",-3}{string.Join(", ", i.References)}");
             }
@@ -740,32 +757,6 @@ static Published Publish(Machine machine, List<(string Network, System.Net.IPEnd
     return new Published(ports);
 }
 
-/// <summary>Parses <c>host[:port]</c> or <c>*</c>; an IPv6 address or prefix goes in brackets with a port.</summary>
-static CsLinux.NetworkRule ParseRule(string option, string spec, bool allowPrivate)
-{
-    string host = spec;
-    int[] ports = [];
-    int colon = spec.LastIndexOf(':');
-    bool bracketed = spec.StartsWith('[');
-    if (colon > 0 && (bracketed ? spec[colon - 1] == ']' : spec.IndexOf(':') == colon))
-    {
-        if (!int.TryParse(spec.AsSpan(colon + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int port) || port is < 1 or > 65535)
-            throw new ArgumentException($"{option} {spec}: want HOST[:PORT] or *");
-        host = spec[..colon];
-        ports = [port];
-    }
-    host = host.Trim('[', ']');
-    try
-    {
-        return new CsLinux.NetworkRule(host, ports) { AllowPrivateIP = allowPrivate };
-    }
-    catch (ArgumentException e)
-    {
-        throw new ArgumentException($"{option} {spec}: {e.Message}");
-    }
-}
-
-/// <summary>Parses <c>[ip:]hostport:guestport[/udp]</c>.</summary>
 /// <summary>Serves the machine's display; null (with the reason on stderr) when the address is taken.</summary>
 static CsLinux.Viewer.DisplayViewer? StartViewer(Machine machine, System.Net.IPEndPoint endpoint)
 {
@@ -780,76 +771,6 @@ static CsLinux.Viewer.DisplayViewer? StartViewer(Machine machine, System.Net.IPE
         Console.Error.WriteLine($"cslinux: --display-listen {endpoint}: {e.Message}");
         return null;
     }
-}
-
-/// <summary>An HTTP proxy's URL: http://[user:password@]host[:port].</summary>
-static Uri ParseProxy(string spec)
-{
-    if (!Uri.TryCreate(spec.Contains("://") ? spec : "http://" + spec, UriKind.Absolute, out var u) || u.Scheme != "http" || u.Host.Length == 0)
-        throw new FormatException($"--proxy {spec}: want http://host:port");
-    return u;
-}
-
-/// <summary>[ip:]port, the address a server listens on (127.0.0.1 without an ip).</summary>
-static System.Net.IPEndPoint ParseListen(string spec)
-{
-    int colon = spec.LastIndexOf(':');
-    var ip = System.Net.IPAddress.Loopback;
-    if (colon >= 0 && !System.Net.IPAddress.TryParse(spec[..colon].Trim('[', ']'), out ip!))
-        throw new FormatException($"--display-listen {spec}: not an address");
-    if (!ushort.TryParse(spec.AsSpan(colon + 1), out ushort port)) throw new FormatException($"--display-listen {spec}: not a port");
-    return new System.Net.IPEndPoint(ip, port);
-}
-
-static (string, System.Net.IPEndPoint, string) ParsePublish(string spec)
-{
-    string v = spec, network = "tcp";
-    int slash = v.LastIndexOf('/');
-    if (slash >= 0)
-    {
-        network = v[(slash + 1)..];
-        v = v[..slash];
-        if (network is not ("tcp" or "udp")) throw new ArgumentException($"--publish: {spec}: the protocol is tcp or udp");
-    }
-    int i = v.LastIndexOf(':');
-    if (i <= 0) throw new ArgumentException($"--publish: expected [ip:]hostport:guestport, got '{v}'");
-    string guestPort = v[(i + 1)..], rest = v[..i];
-    int j = rest.LastIndexOf(':');
-    string ip = j < 0 ? "127.0.0.1" : rest[..j].Trim('[', ']');
-    string hostPort = j < 0 ? rest : rest[(j + 1)..];
-    if (!ushort.TryParse(guestPort, out ushort gp) || gp == 0 || !ushort.TryParse(hostPort, out ushort hp))
-        throw new ArgumentException($"--publish: bad port in '{v}'");
-    return (network, new System.Net.IPEndPoint(System.Net.IPAddress.Parse(ip), hp), "127.0.0.1:" + gp);
-}
-
-/// <summary>Parses <c>host:guest[:ro]</c>; the host path may hold colons itself (C:\dir).</summary>
-// -v's value: a host directory (a Mount), or a volume (a disk of its own): a name, kept in
-// Volume.Directory, or a file (*.img, or one that exists).
-static object ParseVolume(string v)
-{
-    bool readOnly = false;
-    if (v.EndsWith(":ro", StringComparison.Ordinal)) { readOnly = true; v = v[..^3]; }
-    else if (v.EndsWith(":rw", StringComparison.Ordinal)) v = v[..^3];
-    int i = v.LastIndexOf(':');
-    if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <host>:<guest>[:ro] or <volume>:<guest>[:ro], got '{v}'");
-    string source = v[..i], guest = v[(i + 1)..];
-    if (Volume.IsName(source) && !Directory.Exists(source) && !File.Exists(source) && !source.EndsWith(".img", StringComparison.Ordinal))
-        return Volume.Named(source, guest, readOnly);
-    if (File.Exists(source) || source.EndsWith(".img", StringComparison.Ordinal)) return new Volume(source, guest, readOnly);
-    string host = Path.GetFullPath(source);
-    if (!Directory.Exists(host)) throw new ArgumentException($"--volume: {source} is not a directory");
-    return new Mount(host, guest, readOnly);
-}
-
-/// <summary>
-/// Splits <c>from:to</c> at the colon that ends or starts the guest path: the host path may hold
-/// colons itself (C:\dir), so --put splits at the last colon and --get at the first.
-/// </summary>
-static (string, string) SplitPair(string v, bool hostFirst)
-{
-    int i = hostFirst ? v.LastIndexOf(':') : v.IndexOf(':');
-    if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <from>:<to>, got '{v}'");
-    return (v[..i], v[(i + 1)..]);
 }
 
 /// <summary>An image from a path (a converted image file, or one to convert and cache), or a reference (cached, or pulled).</summary>
@@ -892,6 +813,10 @@ static CsLinux.Oci.OciImage OpenImage(string path)
     var options = ImageOptions();
     if (!File.Exists(path) && !Directory.Exists(path))
     {
+        // A path (/dir, ./dir, ../dir, C:\dir) names a file, never an image to pull.
+        if (Path.IsPathRooted(path) || path.StartsWith("./", StringComparison.Ordinal) || path.StartsWith("../", StringComparison.Ordinal)
+            || path.StartsWith(".\\", StringComparison.Ordinal) || path.StartsWith("..\\", StringComparison.Ordinal))
+            throw new FileNotFoundException($"{path}: no such file or directory", path);
         try
         {
             return CsLinux.Oci.OciImage.Open(path, options);
