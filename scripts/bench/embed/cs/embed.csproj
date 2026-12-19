@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A program that embeds cs-linux, for scripts/bench/embed.sh: published as NativeAOT and run under the JIT. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../../src/CsLinux.Core/CsLinux.Core.csproj" />
+  </ItemGroup>
+</Project>
