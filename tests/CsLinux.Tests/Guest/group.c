@@ -42,8 +42,26 @@ __attribute__((noinline)) static void lastbase(unsigned char *p){
   asm volatile(" ldr %0, [%2, #8]\n ldr %1, [%2]\n ldr %2, [%2, #16]\n" : "=&r"(a), "=&r"(r), "+r"(p) :: "memory");
   mix(a); mix(r); mix((u64)p); }
 
+// A group's first on two pages goes on at the next instruction, here another block's start
+// (the cbz jumps there): x14, which the loop writes (the x64 emitter keeps it in a host register
+// it borrows for the region) and which no branch to that block writes, must reach that block's
+// exits too. x14 comes in set (through br, which the region does not follow). overlap_l and
+// overlap_2 run the loop and the block at 2 once each first (through br too), so that the
+// region overlap's entry starts when it is hot holds them (each run a few times by then).
+u64 overlap(unsigned char *p, u64 n), overlap_l(unsigned char *p, u64 n), overlap_2(unsigned char *p, u64 n);
+asm(".text\noverlap:\n mov x14, #5\n adr x16, 0f\n br x16\n"
+    "overlap_l:\n mov x14, #5\n mov x9, x0\n mov x10, #0\n adr x16, 1f\n br x16\n"
+    "overlap_2:\n mov x14, #5\n mov x9, x0\n mov x10, #0\n adr x16, 2f\n br x16\n"
+    "0: mov x9, x0\n mov x10, #0\n cbz x1, 2f\n"
+    "1: add x14, x14, x1\n eor x14, x14, x14, lsl #3\n add x14, x14, #7\n subs x1, x1, #1\n b.ne 1b\n"
+    " ldr x10, [x9, #48]\n"
+    "2: ldp x11, x12, [x9]\n ldr x13, [x9, #16]\n"
+    " add x0, x14, x11\n eor x0, x0, x12, ror #7\n add x0, x0, x13, lsl #1\n eor x0, x0, x10\n ret\n");
+
 void _start(void){
   for (int i = 0; i < (int)sizeof buf; i++) buf[i] = (unsigned char)(i * 7 + 3);
+  mix(overlap_l(buf + 4096 - 40, 1));
+  mix(overlap_2(buf + 4096 - 40, 0));
   for (int rep = 0; rep < 40; rep++)
     for (int o = 4096 - 72; o <= 4096 + 16; o++) {
       unsigned char *p = buf + o;
@@ -53,6 +71,7 @@ void _start(void){
       // The base register's own value lands where the last load reads it.
       *(u64 *)((u64)(p + 16) & ~7UL) = (u64)(buf + 4096);
       lastbase((unsigned char *)((u64)p & ~7UL));
+      mix(overlap((unsigned char *)((u64)p & ~7UL), (u64)(o & 1)));
     }
   for (int i = 0; i < (int)sizeof buf; i++) mix(buf[i]);
   char b[17]; for (int k=0;k<16;k++) b[k]="0123456789abcdef"[(h>>(60-4*k))&15]; b[16]='\n'; sys(64,1,(long)b,17); sys(93,0,0,0); for(;;); }

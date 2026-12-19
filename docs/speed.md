@@ -64,8 +64,7 @@ rounds: this host's slow memory phases, described below.)
   found, with one compare. The x64 load or store then addresses the page
   plus the offset in it (`[page + offset]`), without adding them first,
   and the TLB's set comes from one BMI2 `rorx` where the host has it
-  (`CSLINUX_BBJIT_BMI2=0`: not). On arm64 hosts (off by default on
-  x64, where guest clang crashed with them), loads, or stores, one after another
+  (`CSLINUX_BBJIT_BMI2=0`: not). Loads, or stores, one after another
   through one base register within 256 bytes share one look-up: the
   first tests that the group's bytes lie in the page it found (else it
   runs alone and the block is left after it), the others take their

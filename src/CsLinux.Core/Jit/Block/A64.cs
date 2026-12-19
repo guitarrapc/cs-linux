@@ -162,12 +162,9 @@ internal static class A64
 {
     /// <summary>
     /// CSLINUX_BBJIT_GROUP: the most bytes a group of accesses (<see cref="Group"/>) spans (0: no
-    /// groups). Off by default on x64 hosts: with groups, guest clang there crashed in about two of
-    /// three dotnet/runtime clr.native builds (corrupted return addresses), without them in none of
-    /// six; arm64 keeps 256.
+    /// groups).
     /// </summary>
-    public static readonly int MaxGroupSpan = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_GROUP"), out int g) && g >= 0 ? Math.Min(g, 1024)
-        : System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? 256 : 0;
+    public static readonly int MaxGroupSpan = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_GROUP"), out int g) && g >= 0 ? Math.Min(g, 1024) : 256;
 
     /// <summary>A plain access of general registers (no exclusive, ordered, SIMD or structure access).</summary>
     public static bool Plain(Insn i) => i.Op == Op.LoadStore && i.Excl == 0 && !i.Simd && i.Selem == 0 && i.Count == 0 && !i.PostRm;
