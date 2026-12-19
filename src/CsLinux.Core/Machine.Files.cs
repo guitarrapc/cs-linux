@@ -85,6 +85,10 @@ public sealed partial class Machine
         if (ensureGuestEnd) await EnsureGuestEndAsync(ct).ConfigureAwait(false);
         await using var p = await StartProcessAsync(command, ct).ConfigureAwait(false);
         using var kill = ct.Register(() => Kill(p));
+        // A source that fails to be read fails the operation with its error: the program is
+        // killed, not given an end of its input, which could look whole (an archive that broke
+        // between two entries).
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? sourceFailed = null;
         var input = Task.Run(() =>
         {
             try
@@ -92,16 +96,28 @@ public sealed partial class Machine
                 if (stdin is not null)
                 {
                     var buf = new byte[60000];
-                    int n;
-                    while ((n = stdin.Read(buf)) > 0) p.WriteStdin(buf.AsSpan(0, n));
+                    while (true)
+                    {
+                        int n;
+                        try
+                        {
+                            n = stdin.Read(buf);
+                        }
+                        catch (Exception e)
+                        {
+                            sourceFailed = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+                            Kill(p);
+                            return;
+                        }
+                        if (n == 0) break;
+                        p.WriteStdin(buf.AsSpan(0, n));
+                    }
                 }
+                p.CloseStdin();
             }
             catch (IOException)
             {
                 // The program stopped reading: its exit tells why.
-            }
-            finally
-            {
                 p.CloseStdin();
             }
         }, CancellationToken.None);
@@ -118,6 +134,7 @@ public sealed partial class Machine
             throw Stopped();
         }
         await Task.WhenAll(input, output).ConfigureAwait(false);
+        sourceFailed?.Throw();
         string stderr = (await error.ConfigureAwait(false)).Trim();
         if (status.ExitCode != 0 || status.Signal != 0)
             throw MapError(new GuestCommandException(operation, status.Signal != 0 ? 128 + status.Signal : status.ExitCode, stderr));
