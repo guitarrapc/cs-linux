@@ -415,6 +415,18 @@ internal sealed partial class NativeEmitter
         return at;
     }
 
+    /// <summary>
+    /// Why the checker refuses the code the emitter makes of the region (null: it passes), made
+    /// but not added to the arena: for tests.
+    /// </summary>
+    internal static string? Check(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
+    {
+        var e = new NativeEmitter(code, jump, blocks);
+        e.EmitAll();
+        e._a.Resolve();
+        return code.X64Checker.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump);
+    }
+
     /// <summary>The no-op every region's code starts with (nopl 0(rax,rax)), as long as a jmp rel32.</summary>
     public const int GuardSize = 5;
     public static ReadOnlySpan<byte> GuardNop => [0x0f, 0x1f, 0x44, 0x00, 0x00];
