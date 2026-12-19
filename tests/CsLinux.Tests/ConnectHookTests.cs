@@ -98,7 +98,7 @@ public sealed class ConnectHookFixture : IAsyncLifetime
     }
 
     /// <summary>A connected UDP socket as a stream of datagrams: each write sends one, each read returns one.</summary>
-    private sealed class DatagramStream(Socket s) : Stream
+    internal sealed class DatagramStream(Socket s) : Stream
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => s.ReceiveAsync(buffer, SocketFlags.None, ct);
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => await s.SendAsync(buffer, SocketFlags.None, ct);

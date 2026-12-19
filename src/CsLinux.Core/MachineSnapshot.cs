@@ -115,6 +115,10 @@ public sealed class MachineSnapshot
             throw new InvalidDataException($"the snapshot was saved by another kernel build ({Kernel[..Math.Min(12, Kernel.Length)]}, this one is {digest[..12]})");
         if (MemoryBytes < Machine.KernelImageBytesFor(Cpus) || MemoryBytes % 65536 != 0 || MemoryBytes > 1UL << 32)
             throw new InvalidDataException($"the snapshot's memory size {MemoryBytes} is not one of this kernel");
+        // The paths a restored machine detaches and removes in the guest: absolute, and not the root.
+        foreach (var path in Mounts.Concat(Programs))
+            if (path.Length < 2 || path[0] != '/' || path.Contains('\0'))
+                throw new InvalidDataException($"the snapshot names a mount or program at \"{path}\", which is no path a machine has one at");
         ulong end = 0;
         foreach (var (offset, size) in Stored?.Runs ?? [.. Pages.Select(p => (p.Offset, (ulong)p.Data.Length))])
         {
@@ -161,6 +165,10 @@ public sealed class MachineSnapshot
         }
     }
 
+    /// <summary>A program's path as a snapshot names it; files of earlier versions named the program's file, its mark and its path.</summary>
+    private static string ProgramPath(string saved)
+        => saved.StartsWith(Wire.Magic, StringComparison.Ordinal) ? saved[Wire.Magic.Length..].TrimEnd('\n') : saved;
+
     /// <summary>Reads a snapshot <see cref="WriteTo"/> wrote, and checks that this kernel build can resume it.</summary>
     public static MachineSnapshot Read(Stream input)
     {
@@ -188,7 +196,7 @@ public sealed class MachineSnapshot
         }
         var s = new MachineSnapshot(h.Kernel ?? "", h.MemoryBytes, runs, h.MonotonicNs,
             new VsockState(h.Vsock?.Ready ?? false, h.Vsock?.GuestCid ?? 0, h.Vsock?.MaxPacket ?? 0), h.Network,
-            h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], h.Programs ?? [], h.GuestEnd, h.Cpus ?? 1,
+            h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], [.. (h.Programs ?? []).Select(ProgramPath)], h.GuestEnd, h.Cpus ?? 1,
             h.Balloon is not { } b ? null : new BalloonState(new Virtio.VirtioDeviceState(b.Device, b.Status, b.Features,
                 [.. (b.Queues ?? []).Select(q => new Virtio.VirtqState(q.Index, q.Num, q.Desc, q.Avail, q.Used, q.LastAvail))]), b.Actual));
         s.Validate();

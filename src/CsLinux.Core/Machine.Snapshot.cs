@@ -47,7 +47,7 @@ public sealed partial class Machine
                 if (done != request.Task) throw Stopped();
                 var snap = await request.Task.ConfigureAwait(false);
                 return new MachineSnapshot(snap.Kernel, snap.MemoryBytes, snap.Pages, snap.MonotonicNs, snap.Vsock, snap.Network, image,
-                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Keys], _guestEndInstalled, snap.Cpus, snap.Balloon);
+                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Values.Select(p => p.Path)], _guestEndInstalled, snap.Cpus, snap.Balloon);
             }
             finally
             {
@@ -206,16 +206,37 @@ public sealed partial class Machine
     /// <summary>On a restored machine: takes away the saved machine's mounts and program files, which the config's replace.</summary>
     private async Task UndoSavedAsync(MachineSnapshot s)
     {
-        foreach (var path in s.Mounts)
+        // The saved machine's mounts lost their file server with it: they are detached, the last
+        // mounted first, before the config's are mounted, maybe at the same paths.
+        for (int i = s.Mounts.Count - 1; i >= 0; i--)
         {
-            await RunFileCommandAsync($"unmount the saved machine's {path}",
-                new GuestCommand("umount", "-l", ImageRootPrefix + path) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
+            string path = s.Mounts[i];
+            try
+            {
+                await RunFileCommandAsync($"unmount the saved machine's {path}",
+                    new GuestCommand("umount", "-l", ImageRootPrefix + path) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
+            }
+            catch (IOException e) when (e is GuestCommandException || e.InnerException is GuestCommandException)
+            {
+                // The guest's own doing: it had unmounted the path, or keeps it busy in a way a
+                // detach cannot undo. What is left there is a mount without a server, whose files
+                // give errors; the config's mounts go on top of it.
+            }
         }
-        var stale = s.Programs.Where(p => !_programs.ContainsKey(p)).Select(p => ImageRootPrefix + p).ToArray();
-        if (stale.Length > 0)
+        // A saved machine's program the config does not have is taken away, unless the guest has
+        // put something else at its path since.
+        foreach (var old in s.Programs.Where(p => !_programs.Values.Any(q => q.Path == p)))
         {
-            await RunFileCommandAsync("remove the saved machine's programs",
-                new GuestCommand("rm", ["-f", "--", .. stale]) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
+            try
+            {
+                await RunFileCommandAsync($"remove the saved program {old}",
+                    new GuestCommand("sh", "-c", "cmp -s \"$1\" - && rm -f \"$1\"", "sh", ImageRootPrefix + old) { User = "root", Dir = "/", Scope = GuestScope.System },
+                    new MemoryStream(Wire.ProgramFile(old)), null, _done.Token).ConfigureAwait(false);
+            }
+            catch (IOException e) when (e is GuestCommandException || e.InnerException is GuestCommandException)
+            {
+                // Another file is there now, or none: the guest's own.
+            }
         }
     }
 

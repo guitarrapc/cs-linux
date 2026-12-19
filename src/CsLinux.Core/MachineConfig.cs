@@ -314,6 +314,16 @@ public sealed class MachineConfig
     /// <summary>The kernel command line; null for the one the kernel was built with.</summary>
     public string? Cmdline { get; set; }
 
+    /// <summary>
+    /// Lays out each process's address space anew (Linux's address space layout randomization).
+    /// It is off by default: a program then maps where it did in earlier processes, and the
+    /// emulated processor reuses the code it decoded for them, which starts processes faster, at
+    /// the cost of a hardening of the guest's programs against attacks from their input (not of
+    /// the sandbox: the guest reaches nothing of the host either way). A machine restored from a
+    /// snapshot keeps the setting of the one the snapshot was taken of.
+    /// </summary>
+    public bool RandomizeAddresses { get; set; }
+
     /// <summary>The initramfs (a cpio archive); null for the kernel's base initramfs (busybox).</summary>
     public byte[]? Initrd { get; set; }
 

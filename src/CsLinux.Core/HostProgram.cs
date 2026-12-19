@@ -207,9 +207,12 @@ public sealed class HostProgramProcess
     {
         uint errno;
         byte[] result;
+        byte[] request = payload.ToArray();
+        // What does not fit a frame is refused as the kernel refuses arguments too large, and the process goes on.
+        if (request.Length + data.Length > Wire.MaxFrame) throw GuestErrnoException.Create(LinuxErrno.E2BIG, verb, path);
         try
         {
-            (errno, result) = await _session.RequestAsync(op, payload.ToArray(), data).ConfigureAwait(false);
+            (errno, result) = await _session.RequestAsync(op, request, data).ConfigureAwait(false);
         }
         catch (SessionClosedException e)
         {
@@ -305,7 +308,8 @@ public sealed class HostProgramProcess
     {
         CheckPath(name, "symlink");
         ArgumentNullException.ThrowIfNull(target);
-        if (target.Length >= MaxPath || target.Contains('\0')) throw GuestErrnoException.Create(LinuxErrno.EINVAL, "symlink", target);
+        if (target.Contains('\0')) throw GuestErrnoException.Create(LinuxErrno.EINVAL, "symlink", target);
+        if (target.Length >= MaxPath) throw GuestErrnoException.Create(LinuxErrno.ENAMETOOLONG, "symlink", target);
         return RequestAsync(Wire.Symlinkat, FromDir().String(target).Rest(name), "symlink", name);
     }
 

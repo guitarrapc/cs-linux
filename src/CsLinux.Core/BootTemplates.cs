@@ -112,6 +112,7 @@ internal static class BootTemplates
         s.Append("kernel=").Append(MachineSnapshot.KernelDigestFor(c.Cpus)).Append('\n');
         s.Append("memory=").Append(c.MemoryBytes).Append('\n');
         s.Append("cmdline=").Append(c.Cmdline ?? "").Append('\n');
+        s.Append("aslr=").Append(c.RandomizeAddresses).Append('\n');
         s.Append("initrd=").Append(c.Initrd is null ? "" : Convert.ToHexStringLower(SHA256.HashData(c.Initrd))).Append('\n');
         s.Append("reporting=").Append(c.FreePageReporting).Append('\n');
         s.Append("network=").Append(c.Network.Enabled).Append('\n');
@@ -126,6 +127,7 @@ internal static class BootTemplates
         {
             MemoryBytes = c.MemoryBytes,
             Cmdline = c.Cmdline,
+            RandomizeAddresses = c.RandomizeAddresses,
             Initrd = c.Initrd,
             Image = c.Image,
             FreePageReporting = c.FreePageReporting,
