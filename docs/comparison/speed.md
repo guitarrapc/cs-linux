@@ -27,6 +27,147 @@ How it is measured ([scripts/bench/compare.sh](../../scripts/bench/compare.sh)):
 Targets: the .NET SDK steps at a realistic speed first, 70% of the host's speed in the end, and faster than
 Rulidot.
 
+## 2026-12-19, GitHub's runners, Rulidot 8e56204
+
+After Rulidot's `#70` to `#77` (its interpreter's dispatch and allocations, SHA-256 and other forms in its
+interpreter and CIL, SIMD absolute differences, a smaller Native AOT executable, container pages written ahead).
+cs-linux 68255e9, go-linux 063ee59, Rulidot 8e56204 (`rulic`, Native AOT),
+[bench run 50506211999](https://github.com/guitarrapc/cs-linux/actions/runs/50506211999). The x64 runner was an
+AMD EPYC 9V74 this time, so compare the columns within the run, not rows with the runs below.
+
+### GitHub's linux-x64 runner (AMD EPYC 9V74, 4 cores)
+
+
+```mermaid
+xychart-beta horizontal
+  title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "host"]
+  y-axis "seconds" 0 --> 39
+  bar [35.54, 3.82, 36.93, 16.3, 2.62, 1.96, 0.33]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | host |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| boot (`true`) | 0.15 | 0.16 | 0.44 | 0.10 | 0.10 | 0.11 | 0.00 |
+| shell loop, 100,000 iterations | 10.93 | 1.12 | 11.45 | 5.36 | 0.71 | 0.50 | 0.10 |
+| `dd 32M \| sha256sum` | 5.34 | 0.54 | 5.69 | 2.50 | 0.46 | 0.44 | 0.03 |
+| `seq 1000000 \| gzip \| gunzip` | 19.27 | 2.16 | 19.79 | 8.44 | 1.45 | 1.02 | 0.20 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title ".NET SDK: new console + build + run (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "host"]
+  y-axis "seconds" 0 --> 321
+  bar [299.6, 57.8, 305.4, 100, 21.3, 17.3, 7.3]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | host |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet --version` | 0.5 | 0.3 | 0.5 | 0.3 | 0.1 | 0.1 | 0.0 |
+| `dotnet new console` | 79.5 | 15.0 | 81.2 | 23.8 | 7.6 | 6.4 | 4.9 |
+| `dotnet build` | 154.5 | 25.5 | 154.3 | 48.0 | 9.7 | 7.9 | 1.5 |
+| `dotnet run` | 65.6 | 17.3 | 69.9 | 28.2 | 4.0 | 3.0 | 0.9 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title "ASP.NET Core: new web + build + run to the first response (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "cs-linux JIT --cpus 4", "host"]
+  y-axis "seconds" 0 --> 401
+  bar [350.4, 57.3, 382.1, 127.9, 27.1, 19.7, 61, 5.2]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | cs-linux JIT --cpus 4 | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet new web` | 53.7 | 15.8 | 86.3 | 24.8 | 7.7 | 5.7 | 18.0 | 1.4 |
+| `dotnet build` (web) | 219.2 | 33.4 | 221.2 | 72.4 | 12.8 | 10.0 | 30.7 | 2.6 |
+| `dotnet run` to the first response | 77.5 | 8.1 | 74.6 | 30.7 | 6.6 | 4.0 | 12.3 | 1.2 |
+| a later request | 0.026 | 0.055 | 0.028 | 0.020 | 0.031 | 0.019 | 0.102 | 0.010 |
+
+</details>
+
+### GitHub's linux-arm64 runner (4 cores)
+
+
+```mermaid
+xychart-beta horizontal
+  title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "host"]
+  y-axis "seconds" 0 --> 41
+  bar [36.28, 3.74, 39.25, 5.99, 17.62, 2.38, 0.38]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | host |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| boot (`true`) | 0.15 | 0.16 | 0.34 | 0.84 | 0.07 | 0.08 | 0.00 |
+| shell loop, 100,000 iterations | 8.30 | 1.16 | 9.12 | 1.98 | 4.20 | 0.68 | 0.12 |
+| `dd 32M \| sha256sum` | 5.84 | 0.53 | 6.58 | 1.21 | 3.03 | 0.28 | 0.03 |
+| `seq 1000000 \| gzip \| gunzip` | 22.14 | 2.05 | 23.55 | 2.80 | 10.39 | 1.42 | 0.23 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title ".NET SDK: new console + build + run (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "host"]
+  y-axis "seconds" 0 --> 389
+  bar [316, 82.9, 370.8, 358.1, 112.9, 37.3, 13.4]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | host |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet --version` | 0.5 | 0.3 | 0.6 | 0.7 | 0.3 | 0.1 | 0.0 |
+| `dotnet new console` | 80.8 | 18.6 | 89.8 | 62.0 | 25.3 | 11.1 | 10.1 |
+| `dotnet build` | 160.1 | 40.9 | 177.3 | 217.9 | 52.6 | 16.3 | 2.0 |
+| `dotnet run` | 75.1 | 23.4 | 103.7 | 78.2 | 35.0 | 9.9 | 1.3 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title "ASP.NET Core: new web + build + run to the first response (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "cs-linux JIT --cpus 4", "host"]
+  y-axis "seconds" 0 --> 458
+  bar [409.5, 72.8, 433.3, 436.6, 130.1, 36.2, 71.9, 9.1]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | cs-linux JIT --cpus 4 | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dotnet new web` | 90.5 | 18.9 | 99.8 | 66.3 | 26.4 | 11.0 | 23.2 | 1.8 |
+| `dotnet build` (web) | 237.6 | 44.3 | 245.3 | 302.3 | 73.1 | 19.0 | 35.6 | 4.9 |
+| `dotnet run` to the first response | 81.4 | 9.6 | 88.2 | 68.0 | 30.6 | 6.2 | 13.1 | 2.4 |
+| a later request | 0.029 | 0.063 | 0.051 | 0.216 | 0.094 | 0.035 | 0.170 | 0.008 |
+
+</details>
+
+### Where cs-linux stands
+
+- **Rulidot is ahead with every engine**, more so than on 12-18 with its interpreter. JIT: the .NET SDK rows
+  take Rulidot 21.3 s against cs-linux's 57.8 s on x64 (2.7×) and 37.3 against 82.9 s on arm64 (2.2×); the
+  ASP.NET Core rows 27.1 against 57.3 s (2.1×) and 36.2 against 72.8 s (2.0×); the shell rows 2.62 against
+  3.82 s (1.5×) and 2.38 against 3.74 s (1.6×). Interpreter: the shell rows 16.3 against 35.5 s on x64 (2.2×;
+  `sha256sum` 2.1× since Rulidot's `#73`) and 17.6 against 36.3 s on arm64 (2.1×), the SDK rows 100.0 against
+  299.6 s (3.0×). cs-linux's interpreter is still kwemu, the kernel's own; Rulidot's is its own decoded-form
+  interpreter ([rulidot-cs-linux.md](rulidot-cs-linux.md#where-rulidots-speed-comes-from)).
+- Against go-linux: cs-linux's JIT is 1.6 times as fast on the arm64 shell rows and 6 times on the SDK rows;
+  the interpreters (both kwemu) are within a few percent of each other.
+- Closing the gap with Rulidot: [#224](https://github.com/guitarrapc/cs-linux/issues/224).
+
 ## 2026-12-19, a cloud container (x64), kakuji v0.1.0
 
 The first measurement of nwtgck/kakuji: its release binary (v0.1.0, `kakuji-linux-x86_64`) next to cs-linux
