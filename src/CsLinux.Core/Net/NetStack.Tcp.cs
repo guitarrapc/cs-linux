@@ -10,7 +10,7 @@ internal sealed partial class NetStack
     /// <summary>Bytes from the guest that wait for the remote before the guest's window closes.</summary>
     private const int ReceiveBuffer = 256 << 10;
     /// <summary>The send ring grows from 64 KiB to 2 MiB while the guest is behind.</summary>
-    private const int SendRingMin = 1 << 16, SendRingMax = 1 << 21;
+    internal const int SendRingMin = 1 << 16, SendRingMax = 1 << 21;
     /// <summary>A reader paused at <see cref="SendRingMax"/> resumes at this watermark.</summary>
     private const int SendBufferLow = SendRingMax / 2;
     private const int ReadBufSize = 64 << 10;
@@ -19,7 +19,7 @@ internal sealed partial class NetStack
     /// <summary>The guest's TCP connections, so that it cannot use up the host's sockets; one more is reset.</summary>
     private const int MaxConnections = 1024;
     /// <summary>The segment size the guest is told to send.</summary>
-    private const int OwnMss = 1460;
+    internal const int OwnMss = 1460;
 
     private enum TcpState : byte { Connecting, SynReceived, Established, Closed }
 
@@ -27,13 +27,17 @@ internal sealed partial class NetStack
     private static int SeqDiff(uint a, uint b) => (int)(a - b);
 
     /// <summary>A ring buffer whose capacity doubles up to <see cref="SendRingMax"/>; released once drained.</summary>
-    private sealed class SendRing
+    internal sealed class SendRing
     {
         private byte[]? _buf;
         private int _head;
         public int Size;
 
-        private void Grow(int need)
+        /// <summary>The buffer's length (0: released) and where its bytes start, for the tests.</summary>
+        internal int Capacity => _buf?.Length ?? 0;
+        internal int Head => _head;
+
+        internal void Grow(int need)
         {
             int cap = _buf?.Length ?? 0;
             int newCap = cap == 0 ? SendRingMin : cap;
@@ -219,6 +223,8 @@ internal sealed partial class NetStack
         private uint _sndUna, _sndNxt;
         /// <summary>The right edge of the guest's window.</summary>
         private uint _sndWL;
+        internal uint SndWL => _sndWL;
+        internal SendRing SendQueue => _sendq;
         private readonly byte _sndWS;
         private readonly int _mss;
         private readonly SendRing _sendq = new();

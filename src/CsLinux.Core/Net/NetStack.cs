@@ -57,14 +57,14 @@ internal sealed partial class NetStack
     private const uint Broadcast = 0xffffffff;
 
     /// <summary>The most a frame for the guest carries above its IPv4 header: the guest's MTU is 1500.</summary>
-    private const int MaxPayload = 1500 - 20;
-    private const byte IcmpPortUnreachable = 3, IcmpProhibited = 13;
+    internal const int MaxPayload = 1500 - 20;
+    internal const byte IcmpPortUnreachable = 3, IcmpProhibited = 13;
     private static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(10);
     /// <summary>DNS queries in flight; more are dropped, and the guest's resolver asks again.</summary>
-    private const int MaxLookups = 64;
+    internal const int MaxLookups = 64;
 
     internal static readonly byte[] GuestMac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
-    private static readonly byte[] GatewayMac = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
+    internal static readonly byte[] GatewayMac = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
 
     /// <summary>A connection or flow as the guest sees it.</summary>
     private readonly record struct FlowKey(ushort GuestPort, uint IP, ushort Port);
@@ -208,7 +208,7 @@ internal sealed partial class NetStack
 
     // ------------------------------------------------------------------ frames for the guest
 
-    private static ushort Fold(ulong sum)
+    internal static ushort Fold(ulong sum)
     {
         while (sum > 0xffff) sum = (sum & 0xffff) + (sum >> 16);
         return (ushort)~sum;
@@ -304,9 +304,9 @@ internal sealed partial class NetStack
     /// that has seen replies 120 s (nf_conntrack_udp_timeout_stream), so a quiet flow, such as a
     /// QUIC connection between requests, keeps its host port as it would behind a Linux NAT.
     /// </summary>
-    private static readonly TimeSpan UdpIdle = TimeSpan.FromSeconds(120);
+    internal static readonly TimeSpan UdpIdle = TimeSpan.FromSeconds(120);
     /// <summary>Flows; a new one closes the least recently used.</summary>
-    private const int MaxFlows = 256;
+    internal const int MaxFlows = 256;
     /// <summary>Datagrams a flow keeps until it is open; more are dropped, as a network may.</summary>
     private const int MaxWaiting = 16;
 
@@ -494,7 +494,7 @@ internal sealed partial class NetStack
         flow.Conn?.Dispose();
     }
 
-    private void ExpireFlows()
+    internal void ExpireFlows()
     {
         lock (_mu)
         {
