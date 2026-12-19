@@ -12,7 +12,7 @@ cannot change what runs here.
 | `ci.yml` | push, pull request | Publishes `cslinux` (ReadyToRun), runs the smoke test and the tests |
 | `release.yml` | `v*` tag; daily schedule (18:00 UTC) and `workflow_dispatch` for the nightly; pull request changing it or the packages' project files | Publishes `cslinux` (NativeAOT) for linux-x64, linux-arm64, osx-arm64, osx-x64, and (experimental: a failure leaves its zip out) win-x64 and win-arm64, runs the smoke test on each, and makes the tag's GitHub Release with the archives, `checksums.txt`, the NuGet packages and build provenance of each (SLSA, `actions/attest-build-provenance`; the release's copies of the packages are the attested ones, as nuget.org re-signs what it serves). It also packs the NuGet packages, the tool `CsLinux.Cli` (one NativeAOT package per system and the package pointing to them) and the library `CsLinux`, and stages them on nuget.org in the group `cs-linux-v<version>` (trusted publishing with OIDC and the `SYNCED_NUGET_USER` secret; a person promotes the group there; the library only once `LinuxWasm2Cs` is public on nuget.org). Once a day, when the commit differs from the newest nightly's (or always, with `workflow_dispatch`'s `force`), it publishes the same archives, `checksums.txt` and provenance as a pre-release `nightly-YYYYMMDD` (version `0.0.0-nightly.YYYYMMDD`, date in JST), without NuGet packages, and keeps the newest 7 nightlies. A pull request builds the Linux archives and packages only; macOS and Windows runners run only for a tag while the repository is private |
 | `actions-lock.yml` | push to main, pull request | `gh actions-lock --verify`: fails when `actions.lock` is stale or does not match upstream |
-| `upstream-sync.yml` | every 6 hours, `workflow_dispatch`; pull request changing it, `scripts/upstream-sync.sh` or `docs/comparison/upstream.json` (dry run) | `scripts/upstream-sync.sh`: compares the upstream commits recorded in `docs/comparison/upstream.json` (goccy/go-linux, and mayuki/Rulidot as a competitor) with upstream's branch and, when upstream has moved, opens or updates one issue per upstream labelled `upstream-sync` listing the new commits, tags and changed files (see [Following upstream](#following-upstream)). It uses no actions, so its `actions.lock` entry is empty; it needs only `GITHUB_TOKEN` (`issues: write`) |
+| `upstream-sync.yml` | every 6 hours, `workflow_dispatch`; pull request changing it, `scripts/upstream-sync.sh` or `docs/comparison/upstream.json` (dry run) | `scripts/upstream-sync.sh`: compares the upstream commits recorded in `docs/comparison/upstream.json` (goccy/go-linux, mayuki/Rulidot as a competitor, and pithings/unkernel as the kernel) with upstream's branch and, when upstream has moved, opens or updates one issue per upstream labelled `upstream-sync` listing the new commits, tags and changed files (see [Following upstream](#following-upstream)). It uses no actions, so its `actions.lock` entry is empty; it needs only `GITHUB_TOKEN` (`issues: write`) |
 
 ## Following upstream
 
@@ -25,7 +25,13 @@ stay faster than: its entry in `upstream.json` has `"kind": "competitor"` (with
 `doc` and `speed`, the comparison page and the speed page), so its issue asks
 for the comparison rows and, when the new commits can change speed (CPU engine,
 JIT, hypervisor, start-up, a release), for the speed workloads to be run again on
-both, instead of for a port.
+both, instead of for a port. It also watches
+[pithings/unkernel](https://github.com/pithings/unkernel)'s `main`, the kernel
+and reference host (`"kind": "kernel"`), between releases: its issue asks for
+host-side changes to follow and for JIT or emulator ideas to try for speed, and,
+once a new release has reached the LinuxWasm2Cs package (linuxwasm2cs's own
+`upstream-sync` issue translates it), for moving the package, the distro images
+and the viewer assets to it together.
 `docs/comparison/upstream.json` records the upstream commit the comparison
 documents were last checked against. `upstream-sync.yml` checks upstream every
 6 hours; when it has new commits, it opens an issue labelled `upstream-sync`
