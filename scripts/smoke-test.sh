@@ -47,6 +47,15 @@ out=$("$bin" --timeout 120 --put "$tmp/in:/work" -c 'cat /work/in/sub/a.txt; ech
 [ "$(cat "$tmp/out/in/new.txt")" = made ] || fail "get: new.txt missing"
 [ "$(cat "$tmp/out/in/sub/a.txt")" = hello ] || fail "get: a.txt missing"
 
+# A machine saved to a file goes on in another cslinux process, its background process still running.
+"$bin" --timeout 120 --save-snapshot "$tmp/m.snap" -c 'echo saved > /tmp/note; (while :; do echo x >> /tmp/ticks; sleep 0.2; done) >/dev/null 2>&1 &'
+[ -s "$tmp/m.snap" ] || fail "--save-snapshot: no file"
+for i in 1 2; do
+  out=$("$bin" --timeout 120 --restore "$tmp/m.snap" -c 'cat /tmp/note; a=$(wc -l < /tmp/ticks); sleep 1; b=$(wc -l < /tmp/ticks); [ "$b" -gt "$a" ] && echo ticking')
+  [ "$out" = "$(printf 'saved\nticking')" ] || fail "--restore ($i): got '$out'"
+done
+if "$bin" --timeout 120 --restore "$tmp/m.snap" --allow '*' -c true 2>/dev/null; then fail "--restore: a network for a snapshot saved without one"; fi
+
 out=$(echo 'stty size' | TERM=xterm "$bin" --timeout 120 -t -- sh | tr -d '\r' | grep -E '^[0-9]+ [0-9]+$' || true)
 [ "$out" = "24 80" ] || fail "tty: got '$out'"
 

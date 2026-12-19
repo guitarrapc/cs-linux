@@ -97,6 +97,8 @@ or apt, would find no package manager or no network.
 | `--proxy <url>` | make the guest's TCP connections through an HTTP proxy (CONNECT), which resolves the names too: for a host that reaches the internet only through one (`--proxy "$HTTPS_PROXY"`); UDP is refused |
 | `--console` | with a command, also show the guest's console (boot log) on stderr |
 | `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
+| `--save-snapshot <file>` | once the command has exited, save the machine to `<file>`, the processes it left running included; needs a command |
+| `--restore <file>` | continue a machine `--save-snapshot` saved, in this or another process, instead of booting one; the command (or the console) runs in it |
 
 `--display`, `--sound`, `--gpu`, `--gl`, `--va` and `--display=window` are described in [display.md](display.md).
 
@@ -105,6 +107,29 @@ boots it and saves it once its base system is up (in `templates` in the
 cache, about 15 MB), and later runs resume it, which halves the time of
 a short command (`cslinux -- true` about 50 ms). `CSLINUX_TEMPLATE=0`
 boots each time; see [Time to the first result](speed.md#time-to-the-first-result).
+
+## Snapshots in a file
+
+`--save-snapshot` saves the machine once its command has exited, and
+`--restore` continues it in any later `cslinux` process, any number of
+times. Processes started in the background (`&`) go on running, and the
+files the guest wrote in memory are there:
+
+```sh
+cslinux --save-snapshot m.snap -c 'echo saved > /tmp/note; (while :; do date >> /tmp/log; sleep 1; done) &'
+cslinux --restore m.snap -c 'cat /tmp/note; tail -1 /tmp/log'
+cslinux run --save-snapshot web.snap nginx:alpine sh -c 'nginx'
+cslinux run --restore web.snap -p 8080:80 nginx:alpine sh -c 'wget -qO- localhost | head -1'
+```
+
+The restored machine has the saved one's memory size and CPUs. Give the
+same `--image` (or none), and `--allow` only for a machine that was
+saved with a network. Mounts (`-v` of a directory), `--put`, `--get` and
+`-p` are the new run's own. Disks (`--disk`, `--data`, named volumes),
+the display's devices, `--hypervisor` and `--deterministic` cannot be
+used with either option. A snapshot of the base system right after boot
+is about 15 MB; restoring it and running `true` takes 66 to 80 ms for the
+whole Native AOT process.
 
 ## `cslinux run` and the image cache
 
