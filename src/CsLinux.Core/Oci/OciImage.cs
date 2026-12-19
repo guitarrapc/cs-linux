@@ -707,7 +707,7 @@ internal abstract class ImageFiles : IDisposable
             return full;
         }
 
-        public override bool Exists(string name) => File.Exists(Resolve(name));
+        public override bool Exists(string name) => File.Exists(Resolve(name)) || Directory.Exists(Resolve(name));
         public override Stream Open(string name) => new FileStream(Resolve(name), FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
