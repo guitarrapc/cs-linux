@@ -86,6 +86,8 @@ public sealed unsafe partial class Machine : IDisposable
         ResolveVolumes();
         ResolveMounts();
         ResolvePrograms();
+        if (_config.Network.Join is null && (_config.Network.Name != null || _config.Network.Aliases.Count > 0 || _config.Network.Disconnected))
+            throw new ArgumentException("Network.Name, Aliases and Disconnected are a machine's on a network it joins: Network.Join is not set");
 
         // The kernel imports its memory: the host decides its size, and the kernel sizes its RAM
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
