@@ -3,8 +3,9 @@ name: runtime-build
 # A milestone check: build dotnet/runtime inside cs-linux (scripts/runtime-build.sh), a Debian guest
 # (linux/arm64) under --jit=block with the repository's own Linux build. By hand, with the subsets
 # to build (clr.native+libs.native by default; clr+libs is the managed build too, hours); weekly,
-# clr and libs as separate jobs on x64 and arm64 runners (each fits in a job's 6 hours); a pull
-# request that changes these files builds libs.native only, to check the plumbing.
+# clr and libs as separate jobs on x64 and arm64 runners (each fits in a job's 6 hours), plus one
+# x64 job that builds the runtime and libs and runs library tests; a pull request that changes
+# these files builds libs.native only, to check the plumbing.
 
 on:
   workflow_dispatch:
@@ -54,6 +55,9 @@ jobs:
       matrix:
         subsets: ${{ fromJSON(github.event_name == 'schedule' && '["clr","libs"]' || format('["{0}"]', inputs.subsets || 'libs.native')) }}
         runner: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest","ubuntu-24.04-arm"]' || format('["{0}"]', inputs.runner || 'ubuntu-latest')) }}
+        # Weekly also: the clr runtime, host and libs in one x64 job, then library tests (about 3 h
+        # since the x64 TLB group fix, #230; the tests need the runtime and host of the same build).
+        include: ${{ fromJSON(github.event_name == 'schedule' && '[{"subsets":"clr.native+clr.corelib+host.native+libs","runner":"ubuntu-latest"}]' || '[]') }}
     name: build (${{ matrix.subsets }}, ${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
@@ -73,7 +77,7 @@ jobs:
           CSLINUX_RUNTIME_CPUS: ${{ inputs.cpus || '4' }}
           CSLINUX_RUNTIME_TIMEOUT: ${{ inputs.timeout || '20000' }}
           EXTRA_ENV: ${{ inputs.env }}
-          CSLINUX_RUNTIME_TESTS: ${{ inputs.tests }}
+          CSLINUX_RUNTIME_TESTS: ${{ inputs.tests || (github.event_name == 'schedule' && contains(matrix.subsets, 'host.native') && 'System.Collections System.Linq System.Memory System.Text.Json' || '') }}
         run: |
           set -o pipefail
           for kv in $EXTRA_ENV; do export "${kv?}"; done

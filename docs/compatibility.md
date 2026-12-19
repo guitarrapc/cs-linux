@@ -75,7 +75,8 @@ schedule; the rest were run by hand and are dated.
 | Rust: `cargo new`, `build --release` with crates.io dependencies, `run` | ✅ | CI (compat, timed) |
 | .NET SDK 11: `dotnet new console`, three `build --no-incremental`, `run` (zip round trips) | ✅ | CI (compat, x64 and arm64, `--cpus 4`) |
 | ASP.NET Core: `dotnet new web`, build, run, served through `-p` | ✅ | by hand (Dec 16), and in `scripts/bench/compare.sh --dotnet` |
-| Building dotnet/runtime: `clr` and `libs` in full | ✅ on x64 (4 guest CPUs, about 4 h for `clr`); on arm64 `clr` passes, `libs` hit corruption and hangs with several CPUs (see below) | weekly (`runtime-build`, x64 and arm64) |
+| Building dotnet/runtime: `clr` and `libs` in full | ✅ on x64 (4 guest CPUs, about 4 h for `clr`); on arm64 too since the LSE atomics barrier fix (#213) | weekly (`runtime-build`, x64 and arm64) |
+| dotnet/runtime library tests in the guest (System.Collections, Linq, Memory, Text.Json: 194,139 tests) | ✅ 0 failed on x64, 4 guest CPUs (build and tests about 3 h) | weekly (`runtime-build`, x64) |
 | Go 1.24: `go test` of 13 standard packages | ✅ | by hand (Dec 16) |
 | git 2.47: build and 14 `t/` scripts (1,936 tests) | ✅ | by hand (Dec 16) |
 | OpenJDK 21 (HotSpot) | ✅ same output with 1 and 2 CPUs | by hand (Dec 16) |
