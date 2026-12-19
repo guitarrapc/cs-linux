@@ -60,6 +60,52 @@ from the program's `main`, "whole process" with the runtime's start). cs-linux s
 default ([docs/speed.md](../speed.md#time-to-the-first-result)); "boots" is `CSLINUX_TEMPLATE=0`. The bench
 workflow adds this table to each run.
 
+### 2026-12-19, GitHub's runners (ubuntu-24.04 x64 and arm64)
+
+cs-linux 192d4ba (after #247), LinuxWasm2Cs 0.17.0, go-linux v0.2.0, from the bench workflow (run 50525611255). The arm64
+JIT rows show the kernel compiled by the JIT: LinuxWasm2Cs 0.17.0 has a ReadyToRun kernel for linux-x64 only
+(0.18.0 adds linux-arm64).
+
+```mermaid
+xychart-beta horizontal
+  title "linux-x64: new machine to its first result, whole process (ms, lower is better)"
+  x-axis ["cs-linux NativeAOT, template", "cs-linux NativeAOT, boots", "cs-linux JIT, template", "cs-linux JIT, boots", "go-linux"]
+  y-axis "milliseconds" 0 --> 200
+  bar [29, 91, 106, 183, 66]
+```
+
+```mermaid
+xychart-beta horizontal
+  title "linux-arm64: new machine to its first result, whole process (ms, lower is better)"
+  x-axis ["cs-linux NativeAOT, template", "cs-linux NativeAOT, boots", "cs-linux JIT, template", "cs-linux JIT, boots", "go-linux"]
+  y-axis "milliseconds" 0 --> 1300
+  bar [25, 97, 567, 1271, 72]
+```
+
+<details><summary>Tables (milliseconds)</summary>
+
+linux-x64:
+
+| program | start | first result (in program) | whole process | second command |
+| --- | --- | ---: | ---: | ---: |
+| cs-linux NativeAOT | from a template | 20.0 | 29 | 1.2 |
+| cs-linux NativeAOT | boots | 79.9 | 91 | 1.1 |
+| cs-linux JIT | from a template | 70.3 | 106 | 2.1 |
+| cs-linux JIT | boots | 146.1 | 183 | 2.6 |
+| go-linux | boots | 57.0 | 66 | 0.9 |
+
+linux-arm64:
+
+| program | start | first result (in program) | whole process | second command |
+| --- | --- | ---: | ---: | ---: |
+| cs-linux NativeAOT | from a template | 18.1 | 25 | 1.3 |
+| cs-linux NativeAOT | boots | 89.0 | 97 | 1.2 |
+| cs-linux JIT | from a template | 528.8 | 567 | 7.1 |
+| cs-linux JIT | boots | 1232.2 | 1271 | 5.7 |
+| go-linux | boots | 64.1 | 72 | 1.4 |
+
+</details>
+
 ### 2026-12-19 (later), a cloud container (x64, 4 cores), templates mapped
 
 cs-linux with boot templates mapped copy-on-write instead of copied (#247), go-linux 063ee59.
@@ -100,13 +146,14 @@ cs-linux 48c9545 (#244: templates copied into the machine's memory), go-linux 06
 
 </details>
 
-- Under NativeAOT, a machine from a template gives its first result in about a fifth of go-linux's time (13 against 68 ms). Booting,
+- Under NativeAOT, a machine from a template gives its first result in about a fifth to a third of go-linux's time (13 against 68 ms here, 18-20 against 57-64 ms on GitHub's runners). Booting,
   cs-linux and go-linux run the same kernel and base system on the same interpreter (kwemu), and the boot
   takes about as long.
 - Under the JIT (`dotnet run`, a test host), .NET's own start (about 30 ms) and compiling cs-linux's methods
-  add 50-100 ms. The kernel is compiled ahead of time (ReadyToRun) for linux-x64 only. On other platforms
-  (linux-arm64, macOS, Windows) the JIT compiles the kernel's boot path too, and the first result takes about a
-  second. Publish NativeAOT for a function's cold start.
+  add 50-100 ms. LinuxWasm2Cs 0.17.0 compiles the kernel ahead of time (ReadyToRun) for linux-x64 only, and
+  0.18.0 adds linux-arm64. On other platforms (macOS, Windows) the JIT compiles the kernel's boot path too, and
+  the first result takes about half a second from a template, more than a second booting. Publish NativeAOT for
+  a function's cold start.
 - Rulidot and kakuji are not in this table yet. Rulidot embeds through `LinuxMachine` (with `Precompile`); kakuji
   is driven as a child process over JSON lines.
 
