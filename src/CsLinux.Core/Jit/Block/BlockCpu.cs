@@ -656,6 +656,9 @@ internal sealed unsafe partial class BlockCpu
     /// not take, or (CSLINUX_BBJIT_INTERP=0, shadow runs) on kwemu alone, in stretches that end before each instruction that may store (whose
     /// target is known only once the instructions before it ran). False: that ended in an event.
     /// </summary>
+    /// <summary>Blocks the first tier runs one after another before it goes back to the dispatcher (CSLINUX_BBJIT_INTERP=only).</summary>
+    private const int Hops = 4096;
+
     private bool Cold(ulong cpu, ulong regs, ref ulong left, out uint ev)
     {
         _c.ColdCalls++;
@@ -674,16 +677,40 @@ internal sealed unsafe partial class BlockCpu
             // The first tier (Interp), with kwemu for each instruction it does not take: only that
             // one, so its target is the only one InvalidateStoreTarget has to find.
             ev = 0;
+            // With nothing translated (CSLINUX_BBJIT_INTERP=only) the first tier goes on from block
+            // to block itself, without the dispatcher's look-ups, for up to Hops blocks.
+            int hops = s_interpOnly ? Hops : 0;
             while (true)
             {
                 ulong start = _pc;
-                if (Interp(lin, n - k, ref left)) return true;
-                k += (int)((_pc - start) / 4);
-                if (left == 0 || k >= n) return true;
-                uint w = code[k];
-                if (!KwemuRun(cpu, regs, ref left, 1, out ev)) return false;
-                k++;
-                if (k >= n || A64.BranchOrSvc(w)) return true;
+                bool ended = Interp(lin, n - k, ref left, ref hops);
+                if (!ended)
+                {
+                    k += (int)((_pc - start) / 4);
+                    if (left == 0) return true;
+                    if (k < n)
+                    {
+                        uint w = code[k];
+                        if (!KwemuRun(cpu, regs, ref left, 1, out ev)) return false;
+                        k++;
+                        ended = k >= n || A64.BranchOrSvc(w);
+                        if (!ended) continue;
+                    }
+                }
+                if (--hops < 0 || left == 0) return true;
+                if (*(int*)*(nint*)(_s + L.Irq) != 0)
+                {
+                    StoreRegs(regs);
+                    ev = Event(cpu, EvInterrupt, left);
+                    return false;
+                }
+                if ((_pc >> 12) != (start >> 12) || k >= n)
+                {
+                    if ((_pc & 3) != 0 || !FetchPage(cpu, _pc, out lin)) return true;
+                }
+                code = (uint*)(_base + lin + (_pc & 0xfff));
+                n = (int)((PageSize - (_pc & 0xfff)) / 4);
+                k = 0;
             }
         }
         while (k < n)
