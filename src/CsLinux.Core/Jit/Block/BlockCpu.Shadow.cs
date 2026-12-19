@@ -265,7 +265,10 @@ internal sealed unsafe partial class BlockCpu
         LoadRegs(regs);
         var kwemu = Capture(regs, _pc);
         // An interrupt kwemu took first leaves nothing to compare; an SVC both ran ends both alike.
-        bool comparable = ev != EvInterrupt;
+        // Nor does a fault kwemu took before the translated run's end: the kernel clears a page's
+        // accessed bit without a TLB flush (as hardware lets it), so kwemu, whose TLB starts empty
+        // here, faults where the translated run's TLB still held the page.
+        bool comparable = ev != EvInterrupt && !(ev == EvFault && retired < ran);
         bool syscall = ev == EvSyscall && reason == Exit.Syscall && retired == ran;
         if (comparable)
         {

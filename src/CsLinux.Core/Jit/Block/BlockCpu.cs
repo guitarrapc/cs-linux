@@ -49,7 +49,7 @@ internal sealed unsafe partial class BlockCpu
     private const ulong CpuPhysBase = 0, CpuPgd = 8, CpuIrq = 16, CpuBudget = 24, CpuICount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;
     private const ulong RegsPC = 256, RegsNzcv = 264, RegsTpidr = 280, RegsV = 288;
 
-    private const int EvBudget = 0, EvSyscall = 1, EvInterrupt = 6;
+    private const int EvBudget = 0, EvSyscall = 1, EvFault = 2, EvInterrupt = 6;
 
     /// <summary>The most instructions translated code runs before the dispatcher looks at the machine.</summary>
     private const long MaxRun = 1 << 16;
