@@ -873,13 +873,23 @@ internal sealed unsafe partial class BlockCpu
         for (int i = 0; i < L.PageLines; i++) *(ulong*)(_s + L.Pages + 16 * i) = InvalidTag;
     }
 
-    /// <summary>CSLINUX_BBJIT_PGDGEN=0: every switch of address space starts a new generation.</summary>
-    private static readonly bool s_pgdGens = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_PGDGEN") != "0";
+    /// <summary>
+    /// CSLINUX_BBJIT_PGDGEN=1: a return to an address space this CPU left with no flush since takes
+    /// its old generation back (<see cref="_pgdGens"/>). Off by default: the kernel reports only the
+    /// flushes of the address space loaded on the CPU (arch/wasm mm/tlb.c: flush_tlb_range() and the
+    /// others return when vma->vm_mm is not kw_loaded_mm, since kw_set_pgd() drops everything). So a
+    /// change to the page tables of an address space that is not loaded (reclaim or migration of its
+    /// pages while another runs) comes with no flush here, and its old translations would run
+    /// unchecked. Every switch starts a new generation instead, at no measured cost: an SDK
+    /// `dotnet run` with the MSBuild server alive and a two-process pipe ping-pong took as long.
+    /// </summary>
+    private static readonly bool s_pgdGens = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_PGDGEN") == "1";
 
     /// <summary>
     /// The generation each address space (page table) was left in, while no flush came since: back
     /// in it, its pages' translations run again without being checked (their mappings are as they
-    /// were). Any flush clears these (a range flush may be another address space's). One CPU only.
+    /// were). Any flush clears these (a range flush may be another address space's). One CPU only;
+    /// only with CSLINUX_BBJIT_PGDGEN=1 (<see cref="s_pgdGens"/>).
     /// </summary>
     private readonly Dictionary<long, ulong> _pgdGens = [];
     private long _pgd = -1;
