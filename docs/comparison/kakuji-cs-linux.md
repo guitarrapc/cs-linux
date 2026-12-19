@@ -15,7 +15,7 @@ is in the [README](README.md).
 | The guest's CPU | an AArch64 interpreter in safe Rust with a decoded-instruction cache (`src/machine/cpu`): no machine code is generated at run time | kwemu (the kernel's own interpreter) and `--jit=block` (the CLI's default: x64 or arm64 machine code, each translation verified before it runs) |
 | Guest CPUs | one (`--host-cpus` limits host threads; parallel execution not yet) | `--cpus N` (the SMP kernel, an instance per CPU) |
 | Guest code in the host's hypervisor | ― none | ✅ opt-in `--hypervisor` on Apple silicon |
-| Hosts | Linux arm64 and x64 (static musl), macOS arm64; no Windows release | Linux, macOS, Windows; x64 and arm64 (6 release targets) |
+| Hosts | Linux arm64 and x64 (static musl), macOS arm64; Windows x64 and arm64 on `develop` since 53178bf (not released yet): local images only (`run`, `prepare`), no registries, container commands, PTYs, host mounts, external network, Control or GUI | Linux, macOS, Windows; x64 and arm64 (6 release targets) |
 
 ## Memory
 
