@@ -44,6 +44,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly GuestSound? _sound;
     private readonly GuestShm? _shm;
     private readonly CsLinux.Virtio.VirtioHost? _virtio;
+    private readonly CsLinux.Virtio.VirtioBalloon? _balloon;
     private readonly CsLinux.Viewer.GlRelay? _gl;
     private readonly CsLinux.Viewer.PageVsock? _va;
     private readonly CsLinux.Viewer.PageVsock? _wayland;
@@ -91,15 +92,23 @@ public sealed unsafe partial class Machine : IDisposable
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
         _sound = _config.Sound ? new GuestSound(this) : null;
         _shm = _config.Shm || _config.Wayland ? new GuestShm(this) : null;
+        // A snapshot whose kernel bound the balloon's driver resumes with it, whatever the config says.
+        bool balloon = snapshot?.Balloon != null || (snapshot == null && _config.FreePageReporting);
+        if (_config.Gpu || balloon)
+            _virtio = new CsLinux.Virtio.VirtioHost(new CsLinux.Virtio.LinearMemoryView(_memory), () => RaiseIrqs(1 << CsLinux.Virtio.VirtioHost.Irq));
         if (_config.Gpu)
         {
             if (_display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
-            _virtio = new CsLinux.Virtio.VirtioHost(new CsLinux.Virtio.LinearMemoryView(_memory), () => RaiseIrqs(1 << CsLinux.Virtio.VirtioHost.Irq));
             // With Gl, 3D too: virglrenderer in the viewer page renders and presents.
             if (_config.Gl) _gpuLink = new CsLinux.Viewer.PageGpuLink();
-            var gpu = new CsLinux.Virtio.VirtioGpu(_virtio.Memory, _display, _gpuLink is null ? null : new CsLinux.Virtio.VirglBackend(_gpuLink, _virtio.Memory));
+            var gpu = new CsLinux.Virtio.VirtioGpu(_virtio!.Memory, _display, _gpuLink is null ? null : new CsLinux.Virtio.VirglBackend(_gpuLink, _virtio.Memory));
             gpu.ConfigChanged = () => _virtio.ConfigChanged(gpu);
-            _virtio.Add(gpu);
+            _virtio!.Add(gpu);
+        }
+        if (balloon)
+        {
+            _balloon = new CsLinux.Virtio.VirtioBalloon(DiscardFree);
+            _virtio!.Add(_balloon);
         }
         if (_config.Gl)
         {
@@ -108,7 +117,7 @@ public sealed unsafe partial class Machine : IDisposable
         }
         if (_config.Va)
         {
-            if (_virtio is null) throw new ArgumentException("MachineConfig.Va needs Gpu");
+            if (!_config.Gpu) throw new ArgumentException("MachineConfig.Va needs Gpu");
             _va = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.VaPort);
         }
         if (_config.Wayland)

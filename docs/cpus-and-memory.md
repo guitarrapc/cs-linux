@@ -61,4 +61,23 @@ periodically, and `vm.TrimStatistics` counts what was given back.
 var trim = await vm.TrimMemoryAsync(); // trim.FreeBytes, trim.DiscardedBytes
 ```
 
+### Free page reporting
+
+A machine also offers the guest a virtio balloon for free page reporting
+(`MachineConfig.FreePageReporting`, on by default; CLI
+`--no-free-page-reporting` turns it off), the way nwtgck/kakuji and
+mayuki/Rulidot give memory back: the kernel's `virtio_balloon` driver
+reports blocks of free memory while the guest runs, and the host
+discards them at once, with no pause. As kakuji tunes it, the blocks are
+256 KiB (`page_reporting.page_reporting_order=6`) and are reported half a
+second after they come free (`page_reporting.page_reporting_delay_ms=500`);
+`--cmdline` can set either otherwise. `vm.FreePageReporting` counts the
+reports and what they gave back. A snapshot keeps the balloon's state, and
+a restored machine offers it again.
+
+The release kernel is built without the `virtio_balloon` driver
+(unkernel's `kw_defconfig`), so it does not bind the device and nothing is
+reported yet: until an unkernel release enables it, trims are the way to
+give memory back ([#235](https://github.com/guitarrapc/cs-linux/issues/235)).
+
 [Back to the README](../README.md)

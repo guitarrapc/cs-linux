@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs the same guest workloads on cs-linux, go-linux and Rulidot (each one
-# whose command is given), each with its engines, and on the host, and prints
+# Runs the same guest workloads on cs-linux, go-linux, Rulidot and kakuji (each
+# one whose command is given), each with its engines, and on the host, and prints
 # Markdown tables of the fastest of RUNS runs, in seconds, for
 # docs/comparison/speed.md.
 #
-#   CSLINUX=path/to/cslinux GOLINUX=path/to/golinux RULIDOT=path/to/rulic \
+#   CSLINUX=path/to/cslinux GOLINUX=path/to/golinux RULIDOT=path/to/rulic KAKUJI=path/to/kakuji \
 #     scripts/bench/compare.sh [-n RUNS] [--dotnet]
 #
 # Columns, where the tool is given:
@@ -18,6 +18,7 @@
 #                                  its default engine
 #   Rulidot hypervisor             RULIDOT_HYPERVISOR=required, with RULIDOT_HV=1 (KVM on
 #                                  Linux x64, Hypervisor.framework on macOS, WHP on Windows)
+#   kakuji interpreter             kakuji run (its only engine: an interpreter in Rust)
 #
 # Each time is a whole command: boot, the workload and the stop (the "boot"
 # row is a command that does nothing). The columns take turns: each round
@@ -60,8 +61,8 @@ LABEL_gzip='`seq 1000000 \| gzip \| gunzip`'
 # "name|command prefix" where the workload is appended as one argument (with
 # PORT, the guest's port 8080 is published on the host's PORT).
 cols() {
-  local img="$1" mem="$2" port="${3:-}" cp="" gp="" rp=""
-  [ -n "$port" ] && { cp="-p $port:8080"; gp="-p $port:8080"; rp="-p $port:8080"; }
+  local img="$1" mem="$2" port="${3:-}" cp="" gp="" rp="" kp=""
+  [ -n "$port" ] && { cp="-p $port:8080"; gp="-p $port:8080"; rp="-p $port:8080"; kp="--port $port=8080"; }
   COLS=()
   if [ -n "${CSLINUX:-}" ]; then
     COLS+=("cs-linux interpreter|$CSLINUX --jit=none --image $img -m $mem $cp -c")
@@ -79,6 +80,9 @@ cols() {
     COLS+=("Rulidot JIT|$RULIDOT run --rm -m ${mem}m $rp $img sh -c")
     [ "${RULIDOT_HV:-}" = 1 ] &&
       COLS+=("Rulidot hypervisor|env RULIDOT_HYPERVISOR=required $RULIDOT run --rm -m ${mem}m $rp $img sh -c")
+  fi
+  if [ -n "${KAKUJI:-}" ]; then
+    COLS+=("kakuji interpreter|$KAKUJI run --memory ${mem}M $kp --image $img sh -c")
   fi
   return 0
 }

@@ -21,10 +21,17 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     private const int PanicTextLimit = 4096;
     internal const int Enodev = -19, Eio = -5, Erofs = -30, Eopnotsupp = -95, Ebusy = -16;
 
+    /// <summary>
+    /// Free page reporting as nwtgck/kakuji tunes it: blocks of 64 pages (256 KiB) reported half a
+    /// second after they come free (Linux's defaults: pageblocks of 4 MiB here, 2 s). First, so that
+    /// the config's own command line can set them otherwise.
+    /// </summary>
+    internal const string FreePageReportingArgs = "page_reporting.page_reporting_order=6 page_reporting.page_reporting_delay_ms=500 ";
+
     private readonly byte[][] _args =
     [
         "vmlinux\0"u8.ToArray(),
-        Encoding.UTF8.GetBytes((config.Cmdline ?? KernelBundle.Cmdline) + (config.Wayland ? " kw.wayland=1" : "") + "\0"),
+        Encoding.UTF8.GetBytes((config.FreePageReporting ? FreePageReportingArgs : "") + (config.Cmdline ?? KernelBundle.Cmdline) + (config.Wayland ? " kw.wayland=1" : "") + "\0"),
     ];
     private readonly byte[] _initrd = config.Initrd ?? KernelBundle.Initrd;
     private readonly Dictionary<int, OpenFile> _files = [];

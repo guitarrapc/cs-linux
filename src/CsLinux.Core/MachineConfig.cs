@@ -385,6 +385,18 @@ public sealed class MachineConfig
     public TimeSpan? TrimInterval { get; set; }
 
     /// <summary>
+    /// Offers the guest a virtio balloon for free page reporting (on by default): the kernel tells
+    /// the host which blocks of memory it holds free, and the host gives the memory behind them back
+    /// to the operating system while the guest runs, with no pause (nwtgck/kakuji's and
+    /// mayuki/Rulidot's way). The kernel reports blocks of 256 KiB (64 pages) half a second after
+    /// they come free, as kakuji tunes it; <see cref="Cmdline"/> can set
+    /// <c>page_reporting.page_reporting_order</c> and <c>page_reporting.page_reporting_delay_ms</c>
+    /// otherwise. Needs a kernel built with the <c>virtio_balloon</c> driver; one without it ignores
+    /// the device (<see cref="Machine.FreePageReporting"/> then stays at no reports).
+    /// </summary>
+    public bool FreePageReporting { get; set; } = true;
+
+    /// <summary>
     /// How the guest's code is compiled to code of the host while it runs, if at all (go-linux's
     /// CPUConfig.JIT). The default interprets it.
     /// </summary>
