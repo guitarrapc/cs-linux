@@ -275,10 +275,13 @@ internal sealed unsafe partial class BlockCpu
         // here, faults where the translated run's TLB still held the page.
         bool comparable = ev != EvInterrupt && !(ev == EvFault && retired < ran);
         // On an SMP machine neither run stores (Snapshot), so a page that changed since its copy
-        // was written by another CPU meanwhile: the two runs may have read different values.
-        if (comparable && _shared != null)
+        // was written by another CPU meanwhile: the two runs may have read different values. Their
+        // registers are compared only if none did, and memory not at all (another CPU may write
+        // a page while it is compared).
+        bool smp = _shared != null;
+        if (comparable && smp)
             foreach (var s in snaps)
-                if (!new ReadOnlySpan<byte>(_base + s.Lin, PageSize).SequenceEqual(s.Before))
+                if (!s.Translated.AsSpan().SequenceEqual(s.Before) || !new ReadOnlySpan<byte>(_base + s.Lin, PageSize).SequenceEqual(s.Before))
                 {
                     comparable = false;
                     break;
@@ -289,7 +292,7 @@ internal sealed unsafe partial class BlockCpu
             var diffs = new List<string>();
             if (ev != EvBudget && !syscall || retired != ran) diffs.Add($"kwemu stopped with event {ev} after {retired} of {ran}");
             Compare(translated, kwemu, ev == EvBudget || syscall, reason == Exit.Kwemu ? RerunWrites(cpu, next) : 0, diffs);
-            foreach (var s in snaps)
+            foreach (var s in smp ? [] : snaps)
             {
                 // kwemu wrote what it wrote: a copy that differs from the translated run's is a divergence.
                 var now = new ReadOnlySpan<byte>(_base + s.Lin, PageSize);
