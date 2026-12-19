@@ -274,6 +274,15 @@ internal sealed unsafe partial class BlockCpu
         // accessed bit without a TLB flush (as hardware lets it), so kwemu, whose TLB starts empty
         // here, faults where the translated run's TLB still held the page.
         bool comparable = ev != EvInterrupt && !(ev == EvFault && retired < ran);
+        // On an SMP machine neither run stores (Snapshot), so a page that changed since its copy
+        // was written by another CPU meanwhile: the two runs may have read different values.
+        if (comparable && _shared != null)
+            foreach (var s in snaps)
+                if (!new ReadOnlySpan<byte>(_base + s.Lin, PageSize).SequenceEqual(s.Before))
+                {
+                    comparable = false;
+                    break;
+                }
         bool syscall = ev == EvSyscall && reason == Exit.Syscall && retired == ran;
         if (comparable)
         {
