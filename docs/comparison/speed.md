@@ -36,17 +36,33 @@ from the program's `main`, "whole process" with the runtime's start). cs-linux s
 default ([docs/speed.md](../speed.md#time-to-the-first-result)); "boots" is `CSLINUX_TEMPLATE=0`. The bench
 workflow adds this table to each run.
 
-### 2026-12-19, a cloud container (x64, 4 cores)
+### 2026-12-19 (later), a cloud container (x64, 4 cores), templates mapped
 
-cs-linux 48c9545 (#244), go-linux 063ee59.
+cs-linux with boot templates mapped copy-on-write instead of copied (#247), go-linux 063ee59.
 
 ```mermaid
 xychart-beta horizontal
   title "New machine to its first result, whole process (ms, lower is better)"
   x-axis ["cs-linux NativeAOT, template", "cs-linux NativeAOT, boots", "cs-linux JIT, template", "cs-linux JIT, boots", "go-linux"]
   y-axis "milliseconds" 0 --> 200
-  bar [44, 95, 134, 189, 66]
+  bar [21, 92, 119, 197, 76]
 ```
+
+<details><summary>Table (milliseconds)</summary>
+
+| program | start | first result (in program) | whole process | second command |
+| --- | --- | ---: | ---: | ---: |
+| cs-linux NativeAOT | from a template | 13.4 | 21 | 1.2 |
+| cs-linux NativeAOT | boots | 82.7 | 92 | 1.2 |
+| cs-linux JIT | from a template | 85.9 | 119 | 3.9 |
+| cs-linux JIT | boots | 163.4 | 197 | 3.3 |
+| go-linux | boots | 68.4 | 76 | 1.5 |
+
+</details>
+
+### 2026-12-19, a cloud container (x64, 4 cores)
+
+cs-linux 48c9545 (#244: templates copied into the machine's memory), go-linux 063ee59.
 
 <details><summary>Table (milliseconds)</summary>
 
@@ -60,7 +76,7 @@ xychart-beta horizontal
 
 </details>
 
-- Under NativeAOT, a machine from a template gives its first result in about 60% of go-linux's time. Booting,
+- Under NativeAOT, a machine from a template gives its first result in about a fifth of go-linux's time (13 against 68 ms). Booting,
   cs-linux and go-linux run the same kernel and base system on the same interpreter (kwemu), and the boot
   takes about as long.
 - Under the JIT (`dotnet run`, a test host), .NET's own start (about 30 ms) and compiling cs-linux's methods

@@ -15,11 +15,14 @@ namespace CsLinux;
 internal static class BootTemplates
 {
     /// <summary>Changes when what a template holds or how it is named changes, so older files are not read.</summary>
-    private const int Format = 1;
+    private const int Format = 2;
     /// <summary>The template files a directory keeps; the ones used longest ago go first.</summary>
     private const int MaxFiles = 8;
     /// <summary>Templates kept in this process.</summary>
     private const int MaxInProcess = 2;
+
+    /// <summary>Whether machines map template files (Linux and macOS); tests turn it off to take Windows' way, which reads them.</summary>
+    internal static bool MapFiles = true;
 
     private static readonly object s_lock = new();
     private static readonly LinkedList<(string Key, MachineSnapshot Snapshot)> s_recent = new();
@@ -77,7 +80,8 @@ internal static class BootTemplates
                 return null;
             }
             Trace($"made a template in {sw.Elapsed.TotalMilliseconds:F1} ms ({snapshot.StoredBytes >> 10} KiB)");
-            WriteFile(dir, path, snapshot);
+            // Read back, the memory as the file's: the process then maps it as any later one does.
+            if (WriteFile(dir, path, snapshot)) snapshot = ReadFile(path) ?? snapshot;
         }
         lock (s_lock)
         {
@@ -155,7 +159,7 @@ internal static class BootTemplates
         try
         {
             using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16);
-            var s = Read(f);
+            var s = Read(f, path);
             // The file's time says which templates were used last (MaxFiles).
             try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             return s;
@@ -172,7 +176,7 @@ internal static class BootTemplates
     }
 
     /// <summary>Writes a template where other processes find it (in its place at once, or not at all), then removes the oldest beyond <see cref="MaxFiles"/>.</summary>
-    private static void WriteFile(string dir, string path, MachineSnapshot snapshot)
+    private static bool WriteFile(string dir, string path, MachineSnapshot snapshot)
     {
         string part = path + "." + Guid.NewGuid().ToString("N") + ".part";
         try
@@ -185,12 +189,14 @@ internal static class BootTemplates
             foreach (var old in files.Skip(MaxFiles)) old.Delete();
             // A process that stopped while writing leaves its part behind.
             foreach (var stale in new DirectoryInfo(dir).GetFiles("*.part").Where(f => f.LastWriteTimeUtc < DateTime.UtcNow.AddMinutes(-10))) stale.Delete();
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // A read-only or full cache: the template serves this process only.
             Trace($"cannot write {path}: {e.Message}");
             try { File.Delete(part); } catch (Exception d) when (d is IOException or UnauthorizedAccessException) { }
+            return false;
         }
     }
 
@@ -240,17 +246,42 @@ internal static class BootTemplates
             }
         }
         // A template is taken before anything of a config's own is put in: no mounts, no programs.
-        w.Write(s.Pages.Count);
+        // Its memory is stored in chunks of whole 64 KiB pages (the runs, joined where they share
+        // one), one after the other from an aligned offset: a machine maps each in place.
+        var chunks = new List<(ulong Offset, ulong Length)>();
         foreach (var run in s.Pages)
         {
-            w.Write(run.Offset);
-            w.Write(run.Data.Length);
-            w.Write(run.Data);
+            ulong start = run.Offset / Align * Align, end = (run.Offset + (ulong)run.Data.Length + Align - 1) / Align * Align;
+            if (chunks.Count > 0 && start <= chunks[^1].Offset + chunks[^1].Length)
+                chunks[^1] = (chunks[^1].Offset, end - chunks[^1].Offset);
+            else
+                chunks.Add((start, end - start));
+        }
+        w.Write(chunks.Count);
+        foreach (var (offset, length) in chunks)
+        {
+            w.Write(offset);
+            w.Write(length);
+        }
+        w.Flush();
+        long at = (output.Position + (long)Align - 1) / (long)Align * (long)Align;
+        int next = 0;
+        foreach (var (offset, length) in chunks)
+        {
+            var data = new byte[length];
+            for (; next < s.Pages.Count && s.Pages[next].Offset < offset + length; next++)
+                s.Pages[next].Data.CopyTo(data, (long)(s.Pages[next].Offset - offset));
+            output.Position = at;
+            output.Write(data);
+            at += (long)length;
         }
     }
 
+    /// <summary>The alignment of a template's memory, in the guest and in its file: a host page (4, 16 or 64 KiB) divides it.</summary>
+    private const ulong Align = 65536;
+
     /// <summary>Reads what <see cref="Write"/> wrote, and checks that this kernel build can resume it.</summary>
-    internal static MachineSnapshot Read(Stream input)
+    internal static MachineSnapshot Read(FileStream input, string path)
     {
         using var r = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
         if (Encoding.ASCII.GetString(r.ReadBytes(Magic.Length)) != Magic) throw new InvalidDataException("not a cs-linux template");
@@ -275,18 +306,22 @@ internal static class BootTemplates
             balloon = new MachineSnapshot.BalloonState(new Virtio.VirtioDeviceState(device, status, features, queues), actual);
         }
         int count = r.ReadInt32();
-        if (count < 0) throw new InvalidDataException("the template's memory runs are corrupt");
-        var runs = new List<MachineSnapshot.PageRun>(count);
+        if (count < 0 || count > 1 << 16) throw new InvalidDataException("the template's memory chunks are corrupt");
+        var chunks = new (ulong Offset, ulong Length)[count];
+        ulong stored = 0;
         for (int i = 0; i < count; i++)
         {
-            ulong offset = r.ReadUInt64();
-            int size = r.ReadInt32();
-            if (size <= 0 || (ulong)size > memory) throw new InvalidDataException("the template's memory runs are corrupt");
-            var data = GC.AllocateUninitializedArray<byte>(size);
-            input.ReadExactly(data);
-            runs.Add(new MachineSnapshot.PageRun(offset, data));
+            chunks[i] = (r.ReadUInt64(), r.ReadUInt64());
+            if (chunks[i].Offset % Align != 0 || chunks[i].Length % Align != 0) throw new InvalidDataException("the template's memory chunks are corrupt");
+            stored += chunks[i].Length;
         }
-        var s = new MachineSnapshot(kernel, memory, runs, monotonic, vsock, network, image, [], [], guestEnd, cpus, balloon);
+        long dataStart = (input.Position + (long)Align - 1) / (long)Align * (long)Align;
+        // Mapped: a file shorter than its chunks would fault where the guest reads.
+        if (stored > memory || input.Length < dataStart + (long)stored) throw new InvalidDataException("the template is cut short");
+        var s = new MachineSnapshot(kernel, memory, [], monotonic, vsock, network, image, [], [], guestEnd, cpus, balloon)
+        {
+            Stored = new MachineSnapshot.StoredMemory(path, dataStart, chunks),
+        };
         s.Validate();
         return s;
     }

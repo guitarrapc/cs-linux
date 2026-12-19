@@ -155,6 +155,7 @@ public sealed partial class Machine
     private unsafe void ApplySnapshot(MachineSnapshot s)
     {
         if (s.Cpus > 1) new Span<byte>(_memory.Base, checked((int)KernelImageBytesFor(s.Cpus))).Clear();
+        if (s.Stored is { } stored) LoadStored(stored);
         foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
         // Interrupts raised for the saved kernel are gone with their host.
         *(int*)(_memory.Base + _irqWord) = 0;
@@ -162,6 +163,45 @@ public sealed partial class Machine
         _clockOffsetNs = s.MonotonicNs;
         RestoreBalloon(s);
     }
+
+    /// <summary>
+    /// Puts a boot template's memory in place: on Linux and macOS its file is mapped privately over
+    /// the memory (pages are read from it as the guest first touches them, and copied as it first
+    /// writes them; a page given back to the host reads the template's again, which only free pages
+    /// are), elsewhere its runs are read into the memory.
+    /// </summary>
+    private unsafe void LoadStored(MachineSnapshot.StoredMemory stored)
+    {
+        using var file = File.OpenHandle(stored.Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        bool map = BootTemplates.MapFiles && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS());
+        long at = stored.DataStart;
+        foreach (var (offset, length) in stored.Runs)
+        {
+            if (offset > _memory.Size || length > _memory.Size - offset) throw new InvalidDataException("the template's memory is larger than the machine's");
+            if (map)
+            {
+                const int PROT_READ = 1, PROT_WRITE = 2, MAP_PRIVATE = 0x02, MAP_FIXED = 0x10;
+                byte* want = _memory.Base + offset;
+                if (Mmap(want, (nuint)length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, (int)file.DangerousGetHandle(), (nint)at) == want)
+                {
+                    at += (long)length;
+                    continue;
+                }
+                // A file system that cannot map: read it, as elsewhere.
+                map = false;
+            }
+            for (ulong done = 0; done < length;)
+            {
+                int n = RandomAccess.Read(file, new Span<byte>(_memory.Base + offset + done, (int)Math.Min(length - done, 1 << 30)), at + (long)done);
+                if (n <= 0) throw new InvalidDataException("the template is cut short");
+                done += (ulong)n;
+            }
+            at += (long)length;
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "mmap", SetLastError = true)]
+    private static extern unsafe void* Mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
 
     /// <summary>On a restored machine: takes away the saved machine's mounts and program files, which the config's replace.</summary>
     private async Task UndoSavedAsync(MachineSnapshot s)

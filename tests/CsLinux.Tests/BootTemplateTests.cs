@@ -106,4 +106,34 @@ public sealed class BootTemplateTests : IDisposable
         _ = m.RunAsync();
         Assert.Equal("100000\n", await ShAsync(m, "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i"));
     }
+
+    [Fact]
+    public async Task ATemplateReadsInPlaceOfAMapping()
+    {
+        // Windows' way: the template's memory is read into the machine's, not mapped.
+        string dir = Path.Combine(_dir, "read");
+        using (var m = new Machine(Config(dir)))
+        {
+            _ = m.RunAsync();
+            await ShAsync(m, "echo made > /tmp/x");
+        }
+        BootTemplates.MapFiles = false;
+        try
+        {
+            // A new directory's first machine of the kind reads the file this one wrote.
+            string other = Path.Combine(_dir, "read2");
+            Directory.CreateDirectory(other);
+            string file = Assert.Single(Directory.GetFiles(dir, "*.tmpl"));
+            File.Copy(file, Path.Combine(other, Path.GetFileName(file)));
+            using var again = new Machine(Config(other));
+            Assert.True(again.StartedFromTemplate);
+            _ = again.RunAsync();
+            Assert.Equal("", await ShAsync(again, "ls /tmp"));
+            Assert.Equal("ok\n", await ShAsync(again, "echo ok; seq 20000 | sort -r > /tmp/s; wc -l < /tmp/s >/dev/null"));
+        }
+        finally
+        {
+            BootTemplates.MapFiles = true;
+        }
+    }
 }
