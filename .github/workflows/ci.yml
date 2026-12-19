@@ -85,6 +85,29 @@ jobs:
       - name: AspNetCoreDatabases smoke test
         run: samples/AspNetCoreDatabases/smoke-test.sh
 
+  # LambdaWebFunction: the package (NativeAOT, linked against glibc 2.27) serves Apache httpd from
+  # a container cut to a Lambda Web Function's environment (Amazon Linux 2023, read-only, 512 MB
+  # /tmp, 2 GB, 2 CPUs, no root, no capabilities). arm64 is what Web Functions run on.
+  lambda:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-24.04-arm]
+    name: lambda (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Package and run as a Web Function
+        run: samples/LambdaWebFunction/smoke-test.sh
+
   # Windows: the native block JIT under NativeAOT (x64: Win64 calling convention; both: the section arena).
   windows:
     permissions:
