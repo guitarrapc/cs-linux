@@ -12,6 +12,12 @@
          -p:PublishAot=false publishes ReadyToRun instead, for the Region JIT. -->
     <PublishAot>true</PublishAot>
     <PublishReadyToRun Condition="'$(PublishAot)' != 'true'">true</PublishReadyToRun>
+    <!-- Size. The native debug symbols (cslinux.dbg, 22-37 MB) and the pdbs stay out of the publish
+         directory, and so out of the tool's packages: the release archives never had them, and an
+         installed tool keeps both its files and its .nupkg. Methods with the same machine code
+         share one copy (-0.5 MB, the translated kernels' most of it). -->
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
   </PropertyGroup>
   <PropertyGroup>
     <!-- A .NET tool (dotnet tool install -g CsLinux.Cli), one NativeAOT package per runtime id:
@@ -69,6 +75,12 @@
   <Target Name="CslinuxSignHypervisor" AfterTargets="LinkNative"
           Condition="'$(RuntimeIdentifier)' == 'osx-arm64' and $([MSBuild]::IsOSPlatform('OSX')) and '$(CslinuxSignHypervisor)' != 'false'">
     <Exec Command="codesign --force --sign - --entitlements &quot;$(MSBuildThisFileDirectory)hypervisor.entitlements&quot; &quot;$(NativeBinary)&quot;" />
+  </Target>
+  <!-- The library's pdb, which CopyOutputSymbolsToPublishDirectory leaves in (a referenced project's). -->
+  <Target Name="CslinuxPublishNoPdbs" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+    </ItemGroup>
   </Target>
   <ItemGroup>
     <ProjectReference Include="../CsLinux.Core/CsLinux.Core.csproj" />

@@ -134,18 +134,12 @@ public sealed class DisplayViewer : IDisposable
             }
             if ((_machine.Va is not null || _machine.GpuLink is not null) && path == "/unkernel.js")
             {
-                using var res = typeof(DisplayViewer).Assembly.GetManifestResourceStream("viewer/unkernel.js")!;
-                using var ms = new MemoryStream();
-                await res.CopyToAsync(ms);
-                await Respond(stream, "200 OK", "text/javascript", ms.ToArray());
+                await Respond(stream, "200 OK", "text/javascript", Assets.Read("viewer/unkernel.js"));
                 return;
             }
             if (_machine.Wayland is not null && path is "/wland.js" or "/wland.wasm")
             {
-                using var res = typeof(DisplayViewer).Assembly.GetManifestResourceStream("viewer" + path)!;
-                using var ms = new MemoryStream();
-                await res.CopyToAsync(ms);
-                await Respond(stream, "200 OK", path.EndsWith(".wasm") ? "application/wasm" : "text/javascript", ms.ToArray());
+                await Respond(stream, "200 OK", path.EndsWith(".wasm") ? "application/wasm" : "text/javascript", Assets.Read("viewer" + path));
                 return;
             }
             if (path is "/" or "/index.html")

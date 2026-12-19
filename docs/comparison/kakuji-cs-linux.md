@@ -46,6 +46,6 @@ tool's whole process tree): the guest writes 256 MiB of random data to `/dev/shm
 | Control | JSON-RPC 2.0 over stdio, a Unix socket, TCP or HTTP: exec, files, sockets, process inspection, events | the library API (`Machine.ExecAsync`, files, snapshots), `cslinux exec` through `dockerd` |
 | Kernel features | modules (`insmod`), eBPF, namespaces and cgroups, WireGuard, mac80211_hwsim, TAP, netem, Btrfs, LVM, LUKS, Device Mapper, FUSE, systemd as PID 1, runc | unkernel's kernel config: namespaces and cgroups, FUSE, overlayfs; no modules or eBPF (see [compatibility.md](../compatibility.md)) |
 | Display | `--gui`: wland (Wayland) in a browser page | `--display` (framebuffer, virtio-gpu, WebGL through virgl, VA-API, per-window Wayland) |
-| Snapshots | ― none | ✅ `SnapshotAsync` / `Restore` |
+| Snapshots | ― none | ✅ `SnapshotAsync` / `Restore`, kept in a file and resumed in another process (`cslinux --save-snapshot` / `--restore`) |
 | Observability | `--event-log` (unsupported syscalls, denied connections, worker protections), `--profile` (time in Linux, user space, idle) | `--stats`, divergence bundles for the block JIT |
 | License | MIT (the executable as a whole GPL-2.0-only: it carries the kernel) | MIT (kernel package GPL-2.0-only) |

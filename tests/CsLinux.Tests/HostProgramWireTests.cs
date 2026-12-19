@@ -253,11 +253,11 @@ public sealed class HostProgramWireTests : IDisposable
     // the result in memory of its own, and takes none from the caller.
 
     [Fact]
-    public void GuestIsAnExecutableForTheGuest()
+    public async Task GuestIsAnExecutableForTheGuest()
     {
         // ELF, 64-bit, little-endian, an executable for AArch64.
         const ushort machineAArch64 = 183;
-        var guest = Machine.GuestEndExecutable();
+        var guest = await Machine.GuestEndExecutable();
         Assert.True(guest.Length >= 20 && guest.AsSpan(0, 4).SequenceEqual((ReadOnlySpan<byte>)[0x7F, (byte)'E', (byte)'L', (byte)'F']) && guest[4] == 2 && guest[5] == 1,
             $"the guest's end is no 64-bit little-endian ELF file: {Convert.ToHexString(guest.AsSpan(0, Math.Min(guest.Length, 20)))}");
         Assert.Equal(machineAArch64, BinaryPrimitives.ReadUInt16LittleEndian(guest.AsSpan(18)));

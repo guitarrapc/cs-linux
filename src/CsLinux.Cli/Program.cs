@@ -104,6 +104,14 @@ const string Usage = """
           --proxy <url>       make the guest's TCP connections through this HTTP proxy (CONNECT),
                               which also resolves the names (e.g. --proxy "$HTTPS_PROXY"); UDP is refused
           --console           also show the guest's console (boot log) on stderr
+          --save-snapshot <file>
+                              once the command has exited, save the machine to <file>, every
+                              process it left running included (start them with `&`), for
+                              --restore in this or another process. Needs a command (-c or --)
+          --restore <file>    continue a machine --save-snapshot saved instead of booting one:
+                              its processes and files go on, and the command (or the console)
+                              runs in it. Give the same --image (or none) and, for --allow, a
+                              snapshot saved with a network; memory and CPUs are the snapshot's
           --timeout <sec>     stop the machine after this many seconds
 
     commands (like docker's):
@@ -194,7 +202,7 @@ if (args.Length > 0 && args[0] == "dockerd")
 }
 bool runMode = args.Length > 0 && args[0] == "run";
 
-var config = new MachineConfig { Jit = GuestJit.BasicBlock, JitWarmup = 30_000_000 };
+var config = new MachineConfig { Jit = GuestJit.BasicBlock, JitWarmup = 5_000_000 };
 string[]? program = null;
 var env = new List<string>();
 string? workdir = null, user = null, entrypoint = null;
@@ -207,6 +215,8 @@ var allow = new List<string>();
 var deny = new List<string>();
 bool allowPrivate = false;
 double? timeout = null;
+string? saveSnapshot = null;
+MachineSnapshot? restore = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 bool displayWait = false;
 try
@@ -252,6 +262,10 @@ try
             case "--allow-private-ip": allowPrivate = true; break;
             case "--proxy": config.Network.Proxy = CliArgs.ParseProxy(Next()); break;
             case "--console": showConsole = true; break;
+            case "--save-snapshot": saveSnapshot = Next(); break;
+            case "--restore":
+                using (var f = File.OpenRead(Next())) restore = MachineSnapshot.Read(f);
+                break;
             case "--display": config.Display = DisplaySize.Default; break;
             case "--display=window": config.Display = DisplaySize.Default; config.Wayland = true; break;
             case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
@@ -305,6 +319,16 @@ try
     if (config.Va && config.Display is null) throw new ArgumentException("--va needs --display (its page decodes the video)");
     if (config.Sound && config.Display is null) throw new ArgumentException("--sound needs --display (its page plays the sound)");
     if (program == null && (tty || puts.Count > 0 || gets.Count > 0)) throw new ArgumentException("-t, --put and --get need a command (-c or --)");
+    if (saveSnapshot != null && program == null) throw new ArgumentException("--save-snapshot needs a command (-c or --)");
+    if (saveSnapshot != null || restore != null)
+    {
+        // What a snapshot cannot carry: disks (their contents would no longer match the guest's
+        // view of them), devices kept by the host or a page, and the run modes of their own.
+        string flag = restore != null ? "--restore" : "--save-snapshot";
+        if (config.Disks.Count > 0 || config.Volumes.Count > 0) throw new ArgumentException($"{flag} cannot be used with --disk, --data or volumes");
+        if (config.Display != null || config.Sound || config.Gpu || config.Gl || config.Va) throw new ArgumentException($"{flag} cannot be used with --display, --sound, --gpu, --gl or --va");
+        if (config.Hypervisor || config.Deterministic) throw new ArgumentException($"{flag} cannot be used with --hypervisor, --deterministic, --record or --replay");
+    }
 }
 catch (Exception e) when (e is ArgumentException or FormatException or IOException or InvalidDataException)
 {
@@ -318,17 +342,23 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
 string? hint = Hint(config.Image is null, allow.Count > 0, program);
 if (hint != null) Console.Error.WriteLine("cslinux: " + hint);
 
-// The console's shell on the base system: exit and Ctrl-D stop the machine instead of respawning it.
-if (program == null && config.Initrd == null && config.Image == null)
+// The console's shell on the base system: exit and Ctrl-D stop the machine instead of respawning it
+// (also in a machine saved for --restore, which may continue at the console).
+if ((program == null || saveSnapshot != null) && config.Initrd == null && config.Image == null && restore == null)
     config.Initrd = ConsoleShell.EndOnExit(LinuxWasm2Cs.KernelBundle.Initrd);
 var sw = Stopwatch.StartNew();
 // The machine stops without unmounting: write the guest's caches to its disks first.
 bool writable = config.Disks.Any(d => !d.ReadOnly) || config.Volumes.Any(v => !v.ReadOnly);
 config.Console = program == null ? Console.OpenStandardOutput() : showConsole ? Console.OpenStandardError() : null;
-Machine created;
+Machine machine;
 try
 {
-    created = new Machine(config);
+    machine = restore != null ? Machine.Restore(restore, config) : new Machine(config);
+}
+catch (ArgumentException e) when (restore != null)
+{
+    Console.Error.WriteLine("cslinux: --restore: " + e.Message);
+    return 2;
 }
 catch (ArgumentException e)
 {
@@ -336,7 +366,7 @@ catch (ArgumentException e)
     Console.Error.WriteLine("cslinux: " + e.Message);
     return 1;
 }
-using var machine = created;
+using var _machine = machine;
 using var viewer = config.Display is null ? null : StartViewer(machine, displayListen);
 if (config.Display is not null && viewer is null) return 1;
 using var cts = new CancellationTokenSource();
@@ -390,7 +420,7 @@ if (program != null)
         Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
     };
     string stopSignal = (config.Image as CsLinux.Oci.OciImage)?.Config.StopSignalName ?? "TERM";
-    return await RunProgram(machine, command, puts, gets, publish, tty, stopSignal, writable, stop.Token, cts.Token);
+    return await RunProgram(machine, command, puts, gets, publish, tty, stopSignal, writable, saveSnapshot, stop.Token, cts.Token);
 }
 
 bool raw = !Console.IsInputRedirected && Terminal.TryEnterRaw();
@@ -454,7 +484,8 @@ finally
 
 /// <summary>Runs one program in the guest with the host's stdin, stdout and stderr; returns its exit code.</summary>
 static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(string Host, string Guest)> puts, List<(string Guest, string Host)> gets,
-    List<(string Network, System.Net.IPEndPoint Host, string Guest)> publish, bool tty, string stopSignal, bool sync, CancellationToken stop, CancellationToken ct)
+    List<(string Network, System.Net.IPEndPoint Host, string Guest)> publish, bool tty, string stopSignal, bool sync, string? saveSnapshot,
+    CancellationToken stop, CancellationToken ct)
 {
     var run = machine.RunAsync(ct);
     using var published = Publish(machine, publish);
@@ -508,13 +539,15 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         });
         var status = await p.Exited.WaitAsync(ct);
         await Task.WhenAll(stdout, stderr);
-        // As a container's other processes end with its first, so do the image's.
-        await machine.KillImageProgramsAsync(ct);
+        // As a container's other processes end with its first, so do the image's; a machine
+        // being saved keeps them, so that they go on where it is restored.
+        if (saveSnapshot == null) await machine.KillImageProgramsAsync(ct);
         // What the guest sent on published ports just before the command ended still reaches the host.
         await published.DrainAsync(TimeSpan.FromSeconds(2));
         if (raw) { Terminal.Restore(); raw = false; }
         foreach (var (guest, host) in gets) await Copy.GetAsync(machine, guest, host, ct);
         if (sync) await Sync(machine, ct);
+        if (saveSnapshot != null) await SaveSnapshot(machine, saveSnapshot, ct);
         return status.Signal != 0 ? 128 + status.Signal : status.ExitCode;
     }
     catch (Exception e)
@@ -533,6 +566,33 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         }
         Console.Error.WriteLine("cslinux: " + e.Message);
         return 125;
+    }
+}
+
+/// <summary>Saves the machine to a file (through a temporary file beside it, so a failed save leaves no half-written one).</summary>
+static async Task SaveSnapshot(Machine machine, string path, CancellationToken ct)
+{
+    MachineSnapshot snapshot;
+    for (int attempt = 1; ; attempt++)
+    {
+        try
+        {
+            snapshot = await machine.SnapshotAsync(ct);
+            break;
+        }
+        catch (SnapshotBlockedException) when (attempt < 3)
+        {
+        }
+    }
+    string full = Path.GetFullPath(path), temp = full + ".tmp" + Environment.ProcessId;
+    try
+    {
+        using (var f = File.Create(temp)) snapshot.WriteTo(f);
+        File.Move(temp, full, overwrite: true);
+    }
+    finally
+    {
+        File.Delete(temp);
     }
 }
 

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 namespace CsLinux.Jit.Block;
 
 /// <summary>What the block translator does with a guest instruction.</summary>
@@ -212,8 +213,10 @@ internal static class A64
     /// </summary>
     public static ulong Untag(ulong t) => t & (ulong)((long)(t << 8) >> 8);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint Bits(uint w, int hi, int lo) => (w >> lo) & (uint)((1UL << (hi - lo + 1)) - 1);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long Sext(ulong v, int n) => (long)(v << (64 - n)) >> (64 - n);
 
     public static Insn Decode(uint w)

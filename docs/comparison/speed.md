@@ -27,6 +27,89 @@ How it is measured ([scripts/bench/compare.sh](../../scripts/bench/compare.sh)):
 Targets: the .NET SDK steps at a realistic speed first, 70% of the host's speed in the end, and faster than
 Rulidot.
 
+## Size
+
+What each tool weighs on disk, linux-x64, measured 2026-12-19 in a cloud container. One executable each, the
+kernel inside; cs-linux's carries two translated kernels (UP, and SMP for `--cpus`), Rulidot's two as well.
+
+| | executable | stripped | gzip -9 | installed as a .NET tool |
+| --- | ---: | ---: | ---: | ---: |
+| cs-linux (this repository, NativeAOT) | 45.6 MB | (is) | 24.2 MB | 95 MB |
+| cs-linux nightly-20261219 | 48.2 MB | (is) | 24.4 MB | ― |
+| cs-linux 0.1.0-rc.3 (NuGet) | 50.0 MB | (is) | ― | 157 MB |
+| go-linux 063ee59 (`go build ./cmd/golinux`, no release binaries) | 91.4 MB | 61.2 MB (`-ldflags="-s -w"`) | 25.5 MB | ― |
+| Rulidot `rulic` 0.2.0 (NuGet, Native AOT) | 54.9 MB | (is) | 25.8 MB | 108 MB |
+| kakuji v0.1.0 (release) | 35.5 MB | (is) | 15.8 MB | ― |
+
+- "installed as a .NET tool": `dotnet tool install --tool-path`, the whole directory. The tool's store keeps the
+  extracted files and two copies of the package's `.nupkg`, so it is about the executable plus twice the
+  compressed package. Up to 0.1.0-rc.3 cs-linux's package also carried the native debug symbols (`cslinux.dbg`,
+  37 MB); now the publish directory has none.
+- What makes up cs-linux's executable: the two kernels' machine code (11.5 MB UP, 14.1 MB SMP), the .NET
+  libraries it uses (about 8 MB with their metadata and type data), cs-linux itself (1 MB of code), and the
+  embedded files (2.7 MB: the kernels' data, the initramfs, the guest's end of host programs and the display
+  viewer's scripts, the last two deflated at build time). The UP kernel stays: running the SMP kernel on one CPU
+  instead took 75 ms more to start and twice as long per system call.
+
+## Time to the first result, embedded
+
+A program that embeds the library starts one machine of the base system, waits for its first command's output
+(`uname -m`), then runs a second command: one machine per process, as a function's cold start runs it
+([scripts/bench/embed.sh](../../scripts/bench/embed.sh), medians of five processes, milliseconds; "in program"
+from the program's `main`, "whole process" with the runtime's start). cs-linux starts from a boot template by
+default ([docs/speed.md](../speed.md#time-to-the-first-result)); "boots" is `CSLINUX_TEMPLATE=0`. The bench
+workflow adds this table to each run.
+
+### 2026-12-19 (later), a cloud container (x64, 4 cores), templates mapped
+
+cs-linux with boot templates mapped copy-on-write instead of copied (#247), go-linux 063ee59.
+
+```mermaid
+xychart-beta horizontal
+  title "New machine to its first result, whole process (ms, lower is better)"
+  x-axis ["cs-linux NativeAOT, template", "cs-linux NativeAOT, boots", "cs-linux JIT, template", "cs-linux JIT, boots", "go-linux"]
+  y-axis "milliseconds" 0 --> 200
+  bar [21, 92, 119, 197, 76]
+```
+
+<details><summary>Table (milliseconds)</summary>
+
+| program | start | first result (in program) | whole process | second command |
+| --- | --- | ---: | ---: | ---: |
+| cs-linux NativeAOT | from a template | 13.4 | 21 | 1.2 |
+| cs-linux NativeAOT | boots | 82.7 | 92 | 1.2 |
+| cs-linux JIT | from a template | 85.9 | 119 | 3.9 |
+| cs-linux JIT | boots | 163.4 | 197 | 3.3 |
+| go-linux | boots | 68.4 | 76 | 1.5 |
+
+</details>
+
+### 2026-12-19, a cloud container (x64, 4 cores)
+
+cs-linux 48c9545 (#244: templates copied into the machine's memory), go-linux 063ee59.
+
+<details><summary>Table (milliseconds)</summary>
+
+| program | start | first result (in program) | whole process | second command |
+| --- | --- | ---: | ---: | ---: |
+| cs-linux NativeAOT | from a template | 35.6 | 44 | 1.3 |
+| cs-linux NativeAOT | boots | 86.0 | 95 | 1.2 |
+| cs-linux JIT | from a template | 104.1 | 134 | 2.3 |
+| cs-linux JIT | boots | 156.9 | 189 | 3.9 |
+| go-linux | boots | 59.5 | 66 | 1.3 |
+
+</details>
+
+- Under NativeAOT, a machine from a template gives its first result in about a fifth of go-linux's time (13 against 68 ms). Booting,
+  cs-linux and go-linux run the same kernel and base system on the same interpreter (kwemu), and the boot
+  takes about as long.
+- Under the JIT (`dotnet run`, a test host), .NET's own start (about 30 ms) and compiling cs-linux's methods
+  add 50-100 ms. The kernel is compiled ahead of time (ReadyToRun) for linux-x64 only. On other platforms
+  (linux-arm64, macOS, Windows) the JIT compiles the kernel's boot path too, and the first result takes about a
+  second. Publish NativeAOT for a function's cold start.
+- Rulidot and kakuji are not in this table yet. Rulidot embeds through `LinuxMachine` (with `Precompile`); kakuji
+  is driven as a child process over JSON lines.
+
 ## 2026-12-19, GitHub's runners, Rulidot 8e56204
 
 After Rulidot's `#70` to `#77` (its interpreter's dispatch and allocations, SHA-256 and other forms in its

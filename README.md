@@ -15,6 +15,18 @@ the guest are ordinary Linux programs for arm64. cs-linux is the .NET
 counterpart of [go-linux](https://github.com/goccy/go-linux), and its
 command is `cslinux`, after go-linux's `golinux`.
 
+Where it differs from go-linux, in short: the `cslinux` command runs
+the guest's code on a JIT of its own by default (`--jit=block`, which
+translates hot basic blocks to x64 or arm64 machine code and
+interprets the rest itself; kwemu, the kernel's emulated processor,
+still runs a command's first 30 million instructions and each
+instruction the JIT does not take), and that JIT works on x64 hosts
+too, where go-linux's JITs are for arm64 hosts only. A machine can have
+up to 16 CPUs (go-linux: one), and on Apple silicon `--hypervisor`
+runs the guest's programs unchanged in a Hypervisor.framework virtual
+machine (opt-in). The library's default, like go-linux's, is kwemu with
+no JIT.
+
 ## Features
 
 - **A real Linux kernel in your process.** A library call starts a
@@ -41,7 +53,9 @@ command is `cslinux`, after go-linux's `golinux`.
   through WebAssembly and IL (3.0 and 8.1 times). The block JIT proves
   each piece of code it makes on its machine code, to keep its memory
   accesses in the guest's memory and its branches in its code, before it
-  runs; the `cslinux` command uses it by default.
+  runs; the `cslinux` command uses it by default. On Apple silicon,
+  `MachineConfig.Hypervisor` (`--hypervisor`, opt-in) runs the guest's
+  programs unchanged in a Hypervisor.framework virtual machine instead.
 
 - **Docker compatible.** OCI images from any registry or from `docker
   save`, a docker-like API in C#, a `cslinux run` command, and the
@@ -65,7 +79,7 @@ command is `cslinux`, after go-linux's `golinux`.
 | Host systems | Linux, macOS and Windows on x64 and arm64 (see Requirements) | Linux (macOS and Windows through a Linux VM) | Linux | Linux |
 | Kernel of the workload | its own Linux, in the process | the host's | gVisor's own, a reimplementation of Linux's system calls in user space | its own Linux, in a VM |
 | Isolation | a machine of its own; nothing of the host but what the `MachineConfig` grants | namespaces, cgroups, seccomp | system calls answered by a user-space kernel | hardware virtualization |
-| Workload's processor | emulated arm64, on any host's processor (JIT opt-in, x64 and arm64 hosts) | native | native | native |
+| Workload's processor | emulated arm64, on any host's processor (a JIT on x64 and arm64 hosts: opt-in in the library, the default of `cslinux`; on Apple silicon, opt-in, the hypervisor) | native | native | native |
 | Images | OCI, linux/arm64 | OCI | OCI | a root file system image |
 | One self-contained binary | yes (NativeAOT), with the image as one file beside it | no | no | no |
 
@@ -162,7 +176,7 @@ in the assembly the way go-linux embeds it with `//go:embed`.
 | `docker logs` | `GuestProcess.Stdout`, `GuestProcess.Stderr` |
 | `docker stop` | `GuestProcess.Signal`, `vm.KillImageProgramsAsync` |
 | health check | `vm.WaitHealthyAsync()` |
-| `docker commit`, checkpoint | `vm.SnapshotAsync`, `Machine.Restore` |
+| `docker commit`, checkpoint | `vm.SnapshotAsync`, `Machine.Restore` (CLI: `--save-snapshot`, `--restore`) |
 
 Several machines on one `MachineNetwork` reach each other by name:
 
@@ -191,8 +205,8 @@ await using var conn = await backend.DialAsync("db:5432");   // the process reac
 What does not work as with docker:
 
 - Images have to have a **linux/arm64** variant, whatever the host's
-  processor: the kernel runs its programs on kwemu, a 64-bit ARM
-  processor emulated in the kernel.
+  processor: the guest's programs are arm64 code, run by kwemu (a
+  64-bit ARM processor emulated in the kernel) or by the block JIT.
 - The processor is emulated, so programs run many times slower than on
   the host (see Speed).
 - The image's program is not process 1: an init is, as with
@@ -277,6 +291,7 @@ itself. Each property gives it one thing:
 | `MemoryBytes` | the guest's memory (256 MiB by default) |
 | `ExecTimeout`, `MaxExecOutputBytes` | a time limit and an output limit for `ExecAsync` |
 | `Jit` | how the guest's code runs: `GuestJit.None` (the default, interpreted), `GuestJit.Region` or `GuestJit.BasicBlock` |
+| `Hypervisor` | the guest's programs run unchanged in a Hypervisor.framework virtual machine, on macOS on Apple silicon (up to 15 CPUs; the executable needs the hypervisor entitlement); elsewhere `Jit` runs them |
 | `Cpus`, `TrimInterval` | several guest CPUs (the SMP kernel), and giving the memory of the guest's free pages back to the host ([docs/cpus-and-memory.md](docs/cpus-and-memory.md)) |
 | `Display` | a display (`/dev/fb0`) of that size and evdev input devices; `Machine.Display` reads its frames and sends keys and pointer events, and `Viewer.DisplayViewer` shows it in a web browser |
 | `Gpu` | a virtio-gpu (KMS) on the display: a KMS client's scanout is shown instead of the framebuffer while it has one; with `Gl` it has virgl 3D, rendered and presented by one viewer page (unkernel's GpuRenderer) |
@@ -286,6 +301,7 @@ itself. Each property gives it one thing:
 | `Wayland` | the guest's Wayland apps as windows of their own in the viewer page (`kw.wayland=1`, wland's relay over vsock port 1023 to wland's compositor in the page, buffers through `Shm`); needs `Display` |
 | `Shm` | `/dev/kwshm` (unkernel's kwshm): `Machine.Shm` reads and writes the guest's shmem files (`/dev/shm`, memfds a guest program exports) in place, by name or by export id |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
+| `BootTemplate`, `BootTemplateDirectory` | a start from a saved boot of the same kind of machine instead of a boot (on by default; see [Time to the first result](docs/speed.md#time-to-the-first-result)) |
 
 `Mounts`, `Disks`, `Network` and `Programs` are the only ways a machine
 reaches outside itself, each as far as it is given. A host directory
@@ -384,12 +400,29 @@ taken with; the memory size and whether the machine has a network
 device are the snapshot's. The config's mounts and host programs replace
 the snapshot's.
 
+The CLI saves a machine to a file once its command has exited, and
+continues it in another `cslinux` process, as often as you like:
+
+```sh
+cslinux --save-snapshot m.snap -c 'echo saved > /tmp/note; my-server &'
+cslinux --restore m.snap -c 'cat /tmp/note; pgrep my-server'
+cslinux --restore m.snap          # or at its console
+```
+
+`--restore` takes the same `--image` (or none) the saved machine had,
+and `--allow` only for a machine saved with a network. Disks
+(`--disk`, `--data`, volumes) and the display's devices are not carried
+in a snapshot, so neither option takes them. A restore to the first
+command's answer takes 66 to 80 ms for the whole Native AOT process
+(15 MB file).
+
 ## Speed
 
 Measured on x64 (4 cores), the NativeAOT `cslinux`:
 
 | | |
 | --- | ---: |
+| `new Machine()` to the first `ExecAsync` result, from a boot template | about 13 ms (80 ms when it boots; go-linux 68 ms) |
 | boot of the base system to a ready shell | 0.1 to 1 s (with and without ahead-of-time compilation) |
 | one `ExecAsync` | about 4 ms |
 | snapshot of a machine just booted (14 MiB) | about 30 ms |
@@ -406,9 +439,9 @@ process and compile code the guest chooses; the `cslinux` command turns
 the block JIT on.
 
 - `GuestJit.BasicBlock` (`--jit=block`) translates each basic block of
-  the guest's code once it has run 16 times, with the hot blocks it
-  branches to, into x64 machine code on x64 hosts and arm64 machine code
-  on arm64 hosts (Linux and Windows; macOS on arm64). A shell loop ran
+  the guest's code once it has started 4 times (8 on arm64 hosts), with
+  the hot blocks it branches to, into x64 machine code on x64 hosts and
+  arm64 machine code on arm64 hosts (Linux and Windows; macOS on arm64). A shell loop ran
   14.5 times as fast, `sort` 6.7 times, `sha256sum` 19.8 times, and
   starting a program 1.4 times. Each translation is proved on its
   machine code before it runs: every memory access goes through the
@@ -416,7 +449,11 @@ the block JIT on.
   code or goes to the runtime's entry points, and no host address
   reaches the guest. Translations can be checked against the interpreter
   while a workload runs, and a disagreement is kept as a bundle that
-  reproduces it.
+  reproduces it. Until then a block runs on the JIT's own interpreter,
+  and kwemu runs each instruction neither takes; `cslinux` also leaves
+  each command's first 30 million instructions to kwemu
+  (`MachineConfig.JitWarmup`), since a short command ends before
+  translating would pay for itself.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a block
   has run 2^17 instructions, the emulator compiles it with the hot
   blocks it branches to into WebAssembly, which the host compiles to IL.
@@ -436,7 +473,7 @@ nuget.org as the package `LinuxWasm2Cs`.
 ```sh
 git clone https://github.com/guitarrapc/cs-linux
 cd cs-linux
-dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~29 MB)
+dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~46 MB)
 out/cslinux
 # ReadyToRun on the .NET runtime instead (the Region JIT needs it):
 #   dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out

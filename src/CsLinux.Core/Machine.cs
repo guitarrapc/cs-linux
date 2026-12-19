@@ -51,9 +51,14 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly CsLinux.Viewer.PageGpuLink? _gpuLink;
     private Exception? _fault;
 
-    public Machine(MachineConfig? config = null) : this(config ?? new MachineConfig(), null)
+    public Machine(MachineConfig? config = null) : this(config ??= new MachineConfig(), BootTemplates.For(config))
     {
+        _fromTemplate = _restoredFrom != null;
     }
+
+    /// <summary>Whether the machine started from a template (<see cref="MachineConfig.BootTemplate"/>) instead of booting.</summary>
+    public bool StartedFromTemplate => _fromTemplate;
+    private readonly bool _fromTemplate;
 
     private Machine(MachineConfig config, MachineSnapshot? snapshot)
     {

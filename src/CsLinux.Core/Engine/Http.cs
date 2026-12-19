@@ -58,6 +58,9 @@ internal sealed class HttpResponse(Stream connection)
 
     public void Header(string name, string value) => _headers[name] = value;
 
+    /// <summary>The answer to a HEAD: its head says what a GET's would, without the body, which would be read as the next answer.</summary>
+    public bool HeadOnly { get; init; }
+
     /// <summary>The connection, for an answer that took it over.</summary>
     public Stream Connection => connection;
 
@@ -80,7 +83,7 @@ internal sealed class HttpResponse(Stream connection)
     public void Send(int status, ReadOnlySpan<byte> body = default)
     {
         Head(status, status is 204 or 304 ? null : body.Length, chunked: false);
-        if (body.Length > 0) connection.Write(body);
+        if (body.Length > 0 && !HeadOnly) connection.Write(body);
         connection.Flush();
     }
 
@@ -188,7 +191,7 @@ internal static class HttpConnection
                 if (!await conn.FillAsync().ConfigureAwait(false)) return;
                 var request = ReadRequest(conn);
                 if (request is null) return;
-                var response = new HttpResponse(conn);
+                var response = new HttpResponse(conn) { HeadOnly = request.Method == "HEAD" };
                 // A client that goes away while its answer waits ends the wait: the connection's
                 // reading tells, once the request's body has been read.
                 using var aborted = new CancellationTokenSource();

@@ -1,0 +1,333 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace CsLinux;
+
+/// <summary>
+/// Booted machines kept to start new ones from (<see cref="MachineConfig.BootTemplate"/>): a
+/// snapshot of a machine of the same kind, taken once its base system is up and before anything of
+/// the config's own (mounts, host programs) is put in. A machine made from one skips the kernel's
+/// boot and the base system's start, which are most of the time to its first result. Templates are
+/// kept in this process and in a directory (<see cref="MachineConfig.BootTemplateDirectory"/>), one
+/// file per kind of machine, so the next process finds them too.
+/// </summary>
+internal static class BootTemplates
+{
+    /// <summary>Changes when what a template holds or how it is named changes, so older files are not read.</summary>
+    private const int Format = 2;
+    /// <summary>The template files a directory keeps; the ones used longest ago go first.</summary>
+    private const int MaxFiles = 8;
+    /// <summary>Templates kept in this process.</summary>
+    private const int MaxInProcess = 2;
+
+    /// <summary>Whether machines map template files (Linux and macOS); tests turn it off to take Windows' way, which reads them.</summary>
+    internal static bool MapFiles = true;
+
+    private static readonly object s_lock = new();
+    private static readonly LinkedList<(string Key, MachineSnapshot Snapshot)> s_recent = new();
+    /// <summary>The kinds this process failed to make a template of: they boot as before.</summary>
+    private static readonly HashSet<string> s_failed = [];
+
+    /// <summary>Set to write what the templates do on stderr (CSLINUX_TEMPLATE_TRACE=1).</summary>
+    private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_TEMPLATE_TRACE") == "1";
+
+    /// <summary>The directory templates are kept in when the config names none: <c>templates</c> in CSLINUX_CACHE, or in the user's cache directory.</summary>
+    internal static string DefaultDirectory
+        => Path.Combine(Environment.GetEnvironmentVariable("CSLINUX_CACHE") is { Length: > 0 } c
+            ? c
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "cslinux"), "templates");
+
+    /// <summary>
+    /// The template to start a machine of this config from, made first if there is none; null when
+    /// the config's machine boots (it cannot come from a template, or making one failed).
+    /// </summary>
+    public static MachineSnapshot? For(MachineConfig config)
+    {
+        string? kind = Key(config);
+        if (kind is null) return null;
+        string dir = config.BootTemplateDirectory ?? DefaultDirectory;
+        string path = Path.Combine(dir, kind + ".tmpl");
+        // The process's templates are those of a directory: one the config names afresh starts empty.
+        string key = path;
+        lock (s_lock)
+        {
+            for (var n = s_recent.First; n != null; n = n.Next)
+            {
+                if (n.Value.Key != key) continue;
+                s_recent.Remove(n);
+                s_recent.AddFirst(n);
+                return n.Value.Snapshot;
+            }
+            if (s_failed.Contains(key)) return null;
+        }
+        var sw = Stopwatch.StartNew();
+        var snapshot = ReadFile(path);
+        if (snapshot is not null) Trace($"read {path} in {sw.Elapsed.TotalMilliseconds:F1} ms");
+        if (snapshot is null)
+        {
+            try
+            {
+                // The machine boots on the thread pool: the caller's synchronization context (a UI
+                // thread's) is not one the boot can wait on.
+                snapshot = Task.Run(() => MakeAsync(config)).GetAwaiter().GetResult();
+            }
+            catch (Exception e)
+            {
+                // A kind of machine that does not come up, or does not pause, boots each time as before.
+                Trace($"no template: {e.Message}");
+                lock (s_lock) s_failed.Add(key);
+                return null;
+            }
+            Trace($"made a template in {sw.Elapsed.TotalMilliseconds:F1} ms ({snapshot.StoredBytes >> 10} KiB)");
+            // Read back, the memory as the file's: the process then maps it as any later one does.
+            if (WriteFile(dir, path, snapshot)) snapshot = ReadFile(path) ?? snapshot;
+        }
+        lock (s_lock)
+        {
+            s_recent.AddFirst((key, snapshot));
+            while (s_recent.Count > MaxInProcess) s_recent.RemoveLast();
+        }
+        return snapshot;
+    }
+
+    /// <summary>
+    /// The name of the template of a config's machine, from everything the guest's boot depends on;
+    /// null for a machine that boots each time: one whose devices or disks a snapshot cannot carry
+    /// over, one with a console that would show the boot, and a deterministic one.
+    /// </summary>
+    internal static string? Key(MachineConfig c)
+    {
+        if (!c.BootTemplate || Environment.GetEnvironmentVariable("CSLINUX_TEMPLATE") == "0") return null;
+        if (c.Cpus != 1 || c.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1"
+            || c.DeterministicRecord != null || c.DeterministicReplay != null || c.Hypervisor
+            || c.Display != null || c.Sound || c.Shm || c.Wayland || c.Gpu || c.Gl || c.Va
+            || c.Console != null || c.Disks.Count > 0 || c.Volumes.Count > 0
+            || c.Network.Join != null || c.Network.Name != null) return null;
+        var image = MachineSnapshot.ImageIdentity.Of(c.Image);
+        var s = new StringBuilder();
+        s.Append("format=").Append(Format).Append('\n');
+        // The host's side of the guest's devices is this build's: another build may speak to them otherwise.
+        s.Append("host=").Append(typeof(BootTemplates).Assembly.ManifestModule.ModuleVersionId).Append('\n');
+        s.Append("kernel=").Append(MachineSnapshot.KernelDigestFor(c.Cpus)).Append('\n');
+        s.Append("memory=").Append(c.MemoryBytes).Append('\n');
+        s.Append("cmdline=").Append(c.Cmdline ?? "").Append('\n');
+        s.Append("initrd=").Append(c.Initrd is null ? "" : Convert.ToHexStringLower(SHA256.HashData(c.Initrd))).Append('\n');
+        s.Append("reporting=").Append(c.FreePageReporting).Append('\n');
+        s.Append("network=").Append(c.Network.Enabled).Append('\n');
+        s.Append("image=").Append(image is null ? "" : $"{image.Size}:{image.Head}").Append('\n');
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s.ToString())))[..32];
+    }
+
+    /// <summary>Boots a machine of the config's kind, with nothing of its own, and saves it once its base system is up.</summary>
+    private static async Task<MachineSnapshot> MakeAsync(MachineConfig c)
+    {
+        var config = new MachineConfig
+        {
+            MemoryBytes = c.MemoryBytes,
+            Cmdline = c.Cmdline,
+            Initrd = c.Initrd,
+            Image = c.Image,
+            FreePageReporting = c.FreePageReporting,
+            // The boot is short: interpreting it is faster than translating it.
+            Jit = GuestJit.None,
+            BootTemplate = false,
+        };
+        // A guest booted with a network keeps its device; this one reaches nothing.
+        if (c.Network.Enabled) config.Network.Permit = static (_, _) => ValueTask.FromResult(false);
+        using var machine = new Machine(config);
+        var run = machine.RunAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        try
+        {
+            return await machine.SnapshotAsync(limit.Token).ConfigureAwait(false);
+        }
+        catch (SnapshotBlockedException)
+        {
+            // A task of the base system was busy at the first try (its start's last steps).
+            await Task.Delay(50, limit.Token).ConfigureAwait(false);
+            return await machine.SnapshotAsync(limit.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (run.IsFaulted) _ = run.Exception;
+        }
+    }
+
+    private static MachineSnapshot? ReadFile(string path)
+    {
+        try
+        {
+            using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16);
+            var s = Read(f, path);
+            // The file's time says which templates were used last (MaxFiles).
+            try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            return s;
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            // A file cut short (a full disk) or of another build: made again.
+            Trace($"cannot read {path}: {e.Message}");
+            try { File.Delete(path); } catch (Exception d) when (d is IOException or UnauthorizedAccessException) { }
+            return null;
+        }
+    }
+
+    /// <summary>Writes a template where other processes find it (in its place at once, or not at all), then removes the oldest beyond <see cref="MaxFiles"/>.</summary>
+    private static bool WriteFile(string dir, string path, MachineSnapshot snapshot)
+    {
+        string part = path + "." + Guid.NewGuid().ToString("N") + ".part";
+        try
+        {
+            Directory.CreateDirectory(dir);
+            using (var f = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20))
+                Write(f, snapshot);
+            File.Move(part, path, overwrite: true);
+            var files = new DirectoryInfo(dir).GetFiles("*.tmpl").OrderByDescending(f => f.LastWriteTimeUtc).ToList();
+            foreach (var old in files.Skip(MaxFiles)) old.Delete();
+            // A process that stopped while writing leaves its part behind.
+            foreach (var stale in new DirectoryInfo(dir).GetFiles("*.part").Where(f => f.LastWriteTimeUtc < DateTime.UtcNow.AddMinutes(-10))) stale.Delete();
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // A read-only or full cache: the template serves this process only.
+            Trace($"cannot write {path}: {e.Message}");
+            try { File.Delete(part); } catch (Exception d) when (d is IOException or UnauthorizedAccessException) { }
+            return false;
+        }
+    }
+
+    private const string Magic = "cs-linux template\n";
+
+    /// <summary>
+    /// Writes a template: <see cref="MachineSnapshot.WriteTo"/>'s content with a binary header, which
+    /// reads in microseconds where the JSON one costs a process that has not used System.Text.Json
+    /// yet some 20 ms under the JIT.
+    /// </summary>
+    internal static void Write(Stream output, MachineSnapshot s)
+    {
+        using var w = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
+        w.Write(Encoding.ASCII.GetBytes(Magic));
+        w.Write(Format);
+        w.Write(s.Kernel);
+        w.Write(s.Cpus);
+        w.Write(s.MemoryBytes);
+        w.Write(s.MonotonicNs);
+        w.Write(s.Vsock.Ready);
+        w.Write(s.Vsock.GuestCid);
+        w.Write(s.Vsock.MaxPacket);
+        w.Write(s.Network);
+        w.Write(s.Image is not null);
+        if (s.Image is { } image)
+        {
+            w.Write(image.Size);
+            w.Write(image.Head);
+        }
+        w.Write(s.GuestEnd);
+        w.Write(s.Balloon is not null);
+        if (s.Balloon is { } b)
+        {
+            w.Write(b.Transport.Device);
+            w.Write(b.Transport.Status);
+            w.Write(b.Transport.Features);
+            w.Write(b.Actual);
+            w.Write(b.Transport.Queues.Length);
+            foreach (var q in b.Transport.Queues)
+            {
+                w.Write(q.Index);
+                w.Write(q.Num);
+                w.Write(q.Desc);
+                w.Write(q.Avail);
+                w.Write(q.Used);
+                w.Write(q.LastAvail);
+            }
+        }
+        // A template is taken before anything of a config's own is put in: no mounts, no programs.
+        // Its memory is stored in chunks of whole 64 KiB pages (the runs, joined where they share
+        // one), one after the other from an aligned offset: a machine maps each in place.
+        var chunks = new List<(ulong Offset, ulong Length)>();
+        foreach (var run in s.Pages)
+        {
+            ulong start = run.Offset / Align * Align, end = (run.Offset + (ulong)run.Data.Length + Align - 1) / Align * Align;
+            if (chunks.Count > 0 && start <= chunks[^1].Offset + chunks[^1].Length)
+                chunks[^1] = (chunks[^1].Offset, end - chunks[^1].Offset);
+            else
+                chunks.Add((start, end - start));
+        }
+        w.Write(chunks.Count);
+        foreach (var (offset, length) in chunks)
+        {
+            w.Write(offset);
+            w.Write(length);
+        }
+        w.Flush();
+        long at = (output.Position + (long)Align - 1) / (long)Align * (long)Align;
+        int next = 0;
+        foreach (var (offset, length) in chunks)
+        {
+            var data = new byte[length];
+            for (; next < s.Pages.Count && s.Pages[next].Offset < offset + length; next++)
+                s.Pages[next].Data.CopyTo(data, (long)(s.Pages[next].Offset - offset));
+            output.Position = at;
+            output.Write(data);
+            at += (long)length;
+        }
+    }
+
+    /// <summary>The alignment of a template's memory, in the guest and in its file: a host page (4, 16 or 64 KiB) divides it.</summary>
+    private const ulong Align = 65536;
+
+    /// <summary>Reads what <see cref="Write"/> wrote, and checks that this kernel build can resume it.</summary>
+    internal static MachineSnapshot Read(FileStream input, string path)
+    {
+        using var r = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
+        if (Encoding.ASCII.GetString(r.ReadBytes(Magic.Length)) != Magic) throw new InvalidDataException("not a cs-linux template");
+        if (r.ReadInt32() != Format) throw new InvalidDataException("a template of another format");
+        string kernel = r.ReadString();
+        int cpus = r.ReadInt32();
+        ulong memory = r.ReadUInt64(), monotonic = r.ReadUInt64();
+        var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32());
+        bool network = r.ReadBoolean();
+        var image = r.ReadBoolean() ? new MachineSnapshot.ImageIdentity(r.ReadInt64(), r.ReadString()) : null;
+        bool guestEnd = r.ReadBoolean();
+        MachineSnapshot.BalloonState? balloon = null;
+        if (r.ReadBoolean())
+        {
+            int device = r.ReadInt32(), status = r.ReadInt32();
+            ulong features = r.ReadUInt64();
+            uint actual = r.ReadUInt32();
+            int n = r.ReadInt32();
+            if (n is < 0 or > 64) throw new InvalidDataException("the template's balloon is corrupt");
+            var queues = new Virtio.VirtqState[n];
+            for (int i = 0; i < n; i++) queues[i] = new Virtio.VirtqState(r.ReadInt32(), r.ReadInt32(), r.ReadUInt64(), r.ReadUInt64(), r.ReadUInt64(), r.ReadUInt16());
+            balloon = new MachineSnapshot.BalloonState(new Virtio.VirtioDeviceState(device, status, features, queues), actual);
+        }
+        int count = r.ReadInt32();
+        if (count < 0 || count > 1 << 16) throw new InvalidDataException("the template's memory chunks are corrupt");
+        var chunks = new (ulong Offset, ulong Length)[count];
+        ulong stored = 0;
+        for (int i = 0; i < count; i++)
+        {
+            chunks[i] = (r.ReadUInt64(), r.ReadUInt64());
+            if (chunks[i].Offset % Align != 0 || chunks[i].Length % Align != 0) throw new InvalidDataException("the template's memory chunks are corrupt");
+            stored += chunks[i].Length;
+        }
+        long dataStart = (input.Position + (long)Align - 1) / (long)Align * (long)Align;
+        // Mapped: a file shorter than its chunks would fault where the guest reads.
+        if (stored > memory || input.Length < dataStart + (long)stored) throw new InvalidDataException("the template is cut short");
+        var s = new MachineSnapshot(kernel, memory, [], monotonic, vsock, network, image, [], [], guestEnd, cpus, balloon)
+        {
+            Stored = new MachineSnapshot.StoredMemory(path, dataStart, chunks),
+        };
+        s.Validate();
+        return s;
+    }
+
+    private static void Trace(string message)
+    {
+        if (s_trace) Console.Error.WriteLine("cslinux: template: " + message);
+    }
+}

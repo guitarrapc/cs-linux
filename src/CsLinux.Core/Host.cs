@@ -33,7 +33,8 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
         "vmlinux\0"u8.ToArray(),
         Encoding.UTF8.GetBytes((config.FreePageReporting ? FreePageReportingArgs : "") + (config.Cmdline ?? KernelBundle.Cmdline) + (config.Wayland ? " kw.wayland=1" : "") + "\0"),
     ];
-    private readonly byte[] _initrd = config.Initrd ?? KernelBundle.Initrd;
+    // Read when the kernel opens it at boot: a machine resumed from a snapshot never does, and the bundle's is decompressed on first use (6 ms).
+    private byte[] Initrd => config.Initrd ?? KernelBundle.Initrd;
     private readonly Dictionary<int, OpenFile> _files = [];
     private readonly List<byte> _panicText = [];
 
@@ -231,7 +232,7 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
         if ((oflags & 2) != 0) return ErrnoNotdir;
         int fd = FdPreopen + 1;
         while (_files.ContainsKey(fd)) fd++;
-        _files[fd] = new OpenFile(_initrd);
+        _files[fd] = new OpenFile(Initrd);
         BinaryPrimitives.WriteUInt32LittleEndian(Bytes((uint)opened, 4), (uint)fd);
         return ErrnoSuccess;
     }

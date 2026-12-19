@@ -23,6 +23,48 @@ commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
 process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`
 publishes without it.
 
+## Time to the first result
+
+A machine's boot is short (the kernel reaches `/init` in about 12 ms
+under NativeAOT); most of the time to its first command's output is the
+base system starting (BusyBox init and its scripts, a few dozen
+processes) on the interpreter. So a machine starts from a **boot
+template** (`MachineConfig.BootTemplate`, on by default; `false` or
+`CSLINUX_TEMPLATE=0` turns it off): the first machine of a kind boots,
+is saved once its base system is up, before its mounts and host programs
+go in, and is written to `templates` in the cache directory
+(`MachineConfig.BootTemplateDirectory`; about 17 MB a kind, the 8 used
+last kept). Every later machine of that kind, in this process or the
+next, resumes it as `Machine.Restore` does and then puts its own mounts,
+programs and network rules in place. A kind is the kernel and cs-linux
+builds, the memory size, command line, initramfs, image and whether
+there is a network; a machine with more than one CPU, disks or volumes,
+a display or other devices, a console stream or `Deterministic` boots
+each time. `Machine.StartedFromTemplate` says which happened. A machine
+from a template has the template's kernel log and
+`/proc/sys/kernel/random/boot_id`; its random numbers are its own.
+
+On Linux and macOS a machine maps the template's file copy-on-write instead of reading it: the
+file keeps the memory in chunks of whole 64 KiB pages, each mapped privately at its guest
+address, so the guest reads a page from the file (the page cache, shared by every machine of the
+kind) when it first touches it and copies it only when it writes it. Resuming takes well under a
+millisecond whatever the template's size. A page the guest gives back to the host then reads the
+template's content again, not zeros; only free pages are given back. Windows reads the chunks in.
+
+A program's first result (`new Machine()`, `RunAsync`, the first `ExecAsync`, measured from
+`Main`; x64 cloud container, 4 cores, 2026-12-19,
+[comparison](comparison/speed.md#time-to-the-first-result-embedded)):
+
+| | boots | from a template |
+| --- | ---: | ---: |
+| NativeAOT | 83 ms | 13 ms |
+| JIT host (`dotnet run`, linux-x64, ReadyToRun kernel) | 163 ms | 86 ms |
+| go-linux (`linux.New` + `Exec`) | 68 ms | |
+
+The cslinux CLI (wall clock of the whole process): `cslinux -- true` 102-116 ms → 33-44 ms, and
+`cslinux run alpine:3.22 true` 170-185 ms → 53-60 ms. The first machine of a kind costs its
+boot plus the save, about 100 ms more, once.
+
 ## The JITs
 
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by

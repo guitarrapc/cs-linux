@@ -112,6 +112,15 @@ jobs:
           } | tee speed.md
           # Charts and collapsed tables, as docs/comparison/speed.md shows them.
           python3 scripts/bench/charts.py < speed.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Embedded, time to the first result
+        run: |
+          # A program that embeds each library: a new machine's first result, one machine per process.
+          {
+            echo
+            echo "### Embedded: time to the first result (ms)"
+            echo
+            GOLINUX_SRC="$RUNNER_TEMP/go-linux" scripts/bench/embed.sh -n 5
+          } | tee -a speed.md | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: speed-${{ matrix.rid }}

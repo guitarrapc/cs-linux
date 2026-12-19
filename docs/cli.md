@@ -73,7 +73,7 @@ or apt, would find no package manager or no network.
 | `--data <file>` | a persistent data disk, made on first use from the kernel's template (an empty ext4 file system labelled `kwdata`, 4 GiB, sparse): with `--distro`, the distribution's changes go there instead of to memory, so what apt or apk installed is there at the next boot with the same file. cslinux runs `sync` in the guest before it stops the machine |
 | `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
-| `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 30 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
+| `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 5 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
 | `--hypervisor` | run the guest's user code unchanged in a virtual machine of Hypervisor.framework (macOS on Apple silicon, with `--cpus` up to 15, not with `--deterministic`): nothing is translated, the kernel stays where it is. The executable must be signed with the `com.apple.security.hypervisor` entitlement (the release's `osx-arm64` binary is; else `codesign --force --sign - --entitlements src/CsLinux.Cli/hypervisor.entitlements cslinux`; a `dotnet publish -r osx-arm64` on a Mac signs it). Where there is no virtual machine cslinux says why and runs the guest's code by `--jit`. See [Speed](speed.md#the-guests-code-in-a-virtual-machine-macos) |
 | `--deterministic`, `--record <file>`, `--replay <file>` | run on virtual time with seeded randomness, host events only at the guest's idles, one CPU at a time; `--record` also writes which idle took each host event, and `--replay` repeats that run instruction for instruction (see [Record and replay](speed.md#checking-translations-against-kwemu)) |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
@@ -97,8 +97,39 @@ or apt, would find no package manager or no network.
 | `--proxy <url>` | make the guest's TCP connections through an HTTP proxy (CONNECT), which resolves the names too: for a host that reaches the internet only through one (`--proxy "$HTTPS_PROXY"`); UDP is refused |
 | `--console` | with a command, also show the guest's console (boot log) on stderr |
 | `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
+| `--save-snapshot <file>` | once the command has exited, save the machine to `<file>`, the processes it left running included; needs a command |
+| `--restore <file>` | continue a machine `--save-snapshot` saved, in this or another process, instead of booting one; the command (or the console) runs in it |
 
 `--display`, `--sound`, `--gpu`, `--gl`, `--va` and `--display=window` are described in [display.md](display.md).
+
+Machines start from boot templates: the first run of a kind of machine
+boots it and saves it once its base system is up (in `templates` in the
+cache, about 17 MB), and later runs resume it, which cuts the time of
+a short command to a third (`cslinux -- true` about 35 ms). `CSLINUX_TEMPLATE=0`
+boots each time; see [Time to the first result](speed.md#time-to-the-first-result).
+
+## Snapshots in a file
+
+`--save-snapshot` saves the machine once its command has exited, and
+`--restore` continues it in any later `cslinux` process, any number of
+times. Processes started in the background (`&`) go on running, and the
+files the guest wrote in memory are there:
+
+```sh
+cslinux --save-snapshot m.snap -c 'echo saved > /tmp/note; (while :; do date >> /tmp/log; sleep 1; done) &'
+cslinux --restore m.snap -c 'cat /tmp/note; tail -1 /tmp/log'
+cslinux run --save-snapshot web.snap nginx:alpine sh -c 'nginx'
+cslinux run --restore web.snap -p 8080:80 nginx:alpine sh -c 'wget -qO- localhost | head -1'
+```
+
+The restored machine has the saved one's memory size and CPUs. Give the
+same `--image` (or none), and `--allow` only for a machine that was
+saved with a network. Mounts (`-v` of a directory), `--put`, `--get` and
+`-p` are the new run's own. Disks (`--disk`, `--data`, named volumes),
+the display's devices, `--hypervisor` and `--deterministic` cannot be
+used with either option. A snapshot of the base system right after boot
+is about 15 MB; restoring it and running `true` takes 66 to 80 ms for the
+whole Native AOT process.
 
 ## `cslinux run` and the image cache
 
