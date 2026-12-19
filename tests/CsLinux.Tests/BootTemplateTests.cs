@@ -1,0 +1,109 @@
+using Xunit;
+
+namespace CsLinux.Tests;
+
+public sealed class BootTemplateTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("cslinux-tmpl-").FullName;
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    private MachineConfig Config(string? dir = null) => new() { ExecTimeout = Timeout, BootTemplateDirectory = dir ?? Path.Combine(_dir, "templates") };
+
+    private static async Task<string> ShAsync(Machine m, string script)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c", script), cts.Token);
+        Assert.True(r.ExitCode == 0, $"exit {r.ExitCode}: {r.Stderr}");
+        return r.Stdout;
+    }
+
+    [Fact]
+    public async Task MachinesOfAKindStartFromOneTemplateAndGoTheirOwnWays()
+    {
+        var host = Directory.CreateDirectory(Path.Combine(_dir, "share")).FullName;
+        File.WriteAllText(Path.Combine(host, "f"), "from the host\n");
+        var outputs = new List<string>();
+        for (int i = 0; i < 2; i++)
+        {
+            var config = Config();
+            // A mount is the machine's own: it is put in after the template resumes.
+            config.Mounts.Add(new Mount(host, "/mnt/share", readOnly: true));
+            using var m = new Machine(config);
+            Assert.True(m.StartedFromTemplate);
+            _ = m.RunAsync();
+            Assert.Equal("from the host\n", await ShAsync(m, "cat /mnt/share/f"));
+            Assert.Equal("", await ShAsync(m, "ls /tmp"));
+            await ShAsync(m, $"echo {i} > /tmp/mine");
+            outputs.Add(await ShAsync(m, "head -c 16 /dev/urandom | od -An -tx1"));
+        }
+        Assert.Single(Directory.GetFiles(Path.Combine(_dir, "templates"), "*.tmpl"));
+        // Each machine's random numbers are its own, not the template's.
+        Assert.NotEqual(outputs[0], outputs[1]);
+    }
+
+    [Fact]
+    public async Task AMachineWithoutTemplatesBoots()
+    {
+        var config = Config();
+        config.BootTemplate = false;
+        using var m = new Machine(config);
+        Assert.False(m.StartedFromTemplate);
+        _ = m.RunAsync();
+        Assert.Equal("ok\n", await ShAsync(m, "echo ok"));
+        Assert.False(Directory.Exists(Path.Combine(_dir, "templates")));
+    }
+
+    [Fact]
+    public async Task AMachineWithAConsoleBootsToShowIt()
+    {
+        var config = Config();
+        var console = new MemoryStream();
+        config.Console = console;
+        using var m = new Machine(config);
+        Assert.False(m.StartedFromTemplate);
+        _ = m.RunAsync();
+        await ShAsync(m, "true");
+        Assert.Contains("Linux version", System.Text.Encoding.UTF8.GetString(console.ToArray()));
+    }
+
+    [Fact]
+    public async Task ADamagedTemplateIsMadeAgain()
+    {
+        string dir = Path.Combine(_dir, "damaged");
+        using (var m = new Machine(Config(dir)))
+        {
+            _ = m.RunAsync();
+            await ShAsync(m, "true");
+        }
+        string file = Assert.Single(Directory.GetFiles(dir, "*.tmpl"));
+        long size = new FileInfo(file).Length;
+        // Cut short, as a full disk leaves it; read by a new directory's first machine (this process keeps a directory's templates).
+        string other = Path.Combine(_dir, "other");
+        Directory.CreateDirectory(other);
+        using (var src = File.OpenRead(file))
+        using (var dst = File.Create(Path.Combine(other, Path.GetFileName(file))))
+        {
+            var half = new byte[size / 2];
+            src.ReadExactly(half);
+            dst.Write(half);
+        }
+        using var again = new Machine(Config(other));
+        Assert.True(again.StartedFromTemplate);
+        _ = again.RunAsync();
+        Assert.Equal("ok\n", await ShAsync(again, "echo ok"));
+        Assert.True(new FileInfo(Path.Combine(other, Path.GetFileName(file))).Length > size / 2);
+    }
+
+    [Fact]
+    public async Task ATemplatedMachineRunsTheBlockJit()
+    {
+        var config = Config();
+        config.Jit = GuestJit.BasicBlock;
+        using var m = new Machine(config);
+        Assert.True(m.StartedFromTemplate);
+        _ = m.RunAsync();
+        Assert.Equal("100000\n", await ShAsync(m, "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i"));
+    }
+}
