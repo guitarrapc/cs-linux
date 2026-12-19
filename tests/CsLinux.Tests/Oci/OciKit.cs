@@ -395,3 +395,64 @@ public abstract class OciTestBase : IDisposable
         }
     }
 }
+
+/// <summary>An HTTP server on 127.0.0.1 that answers every request with a handler (Go's httptest.Server).</summary>
+internal sealed class TestHttp : IDisposable
+{
+    private readonly HttpListener _listener = new();
+    public string Host { get; }
+
+    public TestHttp(Action<HttpListenerContext> handle)
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        Host = $"127.0.0.1:{port}";
+        _listener.Prefixes.Add($"http://{Host}/");
+        _listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                HttpListenerContext c;
+                try
+                {
+                    c = await _listener.GetContextAsync();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        handle(c);
+                        c.Response.Close();
+                    }
+                    catch (Exception)
+                    {
+                        c.Response.Abort();
+                    }
+                });
+            }
+        });
+    }
+
+    public static void Write(HttpListenerContext c, byte[] body)
+    {
+        c.Response.ContentLength64 = body.Length;
+        c.Response.OutputStream.Write(body);
+    }
+
+    /// <summary>Serves the content of each path below /v2/ ("team/app/manifests/v1"), to anyone; other paths are not found.</summary>
+    public static TestHttp Content(Dictionary<string, byte[]> content) => new(c =>
+    {
+        string path = c.Request.Url!.AbsolutePath;
+        if (path.StartsWith("/v2/", StringComparison.Ordinal) && content.TryGetValue(path[4..], out var body)) Write(c, body);
+        else c.Response.StatusCode = 404;
+    });
+
+    public void Dispose() => _listener.Close();
+}
