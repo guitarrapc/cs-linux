@@ -88,7 +88,15 @@ public sealed class MachineSnapshot
     /// </summary>
     internal StoredMemory? Stored { get; init; }
 
-    internal sealed record StoredMemory(string Path, long DataStart, IReadOnlyList<(ulong Offset, ulong Length)> Runs);
+    /// <remarks>
+    /// <paramref name="File"/> stays open as long as the snapshot: the template's file may be replaced
+    /// or removed (the oldest beyond the directory's limit) while this process still starts machines
+    /// from it, and the open file keeps its contents.
+    /// </remarks>
+    internal sealed record StoredMemory(string Path, Stream File, long DataStart, IReadOnlyList<(ulong Offset, ulong Length)> Runs)
+    {
+        public Microsoft.Win32.SafeHandles.SafeFileHandle Handle => ((FileStream)File).SafeFileHandle;
+    }
 
     internal readonly record struct VsockState(bool Ready, ulong GuestCid, int MaxPacket);
 
