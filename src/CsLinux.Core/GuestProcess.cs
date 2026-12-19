@@ -76,12 +76,12 @@ public sealed class GuestProcess : IAsyncDisposable
     private const uint FeaturePipes = 1, FeatureUser = 4;
     private const byte ExitedBySignal = 1;
 
-    private readonly VsockConnection _conn;
+    private readonly Stream _conn;
     private readonly object _writeLock = new();
     private readonly OutputPipe _stdout = new(), _stderr = new();
     private readonly TaskCompletionSource<GuestExitStatus> _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private GuestProcess(VsockConnection conn, uint pid)
+    private GuestProcess(Stream conn, uint pid)
     {
         _conn = conn;
         Pid = pid;
@@ -100,7 +100,7 @@ public sealed class GuestProcess : IAsyncDisposable
     /// Opens a session on the connection and starts the command; the process owns the connection.
     /// Waiting for the guest's answer holds no thread.
     /// </summary>
-    internal static async Task<GuestProcess> StartAsync(VsockConnection conn, GuestCommand cmd)
+    internal static async Task<GuestProcess> StartAsync(Stream conn, GuestCommand cmd)
     {
         try
         {
