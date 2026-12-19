@@ -51,6 +51,49 @@ kernel inside; cs-linux's carries two translated kernels (UP, and SMP for `--cpu
   viewer's scripts, the last two deflated at build time). The UP kernel stays: running the SMP kernel on one CPU
   instead took 75 ms more to start and twice as long per system call.
 
+## Time to the first result, embedded
+
+A program that embeds the library starts one machine of the base system, waits for its first command's output
+(`uname -m`), then runs a second command: one machine per process, as a function's cold start runs it
+([scripts/bench/embed.sh](../../scripts/bench/embed.sh), medians of five processes, milliseconds; "in program"
+from the program's `main`, "whole process" with the runtime's start). cs-linux starts from a boot template by
+default ([docs/speed.md](../speed.md#time-to-the-first-result)); "boots" is `CSLINUX_TEMPLATE=0`. The bench
+workflow adds this table to each run.
+
+### 2026-12-19, a cloud container (x64, 4 cores)
+
+cs-linux 48c9545 (#244), go-linux 063ee59.
+
+```mermaid
+xychart-beta horizontal
+  title "New machine to its first result, whole process (ms, lower is better)"
+  x-axis ["cs-linux NativeAOT, template", "cs-linux NativeAOT, boots", "cs-linux JIT, template", "cs-linux JIT, boots", "go-linux"]
+  y-axis "milliseconds" 0 --> 200
+  bar [44, 95, 134, 189, 66]
+```
+
+<details><summary>Table (milliseconds)</summary>
+
+| program | start | first result (in program) | whole process | second command |
+| --- | --- | ---: | ---: | ---: |
+| cs-linux NativeAOT | from a template | 35.6 | 44 | 1.3 |
+| cs-linux NativeAOT | boots | 86.0 | 95 | 1.2 |
+| cs-linux JIT | from a template | 104.1 | 134 | 2.3 |
+| cs-linux JIT | boots | 156.9 | 189 | 3.9 |
+| go-linux | boots | 59.5 | 66 | 1.3 |
+
+</details>
+
+- Under NativeAOT, a machine from a template gives its first result in about 60% of go-linux's time. Booting,
+  cs-linux and go-linux run the same kernel and base system on the same interpreter (kwemu), and the boot
+  takes about as long.
+- Under the JIT (`dotnet run`, a test host), .NET's own start (about 30 ms) and compiling cs-linux's methods
+  add 50-100 ms. The kernel is compiled ahead of time (ReadyToRun) for linux-x64 only. On other platforms
+  (linux-arm64, macOS, Windows) the JIT compiles the kernel's boot path too, and the first result takes about a
+  second. Publish NativeAOT for a function's cold start.
+- Rulidot and kakuji are not in this table yet. Rulidot embeds through `LinuxMachine` (with `Precompile`); kakuji
+  is driven as a child process over JSON lines.
+
 ## 2026-12-19, GitHub's runners, Rulidot 8e56204
 
 After Rulidot's `#70` to `#77` (its interpreter's dispatch and allocations, SHA-256 and other forms in its
