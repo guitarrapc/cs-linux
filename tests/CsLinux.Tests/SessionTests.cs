@@ -86,7 +86,7 @@ public class SessionTests
         Assert.Equal(0, end.Read(new byte[1]));
     }
 
-    /// <summary>What does not fit the protocol's frames is refused, and the connection is hung up.</summary>
+    /// <summary>What does not fit the protocol's frames is refused with E2BIG, and the connection is hung up.</summary>
     [Theory]
     [InlineData("an option too long")]
     [InlineData("an OPEN too long")]
@@ -97,7 +97,8 @@ public class SessionTests
             : new GuestCommand("echo", new string('a', 40000), new string('b', 40000));
         bool hungUp = false;
         var (started, guest) = StartWith(cmd, g => hungUp = g.HostHungUp());
-        await Assert.ThrowsAsync<ArgumentException>(() => started);
+        var e = await Assert.ThrowsAsync<GuestErrnoException>(() => started);
+        Assert.Equal(LinuxErrno.E2BIG, e.Errno);
         await guest.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(hungUp);
     }

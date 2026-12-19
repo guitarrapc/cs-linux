@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using CsLinux.Oci;
 
 namespace CsLinux;
 
@@ -142,7 +143,7 @@ public sealed class GuestProcess : IAsyncDisposable
         void Option(byte tag, string value)
         {
             var bytes = Encoding.UTF8.GetBytes(value);
-            if (bytes.Length > MaxFramePayload) throw new ArgumentException($"an option of {bytes.Length} bytes does not fit a frame");
+            if (bytes.Length > MaxFramePayload) throw TooLong(cmd);
             open.Add(tag);
             open.Add((byte)bytes.Length);
             open.Add((byte)(bytes.Length >> 8));
@@ -154,8 +155,12 @@ public sealed class GuestProcess : IAsyncDisposable
         foreach (var kv in cmd.Env) Option(OptionEnv | OptionCritical, kv);
         foreach (var a in cmd.Args) Option(OptionArg | OptionCritical, a);
         if (!string.IsNullOrEmpty(cmd.Dir)) Option(OptionCwd | OptionCritical, cmd.Dir);
+        if (open.Count > MaxFramePayload) throw TooLong(cmd);
         return [.. open];
     }
+
+    /// <summary>A command that does not fit the session's OPEN frame is refused as the kernel refuses arguments too large (E2BIG).</summary>
+    private static Exception TooLong(GuestCommand cmd) => GuestErrnoException.Create(LinuxErrno.E2BIG, "exec", cmd.Args[0]);
 
     private static Task WriteFrameAsync(Stream s, byte type, byte[] payload) => s.WriteAsync(Frame(type, payload)).AsTask();
 
@@ -280,8 +285,17 @@ public sealed class GuestProcess : IAsyncDisposable
         Write(FrameResize, size);
     }
 
-    /// <summary>Sends the program a signal, named without "SIG" ("TERM", "KILL").</summary>
-    public void Signal(string name) => Write(FrameSignal, Encoding.ASCII.GetBytes(name));
+    /// <summary>
+    /// Sends the program a signal, by its name ("TERM", "SIGTERM") or number ("15"). A signal
+    /// with no name (a real-time one) cannot be sent, as the guest's session service takes names only.
+    /// </summary>
+    public void Signal(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        string? known = Signals.Parse(name) is int n ? Signals.Name(n) : null;
+        if (known is null || char.IsAsciiDigit(known[0])) throw new ArgumentException($"{name} is no signal that can be sent", nameof(name));
+        Write(FrameSignal, Encoding.ASCII.GetBytes(known));
+    }
 
     /// <summary>Hangs the session up: a program that still runs gets SIGHUP.</summary>
     public async ValueTask DisposeAsync()
