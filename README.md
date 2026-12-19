@@ -176,7 +176,7 @@ in the assembly the way go-linux embeds it with `//go:embed`.
 | `docker logs` | `GuestProcess.Stdout`, `GuestProcess.Stderr` |
 | `docker stop` | `GuestProcess.Signal`, `vm.KillImageProgramsAsync` |
 | health check | `vm.WaitHealthyAsync()` |
-| `docker commit`, checkpoint | `vm.SnapshotAsync`, `Machine.Restore` |
+| `docker commit`, checkpoint | `vm.SnapshotAsync`, `Machine.Restore` (CLI: `--save-snapshot`, `--restore`) |
 
 Several machines on one `MachineNetwork` reach each other by name:
 
@@ -399,6 +399,22 @@ A snapshot restores only with the kernel build and the image it was
 taken with; the memory size and whether the machine has a network
 device are the snapshot's. The config's mounts and host programs replace
 the snapshot's.
+
+The CLI saves a machine to a file once its command has exited, and
+continues it in another `cslinux` process, as often as you like:
+
+```sh
+cslinux --save-snapshot m.snap -c 'echo saved > /tmp/note; my-server &'
+cslinux --restore m.snap -c 'cat /tmp/note; pgrep my-server'
+cslinux --restore m.snap          # or at its console
+```
+
+`--restore` takes the same `--image` (or none) the saved machine had,
+and `--allow` only for a machine saved with a network. Disks
+(`--disk`, `--data`, volumes) and the display's devices are not carried
+in a snapshot, so neither option takes them. A restore to the first
+command's answer takes 66 to 80 ms for the whole Native AOT process
+(15 MB file).
 
 ## Speed
 
