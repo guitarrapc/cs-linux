@@ -517,6 +517,28 @@ public sealed class MachineConfig
     public Stream? Console { get; set; }
 
     /// <summary>
+    /// Starts the machine from a template, a snapshot of a machine of the same kind taken once its
+    /// base system was up, instead of booting it (default true; CSLINUX_TEMPLATE=0 turns it off).
+    /// The first machine of a kind boots, is saved and is put in <see cref="BootTemplateDirectory"/>;
+    /// each later one, in this process or another, continues the saved one, and skips the kernel's
+    /// boot and the base system's start. Its mounts, host programs and network rules are the
+    /// config's own, put in place after it resumes, as <see cref="Machine.Restore"/> does. A template
+    /// serves only the same kernel build, cs-linux build, memory size, command line, initramfs, image and
+    /// whether there is a network. Machines with more than one CPU, disks or volumes, a display,
+    /// sound, shared memory, GPU, a console stream, a named or joined network, a hypervisor, or
+    /// <see cref="Deterministic"/> boot each time. What a machine started from a template sees of
+    /// it: the kernel's log and <c>/proc/sys/kernel/random/boot_id</c> are the template's, and its
+    /// uptime starts where the template's stopped.
+    /// </summary>
+    public bool BootTemplate { get; set; } = true;
+
+    /// <summary>
+    /// Where <see cref="BootTemplate"/> keeps its templates (about 15 MB each, the 8 used last);
+    /// null for <c>templates</c> in CSLINUX_CACHE, or in the user's cache directory.
+    /// </summary>
+    public string? BootTemplateDirectory { get; set; }
+
+    /// <summary>
     /// How long <see cref="Machine.ExecAsync(GuestCommand, CancellationToken)"/> lets a program
     /// run before it kills it; null for no limit.
     /// </summary>

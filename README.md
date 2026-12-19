@@ -301,6 +301,7 @@ itself. Each property gives it one thing:
 | `Wayland` | the guest's Wayland apps as windows of their own in the viewer page (`kw.wayland=1`, wland's relay over vsock port 1023 to wland's compositor in the page, buffers through `Shm`); needs `Display` |
 | `Shm` | `/dev/kwshm` (unkernel's kwshm): `Machine.Shm` reads and writes the guest's shmem files (`/dev/shm`, memfds a guest program exports) in place, by name or by export id |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
+| `BootTemplate`, `BootTemplateDirectory` | a start from a saved boot of the same kind of machine instead of a boot (on by default; see [Time to the first result](docs/speed.md#time-to-the-first-result)) |
 
 `Mounts`, `Disks`, `Network` and `Programs` are the only ways a machine
 reaches outside itself, each as far as it is given. A host directory
@@ -405,6 +406,7 @@ Measured on x64 (4 cores), the NativeAOT `cslinux`:
 
 | | |
 | --- | ---: |
+| `new Machine()` to the first `ExecAsync` result, from a boot template | about 33 ms (80 ms when it boots; go-linux 75-96 ms) |
 | boot of the base system to a ready shell | 0.1 to 1 s (with and without ahead-of-time compilation) |
 | one `ExecAsync` | about 4 ms |
 | snapshot of a machine just booted (14 MiB) | about 30 ms |

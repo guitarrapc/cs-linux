@@ -100,6 +100,12 @@ or apt, would find no package manager or no network.
 
 `--display`, `--sound`, `--gpu`, `--gl`, `--va` and `--display=window` are described in [display.md](display.md).
 
+Machines start from boot templates: the first run of a kind of machine
+boots it and saves it once its base system is up (in `templates` in the
+cache, about 15 MB), and later runs resume it, which halves the time of
+a short command (`cslinux -- true` about 50 ms). `CSLINUX_TEMPLATE=0`
+boots each time; see [Time to the first result](speed.md#time-to-the-first-result).
+
 ## `cslinux run` and the image cache
 
 `cslinux run [options] IMAGE [ARG...]` takes the options above plus

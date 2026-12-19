@@ -23,6 +23,41 @@ commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
 process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`
 publishes without it.
 
+## Time to the first result
+
+A machine's boot is short (the kernel reaches `/init` in about 12 ms
+under NativeAOT); most of the time to its first command's output is the
+base system starting (BusyBox init and its scripts, a few dozen
+processes) on the interpreter. So a machine starts from a **boot
+template** (`MachineConfig.BootTemplate`, on by default; `false` or
+`CSLINUX_TEMPLATE=0` turns it off): the first machine of a kind boots,
+is saved once its base system is up, before its mounts and host programs
+go in, and is written to `templates` in the cache directory
+(`MachineConfig.BootTemplateDirectory`; about 15 MB a kind, the 8 used
+last kept). Every later machine of that kind, in this process or the
+next, resumes it as `Machine.Restore` does and then puts its own mounts,
+programs and network rules in place. A kind is the kernel and cs-linux
+builds, the memory size, command line, initramfs, image and whether
+there is a network; a machine with more than one CPU, disks or volumes,
+a display or other devices, a console stream or `Deterministic` boots
+each time. `Machine.StartedFromTemplate` says which happened. A machine
+from a template has the template's kernel log and
+`/proc/sys/kernel/random/boot_id`; its random numbers are its own.
+
+`new Machine()`, `RunAsync`, then `ExecAsync("echo", "hi")`, measured from
+the program's `Main` (x64 cloud container, 4 cores, 2026-12-19):
+
+| | boots | from a template |
+| --- | ---: | ---: |
+| NativeAOT | 77-83 ms | 32-34 ms |
+| JIT host (`dotnet run`, linux-x64, ReadyToRun kernel) | 143-196 ms | 84-91 ms |
+| go-linux (`linux.New` + `Exec`) | 75-96 ms | |
+
+The cslinux CLI: `cslinux -- true` 102-116 ms → 50-52 ms, and
+`cslinux run alpine:3.22 true` 170-185 ms → 76-77 ms (wall clock of the
+whole process). The first machine of a kind costs its boot plus the
+save, about 100 ms more once.
+
 ## The JITs
 
 `MachineConfig.Jit` compiles the guest's code. Both JITs are off by
