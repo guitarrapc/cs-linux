@@ -103,7 +103,11 @@ c=$(CSLINUX_BBJIT_INTERP=only run -c "/g/fuzz 2 300" | grep -o "hash=.*")
 # arena): reported (regions, registers) and written to a crash file, then the process stops. Faults
 # elsewhere still reach the runtime's handler (a NullReferenceException is caught).
 if [ "$(uname -s)" = Linux ]; then
-  if CSLINUX_BBJIT_INJECT=crash CSLINUX_BBJIT_BUNDLE_DIR="$work/c" run -c /g/inject >/dev/null 2>"$work/err"; then
+  # Translated on the guest's thread (DETERMINISTIC): with the native worker behind on a busy
+  # runner, the short loop could end in the first tier before its native code was ready, and the
+  # fault never ran.
+  if CSLINUX_BBJIT_INJECT=crash CSLINUX_BBJIT_DETERMINISTIC=1 CSLINUX_BBJIT_BUNDLE_DIR="$work/c" run -c /g/inject >/dev/null 2>"$work/err"; then
+    tail -20 "$work/err"
     fail "a fault in translated code did not stop the process"
   fi
   grep -q "in translated code at arena+" "$work/err" || { cat "$work/err"; fail "no crash report"; }

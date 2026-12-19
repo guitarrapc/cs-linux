@@ -44,6 +44,22 @@ public sealed class BootTemplateTests : IDisposable
     }
 
     [Fact]
+    public async Task AProcessKeepsATemplateWhoseFileWasRemoved()
+    {
+        using (var first = new Machine(Config()))
+        {
+            _ = first.RunAsync();
+            Assert.Equal("ok\n", await ShAsync(first, "echo ok"));
+        }
+        // Another kind's template, past the directory's limit, removes the oldest file; another process may too.
+        foreach (var file in Directory.GetFiles(Path.Combine(_dir, "templates"), "*.tmpl")) File.Delete(file);
+        using var m = new Machine(Config());
+        Assert.True(m.StartedFromTemplate);
+        _ = m.RunAsync();
+        Assert.Equal("ok\n", await ShAsync(m, "echo ok"));
+    }
+
+    [Fact]
     public async Task AMachineWithoutTemplatesBoots()
     {
         var config = Config();
