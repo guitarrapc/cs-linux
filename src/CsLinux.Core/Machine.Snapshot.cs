@@ -223,11 +223,20 @@ public sealed partial class Machine
                 // give errors; the config's mounts go on top of it.
             }
         }
-        var stale = s.Programs.Where(p => !_programs.Values.Any(q => q.Path == p)).Select(p => ImageRootPrefix + p).ToArray();
-        if (stale.Length > 0)
+        // A saved machine's program the config does not have is taken away, unless the guest has
+        // put something else at its path since.
+        foreach (var old in s.Programs.Where(p => !_programs.Values.Any(q => q.Path == p)))
         {
-            await RunFileCommandAsync("remove the saved machine's programs",
-                new GuestCommand("rm", ["-f", "--", .. stale]) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
+            try
+            {
+                await RunFileCommandAsync($"remove the saved program {old}",
+                    new GuestCommand("sh", "-c", "cmp -s \"$1\" - && rm -f \"$1\"", "sh", ImageRootPrefix + old) { User = "root", Dir = "/", Scope = GuestScope.System },
+                    new MemoryStream(Wire.ProgramFile(old)), null, _done.Token).ConfigureAwait(false);
+            }
+            catch (IOException e) when (e is GuestCommandException || e.InnerException is GuestCommandException)
+            {
+                // Another file is there now, or none: the guest's own.
+            }
         }
     }
 
