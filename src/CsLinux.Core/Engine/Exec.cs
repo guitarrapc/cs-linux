@@ -569,7 +569,7 @@ public sealed partial class DockerEngine
         lock (_lock)
         {
             // As docker does, a network keeps while a container runs on it.
-            if (_containers.Values.Any(c => c.Network == n && c.Running))
+            if (_containers.Values.Any(c => (c.Network == n && c.Running) || c.StartingOn == n))
                 throw new EngineException(403, $"error while removing network: network {n.Name} id {n.Id} has active endpoints");
             _networks.Remove(n.Id);
         }
