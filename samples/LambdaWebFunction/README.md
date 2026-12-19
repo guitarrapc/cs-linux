@@ -33,7 +33,7 @@ client ──HTTPS──▶ Lambda endpoint ──HTTP──▶ AWS_LAMBDA_HTTP_
 
 | File | Size | What |
 | --- | --- | --- |
-| `main` | 45 MB | [Program.cs](Program.cs), NativeAOT, with the kernel |
+| `main` | 45 MB (x64), 53 MB (arm64) | [Program.cs](Program.cs), NativeAOT, with the kernel |
 | `image.img` | 75 MB | the image, converted once (`OciImage.WriteTo`; `OciImage.Read` opens it) |
 | `image.snap` | 25 MB | the machine with httpd already taking connections (`Machine.SnapshotAsync`) |
 | `index.js` | | starts `main` and passes SIGTERM on |
@@ -48,7 +48,8 @@ lost the streams of the host that started the server.
 The binary is linked in .NET's cross-build image, against glibc 2.27: a
 NativeAOT binary linked on a newer system does not start on Amazon Linux
 2023's glibc 2.34 (Ubuntu 24.04 gives it `fmod@GLIBC_2.38`). The same image
-links the arm64 binary on an x64 host.
+links the arm64 binary on an x64 host. That image is x64 only, so on an
+arm64 host the binary is linked in `amazonlinux:2023` itself, with its GCC.
 
 The package is read-only in a Web Function, and `/tmp` (512 MB) is the only
 place to write. The sample writes nothing: the machine's memory and the
@@ -68,7 +69,9 @@ container with 1 s of grace, as Lambda does after SIGTERM.
 
 | Host (Dec 19 2026) | Cold start, restored | Cold start, booted | Memory, restored / booted |
 | --- | --- | --- | --- |
-| linux x64, 4 cores (cloud VM) | 141-152 ms (86-95 ms in the process) | 417-486 ms (379-418 ms) | 177 / 232 MiB |
+| linux arm64, GitHub runner `ubuntu-24.04-arm` | 69-78 ms (44-48 ms in the process) | 234-278 ms (203-249 ms) | 165 / 198 MiB |
+| linux x64, GitHub runner `ubuntu-26.04` | 172-189 ms (115-121 ms) | 523-572 ms (439-527 ms) | 191 / 243 MiB |
+| linux x64, 4 cores (cloud VM) | 141-152 ms (86-95 ms) | 417-486 ms (379-418 ms) | 177 / 232 MiB |
 
 The memory is the container's after the requests; a Web Function's
 environment has 2 GB.
