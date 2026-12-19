@@ -28,6 +28,9 @@ internal sealed class RootFsTree : IDisposable
 
     public void Dispose() => _builder.Dispose();
 
+    /// <summary>The tree's root directory, for tests.</summary>
+    internal ErofsNode Root => _root;
+
     private ErofsNode Directory()
     {
         var n = new ErofsNode { Mode = Erofs.ModeDirectory | 0x1ED, Entries = new(StringComparer.Ordinal) };
@@ -135,7 +138,7 @@ internal sealed class RootFsTree : IDisposable
                 if (!dir.Entries!.TryGetValue(name, out var existing) || !existing.IsDirectory) existing = Directory();
                 n = Meta(existing, Erofs.ModeDirectory);
                 break;
-            case TarEntryType.RegularFile or TarEntryType.V7RegularFile or TarEntryType.ContiguousFile:
+            case TarEntryType.RegularFile or TarEntryType.V7RegularFile:
                 var content = header.DataStream is { } data ? _builder.Content(data, header.Length, xattrs) : _builder.Content(Stream.Null, 0, xattrs);
                 n = Meta(new ErofsNode { Content = content }, Erofs.ModeRegular);
                 break;
