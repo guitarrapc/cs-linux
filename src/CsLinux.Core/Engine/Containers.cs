@@ -149,6 +149,9 @@ internal sealed class CreateRequest
     {
         if (!BindSpec.Split(text, out string host, out var parts) || parts.Length > 2 || parts[0] == "")
             throw EngineException.BadRequest($"the bind \"{text}\" is not HOSTDIR:PATH[:OPTIONS]");
+        // As docker's: the container's path is absolute ("invalid volume specification").
+        if (!parts[0].StartsWith('/'))
+            throw EngineException.BadRequest($"the bind \"{text}\": the container's path \"{parts[0]}\" is not absolute");
         bool readOnly = false, noCopy = false;
         // As docker's: a comma list of options, of which ro (and nocopy, for a volume) matter here;
         // SELinux's labels, a desktop's file sharing and propagation have nothing to change on a machine.

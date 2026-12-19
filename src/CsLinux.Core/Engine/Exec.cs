@@ -234,9 +234,14 @@ public sealed partial class DockerEngine
         {
             info = await vm.StatAsync(name).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        catch (FileNotFoundException)
         {
             throw EngineException.NotFound($"Could not find the file {name} in container {r.Values["id"]}");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // ENOTDIR: a path through a file, as docker's ends it.
+            throw new EngineException(500, $"extract {name}: not a directory");
         }
         if (!info.IsDirectory)
         {
