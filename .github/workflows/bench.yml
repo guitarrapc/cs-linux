@@ -120,7 +120,7 @@ jobs:
             echo "### Embedded: time to the first result (ms)"
             echo
             GOLINUX_SRC="$RUNNER_TEMP/go-linux" scripts/bench/embed.sh -n 5
-          } | tee -a speed.md >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a speed.md | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: speed-${{ matrix.rid }}
