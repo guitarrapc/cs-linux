@@ -40,7 +40,7 @@ cd runtime && git log --oneline -1
 # guest (.github/workflows/runtime-build.yml prints the last snapshots).
 (while sleep 300; do
   { echo "== $(date +%s) loadavg $(cat /proc/loadavg)"
-    ps -eLo pid,tid,ppid,stat,etime,time,comm 2>&1 | awk '$1 != 2 && $3 != 2' || ls /proc
+    ps -eLo pid,tid,ppid,stat,etime,time,rss,comm 2>&1 | awk '$1 != 2 && $3 != 2' || ls /proc
     # The guest kernel has no wchan; /proc/<pid>/task/<tid>/syscall gives the syscall a thread
     # waits in with its arguments (arm64 numbers: 98 futex, 63 read, 22 epoll_pwait, 73 ppoll,
     # 260 wait4), "running" if it runs. Kernel threads (-1) are left out.
@@ -96,6 +96,8 @@ if [ "$code" != 0 ]; then
   # The last watchdog snapshot shows what was still running or blocked.
   awk '/^== /{n=NR} {l[NR]=$0} END{for(i=n;i<=NR;i++) print l[i]}' /w/ps.log 2>/dev/null | head -150 || true
   dmesg 2>/dev/null | grep -i -E "killed process|out of memory|segfault|traps:|unhandled" | tail -10 || true
+  # The OOM killer's task table (rss in 4 KiB pages) shows which processes held the memory.
+  dmesg 2>/dev/null | sed -n '/invoked oom-killer/,/Killed process/p' | grep -E "\] \[ *[0-9]+\]|\[ *pid *\]" | tail -40 || true
   # Crashed processes (MSBuild nodes, the compiler server, ILLink) leave no "error" line.
   grep -a -n -E "Unhandled exception|Fatal error|Segmentation fault|core dumped|exited with code|MSB4166|terminated unexpectedly|Aborted" /w/part.log | head -20 || true
   # A crashed compiler (clang, lld) prints its own stack dump: what it was doing and where.
