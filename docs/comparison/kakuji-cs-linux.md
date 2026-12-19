@@ -1,0 +1,50 @@
+# kakuji and cs-linux
+
+[nwtgck/kakuji](https://github.com/nwtgck/kakuji) runs Linux in an unprivileged process too, but not on
+unkernel: it builds its own Linux (arm64) and translates the linked kernel to safe Rust at build time, and runs
+the guest's user code on a software CPU of its own. It is written in Rust and is the most complete of the
+three tools outside the CPU (block devices, kernel modules, eBPF, WireGuard, systemd). This page compares it
+with cs-linux where they differ. Speed is measured side by side in [speed.md](speed.md). The version compared
+is in the [README](README.md).
+
+## How the kernel and the guest's CPU run
+
+| | kakuji | cs-linux |
+| --- | --- | --- |
+| The kernel | Linux 7.3 (stable, its own patches: shutdown, share watches, software perf events) built for a virtual arm64 board (`kernel/board.dts`, virtio-mmio devices, PL011, PSCI), then the linked kernel image translated to safe Rust at build time (`tools/kernel-build`) and compiled into the `kakuji` executable | unkernel's release kernel (Linux 7.3 as WebAssembly, `arch/wasm`), translated to C# by wasm2cs (LinuxWasm2Cs) and compiled by Roslyn into the NativeAOT executable |
+| The guest's CPU | an AArch64 interpreter in safe Rust with a decoded-instruction cache (`src/machine/cpu`): no machine code is generated at run time | kwemu (the kernel's own interpreter) and `--jit=block` (the CLI's default: x64 or arm64 machine code, each translation verified before it runs) |
+| Guest CPUs | one (`--host-cpus` limits host threads; parallel execution not yet) | `--cpus N` (the SMP kernel, an instance per CPU) |
+| Guest code in the host's hypervisor | ― none | ✅ opt-in `--hypervisor` on Apple silicon |
+| Hosts | Linux arm64 and x64 (static musl), macOS arm64; no Windows release | Linux, macOS, Windows; x64 and arm64 (6 release targets) |
+
+## Memory
+
+| | kakuji | cs-linux |
+| --- | --- | --- |
+| Allocation | on demand in 256 KiB regions; a region never written reads as zeros from one static page | on demand: a reservation of the guest's memory whose host pages are taken at the first touch |
+| Free memory back to the host | ✅ continuous: `virtio-balloon` with `VIRTIO_BALLOON_F_REPORTING` alone (no inflation), the kernel reports free blocks of 2^6 pages (256 KiB, `page_reporting.page_reporting_order=6`) 500 ms after they come free, with small per-CPU free lists (`vm.percpu_pagelist_high_fraction=2048`) so the buddy allocator coalesces them; the host drops whole 256 KiB regions | 🟡 the host side is the same (a free page reporting balloon, on by default, kakuji's order and delay; `--no-free-page-reporting` turns it off), but the release kernel has no `virtio_balloon` driver yet, so today memory goes back at trims: `TrimMemoryAsync` / `--trim <seconds>` discard the pages free at a park point, pausing the guest a few milliseconds |
+| Tested | a release test checks host PSS (`smaps_rollup`) of idle shells (one ≤ 136 MiB, four ≤ 480 MiB at `--memory 4G`) and that unmapping 64 MiB in the guest leaves under 8 MiB behind | `TrimTests`; the balloon's in [cpus-and-memory.md](../cpus-and-memory.md) |
+| Disk space | sparse temporary disk; freed blocks punched back on Linux hosts | images read-only under an in-memory overlay; persistent `--data` and volumes are files |
+
+Measured on 2026-12-19 (4-core x64 cloud container, `alpine:3.22`, 1 GiB of guest memory, the PSS of the
+tool's whole process tree): the guest writes 256 MiB of random data to `/dev/shm` and deletes it.
+
+| | idle | written | 1 s after the delete | 10 s after |
+| --- | --- | --- | --- | --- |
+| kakuji v0.1.0 | 70 MiB | 328 MiB | 72 MiB | 72 MiB |
+| cs-linux (release kernel) | 101 MiB | 359 MiB | 360 MiB | 371 MiB |
+| cs-linux `--trim 2` | 101 MiB | 358 MiB | 102 MiB | 112 MiB |
+
+## Isolation and features
+
+| | kakuji | cs-linux |
+| --- | --- | --- |
+| Host process | a launcher and Linux workers; on Linux each worker gets Landlock and seccomp when available | one process; guest memory is a guarded reservation, generated code W^X and verified |
+| Network | outbound denied by default; `--allow-net` names destinations, `--port` forwards TCP/UDP both ways | nothing unless `--allow` names it; `-p` publishes ports |
+| Images | Docker archives (plain, gzip, zstd), registries, prepared `.kakuji` images, raw ext4/Btrfs (`--in-place`), `kakuji container` (run, ps, exec, cp, stop, build, pull, images, rmi, save, load) | OCI images (`cslinux run`, `pull --from`, `load`), a Docker Engine API (`cslinux dockerd`), `--distro alpine` / `debian` |
+| Control | JSON-RPC 2.0 over stdio, a Unix socket, TCP or HTTP: exec, files, sockets, process inspection, events | the library API (`Machine.ExecAsync`, files, snapshots), `cslinux exec` through `dockerd` |
+| Kernel features | modules (`insmod`), eBPF, namespaces and cgroups, WireGuard, mac80211_hwsim, TAP, netem, Btrfs, LVM, LUKS, Device Mapper, FUSE, systemd as PID 1, runc | unkernel's kernel config: namespaces and cgroups, FUSE, overlayfs; no modules or eBPF (see [compatibility.md](../compatibility.md)) |
+| Display | `--gui`: wland (Wayland) in a browser page | `--display` (framebuffer, virtio-gpu, WebGL through virgl, VA-API, per-window Wayland) |
+| Snapshots | ― none | ✅ `SnapshotAsync` / `Restore` |
+| Observability | `--event-log` (unsupported syscalls, denied connections, worker protections), `--profile` (time in Linux, user space, idle) | `--stats`, divergence bundles for the block JIT |
+| License | MIT (the executable as a whole GPL-2.0-only: it carries the kernel) | MIT (kernel package GPL-2.0-only) |

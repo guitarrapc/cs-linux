@@ -34,8 +34,9 @@ public sealed class MachineSnapshot
     private const int ImageHeadBytes = 64 << 10;
 
     internal MachineSnapshot(string kernel, ulong memoryBytes, IReadOnlyList<PageRun> pages, ulong monotonicNs, VsockState vsock, bool network,
-        ImageIdentity? image, IReadOnlyList<string> mounts, IReadOnlyList<string> programs, bool guestEnd, int cpus = 1)
+        ImageIdentity? image, IReadOnlyList<string> mounts, IReadOnlyList<string> programs, bool guestEnd, int cpus = 1, BalloonState? balloon = null)
     {
+        Balloon = balloon;
         Kernel = kernel;
         Cpus = cpus;
         MemoryBytes = memoryBytes;
@@ -72,6 +73,10 @@ public sealed class MachineSnapshot
     internal IReadOnlyList<string> Programs { get; }
     /// <summary>Whether the guest's end of host programs was installed.</summary>
     internal bool GuestEnd { get; }
+    /// <summary>The free page reporting balloon's transport state (null: the machine offered none); a restored machine offers it too.</summary>
+    internal BalloonState? Balloon { get; }
+
+    internal sealed record BalloonState(Virtio.VirtioDeviceState Transport, uint Actual);
 
     /// <summary>The bytes of memory the snapshot holds (its pages that are not free or zero).</summary>
     public long StoredBytes => Pages.Sum(p => (long)p.Data.Length);
@@ -128,6 +133,11 @@ public sealed class MachineSnapshot
             Mounts = [.. Mounts], Programs = [.. Programs], GuestEnd = GuestEnd, Runs = Pages.Count,
             // A snapshot of one CPU leaves the count out: it reads as before.
             Cpus = Cpus == 1 ? null : Cpus,
+            Balloon = Balloon is not { } b ? null : new SnapshotBalloon
+            {
+                Device = b.Transport.Device, Status = b.Transport.Status, Features = b.Transport.Features, Actual = b.Actual,
+                Queues = [.. b.Transport.Queues.Select(q => new SnapshotQueue { Index = q.Index, Num = q.Num, Desc = q.Desc, Avail = q.Avail, Used = q.Used, LastAvail = q.LastAvail })],
+            },
         }, SnapshotJson.Default.SnapshotHeader);
         output.Write(Encoding.ASCII.GetBytes(Magic));
         Span<byte> u = stackalloc byte[16];
@@ -170,7 +180,9 @@ public sealed class MachineSnapshot
         }
         var s = new MachineSnapshot(h.Kernel ?? "", h.MemoryBytes, runs, h.MonotonicNs,
             new VsockState(h.Vsock?.Ready ?? false, h.Vsock?.GuestCid ?? 0, h.Vsock?.MaxPacket ?? 0), h.Network,
-            h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], h.Programs ?? [], h.GuestEnd, h.Cpus ?? 1);
+            h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], h.Programs ?? [], h.GuestEnd, h.Cpus ?? 1,
+            h.Balloon is not { } b ? null : new BalloonState(new Virtio.VirtioDeviceState(b.Device, b.Status, b.Features,
+                [.. (b.Queues ?? []).Select(q => new Virtio.VirtqState(q.Index, q.Num, q.Desc, q.Avail, q.Used, q.LastAvail))]), b.Actual));
         s.Validate();
         return s;
     }
@@ -193,6 +205,26 @@ internal sealed class SnapshotHeader
     public bool GuestEnd { get; set; }
     public int Runs { get; set; }
     public int? Cpus { get; set; }
+    public SnapshotBalloon? Balloon { get; set; }
+}
+
+internal sealed class SnapshotBalloon
+{
+    public int Device { get; set; }
+    public int Status { get; set; }
+    public ulong Features { get; set; }
+    public uint Actual { get; set; }
+    public List<SnapshotQueue>? Queues { get; set; }
+}
+
+internal sealed class SnapshotQueue
+{
+    public int Index { get; set; }
+    public int Num { get; set; }
+    public ulong Desc { get; set; }
+    public ulong Avail { get; set; }
+    public ulong Used { get; set; }
+    public ushort LastAvail { get; set; }
 }
 
 internal sealed class SnapshotVsock

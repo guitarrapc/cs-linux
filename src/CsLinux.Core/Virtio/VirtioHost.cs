@@ -58,7 +58,7 @@ internal sealed unsafe class Virtqueue
     public ulong Avail { get; }
     public ulong Used { get; }
     /// <summary>The next available-ring slot the device has not taken.</summary>
-    public ushort LastAvail { get; private set; }
+    public ushort LastAvail { get; internal set; }
     /// <summary>False once the driver reset the device or took the queue down: pop and push do nothing.</summary>
     public bool Alive { get; set; } = true;
 
@@ -147,6 +147,12 @@ internal sealed unsafe class Virtqueue
     }
 }
 
+/// <summary>A virtqueue as a snapshot keeps it.</summary>
+internal sealed record VirtqState(int Index, int Num, ulong Desc, ulong Avail, ulong Used, ushort LastAvail);
+
+/// <summary>A device's transport state as a snapshot keeps it (<see cref="VirtioHost.Save"/>).</summary>
+internal sealed record VirtioDeviceState(int Device, int Status, ulong Features, VirtqState[] Queues);
+
 /// <summary>The kernel's memory as the virtio host reads it.</summary>
 internal sealed unsafe class LinearMemoryView(Wasm2Cs.Runtime.LinearMemory memory)
 {
@@ -182,6 +188,37 @@ internal sealed class VirtioHost(LinearMemoryView memory, Action raise)
     public LinearMemoryView Memory => memory;
 
     public void Add(IVirtioDevice model) => _devices.Add(new Slot(model));
+
+    /// <summary>The model's device number (the order it was added in), or -1.</summary>
+    public int IndexOf(IVirtioDevice model) => _devices.FindIndex(s => s.Model == model);
+
+    /// <summary>The transport's state of a device, for a snapshot: its status, features and queues.</summary>
+    public VirtioDeviceState Save(IVirtioDevice model)
+    {
+        var d = _devices.Find(s => s.Model == model) ?? throw new ArgumentException("not a device of this host", nameof(model));
+        var queues = d.Queues.Where(q => q is { Alive: true })
+            .Select(q => new VirtqState(q!.Index, q.Num, q.Desc, q.Avail, q.Used, q.LastAvail)).ToArray();
+        return new VirtioDeviceState(IndexOf(model), d.Status, d.Features, queues);
+    }
+
+    /// <summary>Puts a snapshot's transport state of a device back (the kernel's driver resumes with its queues where they were).</summary>
+    public void Restore(IVirtioDevice model, VirtioDeviceState state)
+    {
+        var d = _devices.Find(s => s.Model == model) ?? throw new ArgumentException("not a device of this host", nameof(model));
+        if (state.Device != IndexOf(model)) throw new InvalidDataException($"the snapshot's virtio device {state.Device} is device {IndexOf(model)} here");
+        if (((state.Features) & ~(model.Features | FVersion1)) != 0) throw new InvalidDataException("the snapshot's virtio device has features this one does not offer");
+        DropQueues(d);
+        d.Status = state.Status & 0xff;
+        d.Features = state.Features;
+        d.Isr = 0;
+        d.Queues = new Virtqueue?[model.QueueSizes.Length];
+        foreach (var q in state.Queues)
+        {
+            if (QueueSet(IndexOf(model), q.Index, q.Num, (long)q.Desc, (long)q.Avail, (long)q.Used) != 0 || d.Queues[q.Index] is not { } vq)
+                throw new InvalidDataException($"the snapshot's virtio queue {q.Index} does not fit this machine");
+            vq.LastAvail = q.LastAvail;
+        }
+    }
 
     /// <summary>The model's configuration changed: tells the driver (a config interrupt).</summary>
     public void ConfigChanged(IVirtioDevice model)

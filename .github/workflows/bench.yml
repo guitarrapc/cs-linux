@@ -1,6 +1,6 @@
 name: bench
 
-# The same guest workloads on cs-linux, go-linux and Rulidot, side by side
+# The same guest workloads on cs-linux, go-linux, Rulidot and kakuji, side by side
 # (scripts/bench/compare.sh). Weekly and by hand only: a run takes minutes,
 # and with the .NET SDK rows close to an hour. The table goes to the job's
 # summary and an artifact; docs/comparison/speed.md keeps the history.
@@ -67,6 +67,18 @@ jobs:
           else
             echo "::warning::Rulidot $(git -C "$RUNNER_TEMP/Rulidot" rev-parse --short HEAD) did not build; compared without it"
           fi
+      - name: kakuji
+        run: |
+          # Its latest release (Linux x86_64 and arm64 static builds).
+          arch=$(uname -m); [ "$arch" = aarch64 ] && arch=arm64
+          if curl -fsSL -o "$RUNNER_TEMP/kakuji.zip" "https://github.com/nwtgck/kakuji/releases/latest/download/kakuji-linux-$arch.zip" &&
+             unzip -q "$RUNNER_TEMP/kakuji.zip" -d "$RUNNER_TEMP/kakuji" &&
+             k=$(find "$RUNNER_TEMP/kakuji" -type f -name kakuji | head -1) && [ -n "$k" ] && chmod +x "$k" && "$k" --version; then
+            echo "KAKUJI=$k" >> "$GITHUB_ENV"
+            echo "kakuji $("$k" --version | head -1 | awk '{print $NF}') (release)" >> "$RUNNER_TEMP/versions"
+          else
+            echo "::warning::kakuji's release did not download or run; compared without it"
+          fi
       - name: KVM for Rulidot's hypervisor
         if: matrix.rid == 'linux-x64'
         run: |
@@ -95,7 +107,7 @@ jobs:
             echo
             sed 's/^/- /' "$RUNNER_TEMP/versions"
             echo
-            CSLINUX=out-aot/cslinux GOLINUX="$RUNNER_TEMP/golinux" RULIDOT="${RULIDOT:-}" \
+            CSLINUX=out-aot/cslinux GOLINUX="$RUNNER_TEMP/golinux" RULIDOT="${RULIDOT:-}" KAKUJI="${KAKUJI:-}" \
               scripts/bench/compare.sh -n 3 $DOTNET_ROWS
           } | tee speed.md
           # Charts and collapsed tables, as docs/comparison/speed.md shows them.

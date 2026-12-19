@@ -1,4 +1,4 @@
-# Speed: cs-linux, go-linux and Rulidot
+# Speed: cs-linux, go-linux, Rulidot and kakuji
 
 The same guest workloads on each tool, with each of its engines, side by side. Charts show the total of a
 table's workloads; the tables are under "Table". Lower is better everywhere.
@@ -8,6 +8,7 @@ table's workloads; the tables are under "Table". Lower is better everywhere.
 | cs-linux | `--jit=none` (kwemu, the kernel's own) | `--jit=block` (BasicBlockJIT; the CLI's default) | `--hypervisor`: macOS on Apple silicon, one CPU |
 | go-linux | its CLI (kwemu) | BasicBlockJIT (a library option, arm64 Linux and macOS hosts only; the bench builds the CLI with [golinux-jit.patch](../../scripts/bench/golinux-jit.patch)) | none |
 | Rulidot | `RULIDOT_CPU_BACKEND=none` (its own interpreter) | its default engine (x64 or arm64 machine code) | `--hypervisor`: KVM on Linux x64, WHP on Windows, Hypervisor.framework on macOS |
+| kakuji | `kakuji run` (an AArch64 interpreter in Rust, its only engine; the release binary) | none | none |
 
 How it is measured ([scripts/bench/compare.sh](../../scripts/bench/compare.sh)):
 
@@ -25,6 +26,34 @@ How it is measured ([scripts/bench/compare.sh](../../scripts/bench/compare.sh)):
 
 Targets: the .NET SDK steps at a realistic speed first, 70% of the host's speed in the end, and faster than
 Rulidot.
+
+## 2026-12-19, a cloud container (x64), kakuji v0.1.0
+
+The first measurement of nwtgck/kakuji: its release binary (v0.1.0, `kakuji-linux-x86_64`) next to cs-linux
+(68255e9 with the free page reporting change, which leaves the CPU alone; Native AOT) in a 4-core x64 cloud container (Intel Xeon), `docker.io/library/alpine:3.22`, the
+fastest of two runs. kakuji has one engine, an interpreter: it is about 20 to 50% slower than cs-linux's
+interpreter here, and its boot (0.37 s) includes its worker processes' start. The weekly bench run will add it
+on GitHub's runners next to go-linux and Rulidot.
+
+```mermaid
+xychart-beta horizontal
+  title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "kakuji interpreter", "host"]
+  y-axis "seconds" 0 --> 44
+  bar [32.27, 3.36, 41.46, 0.31]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | kakuji interpreter | host |
+| --- | --- | --- | --- | --- |
+| boot (`true`) | 0.13 | 0.13 | 0.37 | 0.00 |
+| shell loop, 100,000 iterations | 11.31 | 1.16 | 13.85 | 0.08 |
+| `dd 32M \| sha256sum` | 3.95 | 0.44 | 5.93 | 0.03 |
+| `seq 1000000 \| gzip \| gunzip` | 17.01 | 1.76 | 21.68 | 0.20 |
+
+</details>
+
 
 ## 2026-12-18 (night), GitHub's runners, Rulidot 69f25d8
 

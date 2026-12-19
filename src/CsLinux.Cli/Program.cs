@@ -25,6 +25,10 @@ const string Usage = """
                               one instance per CPU on threads of its own (--jit=block on each)
           --trim <seconds>    every <seconds>, give the host memory behind the guest's free pages
                               back to the operating system (pauses the guest a few milliseconds)
+          --no-free-page-reporting
+                              offer no virtio balloon: the guest's free memory is not given back
+                              while it runs (by default the kernel reports free 256 KiB blocks and
+                              the host gives their memory back at once, with no pause)
           --cmdline <text>    kernel command line (default: the kernel's own)
           --initrd <file>     initramfs (cpio) in place of the kernel's base one
           --disk <file>       attach a disk image (repeatable; /dev/wda, /dev/wdb, ...)
@@ -211,6 +215,7 @@ try
             case "--trim": config.TrimInterval = TimeSpan.FromSeconds(double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture)); break;
             case "--cpus": config.Cpus = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--cmdline": config.Cmdline = Next(); break;
+            case "--no-free-page-reporting": config.FreePageReporting = false; break;
             case "--initrd": config.Initrd = File.ReadAllBytes(Next()); break;
             case "--disk": config.Disks.Add(new Disk(File.Open(Next(), FileMode.Open, FileAccess.ReadWrite))); break;
             case "--disk-ro": config.Disks.Add(new Disk(File.OpenRead(Next()), readOnly: true)); break;

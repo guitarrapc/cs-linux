@@ -47,7 +47,7 @@ public sealed partial class Machine
                 if (done != request.Task) throw Stopped();
                 var snap = await request.Task.ConfigureAwait(false);
                 return new MachineSnapshot(snap.Kernel, snap.MemoryBytes, snap.Pages, snap.MonotonicNs, snap.Vsock, snap.Network, image,
-                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Keys], _guestEndInstalled, snap.Cpus);
+                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Keys], _guestEndInstalled, snap.Cpus, snap.Balloon);
             }
             finally
             {
@@ -116,7 +116,7 @@ public sealed partial class Machine
         Flush();
         var (ready, cid, maxPacket) = _vsock.Announced();
         request.TrySetResult(new MachineSnapshot(MachineSnapshot.KernelDigestFor(Cpus), size, runs, MonotonicNs,
-            new MachineSnapshot.VsockState(ready, cid, maxPacket), _net != null, null, [], [], false, Cpus));
+            new MachineSnapshot.VsockState(ready, cid, maxPacket), _net != null, null, [], [], false, Cpus, SaveBalloon()));
         return 0;
     }
 
@@ -160,6 +160,7 @@ public sealed partial class Machine
         *(int*)(_memory.Base + _irqWord) = 0;
         if (s.Vsock.Ready) _vsock.GuestReady(s.Vsock.GuestCid, s.Vsock.MaxPacket);
         _clockOffsetNs = s.MonotonicNs;
+        RestoreBalloon(s);
     }
 
     /// <summary>On a restored machine: takes away the saved machine's mounts and program files, which the config's replace.</summary>
