@@ -97,6 +97,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [InlineData("tbi", "tbi ok 6000\n")]
     [InlineData("fjcvtzs", "80898e86cb7e8627\n")]
     [InlineData("group", "fb7bba389a4979e6\n")]
+    [InlineData("excl", "e368035954c2cb91\n")]
     public async Task BasicBlocksRunGuestProgramsAsTheInterpreterDoes(string program, string want)
     {
         // Guest/<program> (from <program>.c): each run's loop is hot enough to be translated, and
@@ -127,7 +128,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         // elsewhere the machine says why it has none and this test has nothing to check.
         if (!CsLinux.Jit.Hvf.HvfCpu.Supported) return;
         string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
-        string[] programs = ["atomics", "simd", "simd2", "flags", "tbi", "fjcvtzs", "group"];
+        string[] programs = ["atomics", "simd", "simd2", "flags", "tbi", "fjcvtzs", "group", "excl"];
         var outputs = new List<List<ExecResult>>();
         foreach (bool hv in new[] { false, true })
         {
