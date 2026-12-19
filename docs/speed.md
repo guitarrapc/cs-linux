@@ -221,7 +221,8 @@ it keeps a record that reproduces the disagreement without the workload:
   so only regions that write no memory are checked there, and a run
   that links on into one that stores leaves for kwemu at the store
   (putting the page back would undo other CPUs' stores); a run whose
-  pages another CPU changed meanwhile is not compared.
+  pages another CPU changed meanwhile is not compared, and memory is
+  not compared there at all.
 - **On a divergence** cslinux prints the region, its words and what
   differs, and writes a bundle (JSON: the region's words at their
   addresses, its input registers, every page it touched as it was before,
