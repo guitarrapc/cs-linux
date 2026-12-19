@@ -77,6 +77,8 @@ jobs:
         run: |
           set -o pipefail
           for kv in $EXTRA_ENV; do export "${kv?}"; done
+          # bbjit divergence bundles (CSLINUX_BBJIT_VERIFY) where the bundle step below finds them.
+          export CSLINUX_BBJIT_BUNDLE_DIR="$RUNNER_TEMP/bbjit"
           # The disk image on the runner's larger disk where there is one.
           dir=$RUNNER_TEMP
           if sudo mkdir -p /mnt/rt 2>/dev/null && sudo chown "$USER" /mnt/rt; then dir=/mnt/rt; fi
@@ -104,6 +106,17 @@ jobs:
           sudo umount "$RUNNER_TEMP/img"
           sudo chown -R "$USER" logs
           du -sh logs
+      # Divergence bundles (at most 16 per run) as gzip+base64 lines, since the runner's files and
+      # artifacts can't be read from everywhere: `base64 -d | gunzip` gives the JSON that
+      # scripts/bbjit-repro.py turns into a guest program.
+      - name: Print bbjit divergence bundles
+        if: ${{ !cancelled() }}
+        run: |
+          for f in "$RUNNER_TEMP"/bbjit/*.json; do
+            [ -e "$f" ] || continue
+            echo "BUNDLE $(basename "$f") $(wc -c < "$f") bytes"
+            gzip -9c "$f" | base64 -w0; echo
+          done
       # A failed part can end without an error line in the console log (a crashed MSBuild process).
       # Replaying its binary log on the runner shows the errors and the last targets that ran.
       - name: Replay the failed part's binary log

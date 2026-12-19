@@ -7,7 +7,9 @@
 # Each entry may set "kind": "port" (default) is a project this repository follows
 # and ports from; "competitor" is a project we compare against and must stay ahead
 # of on speed, so its issue asks for the comparison rows ("doc") and the speed
-# workloads ("speed") instead.
+# workloads ("speed") instead; "kernel" (pithings/unkernel) is the kernel and
+# reference host: its issue asks for host-side changes and JIT ideas to follow and,
+# after a new release reaches the LinuxWasm2Cs package, for moving to it.
 #
 # Usage: scripts/upstream-sync.sh [--dry-run]
 # Needs: gh (GH_TOKEN or GITHUB_TOKEN with issues: write), jq.
@@ -112,6 +114,16 @@ MD
       (if any($f[]; test("^README\\.md$|^docs/")) then "- Their README or docs changed: update the rows in `\($doc)`." else empty end),
       (if any($f[]; test("^kernel/")) then "- Their kernel patches changed: check `\($doc)` and whether linuxwasm2cs should follow." else empty end)
     ] | .[]' <<<"$cmp")"
+  elif [[ "$kind" == "kernel" ]]; then
+  hints="$(jq -r --arg tags "$tags" '
+    [.files[].filename] as $f |
+    [ (if $tags != "" then "- New release tag: linuxwasm2cs opens its own issue to translate it; once a LinuxWasm2Cs package with it is out, move this repository to it (see below)." else empty end),
+      (if any($f[]; test("^src/")) then "- `src/` changed (kwemu, the guest CPU: `a64/`, `cpu/`, `emu/`): read the JIT and emulator changes for ideas the block JIT (`--jit=block`) can adopt, and for guest behavior it must match." else empty end),
+      (if any($f[]; test("^kernel/|^include/")) then "- `kernel/` or `include/` changed: the kernel or its host contract changes at the next release; check the host imports this repository implements." else empty end),
+      (if any($f[]; test("^js/core/")) then "- `js/core/` changed: the reference host. Compare with our host (devices, VA-API/GL viewer assets, snapshots, disks) and follow what applies." else empty end),
+      (if any($f[]; test("^guest/|^va/|^gl/|^vk/")) then "- `guest/`, `va/`, `gl/` or `vk/` changed: distro images or GPU/video guest pieces may differ at the next release." else empty end),
+      (if any($f[]; test("^\\.agents/")) then "- `.agents/` changed: upstream design notes (SMP contract, JIT, status); read for changes to the contract or plans." else empty end)
+    ] | .[]' <<<"$cmp")"
   else
   hints="$(jq -r '
     [.files[].filename] as $f |
@@ -138,6 +150,21 @@ MD
 2. Update the rows it affects in \`$doc\` (English).
 3. When the commits can change speed (CPU engine, JIT, hypervisor, start-up, a release), run the workloads in \`$speed\` on its new version and on this repository's main, side by side, and add the results there with the versions used. If it is now ahead on any workload, open an issue for closing that gap and link it here.
 4. In the last pull request, move \`commit\` for \`$up\` in \`docs/comparison/upstream.json\` to the commit that was reviewed, update "Versions compared" in \`docs/comparison/README.md\`, and write \`Closes #<this issue>\` in its description.
+
+If it moves again before this is closed, this issue is updated in place.
+This issue is opened and updated by \`.github/workflows/upstream-sync.yml\`.
+MD
+    return
+  fi
+  if [[ "$kind" == "kernel" ]]; then
+  cat <<MD
+### How to close this issue
+
+\`$up\` is the kernel and reference host: linuxwasm2cs translates its releases (its own \`upstream-sync\` issue moves the kernel); this repository runs that kernel and pins the same release for distro images and viewer assets.
+
+1. Read each commit and decide what it means: a host-side change to follow, a JIT or emulator idea to try for speed (measure it with the workloads in \`docs/comparison/speed.md\`, AOT build), a fix the block JIT must match, or nothing. Larger work gets its own issue, linked here.
+2. If a new release is listed and a LinuxWasm2Cs package translating it is published, move to it in one pull request: the \`LinuxWasm2Cs\` package version, \`Distros.Release\`, \`VirglAssets\` and \`scripts/build-viewer-js.sh\` (re-run it), \`THIRD-PARTY.md\`; run the tests and compare speed before and after. Otherwise leave this to the next release.
+3. In the last pull request, move \`commit\` for \`$up\` in \`docs/comparison/upstream.json\` to the commit that was reviewed and write \`Closes #<this issue>\` in its description.
 
 If it moves again before this is closed, this issue is updated in place.
 This issue is opened and updated by \`.github/workflows/upstream-sync.yml\`.

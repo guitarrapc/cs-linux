@@ -12,6 +12,12 @@
       "kind": "competitor",
       "doc": "docs/comparison/rulidot-cs-linux.md",
       "speed": "docs/comparison/speed.md"
+    },
+    {
+      "repository": "pithings/unkernel",
+      "branch": "main",
+      "commit": "8c60aa603a3e57e385b2abc7217702faf9a6cf81",
+      "kind": "kernel"
     }
   ],
   "reviewed": {
