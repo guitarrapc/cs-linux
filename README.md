@@ -406,7 +406,7 @@ Measured on x64 (4 cores), the NativeAOT `cslinux`:
 
 | | |
 | --- | ---: |
-| `new Machine()` to the first `ExecAsync` result, from a boot template | about 33 ms (80 ms when it boots; go-linux 75-96 ms) |
+| `new Machine()` to the first `ExecAsync` result, from a boot template | about 13 ms (80 ms when it boots; go-linux 68 ms) |
 | boot of the base system to a ready shell | 0.1 to 1 s (with and without ahead-of-time compilation) |
 | one `ExecAsync` | about 4 ms |
 | snapshot of a machine just booted (14 MiB) | about 30 ms |

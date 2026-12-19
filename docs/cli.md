@@ -102,8 +102,8 @@ or apt, would find no package manager or no network.
 
 Machines start from boot templates: the first run of a kind of machine
 boots it and saves it once its base system is up (in `templates` in the
-cache, about 15 MB), and later runs resume it, which halves the time of
-a short command (`cslinux -- true` about 50 ms). `CSLINUX_TEMPLATE=0`
+cache, about 17 MB), and later runs resume it, which cuts the time of
+a short command to a third (`cslinux -- true` about 35 ms). `CSLINUX_TEMPLATE=0`
 boots each time; see [Time to the first result](speed.md#time-to-the-first-result).
 
 ## `cslinux run` and the image cache

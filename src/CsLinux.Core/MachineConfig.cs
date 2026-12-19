@@ -533,7 +533,7 @@ public sealed class MachineConfig
     public bool BootTemplate { get; set; } = true;
 
     /// <summary>
-    /// Where <see cref="BootTemplate"/> keeps its templates (about 15 MB each, the 8 used last);
+    /// Where <see cref="BootTemplate"/> keeps its templates (about 17 MB each, the 8 used last);
     /// null for <c>templates</c> in CSLINUX_CACHE, or in the user's cache directory.
     /// </summary>
     public string? BootTemplateDirectory { get; set; }

@@ -79,7 +79,16 @@ public sealed class MachineSnapshot
     internal sealed record BalloonState(Virtio.VirtioDeviceState Transport, uint Actual);
 
     /// <summary>The bytes of memory the snapshot holds (its pages that are not free or zero).</summary>
-    public long StoredBytes => Pages.Sum(p => (long)p.Data.Length);
+    public long StoredBytes => Stored is { } f ? f.Runs.Sum(r => (long)r.Length) : Pages.Sum(p => (long)p.Data.Length);
+
+    /// <summary>
+    /// Where the memory of a snapshot read from a boot template is (<see cref="Pages"/> is empty
+    /// then): chunks of whole 64 KiB pages at those guest addresses, stored one after the other
+    /// from <see cref="StoredMemory.DataStart"/>, so that a machine maps them in place of copying them.
+    /// </summary>
+    internal StoredMemory? Stored { get; init; }
+
+    internal sealed record StoredMemory(string Path, long DataStart, IReadOnlyList<(ulong Offset, ulong Length)> Runs);
 
     internal readonly record struct VsockState(bool Ready, ulong GuestCid, int MaxPacket);
 
@@ -107,14 +116,13 @@ public sealed class MachineSnapshot
         if (MemoryBytes < Machine.KernelImageBytesFor(Cpus) || MemoryBytes % 65536 != 0 || MemoryBytes > 1UL << 32)
             throw new InvalidDataException($"the snapshot's memory size {MemoryBytes} is not one of this kernel");
         ulong end = 0;
-        foreach (var run in Pages)
+        foreach (var (offset, size) in Stored?.Runs ?? [.. Pages.Select(p => (p.Offset, (ulong)p.Data.Length))])
         {
-            ulong size = (ulong)run.Data.Length;
-            if (run.Offset % GuestPageSize != 0 || size == 0 || size % GuestPageSize != 0)
+            if (offset % GuestPageSize != 0 || size == 0 || size % GuestPageSize != 0)
                 throw new InvalidDataException("the snapshot's memory is not made of whole pages");
-            if (run.Offset < end || run.Offset > MemoryBytes || size > MemoryBytes - run.Offset)
+            if (offset < end || offset > MemoryBytes || size > MemoryBytes - offset)
                 throw new InvalidDataException("the snapshot's memory runs are out of order or outside the memory");
-            end = run.Offset + size;
+            end = offset + size;
         }
     }
 
