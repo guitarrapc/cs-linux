@@ -30,7 +30,7 @@ cs-linux is a port of go-linux: where a row says "the same", the C# follows the 
 | Host ↔ guest ports | `Dial` / `Publish` through a forwarding helper on vsock 1018 | the same, with the same helper |
 | Shared folders | 9P2000.L server on vsock 564, confined by `os.Root` | a port; confinement by walking paths and refusing symlinks; qids are path hashes |
 | Guest file API | a helper process answering file calls over vsock | BusyBox commands run through the session (no helper) |
-| Copying files | the helper's `copy` role; `docker cp` from a container streams the archive as it is made (`#11`) | the guest's `tar` and `cat`; `docker cp` from a container streams the archive as it is made too |
+| Copying files | the helper's `copy` role; `docker cp` from a container streams the archive as it is made (`#11`), flushing each write (`#29`) | the guest's `tar` and `cat`; `docker cp` from a container streams the archive as it is made too, flushing each write |
 | Host programs | arm64 Go helper registered with binfmt_misc, served over vsock 1019 | the same helper binary and wire protocol |
 | Snapshots | stop by IRQ, save only pages in use, resume at `kw_resume`; a restore maps a fresh reservation and instantiates with `NewFromSnapshot`, without the kernel's data segments (`#16`) | the same (also for the SMP kernel); own file format checked against the kernel's digest; a restore of the UP kernel instantiates with `InstanceInit.Resume`, without the data segments (the SMP kernel's CPU 0 still initialises its image, which the snapshot then replaces) |
 | OCI images | registry client, layers flattened to uncompressed EROFS, overlay root, PID namespace by the helper's `init` | a port (System.Formats.Tar, .NET's zstd); byte-for-byte the same EROFS |
