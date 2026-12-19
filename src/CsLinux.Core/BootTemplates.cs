@@ -160,8 +160,18 @@ internal static class BootTemplates
     {
         try
         {
-            using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16);
-            var s = Read(f, path);
+            // Kept open by the snapshot (StoredMemory.File) when it is read; closed here otherwise.
+            var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16);
+            MachineSnapshot s;
+            try
+            {
+                s = Read(f, path);
+            }
+            catch
+            {
+                f.Dispose();
+                throw;
+            }
             // The file's time says which templates were used last (MaxFiles).
             try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             return s;
@@ -322,7 +332,7 @@ internal static class BootTemplates
         if (stored > memory || input.Length < dataStart + (long)stored) throw new InvalidDataException("the template is cut short");
         var s = new MachineSnapshot(kernel, memory, [], monotonic, vsock, network, image, [], [], guestEnd, cpus, balloon)
         {
-            Stored = new MachineSnapshot.StoredMemory(path, dataStart, chunks),
+            Stored = new MachineSnapshot.StoredMemory(path, input, dataStart, chunks),
         };
         s.Validate();
         return s;

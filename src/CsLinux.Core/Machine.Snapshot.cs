@@ -172,7 +172,8 @@ public sealed partial class Machine
     /// </summary>
     private unsafe void LoadStored(MachineSnapshot.StoredMemory stored)
     {
-        using var file = File.OpenHandle(stored.Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        // The snapshot's own handle: the file may be gone from its directory since it was read.
+        var file = stored.Handle;
         bool map = BootTemplates.MapFiles && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS());
         long at = stored.DataStart;
         foreach (var (offset, length) in stored.Runs)

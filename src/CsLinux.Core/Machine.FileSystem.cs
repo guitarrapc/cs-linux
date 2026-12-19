@@ -176,8 +176,10 @@ public sealed partial class Machine
                 await using var c = await DialAsync(network, address, cancellationToken).ConfigureAwait(false);
                 return;
             }
-            catch (IOException) when (!cancellationToken.IsCancellationRequested && !Exited)
+            catch (IOException e) when (!Exited)
             {
+                // A dial refused as the token is cancelled ends the wait as the cancel does.
+                if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(e.Message, e, cancellationToken);
             }
             await Task.Delay(50, cancellationToken).ConfigureAwait(false);
         }
