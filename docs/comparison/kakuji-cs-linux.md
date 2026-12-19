@@ -34,6 +34,7 @@ tool's whole process tree): the guest writes 256 MiB of random data to `/dev/shm
 | kakuji v0.1.0 | 70 MiB | 328 MiB | 72 MiB | 72 MiB |
 | cs-linux (release kernel) | 101 MiB | 359 MiB | 360 MiB | 371 MiB |
 | cs-linux `--trim 2` | 101 MiB | 358 MiB | 102 MiB | 112 MiB |
+| cs-linux, the release's commit built with `virtio_balloon` (not released; .NET JIT build, hence the higher base) | 143 MiB | 401 MiB | 146 MiB | 158 MiB |
 
 ## Isolation and features
 
