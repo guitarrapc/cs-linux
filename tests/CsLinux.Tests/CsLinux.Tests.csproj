@@ -24,5 +24,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/CsLinux.Core/CsLinux.Core.csproj" />
+    <!-- The CLI, which the CLI tests run as a process (cslinux.dll beside the tests). -->
+    <ProjectReference Include="../../src/CsLinux.Cli/CsLinux.Cli.csproj" />
   </ItemGroup>
 </Project>
