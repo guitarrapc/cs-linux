@@ -8,7 +8,7 @@
     {
       "repository": "mayuki/Rulidot",
       "branch": "main",
-      "commit": "69f25d8a82848c78267829bd4199c0e7b002f717",
+      "commit": "8e56204c6dfa832799254a69e4577a203bf007e1",
       "kind": "competitor",
       "doc": "docs/comparison/rulidot-cs-linux.md",
       "speed": "docs/comparison/speed.md"
