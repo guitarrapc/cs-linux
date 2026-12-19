@@ -31,7 +31,7 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
     private readonly byte[][] _args =
     [
         "vmlinux\0"u8.ToArray(),
-        Encoding.UTF8.GetBytes((config.FreePageReporting ? FreePageReportingArgs : "") + (config.Cmdline ?? KernelBundle.Cmdline) + (config.Wayland ? " kw.wayland=1" : "") + "\0"),
+        Encoding.UTF8.GetBytes((config.FreePageReporting ? FreePageReportingArgs : "") + (config.Cmdline ?? KernelBundle.Cmdline) + (config.RandomizeAddresses ? " kw.aslr=1" : "") + (config.Wayland ? " kw.wayland=1" : "") + "\0"),
     ];
     // Read when the kernel opens it at boot: a machine resumed from a snapshot never does, and the bundle's is decompressed on first use (6 ms).
     private byte[] Initrd => config.Initrd ?? KernelBundle.Initrd;
