@@ -38,7 +38,7 @@ workflow adds this table to each run.
 
 ### 2026-12-19 (later), a cloud container (x64, 4 cores), templates mapped
 
-cs-linux with boot templates mapped copy-on-write instead of copied (#246), go-linux 063ee59.
+cs-linux with boot templates mapped copy-on-write instead of copied (#247), go-linux 063ee59.
 
 ```mermaid
 xychart-beta horizontal
