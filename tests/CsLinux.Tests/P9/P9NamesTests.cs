@@ -107,9 +107,22 @@ public class P9NamesTests
         c.Fails(P9Errno.EINVAL, T.Tlink, 0u, 1u, "a/b");
     }
 
-    /// <summary>A hard-linked file shows two links, and both names the same inode (go-linux's TestLink checks the count).</summary>
-    [Fact(Skip = "HostDirFs reports no link counts or inode numbers (System.IO exposes none); go-linux's hostfs does")]
-    public void HardLinkCountsAndInodes()
+    /// <summary>Both names of a hard-linked file are the same file for the guest: one qid.</summary>
+    [Fact]
+    public void HardLinkHasOneQid()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var d = new ServedDir();
+        d.WriteFile("f", "data");
+        var c = d.Attached();
+        c.Walk(0, 1, "f");
+        c.Ok(T.Tlink, 0u, 1u, "hard");
+        Assert.Equal(c.Walk(0, 2, "f")[0].Path, c.Walk(0, 3, "hard")[0].Path);
+    }
+
+    /// <summary>go-linux's TestLink checks that the linked file shows two links.</summary>
+    [Fact(Skip = "HostDirFs reports no link counts (System.IO exposes none); go-linux's hostfs does")]
+    public void HardLinkCount()
     {
         using var d = new ServedDir();
         d.WriteFile("f", "data");
@@ -117,7 +130,6 @@ public class P9NamesTests
         c.Walk(0, 1, "f");
         c.Ok(T.Tlink, 0u, 1u, "hard");
         Assert.Equal(2UL, c.Getattr(1).Nlink);
-        Assert.Equal(c.Walk(0, 2, "f")[0].Path, c.Walk(0, 3, "hard")[0].Path);
     }
 
     /// <summary>Removals by Tunlinkat and Tremove, and the ones refused.</summary>

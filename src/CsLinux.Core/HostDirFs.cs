@@ -19,8 +19,8 @@ namespace CsLinux;
 /// </summary>
 /// <remarks>
 /// Symbolic links are listed and read as links and never followed here: the guest resolves them
-/// itself, inside its own tree. Permission bits, sizes and times are the host's. .NET does not
-/// expose inode numbers or link counts, so the server derives a file's identity from its path.
+/// itself, inside its own tree. Permission bits, sizes and times are the host's.  On Unix a file's
+/// identity is the host's device and inode; .NET exposes no link counts, so a file shows one link.
 /// On Windows only the read-only attribute stands for the permission bits.
 /// </remarks>
 internal sealed partial class HostDirFs : IP9FileSystem
@@ -169,7 +169,20 @@ internal sealed partial class HostDirFs : IP9FileSystem
     /// </summary>
     private static uint WindowsMode(bool readOnly) => readOnly ? 0x16Du /* 0o555 */ : 0x1FFu /* 0o777 */;
 
-    public P9Attr Stat(string path) => AttrOf(LstatOrThrow(Local(path)));
+    public P9Attr Stat(string path)
+    {
+        string local = Local(path);
+        var a = AttrOf(LstatOrThrow(local));
+        (a.Ino, a.Dev) = Identity(local);
+        return a;
+    }
+
+    /// <summary>The host's inode and device of what is at a host path (0 where the host tells none: Windows).</summary>
+    private static (ulong Ino, ulong Dev) Identity(string local)
+    {
+        if (OperatingSystem.IsWindows() || Posix.LStat(local, out var st) != 0) return (0, 0);
+        return ((ulong)st.Ino, (ulong)st.Dev);
+    }
 
     public List<P9DirEntry> ReadDir(string path)
     {
@@ -199,7 +212,8 @@ internal sealed partial class HostDirFs : IP9FileSystem
             {
                 continue; // it went away while the directory was read
             }
-            list.Add(new P9DirEntry(name, type));
+            var (ino, dev) = Identity(e.FullName);
+            list.Add(new P9DirEntry(name, type, ino, dev));
         }
         return list;
     }
@@ -216,6 +230,10 @@ internal sealed partial class HostDirFs : IP9FileSystem
                 case P9FileType.Dir: throw P9Errno.EISDIR.Ex();
                 case P9FileType.Symlink: throw P9Errno.ELOOP.Ex();
             }
+            // A FIFO, socket or device is no file to serve, and the open of a FIFO would wait for
+            // its other end, holding up the mount.
+            if (!OperatingSystem.IsWindows() && Posix.LStat(local, out var st) == 0 && (st.Mode & Posix.TypeMask) != Posix.TypeRegular)
+                throw P9Errno.EPERM.Ex();
         }
         else if (Lstat(local) is not null)
         {
@@ -391,6 +409,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     public P9StatFs StatFs()
     {
+        if (!Directory.Exists(_root)) throw P9Errno.ENOENT.Ex();
         try
         {
             var d = new DriveInfo(_root);
@@ -454,6 +473,11 @@ internal sealed partial class HostDirFs : IP9FileSystem
             a.Mode = OperatingSystem.IsWindows()
                 ? WindowsMode((File.GetAttributes(Handle) & FileAttributes.ReadOnly) != 0)
                 : (uint)File.GetUnixFileMode(Handle) & 0x1FF;
+            if (!OperatingSystem.IsWindows() && Posix.FStat(Handle.DangerousGetHandle(), out var st) == 0)
+            {
+                a.Ino = (ulong)st.Ino;
+                a.Dev = (ulong)st.Dev;
+            }
             return a;
         }
 
@@ -482,6 +506,30 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     private static partial class Posix
     {
+        /// <summary>
+        /// .NET's own stat result (src/native/libs/System.Native/pal_io.h), which System.IO keeps to
+        /// itself: the type bits of the mode, the device and the inode. libSystem.Native is part of
+        /// every .NET runtime, linked into NativeAOT binaries.
+        /// </summary>
+        [StructLayout(LayoutKind.Sequential)]
+        public struct FileStatus
+        {
+            public int Flags, Mode;
+            public uint Uid, Gid;
+            public long Size, ATime, ATimeNsec, MTime, MTimeNsec, CTime, CTimeNsec, BirthTime, BirthTimeNsec, Dev, RDev, Ino;
+            public uint UserFlags;
+        }
+
+        public const int TypeMask = 0xF000, TypeRegular = 0x8000;
+
+        [LibraryImport("libSystem.Native", EntryPoint = "SystemNative_LStat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+        [UnsupportedOSPlatform("windows")]
+        public static partial int LStat(string path, out FileStatus status);
+
+        [LibraryImport("libSystem.Native", EntryPoint = "SystemNative_FStat", SetLastError = true)]
+        [UnsupportedOSPlatform("windows")]
+        public static partial int FStat(nint fd, out FileStatus status);
+
         [LibraryImport("libc", EntryPoint = "rename", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
         [UnsupportedOSPlatform("windows")]
         public static partial int Rename(string from, string to);
