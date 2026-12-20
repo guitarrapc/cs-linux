@@ -137,6 +137,24 @@ internal sealed unsafe partial class BlockCpu
     private readonly FetchWalk[] _fetch = new FetchWalk[FetchEntries];
     private readonly byte[] _counts = new byte[1 << CountBits];
     private readonly List<ushort> _filled = [];
+
+    // Region's and Cycle's collections (this CPU's thread only), kept between calls.
+    private readonly List<(ulong Vpn, ulong Lin)> _regionPages = [];
+    private readonly List<(ulong Pc, Insn[] Code)> _regionMore = [];
+    private readonly Queue<(ulong Pc, Insn[] Code)> _regionQueue = new();
+    private readonly HashSet<ulong> _regionSeen = [];
+    private readonly List<(ulong Pc, Insn[] Code)> _cycleNodes = [];
+    private readonly Dictionary<ulong, int> _cycleIndex = [];
+    private readonly List<(int From, int To)> _cycleEdges = [];
+    private readonly HashSet<ulong> _cycle = [];
+
+    /// <summary>
+    /// A bit per page of guest memory: set once the write TLB took the page (<see cref="SetTlb"/>),
+    /// cleared when <see cref="Protect"/> drops its write entries. A page whose bit is clear has
+    /// no write entry or line, so a page that comes to hold code (most never had one: program text)
+    /// does not need both ways of the write TLB looked through.
+    /// </summary>
+    private readonly ulong[] _wrote;
     private ulong _gen = 1, _flushes = 1;
 
     /// <summary>The struct kw_cpu of the current run, and the guest pc.</summary>
@@ -296,6 +314,7 @@ internal sealed unsafe partial class BlockCpu
         _shared = shared;
         _base = machine.Memory.Base;
         _size = machine.Memory.Size;
+        _wrote = new ulong[(_size / PageSize + 63) / 64];
         _run = run;
         _setPgd = setPgd;
         _flushAll = flushAll;
@@ -666,16 +685,23 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Blocks the first tier runs one after another before it goes back to the dispatcher (CSLINUX_BBJIT_INTERP=only).</summary>
     private const int Hops = 4096;
 
+    /// <summary>
+    /// Counts a run of the block at _pc (page lin) on the first tier for the trace. Apart from
+    /// <see cref="Cold"/>: its lambda's closure would be made at every call there.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TraceCold(ulong lin)
+    {
+        ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out bool had);
+        cc++;
+        if (!had) _coldWords[_pc] = string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (_pc & 0xfff) + 4 * (ulong)k).ToString("x8")));
+    }
+
     private bool Cold(ulong cpu, ulong regs, ref ulong left, out uint ev)
     {
         _c.ColdCalls++;
         if ((_pc & 3) != 0 || !FetchPage(cpu, _pc, out ulong lin)) return KwemuRun(cpu, regs, ref left, 1, out ev);
-        if (s_trace)
-        {
-            ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out bool had);
-            cc++;
-            if (!had) _coldWords[_pc] = string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (_pc & 0xfff) + 4 * (ulong)k).ToString("x8")));
-        }
+        if (s_trace) TraceCold(lin);
         uint* code = (uint*)(_base + lin + (_pc & 0xfff));
         int n = (int)Math.Min((PageSize - (_pc & 0xfff)) / 4, MaxBlock);
         int k = 0;
@@ -843,6 +869,11 @@ internal sealed unsafe partial class BlockCpu
     {
         int set = (int)(vpn & (L.TlbSets - 1)), h = write ? 16 : 0;
         if (_filled.Count <= L.TlbSets / 8) _filled.Add((ushort)set);
+        if (write)
+        {
+            ulong n = (page - (ulong)_base) / PageSize;
+            _wrote[n / 64] |= 1UL << (int)(n % 64);
+        }
         ulong* first = (ulong*)(_s + L.Tlb + set * L.TlbEntry + h);
         ulong* second = (ulong*)(_s + L.Tlb2 + set * L.TlbEntry + h);
         if (first[0] != InvalidTag && first[0] != vpn)
@@ -1084,7 +1115,7 @@ internal sealed unsafe partial class BlockCpu
         }
         if (regions != null)
             foreach (var b in regions)
-                if (!mapped || (vpn == b.Pc >> 12 ? b.Lin : Array.Find(b.Pages!, q => q.Vpn == vpn).Lin) != lin)
+                if (!mapped || (vpn == b.Pc >> 12 ? b.Lin : PageLin(b.Pages!, vpn)) != lin)
                 {
                     changed = true;
                     *b.Cell = 0;
@@ -1093,9 +1124,21 @@ internal sealed unsafe partial class BlockCpu
         return changed;
     }
 
+    /// <summary>The linear page that pages (a region's other pages) has for virtual page vpn, 0 if none.</summary>
+    private static ulong PageLin((ulong Vpn, ulong Lin)[] pages, ulong vpn)
+    {
+        foreach (var (v, l) in pages)
+            if (v == vpn) return l;
+        return 0;
+    }
+
     /// <summary>Drops the write entries of a page that now holds translated code.</summary>
     private void Protect(ulong lin)
     {
+        ulong n = lin / PageSize;
+        ref ulong bits = ref _wrote[n / 64];
+        if ((bits >> (int)(n % 64) & 1) == 0) return;
+        bits &= ~(1UL << (int)(n % 64));
         DropStack();
         ulong host = (ulong)_base + lin;
         foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
@@ -1502,6 +1545,9 @@ internal sealed unsafe partial class BlockCpu
         fixed (uint* w = words) return Scan(w, words.Length, shared, pc);
     }
 
+    // The buffer is not cleared first (64 instructions, ~4 KB, at every block translated): only
+    // the instructions written into it are read.
+    [SkipLocalsInit]
     internal static Insn[]? Scan(uint* words, int n, bool shared, ulong pc = 0)
     {
         n = Math.Min(n, MaxBlock);
@@ -1633,10 +1679,17 @@ internal sealed unsafe partial class BlockCpu
     /// </summary>
     private (ulong Pc, Insn[] Code)[]? Region(ulong cpu, ulong pc, ulong lin, Insn[] code, out (ulong Vpn, ulong Lin)[]? pages)
     {
-        List<(ulong Vpn, ulong Lin)>? other = null;
-        List<(ulong Pc, Insn[] Code)>? more = null;
-        var queue = new Queue<(ulong Pc, Insn[] Code)>();
-        var seen = new HashSet<ulong> { pc };
+        // The collections are this CPU's own, kept from one region to the next (a region is made
+        // for each block translated: new ones made several objects each time).
+        var other = _regionPages;
+        var more = _regionMore;
+        var queue = _regionQueue;
+        var seen = _regionSeen;
+        other.Clear();
+        more.Clear();
+        queue.Clear();
+        seen.Clear();
+        seen.Add(pc);
         queue.Enqueue((pc, code));
         int total = code.Length;
         Span<ulong> next = stackalloc ulong[2];
@@ -1661,25 +1714,34 @@ internal sealed unsafe partial class BlockCpu
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
-                    int known = other?.FindIndex(q => q.Vpn == t >> 12) ?? -1;
-                    if (known >= 0) tlin = other![known].Lin;
-                    else if (!FetchPage(cpu, t, out tlin) || (other?.Count ?? 0) >= MaxRegionPages) continue;
-                    else (other ??= []).Add((t >> 12, tlin));
+                    int known = -1;
+                    for (int q = 0; q < other.Count; q++)
+                        if (other[q].Vpn == t >> 12) known = q;
+                    if (known >= 0) tlin = other[known].Lin;
+                    else if (!FetchPage(cpu, t, out tlin) || other.Count >= MaxRegionPages) continue;
+                    else other.Add((t >> 12, tlin));
                 }
                 var c = Translate(t, tlin);
-                if (c == null || total + c.Length > MaxRegionInsns || (more?.Count ?? 0) + 1 >= MaxRegionBlocks) continue;
+                if (c == null || total + c.Length > MaxRegionInsns || more.Count + 1 >= MaxRegionBlocks) continue;
                 total += c.Length;
-                (more ??= []).Add((t, c));
+                more.Add((t, c));
                 queue.Enqueue((t, c));
             }
         }
         pages = null;
-        if (more == null) return null;
+        if (more.Count == 0) return null;
         // Only the pages that blocks were taken from.
-        if (other != null)
+        if (other.Count > 0)
         {
-            var used = other.FindAll(q => more.Exists(m => m.Pc >> 12 == q.Vpn));
-            if (used.Count > 0) pages = [.. used];
+            List<(ulong Vpn, ulong Lin)>? used = null;
+            foreach (var q in other)
+                foreach (var m in more)
+                    if (m.Pc >> 12 == q.Vpn)
+                    {
+                        (used ??= []).Add(q);
+                        break;
+                    }
+            if (used != null) pages = [.. used];
         }
         return [.. more];
     }
@@ -1723,9 +1785,14 @@ internal sealed unsafe partial class BlockCpu
     private HashSet<ulong>? Cycle(ulong pc, ulong lin, Insn[] code, ulong top)
     {
         // The blocks reached, and the edges between them, breadth first.
-        var nodes = new List<(ulong Pc, Insn[] Code)> { (pc, code) };
-        var index = new Dictionary<ulong, int> { [pc] = 0 };
-        var edges = new List<(int From, int To)>();
+        var nodes = _cycleNodes;
+        var index = _cycleIndex;
+        var edges = _cycleEdges;
+        nodes.Clear();
+        index.Clear();
+        edges.Clear();
+        nodes.Add((pc, code));
+        index[pc] = 0;
         Span<ulong> next = stackalloc ulong[2];
         bool back = false;
         for (int i = 0; i < nodes.Count; i++)
@@ -1749,7 +1816,8 @@ internal sealed unsafe partial class BlockCpu
         }
         if (!back) return null;
         // Those that reach the start again: backwards from it along the edges.
-        var reaches = new bool[nodes.Count];
+        Span<bool> reaches = nodes.Count <= 64 ? stackalloc bool[nodes.Count] : new bool[nodes.Count];
+        reaches.Clear();
         reaches[0] = true;
         for (bool changed = true; changed;)
         {
@@ -1757,7 +1825,8 @@ internal sealed unsafe partial class BlockCpu
             foreach (var (from, to) in edges)
                 if (reaches[to] && !reaches[from]) changed = reaches[from] = true;
         }
-        var cycle = new HashSet<ulong>();
+        var cycle = _cycle;
+        cycle.Clear();
         for (int i = 1; i < nodes.Count; i++)
             if (reaches[i]) cycle.Add(nodes[i].Pc);
         return cycle.Count > 0 ? cycle : null;
