@@ -60,6 +60,55 @@ from the program's `main`, "whole process" with the runtime's start). cs-linux s
 default ([docs/speed.md](../speed.md#time-to-the-first-result)); "boots" is `CSLINUX_TEMPLATE=0`. The bench
 workflow adds this table to each run.
 
+### 2026-12-20 (ReadyToRun CsLinux.Core, #266), GitHub's runners (ubuntu-24.04 x64 and arm64)
+
+cs-linux cc9f57e, LinuxWasm2Cs 0.19.0, go-linux v0.2.0, bench run 50577823277. The CsLinux package now carries
+CsLinux.Core compiled ahead of time for linux-x64 and linux-arm64, and a first command's async methods no longer
+JIT-compile framework code ([docs/speed.md](../speed.md#time-to-the-first-result)): the JIT host from a template went
+from 87 to 72 ms on x64 (whole process; go-linux 53 then, 76 now) and from 110 to 74 ms on arm64 (go-linux 70, 73).
+Runners differ from run to run: the x64 rows are of the job's second attempt (Xeon Platinum 8573C); its first, on an
+EPYC 7763, had 41 / 110 ms (NativeAOT / JIT from a template) against go-linux's 89.
+
+```mermaid
+xychart-beta horizontal
+  title "linux-x64: new machine to its first result, whole process (ms, lower is better)"
+  x-axis ["cs-linux NativeAOT, template", "cs-linux NativeAOT, boots", "cs-linux JIT, template", "cs-linux JIT, boots", "go-linux"]
+  y-axis "milliseconds" 0 --> 200
+  bar [32, 100, 72, 168, 76]
+```
+
+```mermaid
+xychart-beta horizontal
+  title "linux-arm64: new machine to its first result, whole process (ms, lower is better)"
+  x-axis ["cs-linux NativeAOT, template", "cs-linux NativeAOT, boots", "cs-linux JIT, template", "cs-linux JIT, boots", "go-linux"]
+  y-axis "milliseconds" 0 --> 200
+  bar [28, 88, 74, 165, 73]
+```
+
+<details><summary>Tables (milliseconds)</summary>
+
+linux-x64:
+
+| program | start | first result (in program) | whole process | second command |
+| --- | --- | ---: | ---: | ---: |
+| cs-linux NativeAOT | from a template | 23.1 | 32 | 1.4 |
+| cs-linux NativeAOT | boots | 90.5 | 100 | 1.3 |
+| cs-linux JIT | from a template | 43.4 | 72 | 2.0 |
+| cs-linux JIT | boots | 134.6 | 168 | 2.6 |
+| go-linux | boots | 68.1 | 76 | 1.2 |
+
+linux-arm64:
+
+| program | start | first result (in program) | whole process | second command |
+| --- | --- | ---: | ---: | ---: |
+| cs-linux NativeAOT | from a template | 19.8 | 28 | 1.3 |
+| cs-linux NativeAOT | boots | 80.1 | 88 | 1.2 |
+| cs-linux JIT | from a template | 46.0 | 74 | 2.0 |
+| cs-linux JIT | boots | 133.4 | 165 | 2.7 |
+| go-linux | boots | 64.0 | 73 | 1.4 |
+
+</details>
+
 ### 2026-12-19 (LinuxWasm2Cs 0.18.0), GitHub's runners (ubuntu-24.04 x64 and arm64)
 
 cs-linux 19835f9, LinuxWasm2Cs 0.18.0 (ReadyToRun kernel for linux-arm64 too), go-linux v0.2.0, bench run

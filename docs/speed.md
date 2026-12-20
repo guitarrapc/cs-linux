@@ -59,7 +59,19 @@ A program's first result (`new Machine()`, `RunAsync`, the first `ExecAsync`, me
 | --- | ---: | ---: |
 | NativeAOT | 83 ms | 13 ms |
 | JIT host (`dotnet run`, linux-x64, ReadyToRun kernel) | 163 ms | 86 ms |
+| JIT host, ReadyToRun CsLinux.Core too (2026-12-20) | | 40 ms |
 | go-linux (`linux.New` + `Exec`) | 68 ms | |
+
+Under the JIT the program's own time was mostly the runtime compiling cs-linux's code, so the
+CsLinux package carries CsLinux.Core compiled ahead of time (ReadyToRun) for linux-x64 and
+linux-arm64, as LinuxWasm2Cs carries its kernel, and the async methods of a machine's first command
+use builders of CsLinux.Core (`AsyncBuilders.cs`): the standard builders' code is generic over each
+method's state machine, which ReadyToRun compiles into no image, so the JIT compiled about 13
+framework methods per async method (some 170 on a first `ExecAsync`; 69 methods are JIT-compiled
+in all now, mostly the program's own). Template file names are FNV-1a of the key, not SHA-256: a
+process's first SHA-256 loads OpenSSL (about 3 ms). The runtime's own start (about 14 ms, as a
+"hello world" takes) and exit come on top; what is left in the program over NativeAOT is mostly the
+first calls into the kernel's ReadyToRun code (each method's entry is bound when first called).
 
 The cslinux CLI (wall clock of the whole process): `cslinux -- true` 102-116 ms → 33-44 ms, and
 `cslinux run alpine:3.22 true` 170-185 ms → 53-60 ms. The first machine of a kind costs its
