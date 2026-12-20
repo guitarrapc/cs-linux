@@ -15,6 +15,9 @@ set -euo pipefail
 bin=$(realpath "$1")
 # Translated from the start: the CLI otherwise leaves the first 30M instructions to kwemu.
 export CSLINUX_BBJIT_WARMUP=${CSLINUX_BBJIT_WARMUP:-0}
+# Native code made on the guest's thread: with workers, a loaded host can finish /g/inject's loop
+# before its region is made, and the injected bug never runs.
+export CSLINUX_BBJIT_ASYNC=${CSLINUX_BBJIT_ASYNC:-0}
 root=$(cd "$(dirname "$0")/.." && pwd)
 guest="$root/tests/CsLinux.Tests/Guest"
 work=$(mktemp -d)
@@ -85,6 +88,14 @@ CSLINUX_BBJIT_VERIFY=sample:50 CSLINUX_BBJIT_TRACE=1 run -c "$script" >"$work/ou
 grep -E "^bbjit: shadow runs" "$work/err"
 grep -q "divergences 0" "$work/err" || { grep "DIVERGENCE" "$work/err" | head; fail "shell: false divergence"; }
 grep -qE "shadow runs [1-9]" "$work/err" || fail "shell: no shadow run"
+
+# 6b. Pages taken back on at an address space's return (CSLINUX_BBJIT_RESTORE=1, off by default):
+# processes that map their own code at one address, shadow-run at every region, with none wrong.
+CSLINUX_BBJIT_RESTORE=1 CSLINUX_BBJIT_VERIFY=regions CSLINUX_BBJIT_TRACE=1 run -c /g/spaces >"$work/out" 2>"$work/err"
+grep -E "^bbjit: shadow runs" "$work/err"
+grep -q "divergences 0" "$work/err" || { grep "DIVERGENCE" "$work/err" | head; fail "spaces: divergence with RESTORE=1"; }
+[ "$(cat "$work/out")" = "722d7a0163c57960" ] || fail "spaces: wrong output with RESTORE=1: $(cat "$work/out")"
+grep -qE "restored [1-9]" "$work/err" || fail "spaces: nothing restored with RESTORE=1"
 
 # 7. The fuzzer: seeds 1-3 and 11 (which found CSNEG ..., NV clobbering lazy host flags) agree
 # run by run; it finds the injected bug; its hash (of kwemu's results) is the interpreter's, also

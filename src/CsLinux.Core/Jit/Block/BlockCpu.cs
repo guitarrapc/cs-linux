@@ -922,17 +922,17 @@ internal sealed unsafe partial class BlockCpu
 
     /// <summary>
     /// Back in an address space (kw_set_pgd), the pages it checked in its last turns run again
-    /// without their lines being compared, where a walk of its page tables finds them mapping what
-    /// they did and no flush of the virtual page came since (in any address space, <see
+    /// without all their lines being compared (only the first and the last), where a walk of its
+    /// page tables finds them mapping what they did and no flush of the virtual page came since (in any address space, <see
     /// cref="VPage.Flushed"/>): pages still mapped where they were are not freed, so their code
     /// changes only by stores, which translated code takes (<see cref="Protect"/>) and an IC IVAU
     /// reports (CTR_EL0.DIC is 0: a program that changes code says so). Walking is what
     /// CSLINUX_BBJIT_PGDGEN=1 lacks: an address space that is not loaded may change with no flush
     /// here. Pages of other address spaces at the same virtual address (one cell each) are taken
-    /// back too. A flush of all clears what each kept. One CPU only; CSLINUX_BBJIT_RESTORE=0: off
-    /// (each page is compared again at its next run, as for any flush).
+    /// back too. A flush of all clears what each kept. One CPU only. Off by default (each page is
+    /// compared again at its next run, as for any flush); CSLINUX_BBJIT_RESTORE=1: on.
     /// </summary>
-    private static readonly bool s_restore = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_RESTORE") != "0";
+    private static readonly bool s_restore = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_RESTORE") == "1";
     /// <summary>The pages each address space (page table) left checked, with their flush counts then.</summary>
     private readonly Dictionary<long, List<(VPage Vp, uint Flushed, int Age)>> _spaces = [];
     /// <summary>The pages checked in the loaded address space's turn (and those taken on, by age).</summary>
@@ -954,13 +954,19 @@ internal sealed unsafe partial class BlockCpu
         foreach (var (vp, flushed, age) in list)
         {
             if (vp.Flushed != flushed || !_vpages.TryGetValue(vp.Vpn, out var cur) || cur != vp || vp.Gen == _gen) continue;
-            if (!_pages.ContainsKey(vp.Lin)) continue;
+            if (!_pages.TryGetValue(vp.Lin, out var p) || p.Lines == 0) continue;
             if (!Walk(_cpu, vp.Vpn << 12, AccExec, out ulong lin) || lin != vp.Lin) continue;
+            // The first and last lines it was made from as they were: a page used again for other
+            // contents differs there (the others are compared when anything is found changed).
+            if (!LineHolds(p, lin, BitOperations.TrailingZeroCount(p.Lines)) || !LineHolds(p, lin, 63 - BitOperations.LeadingZeroCount(p.Lines))) continue;
             vp.Gen = _gen;
             if (age + 1 < s_restoreAge) _seen.Add((vp, flushed, age + 1));
             _c.Restored++;
         }
     }
+
+    private bool LineHolds(CodePage p, ulong lin, int i) =>
+        new ReadOnlySpan<byte>(_base + lin + 64 * (ulong)i, 64).SequenceEqual(p.Copy.AsSpan(64 * i, 64));
 
     private void NewGen()
     {
