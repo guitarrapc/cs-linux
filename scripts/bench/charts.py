@@ -20,6 +20,7 @@ TITLES = [
     (re.compile(r"shell loop"), "Shell workloads: loop + sha256sum + gzip (s, lower is better)"),
     (re.compile(r"dotnet new web"), "ASP.NET Core: new web + build + run to the first response (s, lower is better)"),
     (re.compile(r"dotnet new console"), ".NET SDK: new console + build + run (s, lower is better)"),
+    (re.compile(r"node loop"), "JavaScript (node): start + loop + JSON (s, lower is better)"),
 ]
 
 

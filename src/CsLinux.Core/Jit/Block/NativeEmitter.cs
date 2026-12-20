@@ -159,12 +159,29 @@ internal sealed partial class NativeEmitter
                     if (IndexOf(blocks, target) >= 0) loops.Add((target, pc));
                 }
             }
+        // The loops that stay in the region while they go round: no call, indirect branch or
+        // system call in them. Only those lend registers and weigh their uses: a loop that leaves
+        // the region on its way round stores and loads the lent registers each time (a shell's
+        // loop got 4% slower with registers lent across its calls, a JavaScript loop without
+        // calls 25% faster).
+        var tight = sc.Tight;
+        foreach (var (from, to) in loops)
+        {
+            bool leaves = false;
+            foreach (var (bpc, insns) in blocks)
+                for (int k = 0; k < insns.Length && !leaves; k++)
+                {
+                    ulong pc = bpc + 4 * (ulong)k;
+                    if (pc >= from && pc <= to && (insns[k].Op is Op.BR or Op.Svc || insns[k].Op == Op.B && A64.Bits(insns[k].W, 31, 31) == 1)) leaves = true;
+                }
+            if (!leaves) tight.Add((from, to));
+        }
         foreach (var (bpc, insns) in blocks)
             for (int k = 0; k < insns.Length; k++)
             {
                 var i = insns[k];
                 ulong pc = bpc + 4 * (ulong)k;
-                int weight = InAnyLoop(loops, pc) ? 16 : 1;
+                int weight = InAnyLoop(tight, pc) ? 16 : 1;
                 uint w = i.W;
                 count[(int)(w & 31)] += weight;
                 count[(int)(w >> 5 & 31)] += weight;
@@ -201,8 +218,9 @@ internal sealed partial class NativeEmitter
             _map[best] = host;
             _pooled.Add(best);
         }
-        // A loop may borrow the host register of a fixed one it names little, for one it names often.
-        if (loops.Count > 0)
+        // A loop that stays in the region may borrow the host register of a fixed one it names
+        // little, for one it names often.
+        if (tight.Count > 0)
             while (true)
             {
                 int best = -1, idle = -1;
@@ -236,7 +254,7 @@ internal sealed partial class NativeEmitter
     {
         public readonly R[] Map = new R[NativeCode.Map.Length];
         public readonly List<int> Pooled = [], Lent = [], Returns = [];
-        public readonly List<(ulong From, ulong To)> Loops = [];
+        public readonly List<(ulong From, ulong To)> Loops = [], Tight = [];
         public readonly List<uint> Moved = [];
         public readonly List<ColdPath> Cold = [];
         public readonly List<(ulong Pc, nint Counter, int From, byte[] Code)> Pending = [];
@@ -254,6 +272,7 @@ internal sealed partial class NativeEmitter
             Lent.Clear();
             Returns.Clear();
             Loops.Clear();
+            Tight.Clear();
             Moved.Clear();
             // Its actions hold the last emitter: let it go.
             if (Cold.Count > 0) Cold.Clear();

@@ -396,6 +396,13 @@ internal sealed unsafe partial class BlockCpu
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         // What the process allocated and how long collections stopped every thread (the guest's too).
         if (s_trace) Console.Error.WriteLine($"bbjit: gc allocated {GC.GetTotalAllocatedBytes() >> 20} MB, collections {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}, paused {GC.GetTotalPauseDuration().TotalMilliseconds:F0} ms");
+        if (s_trace)
+        {
+            // Why collections came often, if they did: a high memory load (the GC then collects
+            // gen2 aggressively) or a large object heap that keeps filling its budget.
+            var gi = GC.GetGCMemoryInfo(GCKind.Any);
+            Console.Error.WriteLine($"bbjit: gc last gen{gi.Generation} heap {gi.HeapSizeBytes >> 20} MB (loh {gi.GenerationInfo[3].SizeAfterBytes >> 20} MB) committed {gi.TotalCommittedBytes >> 20} MB load {gi.MemoryLoadBytes >> 20}/{gi.HighMemoryLoadThresholdBytes >> 20} MB available {gi.TotalAvailableMemoryBytes >> 20} MB");
+        }
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
         if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
@@ -1633,35 +1640,24 @@ internal sealed unsafe partial class BlockCpu
         queue.Enqueue((pc, code));
         int total = code.Length;
         Span<ulong> next = stackalloc ulong[2];
+        // A block that branches back in its page ends a loop (its latch): the region takes the loop.
+        ulong top = pc + 4 * (ulong)(code.Length - 1) + (ulong)code[^1].Off;
+        var cycle = s_loopRegions && code[^1] is { Op: Op.B or Op.BCond or Op.CB or Op.TB } last && A64.Bits(last.W, 31, 31) == 0 | last.Op != Op.B
+            && last.Off <= 0 && top >> 12 == pc >> 12 ? Cycle(pc, lin, code, top) : null;
         while (queue.TryDequeue(out var blk))
         {
-            var last = blk.Code[^1];
-            ulong end = blk.Pc + 4 * (ulong)blk.Code.Length, at = end - 4;
-            int nn = 0;
-            switch (last.Op)
-            {
-                case Op.B:
-                    // A call goes on at its return too, which a return in the method can reach.
-                    next[nn++] = at + (ulong)last.Off;
-                    if (A64.Bits(last.W, 31, 31) == 1) next[nn++] = end;
-                    break;
-                case Op.BCond or Op.CB or Op.TB:
-                    next[nn++] = at + (ulong)last.Off;
-                    next[nn++] = end;
-                    break;
-                case Op.BR or Op.Svc:
-                    break;
-                default:
-                    // Ended at the block's size limit, not before an instruction kwemu runs.
-                    if (blk.Code.Length == MaxBlock) next[nn++] = end;
-                    break;
-            }
+            int nn = Successors(blk.Pc, blk.Code, next);
             foreach (ulong t in next[..nn])
             {
                 if ((t & 3) != 0 || !seen.Add(t)) continue;
+                if (_quarantine != null && _quarantine.Contains(t)) continue;
                 // A block with a translation of its own is linked to, not taken in again: regions
                 // that took every known successor translated the same code about five times over.
-                if (_byPc.ContainsKey(t) || _quarantine != null && _quarantine.Contains(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < _threshold / 2) continue;
+                // Except on a way back to the region's start (a loop through it): its blocks reach
+                // the threshold one after another (the first one an iteration reaches before the
+                // others), and each took the next as known, which made one region of each block
+                // and a region entry, with the registers it keeps apart, at every block of the loop.
+                if (cycle?.Contains(t) != true && (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < _threshold / 2)) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
@@ -1686,6 +1682,85 @@ internal sealed unsafe partial class BlockCpu
             if (used.Count > 0) pages = [.. used];
         }
         return [.. more];
+    }
+
+    /// <summary>CSLINUX_BBJIT_LOOPS=0: a region takes no block for being on a loop through its start (<see cref="Cycle"/>).</summary>
+    private static readonly bool s_loopRegions = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LOOPS") != "0";
+
+    /// <summary>The blocks a region may go on to after blk (code): into next, how many.</summary>
+    private static int Successors(ulong pc, Insn[] code, Span<ulong> next)
+    {
+        var last = code[^1];
+        ulong end = pc + 4 * (ulong)code.Length, at = end - 4;
+        int nn = 0;
+        switch (last.Op)
+        {
+            case Op.B:
+                // A call goes on at its return too, which a return in the method can reach.
+                next[nn++] = at + (ulong)last.Off;
+                if (A64.Bits(last.W, 31, 31) == 1) next[nn++] = end;
+                break;
+            case Op.BCond or Op.CB or Op.TB:
+                next[nn++] = at + (ulong)last.Off;
+                next[nn++] = end;
+                break;
+            case Op.BR or Op.Svc:
+                break;
+            default:
+                // Ended at the block's size limit, not before an instruction kwemu runs.
+                if (code.Length == MaxBlock) next[nn++] = end;
+                break;
+        }
+        return nn;
+    }
+
+    /// <summary>
+    /// The blocks between top (the target of the branch back that ends the block at pc) and pc on a
+    /// way by direct branches (and fall-throughs) from the block at pc back to it, among the first
+    /// <see cref="MaxRegionBlocks"/> it reaches; null if none. Only those between: the loop's body
+    /// as compilers lay it out, and few blocks to decode for each block that ends a loop.
+    /// </summary>
+    private HashSet<ulong>? Cycle(ulong pc, ulong lin, Insn[] code, ulong top)
+    {
+        // The blocks reached, and the edges between them, breadth first.
+        var nodes = new List<(ulong Pc, Insn[] Code)> { (pc, code) };
+        var index = new Dictionary<ulong, int> { [pc] = 0 };
+        var edges = new List<(int From, int To)>();
+        Span<ulong> next = stackalloc ulong[2];
+        bool back = false;
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            int nn = Successors(nodes[i].Pc, nodes[i].Code, next);
+            foreach (ulong t in next[..nn])
+            {
+                if ((t & 3) != 0 || t < top || t > pc) continue;
+                if (!index.TryGetValue(t, out int j))
+                {
+                    if (nodes.Count >= MaxRegionBlocks) continue;
+                    var c = Translate(t, lin);
+                    if (c == null) continue;
+                    j = nodes.Count;
+                    index[t] = j;
+                    nodes.Add((t, c));
+                }
+                edges.Add((i, j));
+                back |= j == 0;
+            }
+        }
+        if (!back) return null;
+        // Those that reach the start again: backwards from it along the edges.
+        var reaches = new bool[nodes.Count];
+        reaches[0] = true;
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            foreach (var (from, to) in edges)
+                if (reaches[to] && !reaches[from]) changed = reaches[from] = true;
+        }
+        var cycle = new HashSet<ulong>();
+        for (int i = 1; i < nodes.Count; i++)
+            if (reaches[i]) cycle.Add(nodes[i].Pc);
+        return cycle.Count > 0 ? cycle : null;
     }
 
     /// <summary>Whether the code page lin holds what its translations were made from; if not, they are dropped.</summary>

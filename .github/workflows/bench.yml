@@ -14,6 +14,10 @@ on:
         description: "Also the .NET SDK rows (dotnet new, build, run; one to two hours)"
         type: boolean
         default: false
+      node:
+        description: "Also the JavaScript rows (node:22-alpine: start, a loop, JSON)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -99,6 +103,7 @@ jobs:
       - name: Compare
         env:
           DOTNET_ROWS: ${{ inputs.dotnet && '--dotnet' || '' }}
+          NODE_ROWS: ${{ inputs.node && '--node' || '' }}
         run: |
           echo "cs-linux $(git rev-parse --short HEAD)" >> "$RUNNER_TEMP/versions"
           {
@@ -108,7 +113,7 @@ jobs:
             sed 's/^/- /' "$RUNNER_TEMP/versions"
             echo
             CSLINUX=out-aot/cslinux GOLINUX="$RUNNER_TEMP/golinux" RULIDOT="${RULIDOT:-}" KAKUJI="${KAKUJI:-}" \
-              scripts/bench/compare.sh -n 3 $DOTNET_ROWS
+              scripts/bench/compare.sh -n 3 $DOTNET_ROWS $NODE_ROWS
           } | tee speed.md
           # Charts and collapsed tables, as docs/comparison/speed.md shows them.
           python3 scripts/bench/charts.py < speed.md >> "$GITHUB_STEP_SUMMARY"
