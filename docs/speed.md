@@ -524,4 +524,39 @@ on GitHub's arm64 runner cs-linux's `--jit=block` took 1.3 to 2 times
 less than go-linux's BasicBlockJIT on these kinds of workloads, and 3.5
 to 7.4 times less on the .NET SDK's `new`, `build` and `run`.
 
+### Regression checks
+
+`.github/workflows/perf.yml` runs `scripts/bench/regress.sh` on GitHub's x64 and arm64 runners: the
+program of `scripts/bench/embed/cs`, built against two commits of `CsLinux.Core`, run on one runner
+in turns (base, head, base, head, ...), both as NativeAOT and under the JIT (the IL with the
+packages' ReadyToRun code, as an app with a `PackageReference` runs it). Two builds measured in
+turns on one machine differ by a few percent, where whole runs on different runners differ by 10
+to 15%. Its rows:
+
+| row | measures |
+| --- | --- |
+| `first` | a new machine's first command, from a boot template (the default) |
+| `boot` | the same, booting the kernel (`CSLINUX_TEMPLATE=0`) |
+| `cpu-interp` | CPU-bound guest work (a shell loop, `sha256sum`) on the guest CPU's interpreter |
+| `cpu-block` | the same with the block JIT |
+| `web` | a Lambda Web Function's cold start: restore a snapshot of httpd, the first HTTP 200 |
+
+A pull request that touches `src/`, the bench or the workflow is compared with its base and fails
+when a row is slower by more than 15% and 3 ms, in both its time and the process's CPU time,
+after a second set of runs confirms it. Every night (04:00 JST) main is compared with main a day
+before and with the newest release; the tables go to the issue "Nightly performance", and a
+slower row opens (or comments on) "Performance regression on main". The check came from
+LinuxWasm2Cs 0.20.0 (#271): the CLI's NativeAOT ran as before, but under the JIT the interpreter
+ran 3 times slower (`cpu-interp`, jit: 3.07 s before, 9.16 s after; `boot`: 144 -> 314 ms). There
+the kernel runs the package's ReadyToRun code, and crossgen2 does not inline across assemblies
+outside one version bubble, so the wasm64 kernel's memory-access helper (`W.Ea64G`, in
+Wasm2Cs.Runtime) stayed a call in `kw_run` (1,260 of them). On a RID without the package's
+ReadyToRun code the same happens through MinOpts (methods past the JIT's size limits are not
+optimized); linuxwasm2cs's CI counts those calls statically (`scripts/minopts-calls`).
+
+```sh
+scripts/bench/regress.sh                          # the working tree against origin/main
+scripts/bench/regress.sh --base v0.1.0 --hosts jit --rows "cpu-interp web" -n 7
+```
+
 [Back to the README](../README.md)
