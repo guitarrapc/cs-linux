@@ -12,7 +12,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 | [go-linux-cs-linux-implementation.md](go-linux-cs-linux-implementation.md) | go-linux and cs-linux, implementation by implementation (how each does it) |
 | [rulidot-cs-linux.md](rulidot-cs-linux.md) | Rulidot and cs-linux: how each runs the kernel and the guest's CPU, isolation, features |
 | [kakuji-cs-linux.md](kakuji-cs-linux.md) | kakuji and cs-linux: kernel and CPU, memory (free page reporting), isolation, features |
-| [speed.md](speed.md) | the same workloads on cs-linux, go-linux, Rulidot and kakuji, each with its interpreter, JIT and hypervisor: charts, with the tables collapsed; and each tool's size on disk |
+| [speed.md](speed.md) | the latest run of the same workloads on cs-linux, go-linux, Rulidot and kakuji, each with its interpreter, JIT and hypervisor: conditions, commands to reproduce it, charts with the tables collapsed; and each tool's size on disk |
 
 ## Versions compared
 
