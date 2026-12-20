@@ -40,7 +40,7 @@ kwemu's, the checks in [Isolation and safety](#isolation-and-safety), and one Na
 
 | | Rulidot | cs-linux |
 | --- | --- | --- |
-| Guest memory | 8 GiB reserved behind it, accesses unchecked by default (`--checked-memory` checks them) | a guarded reservation (4 GiB + guard pages), faults trapped |
+| Guest memory | 8 GiB reserved behind it, accesses unchecked by default (`--checked-memory` checks them) | a guarded reservation of the machine's memory (up to 64 GiB, memory64: each access compared with its end) + guard pages, faults trapped |
 | Generated machine code | written by the engine; no verifier or W^X documented | W^X arena (one memory mapped twice), Spectre v1 address forming (a guest page's host address plus the offset in the page); each translation's machine code (arm64 and x64) is checked before it runs (instructions, branch targets, memory accesses, no host address reaching the guest) |
 | Network | a user-mode NAT to anything by default (`--no-net` turns it off) | nothing unless `--allow` names it; rules judged per connection |
 | Host files | 9p over vsock, read-write or read-only (since `#86` about 80 bytes allocated a request, and a walk to a missing name answered without an exception) | 9p, confined (no `..` or symbolic link out) |

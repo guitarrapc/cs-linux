@@ -5,7 +5,7 @@
 # docs/comparison/speed.md.
 #
 #   CSLINUX=path/to/cslinux GOLINUX=path/to/golinux RULIDOT=path/to/rulic KAKUJI=path/to/kakuji \
-#     scripts/bench/compare.sh [-n RUNS] [--dotnet]
+#     scripts/bench/compare.sh [-n RUNS] [--dotnet] [--node]
 #
 # Columns, where the tool is given:
 #   cs-linux interpreter / JIT     --jit=none / --jit=block
@@ -33,16 +33,19 @@ set -euo pipefail
 
 RUNS=3
 DOTNET=0
+NODE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -n) RUNS="$2"; shift 2 ;;
     --dotnet) DOTNET=1; shift ;;
-    *) echo "usage: $0 [-n RUNS] [--dotnet]" >&2; exit 2 ;;
+    --node) NODE=1; shift ;;
+    *) echo "usage: $0 [-n RUNS] [--dotnet] [--node]" >&2; exit 2 ;;
   esac
 done
 
 IMAGE="${BENCH_IMAGE:-public.ecr.aws/docker/library/alpine:3.22}"
 SDK="${BENCH_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:11.0}"
+NODE_IMAGE="${BENCH_NODE_IMAGE:-public.ecr.aws/docker/library/node:22-alpine}"
 MEM=512
 
 declare -A WORK=(
@@ -56,6 +59,13 @@ LABEL_boot='boot (`true`)'
 LABEL_loop='shell loop, 100,000 iterations'
 LABEL_sha256='`dd 32M \| sha256sum`'
 LABEL_gzip='`seq 1000000 \| gzip \| gunzip`'
+WORK[node_start]='node -e 0'
+WORK[node_loop]='node -e "let s=0; for (let i = 0; i < 3e7; i++) s += i % 7"'
+WORK[node_json]='node -e "const a=[]; for (let i = 0; i < 300000; i++) a.push({k: \"x\" + i, v: i}); JSON.parse(JSON.stringify(a)).sort((x, y) => y.v - x.v)"'
+NODE_ORDER=(node_start node_loop node_json)
+LABEL_node_start='`node -e 0`'
+LABEL_node_loop='node loop, 3e7 iterations'
+LABEL_node_json='node: 300k objects to JSON and back, sorted'
 
 # cols IMAGE MEM [PORT]: the commands, one per column, into COLS, as
 # "name|command prefix" where the workload is appended as one argument (with
@@ -115,26 +125,38 @@ for col in "${COLS[@]}"; do
   ${col#*|} true >/dev/null 2>&1 || true
 done
 
-header="| |"; rule="| --- |"
-for col in "${COLS[@]}"; do header+=" ${col%%|*} |"; rule+=" --- |"; done
-echo "$header"
-echo "$rule"
-# Each row: RUNS rounds, every column once a round; the fastest run of each
-# (FAIL if every run failed: go-linux's registry requests may be refused).
-for w in "${ORDER[@]}"; do
-  MIN=()
-  for _ in $(seq "$RUNS"); do
-    for c in "${!COLS[@]}"; do
-      t=$(once "${COLS[$c]#*|}" "${WORK[$w]}")
-      [ "$t" = FAIL ] && continue
-      if [ -z "${MIN[$c]:-}" ] || awk "BEGIN { exit !($t < ${MIN[$c]}) }"; then MIN[$c]=$t; fi
+# table ROW...: the rows' times, a column for each of COLS.
+table() {
+  local header="| |" rule="| --- |" w c t label row
+  for col in "${COLS[@]}"; do header+=" ${col%%|*} |"; rule+=" --- |"; done
+  echo "$header"
+  echo "$rule"
+  # Each row: RUNS rounds, every column once a round; the fastest run of each
+  # (FAIL if every run failed: go-linux's registry requests may be refused).
+  for w in "$@"; do
+    MIN=()
+    for _ in $(seq "$RUNS"); do
+      for c in "${!COLS[@]}"; do
+        t=$(once "${COLS[$c]#*|}" "${WORK[$w]}")
+        [ "$t" = FAIL ] && continue
+        if [ -z "${MIN[$c]:-}" ] || awk "BEGIN { exit !($t < ${MIN[$c]}) }"; then MIN[$c]=$t; fi
+      done
     done
+    label="LABEL_$w"
+    row="| ${!label} |"
+    for c in "${!COLS[@]}"; do row+=" ${MIN[$c]:-FAIL} |"; done
+    echo "$row"
   done
-  label="LABEL_$w"
-  row="| ${!label} |"
-  for c in "${!COLS[@]}"; do row+=" ${MIN[$c]:-FAIL} |"; done
-  echo "$row"
-done
+}
+table "${ORDER[@]}"
+
+if [ "$NODE" = 1 ]; then
+  cols "$NODE_IMAGE" 1024
+  command -v node >/dev/null && COLS+=("host|sh -c")
+  for col in "${COLS[@]}"; do ${col#*|} true >/dev/null 2>&1 || true; done
+  echo
+  table "${NODE_ORDER[@]}"
+fi
 
 if [ "$DOTNET" = 1 ]; then
   # One machine per tool: the SDK's steps in sequence, each timed in the guest.
