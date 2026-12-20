@@ -9,6 +9,14 @@ dir=$(dirname "$0")
 now() { date +%s; }
 step() { echo "runtime-build: $*"; }
 
+mkdir -p /w && mount /dev/wdb /w
+# The root is an overlay kept in memory (4 GiB at most, no swap). The toolchain apt installs
+# (clang, llvm, lld, cmake: about 900 MB) would stay in that memory for the whole build and left too
+# little for libs.oob's MSBuild (killed for memory), so /usr gets its own overlay with its changes
+# on the disk.
+mkdir -p /w/sys/usr /w/sys/usr.work
+mount -t overlay overlay -o lowerdir=/usr,upperdir=/w/sys/usr,workdir=/w/sys/usr.work /usr
+
 step "apt-get install"
 t=$(now)
 apt-get update >/dev/null 2>&1
@@ -18,9 +26,7 @@ apt-get install -y --no-install-recommends cmake llvm lld clang build-essential 
 apt-get clean && rm -rf /var/lib/apt/lists/*
 echo "apt-get install: $(( $(now) - t )) s"
 
-mkdir -p /w && mount /dev/wdb /w
-# The root is an overlay kept in memory: NuGet's package folder (several GB) and temporary files
-# go on the disk.
+# NuGet's package folder (several GB) and temporary files go on the disk too.
 mkdir -p /w/nuget /w/tmp
 export NUGET_PACKAGES=/w/nuget TMPDIR=/w/tmp
 cd /w
