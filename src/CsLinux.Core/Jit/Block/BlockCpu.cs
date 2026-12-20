@@ -173,6 +173,8 @@ internal sealed unsafe partial class BlockCpu
         public readonly List<Block> Blocks = [];
         public readonly byte[] Copy = copy;
         public ulong Checked = flushes;
+        /// <summary>Taken out of the pages (DropPage, a reset): a block that names it looks its page up again.</summary>
+        public bool Dropped;
         /// <summary>The 64-byte lines its translations were made from (bit i: bytes 64i to 64i+63): those it compares.</summary>
         public ulong Lines;
     }
@@ -254,6 +256,8 @@ internal sealed unsafe partial class BlockCpu
         /// <summary><see cref="Dead"/> once dropped.</summary>
         public ulong Gen;
         public VPage? VP;
+        /// <summary>The page of translations its code is in (Lin's), while it has code.</summary>
+        public CodePage? Page;
         /// <summary>Its generation cell: its page's (<see cref="VPage.Cell"/>), or its own if its region spans pages.</summary>
         public ulong* Cell;
         /// <summary>The other pages its region's code is in (virtual page, linear page), if any.</summary>
@@ -1271,15 +1275,23 @@ internal sealed unsafe partial class BlockCpu
     {
         if (_disabled || _quarantine != null && _quarantine.Contains(pc)) return null;
         ref var e = ref _jump[JumpIndex(pc)];
-        if (e.Tag == (pc ^ _epoch) && *e.Block!.Cell == _gen) return e.Block;
-        bool known = _byPc.TryGetValue(pc, out var b);
+        Block? b;
+        bool known;
+        if (e.Tag == (pc ^ _epoch))
+        {
+            // The jump cache holds a translation only while it is pc's (Forget takes it out).
+            b = e.Block!;
+            if (*b.Cell == _gen) return b;
+            known = true;
+        }
+        else known = _byPc.TryGetValue(pc, out b);
         if (known && *b!.Cell == _gen && b.VP!.Lin == b.Lin)
         {
             Cache(b);
             return b;
         }
         if ((pc & 3) != 0 || !FetchPage(cpu, pc, out ulong lin)) return null;
-        if (known && b!.Lin == lin && Unchanged(lin))
+        if (known && b!.Lin == lin && (b.Page is { Dropped: false } bp ? Unchanged(bp, lin) : Unchanged(lin)))
         {
             // The page is as it was translated: its blocks mapped at this virtual page run again (a
             // region over other pages too if they are as they were).
@@ -1341,6 +1353,7 @@ internal sealed unsafe partial class BlockCpu
                 Protect(lin);
             }
             p.Blocks.Add(nb);
+            nb.Page = p;
             Mark(p, lin, pc, code.Length);
             if (!s_verifyBlocksOnly) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
             if (s_shadow && nb.More != null) nb.MoreWords = Array.ConvertAll(nb.More, m => (m.Pc, Array.ConvertAll(m.Code, i => i.W)));
@@ -1767,6 +1780,12 @@ internal sealed unsafe partial class BlockCpu
     private bool Unchanged(ulong lin)
     {
         if (!_pages.TryGetValue(lin, out var p)) return false;
+        return Unchanged(p, lin);
+    }
+
+    /// <summary><see cref="Unchanged(ulong)"/> for p, lin's page in <see cref="_pages"/>.</summary>
+    private bool Unchanged(CodePage p, ulong lin)
+    {
         if (p.Checked == _flushes) return true;
         // Only the lines translations were made from: a page is compared again after each flush
         // (each switch of address space too), most of it often not code that ran.
@@ -1802,6 +1821,7 @@ internal sealed unsafe partial class BlockCpu
     private void DropPage(ulong lin, bool publish = true)
     {
         if (!_pages.Remove(lin, out var p)) return;
+        p.Dropped = true;
         _c.Dropped++;
         if (_nc?.Shared == true)
         {
@@ -1958,6 +1978,7 @@ internal sealed unsafe partial class BlockCpu
         _c.Resets++;
         _pgdGens.Clear();
         _byPc.Clear();
+        foreach (var p in _pages.Values) p.Dropped = true;
         _pages.Clear();
         foreach (var vp in _vpages.Values) RetireCell(vp.Cell);
         _vpages.Clear();
