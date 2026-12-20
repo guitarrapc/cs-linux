@@ -106,6 +106,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [InlineData("fjcvtzs", "80898e86cb7e8627\n")]
     [InlineData("group", "fb7bba389a4979e6\n")]
     [InlineData("excl", "e368035954c2cb91\n")]
+    [InlineData("spaces", "722d7a0163c57960\n")]
     public async Task BasicBlocksRunGuestProgramsAsTheInterpreterDoes(string program, string want)
     {
         // Guest/<program> (from <program>.c): each run's loop is hot enough to be translated, and

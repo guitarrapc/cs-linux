@@ -172,7 +172,7 @@ internal sealed unsafe partial class BlockCpu
     {
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
-        public long FirstTier, ColdWaiting, PgdReturns, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+        public long FirstTier, ColdWaiting, PgdReturns, Restored, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
     private struct JumpEntry
@@ -223,6 +223,10 @@ internal sealed unsafe partial class BlockCpu
         /// <summary>The flush generation <see cref="Lin"/> was checked in (0: none): its blocks from Lin run until the next.</summary>
         public ulong Gen { get => *Cell; set => *Cell = value; }
         public ulong Lin;
+        /// <summary>Its virtual page number.</summary>
+        public ulong Vpn;
+        /// <summary>Counts the kernel's flushes of the page (in any address space): a check kept from before one is not taken again.</summary>
+        public uint Flushed;
     }
 
     // The cells of the pages: one that a page no longer uses can be in jump cache entries until the
@@ -427,7 +431,7 @@ internal sealed unsafe partial class BlockCpu
             Console.Error.WriteLine($"bbjit: gc last gen{gi.Generation} heap {gi.HeapSizeBytes >> 20} MB (loh {gi.GenerationInfo[3].SizeAfterBytes >> 20} MB) committed {gi.TotalCommittedBytes >> 20} MB load {gi.MemoryLoadBytes >> 20}/{gi.HighMemoryLoadThresholdBytes >> 20} MB available {gi.TotalAvailableMemoryBytes >> 20} MB");
         }
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         JitCrash.Unregister(_crashSlot);
@@ -947,6 +951,54 @@ internal sealed unsafe partial class BlockCpu
                 Console.Error.WriteLine($"bbjit: pgd return: page {vpn << 12:x} no longer maps {vp.Lin:x}");
     }
 
+    /// <summary>
+    /// Back in an address space (kw_set_pgd), the pages it checked in its last turns run again
+    /// without all their lines being compared (only the first and the last), where a walk of its
+    /// page tables finds them mapping what they did and no flush of the virtual page came since (in any address space, <see
+    /// cref="VPage.Flushed"/>): pages still mapped where they were are not freed, so their code
+    /// changes only by stores, which translated code takes (<see cref="Protect"/>) and an IC IVAU
+    /// reports (CTR_EL0.DIC is 0: a program that changes code says so). Walking is what
+    /// CSLINUX_BBJIT_PGDGEN=1 lacks: an address space that is not loaded may change with no flush
+    /// here. Pages of other address spaces at the same virtual address (one cell each) are taken
+    /// back too. A flush of all clears what each kept. One CPU only. Off by default (each page is
+    /// compared again at its next run, as for any flush); CSLINUX_BBJIT_RESTORE=1: on.
+    /// </summary>
+    private static readonly bool s_restore = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_RESTORE") == "1";
+    /// <summary>The pages each address space (page table) left checked, with their flush counts then.</summary>
+    private readonly Dictionary<long, List<(VPage Vp, uint Flushed, int Age)>> _spaces = [];
+    /// <summary>The pages checked in the loaded address space's turn (and those taken on, by age).</summary>
+    private List<(VPage Vp, uint Flushed, int Age)> _seen = [];
+
+    /// <summary>
+    /// Returns a page is taken on for without a check of its own (CSLINUX_BBJIT_RESTOREAGE, 4):
+    /// one that runs then is not seen by the dispatcher, so the pages kept would only grow. After
+    /// that it is compared again when it runs, and kept again.
+    /// </summary>
+    private static readonly int s_restoreAge = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_RESTOREAGE"), out int a) ? a : 4;
+    private long _space = -1;
+
+    /// <summary>Takes the pages kept for the address space now loaded (<see cref="_seen"/>) on in this generation where they hold (<see cref="s_restore"/>).</summary>
+    private void RestoreSpace()
+    {
+        var list = _seen;
+        _seen = [];
+        foreach (var (vp, flushed, age) in list)
+        {
+            if (vp.Flushed != flushed || !_vpages.TryGetValue(vp.Vpn, out var cur) || cur != vp || vp.Gen == _gen) continue;
+            if (!_pages.TryGetValue(vp.Lin, out var p) || p.Lines == 0) continue;
+            if (!Walk(_cpu, vp.Vpn << 12, AccExec, out ulong lin) || lin != vp.Lin) continue;
+            // The first and last lines it was made from as they were: a page used again for other
+            // contents differs there (the others are compared when anything is found changed).
+            if (!LineHolds(p, lin, BitOperations.TrailingZeroCount(p.Lines)) || !LineHolds(p, lin, 63 - BitOperations.LeadingZeroCount(p.Lines))) continue;
+            vp.Gen = _gen;
+            if (age + 1 < s_restoreAge) _seen.Add((vp, flushed, age + 1));
+            _c.Restored++;
+        }
+    }
+
+    private bool LineHolds(CodePage p, ulong lin, int i) =>
+        new ReadOnlySpan<byte>(_base + lin + 64 * (ulong)i, 64).SequenceEqual(p.Copy.AsSpan(64 * i, 64));
+
     private void NewGen()
     {
         _gen = ++_genNext;
@@ -968,6 +1020,31 @@ internal sealed unsafe partial class BlockCpu
         DropStack();
         Unlink("all");
         _flushes++;
+        if (s_restore && _shared == null)
+        {
+            if (pgd < 0)
+            {
+                _spaces.Clear();
+                _seen.Clear();
+            }
+            else
+            {
+                if (_space >= 0 && _seen.Count > 0)
+                {
+                    _spaces[_space] = _seen;
+                    _seen = _spaces.Remove(pgd, out var back) ? back : [];
+                }
+                else
+                {
+                    _seen.Clear();
+                    if (_spaces.Remove(pgd, out var back)) _seen = back;
+                }
+                _space = pgd;
+                NewGen();
+                RestoreSpace();
+                return;
+            }
+        }
         // A new generation: the blocks of each page are checked again before they run (Lookup);
         // or, back in an address space, the one it was left in.
         if (pgd >= 0 && s_pgdGens && _shared == null)
@@ -1105,6 +1182,7 @@ internal sealed unsafe partial class BlockCpu
     private bool RecheckPage(ulong vpn)
     {
         bool known = _vpages.TryGetValue(vpn, out var vp);
+        if (known) vp!.Flushed++;
         if (!_extra.TryGetValue(vpn, out var regions) && !known) return false;
         bool mapped = Walk(_cpu, vpn << 12, AccExec, out ulong lin), changed = false;
         if (known && !(mapped && lin == vp!.Lin))
@@ -1444,7 +1522,7 @@ internal sealed unsafe partial class BlockCpu
         }
         if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
         ref var page = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, pc >> 12, out _);
-        page ??= new VPage(NewCell());
+        page ??= new VPage(NewCell()) { Vpn = pc >> 12 };
         Recheck(page, lin);
         page.Blocks.Add(nb);
         nb.VP = page;
@@ -1940,6 +2018,7 @@ internal sealed unsafe partial class BlockCpu
     /// </summary>
     private void Recheck(VPage vp, ulong lin)
     {
+        if (s_restore && vp.Gen != _gen) _seen.Add((vp, vp.Flushed, 0));
         if (vp.Lin != lin)
         {
             bool dropped = false;
@@ -2046,6 +2125,8 @@ internal sealed unsafe partial class BlockCpu
     {
         _c.Resets++;
         _pgdGens.Clear();
+        _spaces.Clear();
+        _seen.Clear();
         _byPc.Clear();
         foreach (var p in _pages.Values) p.Dropped = true;
         _pages.Clear();
