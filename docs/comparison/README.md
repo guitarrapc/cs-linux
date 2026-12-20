@@ -20,8 +20,8 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 | --- | --- |
 | goccy/go-linux | 063ee59 (2026-12-19, v0.2.0 + 1), linuxwasm2go v0.2.0 |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
-| mayuki/Rulidot | e63131e (2026-12-19, v0.2.0 + 26) for [rulidot-cs-linux.md](rulidot-cs-linux.md) (the commit in `upstream.json`); [speed.md](speed.md) names the version each measurement used |
-| nwtgck/kakuji | 7a79c01 (`develop`, 2026-12-19, v0.1.0 + 7; release v0.1.0 = 368f0cb) for [kakuji-cs-linux.md](kakuji-cs-linux.md); [speed.md](speed.md) names the version each measurement used |
+| mayuki/Rulidot | 55ef135 (2026-12-20, v0.2.0 + 30) for [rulidot-cs-linux.md](rulidot-cs-linux.md) (the commit in `upstream.json`); [speed.md](speed.md) names the version each measurement used |
+| nwtgck/kakuji | ad5c438 (`develop`, 2026-12-20, v0.1.0 + 8; release v0.1.0 = 368f0cb) for [kakuji-cs-linux.md](kakuji-cs-linux.md); [speed.md](speed.md) names the version each measurement used |
 | cs-linux | this repository as it is (the kernel: the LinuxWasm2Cs package it references) |
 
 ## Symbols
