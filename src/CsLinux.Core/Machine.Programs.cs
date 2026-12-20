@@ -56,6 +56,7 @@ public sealed partial class Machine
     }
 
     /// <summary>Installs the guest's end of host programs, which also enters an image's root.</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder))]
     private async Task InstallGuestEndAsync()
     {
         await RunFileCommandAsync("install the guest's end of host programs",
@@ -77,6 +78,7 @@ public sealed partial class Machine
     private volatile bool _guestEndInstalled;
 
     /// <summary>Installs the programs' files, and serves their processes.</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder))]
     private async Task InstallProgramsAsync()
     {
         if (_programs.Count == 0) return;
