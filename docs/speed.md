@@ -18,6 +18,14 @@ Use `dotnet publish` (NativeAOT, or ReadyToRun) rather than `dotnet run`: the
 emulator's dispatch functions are very large, and the .NET JIT compiles
 methods over its size limits without optimization.
 
+The LinuxWasm2Cs package raises the code generator's `JitMaxLocalsToTrack`
+for NativeAOT and ReadyToRun: by default it stops inlining into a method of
+about 920 locals, and the SMP kernel's interpreter loop is one. Without it the
+interpreter with `--cpus 2` ran 2-4x slower than with one CPU (x64, loop
+100,000: 20.2 s instead of 11.0 s on the wasm32 kernel, 36.1 s on the wasm64
+one; with it 10.9 s). Under `dotnet run` set
+`DOTNET_JitMaxLocalsToTrack=16384` for the same.
+
 The NativeAOT binary is compiled with a profile of the CLI running shell
 commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
 process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`
