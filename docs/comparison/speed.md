@@ -20,6 +20,11 @@ How it is measured ([scripts/bench/compare.sh](../../scripts/bench/compare.sh)):
 - The ASP.NET Core rows run `dotnet new web`, its build, and `dotnet run` until the first answer through a
   published port; "a later request" is the next one.
 - "host" is the same command on the host itself, with its own tools and .NET SDK.
+- The SDK rows vary by up to 2× from run to run on cs-linux: `dotnet new` starts an MSBuild server
+  (`MSBuild /nologo /nodemode:8`), which sometimes does not survive under cs-linux. When it does, `dotnet build`
+  and `dotnet run` go back and forth between two processes, and `dotnet run` takes 12-14 s instead of 6.3 s on a
+  4-core cloud x64 container (Rulidot keeps the server every time: 4.9 s). `DOTNET_CLI_USE_MSBUILD_SERVER=0`
+  shows the other case. A single run of these rows can show either one.
 - The [bench workflow](../../.github/workflows/bench.yml) runs it weekly and by hand on GitHub's linux-x64 and
   linux-arm64 runners; its summary has these charts. [scripts/bench/charts.py](../../scripts/bench/charts.py)
   turns the script's tables into them.
