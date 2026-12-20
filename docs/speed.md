@@ -173,9 +173,10 @@ rounds: this host's slow memory phases, described below.)
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly
   module, which the host compiles to IL and puts straight into the
-  kernel's function table. A 32-bit guest address plus the memory's
-  4 GiB guard cannot leave the reservation, so most accesses need no
-  check. Floating-point, SIMD and system instructions call kwemu's own
+  kernel's function table. On a machine of at most 4 GiB, a guest
+  address cut to 32 bits plus the memory's 4 GiB guard cannot leave the
+  reservation, so most accesses need no check; a larger machine's are
+  checked. Floating-point, SIMD and system instructions call kwemu's own
   functions through the kernel's table, and an exit to another compiled
   region jumps straight to it (a .NET tail call; `CSLINUX_JIT_CHAIN=0`
   turns both off, as go-linux offers them: caps 1). kwemu also counts

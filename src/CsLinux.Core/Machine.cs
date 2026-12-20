@@ -14,6 +14,10 @@ public sealed unsafe partial class Machine : IDisposable
     /// <summary>Pages of memory the kernel image declares (the UP kernel's; the SMP kernel's is <see cref="SmpKernelImagePages"/>).</summary>
     private const ulong KernelImagePages = LinuxWasm2Cs.KernelBundle.ImagePages;
 
+    /// <summary>The most memory a machine takes, in 64 KiB pages: the kernels' memory maximum (64 GiB
+    /// for the wasm64 kernels).</summary>
+    internal const ulong MaxMemoryPages = LinuxWasm2Cs.KernelBundle.MaxPages;
+
     private readonly MachineConfig _config;
 
     internal MachineConfig Config => _config;
@@ -80,7 +84,7 @@ public sealed unsafe partial class Machine : IDisposable
         else if (_config.DeterministicRecord != null || _config.DeterministicReplay != null) throw new ArgumentException("DeterministicRecord and DeterministicReplay need Deterministic");
         ulong imagePages = smp ? SmpKernelImagePages : KernelImagePages;
         if (pages < imagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({imagePages * PageSize} bytes)");
-        if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
+        if (pages > MaxMemoryPages) throw new ArgumentException($"MemoryBytes is above {MaxMemoryPages * PageSize >> 30} GiB");
         // An image is the first disk (/dev/wda), before the configured ones.
         _disks = _config.Image is { } image ? [new Disk(image.OpenFileSystem(), readOnly: true), .. _config.Disks] : [.. _config.Disks];
         if (_disks.Count + _config.Volumes.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks, an image's and the volumes included");
@@ -94,7 +98,7 @@ public sealed unsafe partial class Machine : IDisposable
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
         // grow it further, followed by the guard region the unchecked translation relies on.
         // The SMP kernel's memory is shared: one instance of the kernel per CPU runs on it.
-        _memory = new LinearMemory(imagePages, 65536, reservePages: pages, guarded: true, shared: smp) { Scheduler = _detSmp };
+        _memory = new LinearMemory(imagePages, MaxMemoryPages, reservePages: pages, guarded: true, shared: smp, is64: LinuxWasm2Cs.KernelBundle.Memory64) { Scheduler = _detSmp };
         _vsock = new VsockHost(DeliverVsock);
         StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;

@@ -8,7 +8,7 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 | --- | --- | --- | --- |
 | Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | unkernel v0.3.0-261207-8a09fc1 (go-linux) and v0.3.0-261211-8c60aa6 (cs-linux, since LinuxWasm2Cs 0.11.0) |
 | Default system | BusyBox initramfs | BusyBox initramfs | |
-| Memory size | ✅ `Limits.MemoryBytes` (256 MiB by default) | ✅ `MachineConfig.MemoryBytes` (256 MiB by default) | |
+| Memory size | ✅ `Limits.MemoryBytes` (256 MiB by default; up to 64 GiB with linuxwasm2go v0.3.0's wasm64 kernel, branch feat/wasm64-kernel) | ✅ `MachineConfig.MemoryBytes` (256 MiB by default, up to 64 GiB: LinuxWasm2Cs 0.20.0's wasm64 kernel) | |
 | Several guest CPUs | ― one CPU | ✅ `MachineConfig.Cpus` / `--cpus` (up to 16): unkernel's SMP kernel, an instance per CPU; `--jit=block` translates on every CPU, the CPUs sharing one code arena | |
 | Giving freed guest memory back | ― | ✅ `TrimMemoryAsync`, `MachineConfig.TrimInterval` / `--trim` (the pages free at a park point are discarded) | |
 | Kernel command line | ✅ (CLI `console -append`) | ✅ `Cmdline` / `--cmdline` | |
