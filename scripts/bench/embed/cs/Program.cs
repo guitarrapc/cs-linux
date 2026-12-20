@@ -3,7 +3,7 @@
 //
 //   embed                      new Machine, RunAsync, the first ExecAsync's output, a second ExecAsync.
 //                              Prints "FIRST_MS SECOND_MS".
-//   embed cpu interp|block     a booted machine (untimed) runs CPU-bound guest work: a shell loop and
+//   embed cpu interp|block     a started machine (untimed) runs CPU-bound guest work: a shell loop and
 //                              sha256sum of 250 KB, with the guest JIT off or --jit=block's.
 //                              Prints "WORK_MS CPU_MS" (CPU_MS: the whole process's CPU time).
 //   embed web-pull IMAGE DIR   pulls IMAGE (arm64) to DIR/web.img.
@@ -34,7 +34,7 @@ switch (args)
     }
     case ["cpu", var jit]:
     {
-        using var vm = new Machine(new MachineConfig { BootTemplate = false, Jit = jit == "block" ? GuestJit.BasicBlock : GuestJit.None });
+        using var vm = new Machine(new MachineConfig { Jit = jit == "block" ? GuestJit.BasicBlock : GuestJit.None });
         _ = vm.RunAsync();
         await vm.ExecAsync("true");
         var cpu0 = Process.GetCurrentProcess().TotalProcessorTime;

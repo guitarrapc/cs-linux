@@ -18,7 +18,9 @@
 #
 # Prints a Markdown table, and exits 1 when a row's head is slower than its base by more than
 # PCT percent (default 15) and 3 ms on both its time and the process's CPU time (cpu rows), after a
-# second set of runs confirms it. REGRESS_OUT=file also writes the table there.
+# second set of runs confirms it; exits 2 when a side does not build or prepare (the bench program
+# uses API a base that old lacks), with nothing compared. REGRESS_OUT=file also writes the table there.
+# The bench program sticks to API both sides have: what MachineConfig had at v0.1.0.
 set -euo pipefail
 
 base_ref=origin/main head_ref="" runs=5 threshold=15
@@ -61,15 +63,15 @@ describe() { git -C "$root" log -1 --format='%h %s' "${1:-HEAD}" | cut -c1-72; }
 build() { # side tree
   local side=$1 tree=$2 prog="$2/scripts/bench/embed/cs" out="$work/$1"
   if [[ " $hosts " == *" aot "* ]]; then
-    dotnet publish "$prog" -c Release -r "$rid" -p:PublishAot=true -o "$out/aot" >&2
+    dotnet publish "$prog" -c Release -r "$rid" -p:PublishAot=true -o "$out/aot" >&2 || return 1
   fi
   if [[ " $hosts " == *" jit "* ]]; then
-    dotnet publish "$prog" -c Release -r "$rid" --self-contained false -o "$out/jit" >&2
+    dotnet publish "$prog" -c Release -r "$rid" --self-contained false -o "$out/jit" >&2 || return 1
     # The CsLinux package carries CsLinux.Core compiled ahead of time for linux-x64 and linux-arm64
     # (embed.sh does the same).
     case "$rid" in
       linux-x64|linux-arm64)
-        dotnet publish "$tree/src/CsLinux.Core" -c Release -r "$rid" --self-contained false -p:PublishReadyToRun=true -o "$out/core-r2r" >&2
+        dotnet publish "$tree/src/CsLinux.Core" -c Release -r "$rid" --self-contained false -p:PublishReadyToRun=true -o "$out/core-r2r" >&2 || return 1
         cp "$out/core-r2r/CsLinux.Core.dll" "$out/jit/" ;;
     esac
   fi
@@ -78,12 +80,14 @@ build() { # side tree
 
 base_tree=$(tree_of base "$base_ref")
 head_tree=$(tree_of head "$head_ref")
-build base "$base_tree"
-build head "$head_tree"
+unusable() { echo "Not compared: $1 (base $(describe "$base_ref"))" | tee "${REGRESS_OUT:-/dev/null}"; exit 2; }
+build base "$base_tree" || unusable "the bench program did not build against the base"
+build head "$head_tree" || unusable "the bench program did not build against the head"
 
 # The web row's image, pulled once, and a snapshot of it per side (each side's own format).
 if [[ " $rows " == *" web "* ]]; then
-  any=$(ls -d "$work"/head/aot/embed "$work"/head/jit/embed 2>/dev/null | head -1)
+  program() { for h in aot jit; do [ -x "$work/$1/$h/embed" ] && { echo "$work/$1/$h/embed"; return; }; done; }
+  any=$(program head)
   mkdir -p "$work/web-image"
   for attempt in 1 2 3; do
     "$any" web-pull "${REGRESS_WEB_IMAGE:-httpd:2.4-alpine}" "$work/web-image" && break
@@ -92,8 +96,8 @@ if [[ " $rows " == *" web "* ]]; then
   for side in base head; do
     mkdir -p "$work/web-$side"
     ln -s "$work/web-image/web.img" "$work/web-$side/web.img"
-    prep=$(ls -d "$work/$side"/aot/embed "$work/$side"/jit/embed 2>/dev/null | head -1)
-    "$prep" web-prepare "$work/web-$side"
+    prep=$(program "$side")
+    "$prep" web-prepare "$work/web-$side" || unusable "the $side's web snapshot was not made"
   done
 fi
 
