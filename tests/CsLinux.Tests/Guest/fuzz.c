@@ -82,12 +82,21 @@ static void sync_code(int n){
 static u32 rd(u32 w){ return (w & ~31u) | (u32)(rnd() % 28); }
 static u32 base28(u32 w){ return (w & ~(31u << 5)) | (28u << 5); }
 
+// The last move wide's register and width (sf), while a MOVK into it may follow: one constant
+// built in pieces, as compilers emit it (64 if none).
+static u32 wide = 64;
+
 static u32 gen(void){
   u64 r = rnd(); u32 w = (u32)r, k = (u32)(r >> 32) % 100;
+  if (wide < 64 && (r >> 40 & 1)) {
+    u32 sf = wide >> 5, hw = (w >> 21 & 3) & (sf ? 3 : 1);
+    return (sf << 31) | 0x72800000u | (hw << 21) | (w & (0xffffu << 5)) | (wide & 31); }       // MOVK
+  wide = 64;
   if (k < 12) return rd((w & ~(0x3fu << 23)) | (0x22u << 23));                          // add/sub immediate
   if (k < 18) return rd((w & ~(0x3fu << 23)) | (0x24u << 23));                          // logical immediate
   if (k == 21) return rd(0xd29bd5a0);                                                   // MOVZ #0xdead (CSLINUX_BBJIT_INJECT's)
-  if (k < 22) return rd((w & ~(0x3fu << 23)) | (0x25u << 23));                          // move wide
+  if (k < 22) { u32 x = rd((w & ~(0x3fu << 23)) | (0x25u << 23));                     // move wide
+                wide = (x & 31) | (x >> 31) << 5; return x; }
   if (k < 27) return rd((w & ~(0x3fu << 23)) | ((0x26u | (w >> 31 & 1) * 0) << 23));     // bitfield
   if (k < 29) return rd((w & ~(0x3fu << 23)) | (0x27u << 23));                          // extract
   if (k < 34) return rd((w & ~(0x1fu << 24)) | (0x0au << 24));                          // logical shifted
