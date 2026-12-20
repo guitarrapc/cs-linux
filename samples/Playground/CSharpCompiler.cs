@@ -7,6 +7,7 @@ using ICSharpCode.Decompiler.Metadata;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Emit;
+using Microsoft.CodeAnalysis.Formatting;
 
 namespace Playground;
 
@@ -55,13 +56,15 @@ public sealed class CSharpCompiler
             global using System.Net.Http;
             global using System.Threading;
             global using System.Threading.Tasks;
+            global using static __Playground.Inspector;
             """, parse, path: "GlobalUsings.cs");
+        var inspector = CSharpSyntaxTree.ParseText(InspectorSource, parse, path: "Inspector.cs");
         var options = new CSharpCompilationOptions(OutputKind.ConsoleApplication,
             optimizationLevel: release ? OptimizationLevel.Release : OptimizationLevel.Debug,
             allowUnsafe: true,
             nullableContextOptions: NullableContextOptions.Enable,
             concurrentBuild: false);
-        var compilation = CSharpCompilation.Create(assemblyName, [tree, usings], _references, options);
+        var compilation = CSharpCompilation.Create(assemblyName, [tree, usings, inspector], _references, options);
         using var pe = new MemoryStream();
         EmitResult emit = compilation.Emit(pe);
         var diagnostics = emit.Diagnostics
@@ -96,7 +99,7 @@ public sealed class CSharpCompiler
         {
             var type = module.Metadata.GetTypeDefinition(handle);
             if (!type.GetDeclaringType().IsNil) continue; // nested types come with their outer type
-            if (module.Metadata.GetString(type.Name) == "<Module>") continue;
+            if (IsPlaygroundType(module.Metadata, type)) continue;
             disassembler.DisassembleType(module, handle);
             output.WriteLine();
         }
@@ -121,9 +124,142 @@ public sealed class CSharpCompiler
         var decompiler = new CSharpDecompiler(module, resolver, settings);
         var types = module.Metadata.TypeDefinitions
             .Where(h => module.Metadata.GetTypeDefinition(h).GetDeclaringType().IsNil)
-            .Where(h => module.Metadata.GetString(module.Metadata.GetTypeDefinition(h).Name) != "<Module>")
+            .Where(h => !IsPlaygroundType(module.Metadata, module.Metadata.GetTypeDefinition(h)))
             .ToList();
         return types.Count == 0 ? "" : decompiler.DecompileTypesAsString(types);
+    }
+
+    /// <summary>&lt;Module&gt; and the playground's own helpers (Dump, Inspect): not the program's.</summary>
+    private static bool IsPlaygroundType(MetadataReader md, TypeDefinition type)
+    {
+        var outer = type;
+        while (!outer.GetDeclaringType().IsNil) outer = md.GetTypeDefinition(outer.GetDeclaringType());
+        return md.GetString(type.Name) == "<Module>" || md.GetString(outer.Namespace) == HelperNamespace;
+    }
+
+    private const string HelperNamespace = "__Playground";
+
+    /// <summary>
+    /// Dump() and Inspect(), as SharpLab has them: they write a value to the standard output in a
+    /// frame the page shows as a box (RS title US type US text RS). They run in the guest.
+    /// </summary>
+    private const string InspectorSource = """
+        namespace __Playground
+        {
+            public static class Inspector
+            {
+                /// <summary>Shows the value in the output, and returns it.</summary>
+                public static T Dump<T>(this T value, string? title = null) { Write(title, typeof(T), value); return value; }
+
+                /// <summary>Shows the value in the output.</summary>
+                public static void Inspect(object? value, string? title = null) => Write(title, value?.GetType() ?? typeof(object), value);
+
+                private static void Write(string? title, System.Type declared, object? value)
+                {
+                    var type = value?.GetType() ?? declared;
+                    string text;
+                    try { text = Format(value, 0); }
+                    catch (System.Exception e) { text = "(" + e.GetType().Name + ": " + e.Message + ")"; }
+                    string name = Name(type);
+                    if (value is System.Collections.ICollection c) name += " (" + c.Count + (c.Count == 1 ? " item)" : " items)");
+                    System.Console.Out.Write("\u001e" + Clean(title ?? "") + "\u001f" + Clean(name) + "\u001f" + Clean(text) + "\u001e\n");
+                }
+
+                private static string Clean(string s) => s.Replace('\u001e', ' ').Replace('\u001f', ' ');
+
+                private static string Format(object? value, int depth)
+                {
+                    if (value is null) return "null";
+                    if (value is string s) return depth == 0 ? s : "\"" + s + "\"";
+                    if (value is char ch) return "'" + ch + "'";
+                    if (value is bool b) return b ? "true" : "false";
+                    var type = value.GetType();
+                    if (type.IsPrimitive || type.IsEnum || value is decimal || value is System.DateTime || value is System.DateTimeOffset || value is System.TimeSpan || value is System.Guid)
+                        return System.Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                    if (value is System.Collections.IEnumerable items && depth < 2)
+                    {
+                        var parts = new System.Collections.Generic.List<string>();
+                        foreach (var item in items)
+                        {
+                            if (parts.Count == 100) { parts.Add("…"); break; }
+                            parts.Add(Format(item, depth + 1));
+                        }
+                        return depth == 0 ? string.Join("\n", parts) : "[" + string.Join(", ", parts) + "]";
+                    }
+                    string? own = value.ToString();
+                    if (own != type.ToString() || depth >= 2) return own ?? "";
+                    // No ToString of its own: its public properties and fields.
+                    var members = new System.Collections.Generic.List<string>();
+                    foreach (var p in type.GetProperties())
+                        if (p.GetIndexParameters().Length == 0 && p.CanRead) members.Add(p.Name + " = " + Format(p.GetValue(value), depth + 1));
+                    foreach (var f in type.GetFields())
+                        if (!f.IsStatic) members.Add(f.Name + " = " + Format(f.GetValue(value), depth + 1));
+                    return members.Count == 0 ? Name(type) : depth == 0 ? string.Join("\n", members) : "{ " + string.Join(", ", members) + " }";
+                }
+
+                private static string Name(System.Type type)
+                {
+                    if (type.IsArray) return Name(type.GetElementType()!) + "[" + new string(',', type.GetArrayRank() - 1) + "]";
+                    var nullable = System.Nullable.GetUnderlyingType(type);
+                    if (nullable is not null) return Name(nullable) + "?";
+                    if (type.Name.StartsWith("<>f__AnonymousType", System.StringComparison.Ordinal)) return "anonymous type";
+                    string? keyword = System.Type.GetTypeCode(type) switch
+                    {
+                        System.TypeCode.Boolean => "bool", System.TypeCode.Char => "char", System.TypeCode.SByte => "sbyte", System.TypeCode.Byte => "byte",
+                        System.TypeCode.Int16 => "short", System.TypeCode.UInt16 => "ushort", System.TypeCode.Int32 => "int", System.TypeCode.UInt32 => "uint",
+                        System.TypeCode.Int64 => "long", System.TypeCode.UInt64 => "ulong", System.TypeCode.Single => "float", System.TypeCode.Double => "double",
+                        System.TypeCode.Decimal => "decimal", System.TypeCode.String => "string", _ => null,
+                    };
+                    if (keyword is not null && !type.IsEnum) return keyword;
+                    if (type == typeof(object)) return "object";
+                    if (!type.IsGenericType) return type.Name;
+                    string name = type.Name;
+                    int tick = name.IndexOf('`');
+                    if (tick >= 0) name = name[..tick];
+                    var args = new System.Collections.Generic.List<string>();
+                    foreach (var a in type.GetGenericArguments()) args.Add(Name(a));
+                    return name + "<" + string.Join(", ", args) + ">";
+                }
+            }
+        }
+        """;
+
+    /// <summary>The program as Roslyn's formatter lays it out, or the syntax errors that keep it from formatting.</summary>
+    public (string Text, IReadOnlyList<Diagnostic> Errors) Format(string source)
+    {
+        var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion), path: "Program.cs");
+        var errors = tree.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Select(ToDiagnostic).ToList();
+        if (errors.Count > 0) return (source, errors);
+        using var workspace = new AdhocWorkspace();
+        var options = workspace.Options.WithChangedOption(FormattingOptions.NewLine, LanguageNames.CSharp, "\n");
+        var formatted = Formatter.Format(tree.GetRoot(), workspace, options).ToFullString();
+        return (formatted, []);
+    }
+
+    /// <summary>The program's syntax tree as Roslyn parsed it: nodes, tokens and their spans.</summary>
+    public static string SyntaxTreeText(string source)
+    {
+        var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion), path: "Program.cs");
+        var sb = new System.Text.StringBuilder();
+        void Walk(SyntaxNodeOrToken item, int depth)
+        {
+            sb.Append(' ', depth * 2);
+            var span = item.Span;
+            if (item.IsNode)
+            {
+                sb.Append(item.Kind()).Append(" [").Append(span.Start).Append("..").Append(span.End).Append(")\n");
+                foreach (var child in item.ChildNodesAndTokens()) Walk(child, depth + 1);
+            }
+            else
+            {
+                var token = item.AsToken();
+                sb.Append(token.Kind()).Append(" [").Append(span.Start).Append("..").Append(span.End).Append(')');
+                if (token.Text.Length > 0) sb.Append(' ').Append(System.Text.Json.JsonSerializer.Serialize(token.Text, PlaygroundStrings.Default.String));
+                sb.Append('\n');
+            }
+        }
+        Walk(tree.GetRoot(), 0);
+        return sb.ToString();
     }
 
     /// <summary>The names of the assembly's types as the JIT names them (Namespace.Outer+Nested), without &lt;Module&gt;.</summary>
@@ -136,7 +272,7 @@ public sealed class CSharpCompiler
         {
             var type = md.GetTypeDefinition(handle);
             string name = md.GetString(type.Name);
-            if (name == "<Module>") continue;
+            if (IsPlaygroundType(md, type)) continue;
             for (var outer = type.GetDeclaringType(); !outer.IsNil; outer = md.GetTypeDefinition(outer).GetDeclaringType())
             {
                 type = md.GetTypeDefinition(outer);
@@ -173,3 +309,6 @@ public sealed class CSharpCompiler
         return kept.Length == 0 ? "; no method of the program was compiled" : kept.ToString().TrimEnd() + "\n";
     }
 }
+
+[System.Text.Json.Serialization.JsonSerializable(typeof(string))]
+internal sealed partial class PlaygroundStrings : System.Text.Json.Serialization.JsonSerializerContext;

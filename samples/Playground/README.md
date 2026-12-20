@@ -10,8 +10,15 @@ after the run.
 ```sh
 cd samples/Playground
 dotnet run -c Release
-# open http://localhost:5000
+# open http://localhost:5000 (C#), http://localhost:5000/go/ (Go), http://localhost:5000/about/
 ```
+
+The C# page is laid out like SharpLab (code on the left, results on the
+right, with Run, Syntax tree, IL, C#, Lowered C# and JIT Asm, Debug or
+Release); the Go page like the Go Playground (Run, Format, Share and
+examples over an output pane). Both have Format (Roslyn's formatter for C#,
+`gofmt` for Go), examples, syntax highlighting and error marks in the editor,
+and a resizable split. The About page explains how a run works.
 
 The first start pulls `mcr.microsoft.com/dotnet/runtime:11.0` (about 80 MB)
 into cs-linux's image cache. Go is offered when the host has a `go` command.
@@ -63,14 +70,16 @@ does (files, processes, a `reboot`) is seen by the next one.
 
 | View | C# | Go |
 | --- | --- | --- |
-| Run | the program's output, exit code and timings | the same |
+| Run | the program's output, exit code and timings; `value.Dump()` and `Inspect(value)` show a value in a box | the same |
+| Syntax tree | the nodes and tokens Roslyn parsed, with their spans | |
 | IL | the program's types disassembled (ICSharpCode.Decompiler) | |
 | C# | the assembly decompiled back to C# | |
 | C# (lowered) | decompiled as C# 1: lambdas, async methods, iterators and patterns as the compiler rewrote them | |
 | JIT Asm (arm64) | the guest's .NET JIT listing (`DOTNET_JitDisasm`) for the program's methods, compiled without running them | |
 | Asm (arm64) | | `go build -gcflags=-S` for the program's package |
 
-The views other than Run follow the code as it is typed. The program, the
+The views other than Run follow the code as it is typed. Ctrl+Enter (Go:
+Shift+Enter too) runs, Shift+Alt+F formats. The program, the
 language, the view and the build are in the page's URL, so a link (Share)
 reopens it.
 

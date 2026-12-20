@@ -49,4 +49,17 @@ v=$(jq -n '{language: "csharp", code: "static int Add(int a, int b) => a + b;", 
   curl -fsS -H 'Content-Type: application/json' -d @- "$url/api/view")
 echo "$v" | jq -r .text | head -30
 expect "$v" '.text | contains("Assembly listing for method Program:<<Main>$>g__Add") and contains("add     w0, w0, w1")' true
+
+r=$(run csharp 'new[] { 1, 2 }.Dump("xs");')
+expect "$r" .run.stdout $'\x1exs\x1fint[] (2 items)\x1f1\n2\x1e'
+f=$(jq -n '{language: "csharp", code: "if(true){Console.WriteLine( 1 );}", release: false}' |
+  curl -fsS -H 'Content-Type: application/json' -d @- "$url/api/format")
+expect "$f" .text 'if (true) { Console.WriteLine(1); }'
+v=$(jq -n '{language: "csharp", code: "Console.WriteLine(1);", release: false, view: "syntax"}' |
+  curl -fsS -H 'Content-Type: application/json' -d @- "$url/api/view")
+expect "$v" '.text | contains("IdentifierToken [0..7) \"Console\"")' true
+v=$(jq -n '{language: "go", code: "package main\n\nfunc main() { println(1) }\n", release: false, view: "asm"}' |
+  curl -fsS -H 'Content-Type: application/json' -d @- "$url/api/view")
+expect "$v" '.text | contains("main.main STEXT") and contains("\tRET\t")' true
+for page in / /go/ /about/; do curl -fsS -o /dev/null "$url$page"; done
 echo "playground smoke test passed"

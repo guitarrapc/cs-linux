@@ -3,45 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>cs-linux playground</title>
-<link rel="stylesheet" href="playground.css">
+<title>C# playground · cs-linux</title>
+<link rel="stylesheet" href="/playground.css">
 </head>
-<body>
-<header>
-  <h1>cs-linux playground</h1>
-  <label>Language
-    <select id="language">
-      <option value="csharp">C#</option>
-      <option value="go">Go</option>
-    </select>
-  </label>
-  <label>Build
-    <select id="build">
-      <option value="debug">Debug</option>
-      <option value="release">Release</option>
-    </select>
-  </label>
-  <label>View
-    <select id="view"></select>
-  </label>
-  <button id="run" title="Run (Ctrl+Enter)">Run</button>
-  <button id="format" title="gofmt">Format</button>
-  <button id="share" title="Copy a link to this program">Share</button>
+<body class="cs-page">
+<header class="cs-bar">
+  <a class="cs-title" href="/">C# playground <small>on cs-linux</small></a>
+  <select id="examples" aria-label="Examples"></select>
   <span id="status" class="status"></span>
+  <nav class="cs-nav"><a href="/go/">Go</a><a href="/about/">About</a></nav>
 </header>
-<main>
-  <section class="pane editor-pane">
-    <div class="editor">
-      <pre id="gutter" aria-hidden="true"></pre>
-      <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+<main class="cs-main" id="split">
+  <section class="cs-pane">
+    <div class="cs-pane-head">
+      <span class="cs-label">Code</span>
+      <span class="cs-chip">C# preview</span>
+      <span class="spacer"></span>
+      <button id="run" class="cs-primary" title="Run (Ctrl+Enter)">Run ▶</button>
+      <button id="format" title="Format with Roslyn (Shift+Alt+F)">Format</button>
+      <button id="share" title="Copy a link to this program">Share</button>
     </div>
-    <ul id="diagnostics"></ul>
+    <div id="editor"></div>
+    <ul id="diagnostics" class="diagnostics"></ul>
   </section>
-  <section class="pane output-pane">
-    <pre id="output"></pre>
+  <div class="cs-handle" id="handle" role="separator" aria-orientation="vertical"></div>
+  <section class="cs-pane">
+    <div class="cs-pane-head">
+      <span class="cs-label">Results</span>
+      <div id="views" class="segmented" role="tablist"></div>
+      <span class="spacer"></span>
+      <div id="build" class="segmented small" role="radiogroup" aria-label="Build">
+        <button data-value="debug">Debug</button><button data-value="release">Release</button>
+      </div>
+    </div>
+    <div id="output" class="cs-output"></div>
     <footer id="timing"></footer>
   </section>
 </main>
-<script src="playground.js"></script>
+<script src="/editor.js"></script>
+<script src="/csharp.js"></script>
 </body>
 </html>
