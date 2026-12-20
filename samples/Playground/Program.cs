@@ -21,6 +21,7 @@ var log = app.Logger;
 var csharp = new CSharpCompiler();
 var goCommand = GoCompiler.Find();
 var go = goCommand is null ? null : new GoCompiler(goCommand, Path.Combine(Path.GetTempPath(), "pg-gocache"));
+var goVersion = go?.Version();
 var state = new PlaygroundState();
 
 // The sandboxes get ready in the background: pulling the image and warming the runner take a while.
@@ -51,10 +52,12 @@ app.UseStaticFiles();
 app.MapGet("/api/status", () => new StatusResponse(
     new LanguageStatus(state.Dotnet is not null, state.DotnetError, image),
     new LanguageStatus(state.DotnetAsm is not null, state.DotnetAsmError, image),
-    new LanguageStatus(state.Go is not null, state.GoError, goCommand),
+    new LanguageStatus(state.Go is not null, state.GoError, goVersion),
     sandboxOptions.Jit, (int)sandboxOptions.Timeout.TotalSeconds));
 
 app.MapGet("/api/sample/{language}", (string language) => language == "go" ? Samples.Go : Samples.CSharp);
+app.MapGet("/api/examples/{language}", (string language) => (language == "go" ? Samples.GoExamples : Samples.CSharpExamples)
+    .Select(e => new Example(e.Name, e.Code)).ToArray());
 
 app.MapPost("/api/run", async (RunRequest req, CancellationToken ct) =>
 {
@@ -81,6 +84,7 @@ app.MapPost("/api/view", async (ViewRequest req, CancellationToken ct) =>
         var (text, errors) = await go.AssemblyAsync(req.Code, ct);
         return new ViewResponse(text, errors);
     }
+    if (req.View == "syntax") return new ViewResponse(CSharpCompiler.SyntaxTreeText(req.Code), []);
     var compiled = csharp.Compile(req.Code, req.Release);
     if (!compiled.Success) return new ViewResponse("", compiled.Diagnostics);
     if (req.View == "jitasm")
@@ -104,7 +108,12 @@ app.MapPost("/api/view", async (ViewRequest req, CancellationToken ct) =>
 
 app.MapPost("/api/format", async (RunRequest req, CancellationToken ct) =>
 {
-    if (req.Language != "go" || go is null) return new ViewResponse(req.Code, []);
+    if (req.Language != "go")
+    {
+        var (formatted, syntaxErrors) = csharp.Format(req.Code);
+        return new ViewResponse(formatted, syntaxErrors);
+    }
+    if (go is null) return new ViewResponse(req.Code, Unavailable(state.GoError).Diagnostics);
     var (text, errors) = await go.FormatAsync(req.Code, ct);
     return new ViewResponse(text, errors);
 });
@@ -125,6 +134,7 @@ record ViewRequest(string Language, string Code, bool Release, string View);
 record RunOutput(string Stdout, string Stderr, int? ExitCode, string? Error, double ElapsedMs, double RestoreMs);
 record RunResponse(IReadOnlyList<Diagnostic> Diagnostics, double CompileMs, RunOutput? Run);
 record ViewResponse(string Text, IReadOnlyList<Diagnostic> Diagnostics);
+record Example(string Name, string Code);
 record LanguageStatus(bool Ready, string? Error, string? Detail);
 record StatusResponse(LanguageStatus CSharp, LanguageStatus CSharpJitAsm, LanguageStatus Go, GuestJit Jit, int TimeoutSeconds);
 
@@ -134,4 +144,5 @@ record StatusResponse(LanguageStatus CSharp, LanguageStatus CSharpJitAsm, Langua
 [JsonSerializable(typeof(RunResponse))]
 [JsonSerializable(typeof(ViewResponse))]
 [JsonSerializable(typeof(StatusResponse))]
+[JsonSerializable(typeof(Example[]))]
 partial class PlaygroundJson : JsonSerializerContext;

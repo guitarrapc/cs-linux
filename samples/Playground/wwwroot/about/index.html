@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About · cs-linux playground</title>
+<link rel="stylesheet" href="/playground.css">
+</head>
+<body class="about-page">
+<header>
+  <strong>cs-linux playground</strong>
+  <a href="/">C#</a>
+  <a href="/go/">Go</a>
+</header>
+<article>
+<h1>About the playground</h1>
+<p>
+  This playground runs C# and Go programs in <a href="https://github.com/guitarrapc/cs-linux">cs-linux</a>:
+  a Linux machine (an arm64 CPU, the Linux kernel built to WebAssembly and translated to C#)
+  that runs inside this .NET process. There is no container runtime, no virtual machine
+  manager and no other server behind it.
+</p>
+
+<h2>What happens when you press Run</h2>
+<pre class="diagram">browser ── your program ──▶ playground (ASP.NET Core)
+  │
+  │ 1. compile on the host
+  │      C#: Roslyn, in process
+  │      Go: go build, GOOS=linux GOARCH=arm64
+  ▼
+2. restore a saved machine (a snapshot): a new one for each run
+  │
+  │ 3. hand the program over, run it as an unprivileged user
+  ▼
+4. stdout, stderr, exit code ──▶ browser; the machine is thrown away</pre>
+<ol>
+  <li><strong>Compile on the host.</strong> Compiling inside the guest would take minutes,
+    because the guest's CPU is emulated. The host compiles in milliseconds, as the Go Playground does.
+    C# is compiled with Roslyn against .NET 11's reference assemblies; Go is built as a static
+    linux/arm64 binary with cgo off and the module proxy off, so only the standard library can be imported.</li>
+  <li><strong>Restore a snapshot.</strong> When the playground starts, it boots a machine once and saves it.
+    For Go that is the bare base system. For C# it is the <code>mcr.microsoft.com/dotnet/runtime:11.0</code>
+    image with a small runner already started and warmed up (the loader, the console, LINQ and string
+    formatting are compiled by the guest's JIT before the save). Restoring takes tens of milliseconds,
+    so a C# program does not pay for starting the .NET runtime.</li>
+  <li><strong>Run.</strong> Go binaries run as <code>nobody</code>. A C# assembly is given to the waiting runner,
+    which loads it into an <code>AssemblyLoadContext</code> and calls its entry point as the user <code>app</code>.</li>
+  <li><strong>Throw it away.</strong> Every run gets a machine of its own. Files written, processes started,
+    or a <code>reboot</code> are never seen by the next run.</li>
+</ol>
+
+<h2>The C# views</h2>
+<table>
+  <tr><th>Run</th><td>The program's output. <code>value.Dump()</code> and <code>Inspect(value)</code> show a value in a box.</td></tr>
+  <tr><th>Syntax tree</th><td>The nodes and tokens Roslyn parsed, with their spans.</td></tr>
+  <tr><th>IL</th><td>The compiled types, disassembled with ICSharpCode.Decompiler.</td></tr>
+  <tr><th>C# / Lowered C#</th><td>The assembly decompiled back to C#; lowered shows lambdas, async methods, iterators and patterns as the compiler rewrote them.</td></tr>
+  <tr><th>JIT Asm (arm64)</th><td>What the guest's real .NET JIT made of each method, on its emulated arm64 CPU (<code>DOTNET_JitDisasm</code>), without running the program.</td></tr>
+</table>
+<p>Debug and Release choose the compiler's optimizations, and with them the JIT's. Format lays the code out with Roslyn's formatter
+  (Go: <code>gofmt</code>). Ctrl+Enter runs, Shift+Alt+F formats.</p>
+
+<h2>The sandbox</h2>
+<ul>
+  <li>The machine has no network, no mounts and no access to the host's files or programs.</li>
+  <li>The program runs as an unprivileged guest user, so it cannot reboot the guest or change the kernel's settings.</li>
+  <li>A run has a time limit and an output limit (<span id="limits">15 s</span> and 64 KiB by default);
+    past them the program is killed and its machine dropped.</li>
+  <li>The guest's CPU is <span id="jit">interpreted by default</span>. A just-in-time mode is faster, but it has the host
+    compile machine code chosen by the guest's program, which is more attack surface for untrusted code.</li>
+</ul>
+<p class="muted">This is a sample of the CsLinux library (<code>samples/Playground</code>), not a hardened service.
+  Its source and its numbers are in the sample's README.</p>
+</article>
+<script>
+fetch("/api/status").then((r) => r.json()).then((s) => {
+  document.getElementById("limits").textContent = `${s.timeoutSeconds} s`;
+  document.getElementById("jit").textContent = s.jit === "None" ? "interpreted here" : `run with the ${s.jit} JIT here`;
+}).catch(() => {});
+</script>
+</body>
+</html>

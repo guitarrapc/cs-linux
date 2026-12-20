@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go playground · cs-linux</title>
+<link rel="stylesheet" href="/playground.css">
+</head>
+<body class="go-page">
+<header class="go-bar">
+  <a class="go-title" href="/go/">Go playground <small>on cs-linux</small></a>
+  <div class="go-actions">
+    <button id="run" class="go-primary" title="Run (Shift+Enter)">Run</button>
+    <button id="format" title="gofmt (Shift+Alt+F)">Format</button>
+    <button id="share" title="Make a link to this program">Share</button>
+    <input id="share-url" type="text" readonly hidden aria-label="Link to this program">
+    <select id="examples" aria-label="Examples"></select>
+    <select id="output-kind" aria-label="Output">
+      <option value="run">Output</option>
+      <option value="asm">Assembly (arm64)</option>
+    </select>
+    <span id="version" class="go-version" title="The host's go command builds for linux/arm64"></span>
+  </div>
+  <nav class="go-nav"><a href="/">C#</a><a href="/about/">About</a></nav>
+</header>
+<main class="go-main" id="split">
+  <div id="editor"></div>
+  <div class="go-handle" id="handle" role="separator" aria-orientation="horizontal"></div>
+  <section class="go-output">
+    <pre id="output"></pre>
+    <footer id="timing"></footer>
+  </section>
+</main>
+<script src="/editor.js"></script>
+<script src="/go.js"></script>
+</body>
+</html>

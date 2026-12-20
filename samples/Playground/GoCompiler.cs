@@ -19,6 +19,24 @@ public sealed partial class GoCompiler(string goCommand, string cacheDirectory)
         return null;
     }
 
+    /// <summary>The go command's version, such as go1.24.7.</summary>
+    public string Version()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(goCommand, ["env", "GOVERSION"]) { RedirectStandardOutput = true, RedirectStandardError = true };
+            psi.Environment["GOTOOLCHAIN"] = "local";
+            using var p = Process.Start(psi)!;
+            string version = p.StandardOutput.ReadToEnd().Trim();
+            p.WaitForExit();
+            return p.ExitCode == 0 && version.Length > 0 ? version : "go";
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return "go";
+        }
+    }
+
     public async Task<CompileResult> BuildAsync(string source, CancellationToken ct)
     {
         var start = Stopwatch.GetTimestamp();
@@ -47,12 +65,15 @@ public sealed partial class GoCompiler(string goCommand, string cacheDirectory)
             await File.WriteAllTextAsync(Path.Combine(dir.FullName, "go.mod"), "module play\n\ngo 1.22\n", ct);
             var (code, _, err) = await GoAsync(dir.FullName, ct, "build", "-trimpath", "-gcflags=-S", "-o", "prog", ".");
             if (code != 0) return ("", ParseErrors(err));
-            // Leave out the data symbols and the PCDATA/FUNCDATA bookkeeping.
-            var lines = err.Split('\n')
-                .Where(l => !l.StartsWith("# ", StringComparison.Ordinal))
-                .Where(l => !l.Contains("PCDATA", StringComparison.Ordinal) && !l.Contains("FUNCDATA", StringComparison.Ordinal))
-                .Where(l => !l.StartsWith('\t') || !(l.TrimStart().StartsWith("0x", StringComparison.Ordinal) || l.TrimStart().StartsWith("rel ", StringComparison.Ordinal)))
-                .Where(l => !Regex.IsMatch(l, @"^\S+ S(RODATA|DATA|BSS|NOPTRDATA)"));
+            // Only the functions (STEXT) and their instructions: not the data symbols, the hex dumps,
+            // the relocations or the PCDATA/FUNCDATA bookkeeping.
+            var lines = new List<string>();
+            foreach (var l in err.Split('\n'))
+            {
+                if (Regex.IsMatch(l, @"^\S+ STEXT")) { if (lines.Count > 0) lines.Add(""); lines.Add(l); }
+                else if (Regex.IsMatch(l, @"^\t0x[0-9a-f]+ \d+ \(") && !l.Contains("\tPCDATA\t", StringComparison.Ordinal) && !l.Contains("\tFUNCDATA\t", StringComparison.Ordinal))
+                    lines.Add(l.Replace("(play/", "(", StringComparison.Ordinal));
+            }
             return (string.Join('\n', lines), []);
         }
         finally
