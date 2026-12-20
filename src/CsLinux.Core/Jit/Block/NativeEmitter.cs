@@ -283,6 +283,10 @@ internal sealed partial class NativeEmitter
     }
 
     /// <summary>The guest registers an instruction may write: rd (Rt), and for a load or store Rt2, a written-back base and a status register.</summary>
+    /// <summary>Whether w is a MOVK into guest register rd of the same width (sf).</summary>
+    private static bool MovK(uint w, int rd, bool sf) =>
+        Bits(w, 30, 29) == 3 && (int)(w & 31) == rd && (Bits(w, 31, 31) == 1) == sf && (sf || Bits(w, 22, 22) == 0);
+
     private static uint Writes(in Insn i)
     {
         uint m = 1u << (int)(i.W & 31);
@@ -1428,8 +1432,18 @@ internal sealed partial class NativeEmitter
                 }
                 else
                 {
+                    // The MOVKs into the same register that follow make one constant with it (a
+                    // 32- or 64-bit constant is MOVZ or MOVN and up to three MOVKs): one mov.
                     ulong v = opc == 0 ? ~imm : imm;
-                    a.MovImm(R.Rax, sf ? v : (uint)v);
+                    if (!sf) v = (uint)v;
+                    while (_k + 1 < _n && _insns[_k + 1] is { Op: Op.MovWide } next && MovK(next.W, rd, sf))
+                    {
+                        int s = 16 * (int)Bits(next.W, 22, 21);
+                        v = v & ~(0xffffUL << s) | (ulong)Bits(next.W, 20, 5) << s;
+                        _cur = _insns[++_k];
+                    }
+                    StConst(rd, v, R.Rax);
+                    break;
                 }
                 St(rd, R.Rax);
                 break;
