@@ -1,0 +1,155 @@
+name: perf
+
+# Performance regression checks (scripts/bench/regress.sh): the embedded programs of
+# scripts/bench/embed/cs built against two commits and run on one runner in turns, as NativeAOT
+# and under the JIT (an app's PackageReference: what the CLI's NativeAOT does not show, as with
+# #271, where the kernel's interpreter ran 3 times slower under the JIT only). Rows: a machine's
+# first result (template and booting), CPU-bound guest work (interpreter and block JIT), and a
+# Lambda Web Function's cold start (restore httpd, the first HTTP 200).
+#
+# - pull request touching the library, the bench or this file: head against the base; fails when
+#   a row is slower by more than 15% (twice confirmed).
+# - nightly (19:00 UTC, 04:00 JST): main against main a day before and against the newest release;
+#   posts the tables on the "Nightly performance" issue and opens (or comments on) a
+#   "Performance regression on main" issue when a row is slower.
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "scripts/bench/regress.sh"
+      - "scripts/bench/embed/cs/**"
+      - "Directory.Build.props"
+      - "Directory.Packages.props"
+      - "global.json"
+      - ".github/workflows/perf.yml"
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base commit or ref (default: as the nightly)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  regress:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, runner: ubuntu-26.04 }
+          # What Lambda Web Functions (Graviton) and other arm64 hosts run.
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
+    name: regress (${{ matrix.rid }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Pull request against its base
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o pipefail
+          REGRESS_OUT=pr.md scripts/bench/regress.sh --base "$BASE" -n 5 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: main against a day before and the newest release
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          BASE_INPUT: ${{ inputs.base }}
+        run: |
+          set -o pipefail
+          status=0
+          if [ -n "$BASE_INPUT" ]; then
+            bases="$BASE_INPUT"
+          else
+            day=$(git rev-list -1 --before="24 hours ago" HEAD)
+            release=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
+            bases=""
+            [ -n "$day" ] && [ "$(git rev-parse "$day")" != "$(git rev-parse HEAD)" ] && bases="$day"
+            [ -n "$release" ] && bases="$bases $release"
+          fi
+          i=0
+          for base in $bases; do
+            i=$((i + 1))
+            REGRESS_OUT=nightly-$i.md scripts/bench/regress.sh --base "$base" -n 5 | tee -a "$GITHUB_STEP_SUMMARY" || status=1
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
+          [ $i -gt 0 ] || echo "no commit since a day before and no release: nothing to compare" | tee nightly-1.md
+          echo "$status" > nightly-status
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ always() && github.event_name != 'pull_request' }}
+        with:
+          name: perf-${{ matrix.rid }}
+          path: |
+            nightly-*.md
+            nightly-status
+          if-no-files-found: ignore
+
+  # The nightly's tables as comments on one issue (the trend, readable without artifacts), and an
+  # issue when a row regressed.
+  report:
+    needs: regress
+    if: ${{ always() && github.event_name != 'pull_request' }}
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: perf-*
+      - name: Post the tables, open an issue on a regression
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          RESULT: ${{ needs.regress.result }}
+        run: |
+          body="Nightly run $RUN at ${SHA:0:7} ($(date -u +%Y-%m-%d))"
+          regressed=""
+          for dir in perf-*; do
+            [ -d "$dir" ] || continue
+            body="$body"$'\n\n'"### ${dir#perf-}"
+            for f in "$dir"/nightly-*.md; do [ -f "$f" ] && body="$body"$'\n\n'"$(cat "$f")"; done
+            [ "$(cat "$dir/nightly-status" 2>/dev/null || echo 1)" = 0 ] || regressed="$regressed ${dir#perf-}"
+          done
+          [ "$RESULT" = success ] || regressed="${regressed:- (a job failed)}"
+          find_issue() { gh api "repos/$REPO/issues?state=open&per_page=100" --jq ".[] | select(.pull_request == null and .title == \"$1\") | .number" | head -1; }
+          trend=$(find_issue "Nightly performance")
+          if [ -z "$trend" ]; then
+            trend=$(gh api "repos/$REPO/issues" -f title="Nightly performance" \
+              -f body="The nightly perf run (.github/workflows/perf.yml, scripts/bench/regress.sh) posts its tables here: main against main a day before and against the newest release, per runner. Keep this issue open." --jq .number)
+          fi
+          gh api "repos/$REPO/issues/$trend/comments" -f body="$body" >/dev/null
+          if [ -n "$regressed" ]; then
+            title="Performance regression on main"
+            msg="A row is slower by more than the threshold on:$regressed."$'\n\n'"$body"
+            open=$(find_issue "$title")
+            if [ -n "$open" ]; then
+              gh api "repos/$REPO/issues/$open/comments" -f body="$msg" >/dev/null
+            else
+              gh api "repos/$REPO/issues" -f title="$title" -f body="$msg" >/dev/null
+            fi
+          fi
