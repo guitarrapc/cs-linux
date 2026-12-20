@@ -535,11 +535,13 @@ when a row is slower by more than 15% and 3 ms, in both its time and the process
 after a second set of runs confirms it. Every night (04:00 JST) main is compared with main a day
 before and with the newest release; the tables go to the issue "Nightly performance", and a
 slower row opens (or comments on) "Performance regression on main". The check came from
-LinuxWasm2Cs 0.20.0 (#271): the CLI's NativeAOT ran as before, but under the JIT the kernel's
-`kw_run` was compiled with MinOpts and called its memory-access helper 1,260 times instead of
-inlining it, and the interpreter ran 3 times slower (`cpu-interp`, jit: 3.07 s before, 9.16 s
-after; `boot`: 144 -> 314 ms). linuxwasm2cs's CI counts such calls statically
-(`scripts/minopts-calls`).
+LinuxWasm2Cs 0.20.0 (#271): the CLI's NativeAOT ran as before, but under the JIT the interpreter
+ran 3 times slower (`cpu-interp`, jit: 3.07 s before, 9.16 s after; `boot`: 144 -> 314 ms). There
+the kernel runs the package's ReadyToRun code, and crossgen2 does not inline across assemblies
+outside one version bubble, so the wasm64 kernel's memory-access helper (`W.Ea64G`, in
+Wasm2Cs.Runtime) stayed a call in `kw_run` (1,260 of them). On a RID without the package's
+ReadyToRun code the same happens through MinOpts (methods past the JIT's size limits are not
+optimized); linuxwasm2cs's CI counts those calls statically (`scripts/minopts-calls`).
 
 ```sh
 scripts/bench/regress.sh                          # the working tree against origin/main
