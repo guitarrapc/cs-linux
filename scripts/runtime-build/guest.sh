@@ -132,6 +132,8 @@ if [ "$code" = 0 ] && [ -s "$dir/tests" ]; then
     pkill -f "MSBuild.dll|VBCSCompiler" 2>/dev/null || true
     echo "runtime-test $lib: $(( $(now) - t )) s, exit $tc"
     grep -a -E "Total: [0-9]+|Tests run:|\[FAIL\]|error :" "/w/test-$lib.log" | grep -v -E "^ +at " | head -30 || true
+    # A failed test's message and the top of its stack (xunit prints them under the [FAIL] line).
+    [ "$tc" = 0 ] || grep -a -A30 "\[FAIL\]" "/w/test-$lib.log" | cut -c1-300 | head -150 || true
     [ "$tc" = 0 ] || { tail -20 "/w/test-$lib.log"; code=1; }
   done
 fi
