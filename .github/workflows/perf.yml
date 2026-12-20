@@ -91,7 +91,10 @@ jobs:
           i=0
           for base in $bases; do
             i=$((i + 1))
-            REGRESS_OUT=nightly-$i.md scripts/bench/regress.sh --base "$base" -n 5 | tee -a "$GITHUB_STEP_SUMMARY" || status=1
+            # 1: a row is slower; 2: not compared (a side did not build), not a regression.
+            rc=0
+            REGRESS_OUT=nightly-$i.md scripts/bench/regress.sh --base "$base" -n 5 | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+            if [ $rc = 2 ]; then echo "::warning::not compared with $base"; elif [ $rc != 0 ]; then status=1; fi
             echo >> "$GITHUB_STEP_SUMMARY"
           done
           [ $i -gt 0 ] || echo "no commit since a day before and no release: nothing to compare" | tee nightly-1.md
