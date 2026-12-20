@@ -55,7 +55,7 @@ What the block JIT runs as machine code, and what it leaves to kwemu:
 | --- | --- |
 | Kernel | unkernel's Linux release kernel (the version is in [docs/comparison](comparison/README.md)), one CPU, or the SMP kernel with `--cpus 2`-`16` |
 | Processor | AArch64. The guest sees `asimd asimddp aes sha1 sha2 sha512 crc32 atomics jscvt` (no SVE, no `rdm`) |
-| Memory | up to 4 GiB (`-m`); no swap (`swapon` answers ENOSYS) |
+| Memory | up to 64 GiB (`-m`; the wasm64 kernel, LinuxWasm2Cs 0.20.0 on: 4 GiB before); no swap (`swapon` answers ENOSYS) |
 | Images | OCI images for linux/arm64 (`--image`, `cslinux run`, `pull`, `load`), unkernel's Debian and Alpine (`--distro`); linux/amd64 images do not run |
 | Devices | block devices, 9p host directories, the user-mode network, vsock; with `--display`: framebuffer, keyboard and pointer, sound, virtio-gpu (2D, 3D through the viewer's WebGL2), VA-API through the viewer's WebCodecs |
 | Not in the kernel | KVM, virtio-balloon (free memory goes back with `--trim` instead), UDP-Lite |
@@ -99,7 +99,7 @@ go-linux and Rulidot: [comparison/speed.md](comparison/speed.md).
 - **Speed.** The guest's processor is emulated: with `--jit=block` compute-bound code runs several
   times slower than on the host (about 7-10x on FeatherQR; [speed.md](speed.md#benchmarks)).
   Browsers are usable on light pages; a page's main thread is the limit.
-- **Memory.** 4 GiB at most and no swap: large parallel builds need fewer MSBuild nodes (`/m:3`).
+- **Memory.** No swap: give a large parallel build enough memory (`-m`, up to 64 GiB) or fewer MSBuild nodes (`/m:3`).
 - **Host network from the guest.** Nothing unless `--allow` names it; through a host that reaches
   the internet only by an HTTP proxy, `--proxy` carries TCP but not UDP.
 - **Unix sockets** through `DialAsync` are untested (as in go-linux).

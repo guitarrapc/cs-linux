@@ -121,7 +121,7 @@ public sealed class MachineSnapshot
         string digest = KernelDigestFor(Cpus);
         if (Kernel != digest)
             throw new InvalidDataException($"the snapshot was saved by another kernel build ({Kernel[..Math.Min(12, Kernel.Length)]}, this one is {digest[..12]})");
-        if (MemoryBytes < Machine.KernelImageBytesFor(Cpus) || MemoryBytes % 65536 != 0 || MemoryBytes > 1UL << 32)
+        if (MemoryBytes < Machine.KernelImageBytesFor(Cpus) || MemoryBytes % 65536 != 0 || MemoryBytes > Machine.MaxMemoryPages * 65536)
             throw new InvalidDataException($"the snapshot's memory size {MemoryBytes} is not one of this kernel");
         // The paths a restored machine detaches and removes in the guest: absolute, and not the root.
         foreach (var path in Mounts.Concat(Programs))
