@@ -7,7 +7,8 @@
 #
 #   [GOLINUX_SRC=path/to/go-linux] scripts/bench/embed.sh [-n RUNS]
 #
-# Rows: cs-linux NativeAOT and under the JIT (dotnet run's form: the published IL), each from a
+# Rows: cs-linux NativeAOT and under the JIT (dotnet run's form: the published IL, with the
+# package's ReadyToRun CsLinux.Core where it has one), each from a
 # boot template (the default; made by an untimed first run) and booting (CSLINUX_TEMPLATE=0);
 # go-linux, built against GOLINUX_SRC, when it is given.
 set -euo pipefail
@@ -28,6 +29,13 @@ rid=$(dotnet --info | sed -n 's/^ *RID: *//p' | head -1)
 
 dotnet publish "$here/embed/cs" -c Release -r "$rid" -p:PublishAot=true -o "$work/aot" >&2
 dotnet publish "$here/embed/cs" -c Release -r "$rid" --self-contained false -o "$work/jit" >&2
+# The CsLinux package carries CsLinux.Core compiled ahead of time (ReadyToRun) for linux-x64 and
+# linux-arm64, which an app under the JIT loads in place of the IL: the program gets the same.
+case "$rid" in
+  linux-x64|linux-arm64)
+    dotnet publish "$here/../../src/CsLinux.Core" -c Release -r "$rid" --self-contained false -p:PublishReadyToRun=true -o "$work/core-r2r" >&2
+    cp "$work/core-r2r/CsLinux.Core.dll" "$work/jit/" ;;
+esac
 rows=("cs-linux NativeAOT|$work/aot/embed" "cs-linux JIT|$work/jit/embed")
 if [ -n "${GOLINUX_SRC:-}" ]; then
   mkdir -p "$work/go" && cp "$here/embed/go/main.go" "$work/go/"

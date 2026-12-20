@@ -40,7 +40,8 @@ internal sealed class VsockHost(Action<byte[]> deliver)
 
     private readonly object _lock = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly Dictionary<(uint Host, uint Guest), VsockConnection> _conns = [];
+    /// <summary>The connections by <see cref="Key"/>: a ulong, not a tuple, so that an app under the JIT has the dictionary's code precompiled.</summary>
+    private readonly Dictionary<ulong, VsockConnection> _conns = [];
     private readonly Dictionary<uint, Action<VsockConnection>> _listeners = [];
     private ulong _guestCid;
     private int _maxPayload = DefaultMaxPayload;
@@ -82,6 +83,7 @@ internal sealed class VsockHost(Action<byte[]> deliver)
     }
 
     /// <summary>Connects to a port the guest listens on, once the kernel's driver is up.</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
     public async Task<VsockConnection> DialAsync(uint guestPort, CancellationToken ct)
     {
         await _ready.Task.WaitAsync(ct).ConfigureAwait(false);
@@ -89,14 +91,14 @@ internal sealed class VsockHost(Action<byte[]> deliver)
         lock (_lock)
         {
             if (_closed) throw VsockException.Closed();
-            (uint, uint) key;
+            uint hostPort;
             do
             {
-                key = (_nextPort, guestPort);
+                hostPort = _nextPort;
                 _nextPort = _nextPort == uint.MaxValue ? FirstHostPort : _nextPort + 1;
-            } while (_conns.ContainsKey(key));
-            c = new VsockConnection(this, key.Item1, guestPort, _guestCid, _maxPayload, connected: false, 0, 0);
-            _conns[key] = c;
+            } while (_conns.ContainsKey(Key(hostPort, guestPort)));
+            c = new VsockConnection(this, hostPort, guestPort, _guestCid, _maxPayload, connected: false, 0, 0);
+            _conns[Key(hostPort, guestPort)] = c;
         }
         c.SendRequest();
         try
@@ -130,12 +132,14 @@ internal sealed class VsockHost(Action<byte[]> deliver)
         }
     }
 
+    private static ulong Key(uint hostPort, uint guestPort) => (ulong)hostPort << 32 | guestPort;
+
     internal void Forget(VsockConnection c)
     {
         lock (_lock)
         {
-            if (_conns.TryGetValue((c.HostPort, c.GuestPort), out var known) && known == c)
-                _conns.Remove((c.HostPort, c.GuestPort));
+            if (_conns.TryGetValue(Key(c.HostPort, c.GuestPort), out var known) && known == c)
+                _conns.Remove(Key(c.HostPort, c.GuestPort));
         }
     }
 
@@ -153,7 +157,7 @@ internal sealed class VsockHost(Action<byte[]> deliver)
         ulong guestCid;
         lock (_lock)
         {
-            var key = (h.DstPort, h.SrcPort);
+            ulong key = Key(h.DstPort, h.SrcPort);
             _conns.TryGetValue(key, out c);
             guestCid = _guestCid;
             if (c is null && h.Type == TypeStream && h.Op == OpRequest && _listeners.TryGetValue(h.DstPort, out accept))
@@ -381,6 +385,7 @@ public sealed class VsockConnection : Stream
     }
 
     /// <summary>Reads what the guest sent without holding a thread while nothing arrived.</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreValueTaskBuilder<>))]
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
     {
         if (buffer.IsEmpty) return 0;
@@ -448,6 +453,7 @@ public sealed class VsockConnection : Stream
     }
 
     /// <summary>Sends bytes to the guest without holding a thread while it waits for the guest's credit.</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreValueTaskBuilder))]
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
     {
         while (!buffer.IsEmpty)

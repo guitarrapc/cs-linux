@@ -205,6 +205,7 @@ public sealed partial class Machine
     private static extern unsafe void* Mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
 
     /// <summary>On a restored machine: takes away the saved machine's mounts and program files, which the config's replace.</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder))]
     private async Task UndoSavedAsync(MachineSnapshot s)
     {
         // The saved machine's mounts lost their file server with it: they are detached, the last

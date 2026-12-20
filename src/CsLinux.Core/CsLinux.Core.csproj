@@ -16,6 +16,31 @@
     <!-- The translated kernel, with the Wasm2Cs.Runtime it runs on (guitarrapc/linuxwasm2cs). -->
     <PackageReference Include="LinuxWasm2Cs" Version="0.19.0" />
   </ItemGroup>
+  <!--
+    With ReadyToRunDir (the release workflow sets it after it publishes this project with
+    PublishReadyToRun for each RID of ReadyToRunRids into ReadyToRunDir/<rid>), the package also
+    carries CsLinux.Core compiled ahead of time in runtimes/<rid>/lib/net11.0, as LinuxWasm2Cs
+    carries its kernel. An app on such a RID that runs under the JIT (dotnet run, dotnet test, an
+    embedding host; a RID-less app too: its deps.json lists the asset and the host picks it by RID)
+    then starts from native code instead of compiling the methods a machine's start runs through:
+    the time to a machine's first result drops by about a quarter (docs/comparison/speed.md).
+    Every other platform gets the IL in lib/net11.0; NativeAOT compiles the IL either way.
+  -->
+  <PropertyGroup>
+    <ReadyToRunRids Condition="'$(ReadyToRunRids)' == ''">linux-x64;linux-arm64</ReadyToRunRids>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ReadyToRunDir)' != ''">
+    <ReadyToRunRid Include="$(ReadyToRunRids)">
+      <Pack>true</Pack>
+      <PackagePath>runtimes/%(Identity)/lib/$(TargetFramework)/</PackagePath>
+      <Visible>false</Visible>
+    </ReadyToRunRid>
+    <!-- The transform keeps the RID's Pack and PackagePath. -->
+    <None Include="@(ReadyToRunRid->'$(ReadyToRunDir)/%(Identity)/CsLinux.Core.dll')" />
+  </ItemGroup>
+  <Target Name="CheckReadyToRunCore" BeforeTargets="GenerateNuspec" Condition="'$(ReadyToRunDir)' != ''">
+    <Error Condition="!Exists('$(ReadyToRunDir)/%(ReadyToRunRid.Identity)/CsLinux.Core.dll')" Text="No ReadyToRun CsLinux.Core for %(ReadyToRunRid.Identity) in $(ReadyToRunDir)/%(ReadyToRunRid.Identity)" />
+  </Target>
   <ItemGroup>
     <!-- Embedded deflated (Assets.cs reads them back): the guest's end alone is 2.6 MiB, 1 MiB deflated.
          go-linux's internal/hostprog/guest.linux-arm64 (MIT), see THIRD-PARTY.md. -->

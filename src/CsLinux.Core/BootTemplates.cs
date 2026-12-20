@@ -25,7 +25,9 @@ internal static class BootTemplates
     internal static bool MapFiles = true;
 
     private static readonly object s_lock = new();
-    private static readonly LinkedList<(string Key, MachineSnapshot Snapshot)> s_recent = new();
+    /// <summary>The templates of this process, the one used last first. A list of a class, not of tuples: an app under the JIT has its code precompiled.</summary>
+    private static readonly List<Recent> s_recent = [];
+    private sealed record Recent(string Key, MachineSnapshot Snapshot);
     /// <summary>The kinds this process failed to make a template of: they boot as before.</summary>
     private static readonly HashSet<string> s_failed = [];
 
@@ -52,12 +54,13 @@ internal static class BootTemplates
         string key = path;
         lock (s_lock)
         {
-            for (var n = s_recent.First; n != null; n = n.Next)
+            for (int i = 0; i < s_recent.Count; i++)
             {
-                if (n.Value.Key != key) continue;
-                s_recent.Remove(n);
-                s_recent.AddFirst(n);
-                return n.Value.Snapshot;
+                var r = s_recent[i];
+                if (r.Key != key) continue;
+                s_recent.RemoveAt(i);
+                s_recent.Insert(0, r);
+                return r.Snapshot;
             }
             if (s_failed.Contains(key)) return null;
         }
@@ -85,8 +88,8 @@ internal static class BootTemplates
         }
         lock (s_lock)
         {
-            s_recent.AddFirst((key, snapshot));
-            while (s_recent.Count > MaxInProcess) s_recent.RemoveLast();
+            s_recent.Insert(0, new Recent(key, snapshot));
+            while (s_recent.Count > MaxInProcess) s_recent.RemoveAt(s_recent.Count - 1);
         }
         return snapshot;
     }
@@ -117,7 +120,24 @@ internal static class BootTemplates
         s.Append("reporting=").Append(c.FreePageReporting).Append('\n');
         s.Append("network=").Append(c.Network.Enabled).Append('\n');
         s.Append("image=").Append(image is null ? "" : $"{image.Size}:{image.Head}").Append('\n');
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s.ToString())))[..32];
+        return Name(Encoding.UTF8.GetBytes(s.ToString()));
+    }
+
+    /// <summary>
+    /// A template's file name from its key: FNV-1a's 128 bits in hex. Not SHA-256: a process's first
+    /// SHA-256 loads OpenSSL, which costs a machine made from a template about a tenth of its time
+    /// to the first result under the JIT. The keys are a process's own configs, not anyone else's.
+    /// </summary>
+    internal static string Name(ReadOnlySpan<byte> key)
+    {
+        UInt128 h = new(0x6c62272e07bb0142, 0x62b821756295c58d);
+        UInt128 prime = new(0x0000000001000000, 0x000000000000013B);
+        foreach (byte b in key)
+        {
+            h ^= b;
+            h *= prime;
+        }
+        return h.ToString("x32");
     }
 
     /// <summary>Boots a machine of the config's kind, with nothing of its own, and saves it once its base system is up.</summary>

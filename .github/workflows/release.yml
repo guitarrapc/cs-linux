@@ -193,7 +193,12 @@ jobs:
       - name: Pack
         run: |
           dotnet pack src/CsLinux.Cli -c Release -p:Version=${{ steps.version.outputs.version }} -o nupkg
-          dotnet pack src/CsLinux.Core -c Release -p:Version=${{ steps.version.outputs.version }} -o nupkg
+          # The library carries CsLinux.Core compiled ahead of time for linux-x64 and linux-arm64
+          # (ReadyToRun, src/CsLinux.Core/CsLinux.Core.csproj) next to its IL.
+          for rid in linux-x64 linux-arm64; do
+            dotnet publish src/CsLinux.Core -c Release -r $rid --self-contained false -p:PublishReadyToRun=true -p:Version=${{ steps.version.outputs.version }} -o .cache/r2r/$rid
+          done
+          dotnet pack src/CsLinux.Core -c Release -p:Version=${{ steps.version.outputs.version }} -p:ReadyToRunDir=${{ github.workspace }}/.cache/r2r -o nupkg
           # The tool's pack also makes this host's package (CsLinux.Cli.linux-x64); the build job's,
           # smoke-tested and with the version in `cslinux version`, is the one released.
           rm -f nupkg/CsLinux.Cli.linux-*.nupkg nupkg/CsLinux.Cli.osx-*.nupkg nupkg/CsLinux.Cli.win-*.nupkg

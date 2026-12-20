@@ -43,6 +43,7 @@ public sealed partial class Machine
         return prepare.IsCompleted ? prepare : prepare.WaitAsync(ct);
     }
 
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder))]
     private async Task PrepareAllAsync()
     {
         _preparing.Value = true;

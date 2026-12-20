@@ -4,6 +4,7 @@ namespace CsLinux;
 public sealed partial class Machine
 {
     /// <summary>Connects to an AF_VSOCK port the guest listens on, retrying while nothing listens yet.</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
     public async Task<VsockConnection> DialVsockAsync(uint port, CancellationToken cancellationToken = default)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _done.Token);
@@ -36,6 +37,7 @@ public sealed partial class Machine
     /// Starts a program in the guest through the base system's session service, once the guest
     /// is up. The machine must be running.
     /// </summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
     public async Task<GuestProcess> StartProcessAsync(GuestCommand command, CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref _started) == 0) throw new InvalidOperationException("the machine is not running: call RunAsync first");
@@ -66,6 +68,7 @@ public sealed partial class Machine
     /// result, not an error. <see cref="MachineConfig.ExecTimeout"/> and
     /// <see cref="MachineConfig.MaxExecOutputBytes"/> apply.
     /// </summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
     public async Task<ExecResult> ExecAsync(GuestCommand command, CancellationToken cancellationToken = default)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -80,7 +83,11 @@ public sealed partial class Machine
         GuestExitStatus status;
         try
         {
-            status = await p.Exited.WaitAsync(ct).ConfigureAwait(false);
+            // Waited for as a Task, not a Task<GuestExitStatus>: the framework's code for the
+            // latter is generic over a struct of this assembly, JIT-compiled (AsyncBuilders.cs).
+            var exited = p.Exited;
+            await ((Task)exited).WaitAsync(ct).ConfigureAwait(false);
+            status = exited.Result;
         }
         catch (Exception) when (Exited && !ct.IsCancellationRequested)
         {
@@ -109,6 +116,7 @@ public sealed partial class Machine
         public bool Exceeded => Volatile.Read(ref _exceeded) != 0;
 
         /// <summary>Reads a stream to its end; it holds no thread while the program is quiet.</summary>
+        [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
         public async Task<string> ReadAllAsync(Stream s)
         {
             var kept = new MemoryStream();

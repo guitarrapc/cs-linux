@@ -20,6 +20,19 @@ public sealed class BootTemplateTests : IDisposable
     }
 
     [Fact]
+    public void TemplateNamesAreFnv1a128()
+    {
+        // FNV-1a 128 of "hello" and of nothing (its offset basis).
+        Assert.Equal("e3e1efd54283d94f7081314b599d31b3", BootTemplates.Name("hello"u8));
+        Assert.Equal("6c62272e07bb014262b821756295c58d", BootTemplates.Name([]));
+        var a = BootTemplates.Key(new MachineConfig());
+        var b = BootTemplates.Key(new MachineConfig { MemoryBytes = new MachineConfig().MemoryBytes * 2 });
+        Assert.NotNull(a);
+        Assert.Equal(32, a.Length);
+        Assert.NotEqual(a, b);
+    }
+
+    [Fact]
     public async Task MachinesOfAKindStartFromOneTemplateAndGoTheirOwnWays()
     {
         var host = Directory.CreateDirectory(Path.Combine(_dir, "share")).FullName;

@@ -101,6 +101,7 @@ public sealed class GuestProcess : IAsyncDisposable
     /// Opens a session on the connection and starts the command; the process owns the connection.
     /// Waiting for the guest's answer holds no thread.
     /// </summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
     internal static async Task<GuestProcess> StartAsync(Stream conn, GuestCommand cmd)
     {
         try
@@ -196,7 +197,8 @@ public sealed class GuestProcess : IAsyncDisposable
     }
 
     /// <summary>Reads one frame without holding a thread; null at a clean end of the connection.</summary>
-    private static async Task<(byte Type, byte[] Payload)?> ReadFrameAsync(Stream s)
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
+    private static async Task<ReadFrameResult?> ReadFrameAsync(Stream s)
     {
         var head = new byte[FrameHeaderSize];
         int got = await s.ReadAtLeastAsync(head, FrameHeaderSize, throwOnEndOfStream: false).ConfigureAwait(false);
@@ -205,8 +207,12 @@ public sealed class GuestProcess : IAsyncDisposable
         var payload = new byte[BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(2))];
         if (await s.ReadAtLeastAsync(payload, payload.Length, throwOnEndOfStream: false).ConfigureAwait(false) < payload.Length)
             throw new GuestSessionException("the connection ended inside a frame");
-        return Checked(head[0], head[1], payload);
+        var (type, data) = Checked(head[0], head[1], payload);
+        return new ReadFrameResult(type, data);
     }
+
+    /// <summary>A frame <see cref="ReadFrameAsync"/> read: a class, so that its task's code is precompiled (AsyncBuilders.cs).</summary>
+    private sealed record ReadFrameResult(byte Type, byte[] Payload);
 
     private static (byte Type, byte[] Payload) Checked(byte type, byte flags, byte[] payload)
     {
@@ -298,6 +304,7 @@ public sealed class GuestProcess : IAsyncDisposable
     }
 
     /// <summary>Hangs the session up: a program that still runs gets SIGHUP.</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreValueTaskBuilder))]
     public async ValueTask DisposeAsync()
     {
         _conn.Dispose();
@@ -367,6 +374,7 @@ public sealed class GuestProcess : IAsyncDisposable
         }
 
         /// <summary>Reads without holding a thread while the stream is empty.</summary>
+        [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreValueTaskBuilder<>))]
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
         {
             if (buffer.IsEmpty) return 0;
