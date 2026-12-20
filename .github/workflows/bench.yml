@@ -3,7 +3,7 @@ name: bench
 # The same guest workloads on cs-linux, go-linux, Rulidot and kakuji, side by side
 # (scripts/bench/compare.sh). Weekly and by hand only: a run takes minutes,
 # and with the .NET SDK rows close to an hour. The table goes to the job's
-# summary and an artifact; docs/comparison/speed.md keeps the history.
+# summary and an artifact; docs/comparison/speed.md shows the latest run.
 
 on:
   schedule:
