@@ -9,6 +9,14 @@ dir=$(dirname "$0")
 now() { date +%s; }
 step() { echo "runtime-build: $*"; }
 
+mkdir -p /w && mount /dev/wdb /w
+# The root is an overlay kept in memory (4 GiB at most, no swap). The toolchain apt installs
+# (clang, llvm, lld, cmake: about 900 MB) would stay in that memory for the whole build and left too
+# little for libs.oob's MSBuild (killed for memory), so /usr gets its own overlay with its changes
+# on the disk.
+mkdir -p /w/sys/usr /w/sys/usr.work
+mount -t overlay overlay -o lowerdir=/usr,upperdir=/w/sys/usr,workdir=/w/sys/usr.work /usr
+
 step "apt-get install"
 t=$(now)
 apt-get update >/dev/null 2>&1
@@ -18,9 +26,7 @@ apt-get install -y --no-install-recommends cmake llvm lld clang build-essential 
 apt-get clean && rm -rf /var/lib/apt/lists/*
 echo "apt-get install: $(( $(now) - t )) s"
 
-mkdir -p /w && mount /dev/wdb /w
-# The root is an overlay kept in memory: NuGet's package folder (several GB) and temporary files
-# go on the disk.
+# NuGet's package folder (several GB) and temporary files go on the disk too.
 mkdir -p /w/nuget /w/tmp
 export NUGET_PACKAGES=/w/nuget TMPDIR=/w/tmp
 cd /w
@@ -126,6 +132,8 @@ if [ "$code" = 0 ] && [ -s "$dir/tests" ]; then
     pkill -f "MSBuild.dll|VBCSCompiler" 2>/dev/null || true
     echo "runtime-test $lib: $(( $(now) - t )) s, exit $tc"
     grep -a -E "Total: [0-9]+|Tests run:|\[FAIL\]|error :" "/w/test-$lib.log" | grep -v -E "^ +at " | head -30 || true
+    # A failed test's message and the top of its stack (xunit prints them under the [FAIL] line).
+    [ "$tc" = 0 ] || grep -a -A30 "\[FAIL\]" "/w/test-$lib.log" | cut -c1-300 | head -150 || true
     [ "$tc" = 0 ] || { tail -20 "/w/test-$lib.log"; code=1; }
   done
 fi
