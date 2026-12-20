@@ -163,6 +163,7 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
                 GuestInstructions = all.GuestInstructions + s.GuestInstructions,
                 NativeInstructions = all.NativeInstructions + s.NativeInstructions,
                 InterpretedInstructions = all.InterpretedInstructions + s.InterpretedInstructions,
+                FirstTierInstructions = all.FirstTierInstructions + s.FirstTierInstructions,
             };
         }
         return all;

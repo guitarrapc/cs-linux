@@ -155,6 +155,8 @@ internal sealed unsafe partial class BlockCpu
     /// does not need both ways of the write TLB looked through.
     /// </summary>
     private readonly ulong[] _wrote;
+    /// <summary>The sets in <see cref="_filled"/> (each listed once), by bit.</summary>
+    private readonly ulong[] _filledBits = new ulong[L.TlbSets / 64];
     private ulong _gen = 1, _flushes = 1;
 
     /// <summary>The struct kw_cpu of the current run, and the guest pc.</summary>
@@ -172,6 +174,7 @@ internal sealed unsafe partial class BlockCpu
     {
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
+        public long TlbFullClears, TlbClears;
         public long FirstTier, ColdWaiting, PgdReturns, Restored, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
@@ -419,7 +422,7 @@ internal sealed unsafe partial class BlockCpu
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
         if (s_trace && _nc != null && NativeCode.IsArm64) Console.Error.WriteLine($"bbjit: arm64 sites {_nc.SiteCount} linked {_nc.Links} far {_nc.FarLinks}");
-        else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} sites {_nc.SiteCount} linked {_nc.Links} unaligned {_nc.UnalignedLinks} guards {_nc.UnalignedGuards}");
+        else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 {(BlockEmitter.s_count ? $"static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} " : "")}sites {_nc.SiteCount} linked {_nc.Links} unaligned {_nc.UnalignedLinks} guards {_nc.UnalignedGuards}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         // What the process allocated and how long collections stopped every thread (the guest's too).
         if (s_trace) Console.Error.WriteLine($"bbjit: gc allocated {GC.GetTotalAllocatedBytes() >> 20} MB, collections {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}, paused {GC.GetTotalPauseDuration().TotalMilliseconds:F0} ms");
@@ -431,7 +434,7 @@ internal sealed unsafe partial class BlockCpu
             Console.Error.WriteLine($"bbjit: gc last gen{gi.Generation} heap {gi.HeapSizeBytes >> 20} MB (loh {gi.GenerationInfo[3].SizeAfterBytes >> 20} MB) committed {gi.TotalCommittedBytes >> 20} MB load {gi.MemoryLoadBytes >> 20}/{gi.HighMemoryLoadThresholdBytes >> 20} MB available {gi.TotalAvailableMemoryBytes >> 20} MB");
         }
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         JitCrash.Unregister(_crashSlot);
@@ -460,6 +463,7 @@ internal sealed unsafe partial class BlockCpu
         GuestInstructions = _c.GuestInsns,
         NativeInstructions = _c.Native,
         InterpretedInstructions = _c.Kwemu,
+        FirstTierInstructions = _c.FirstTier,
     };
 
     // ---- the table's entries ---------------------------------------------------
@@ -876,7 +880,12 @@ internal sealed unsafe partial class BlockCpu
     private void SetTlb(ulong vpn, ulong page, bool write)
     {
         int set = (int)(vpn & (L.TlbSets - 1)), h = write ? 16 : 0;
-        if (_filled.Count <= L.TlbSets / 8) _filled.Add((ushort)set);
+        ref ulong bits = ref _filledBits[set >> 6];
+        if ((bits & 1UL << set) == 0)
+        {
+            bits |= 1UL << set;
+            if (_filled.Count <= L.TlbSets / 8) _filled.Add((ushort)set);
+        }
         if (write)
         {
             ulong n = (page - (ulong)_base) / PageSize;
@@ -909,7 +918,9 @@ internal sealed unsafe partial class BlockCpu
     {
         for (int i = 0; i < L.TlbSets; i++) ClearSet(i);
         _filled.Clear();
+        Array.Clear(_filledBits);
         DropStack();
+        _c.TlbFullClears++;
     }
 
     /// <summary>Drops the native code's stack page (<see cref="L.StackVa"/>) with the TLB entries.</summary>
@@ -1008,16 +1019,7 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Follows kw_set_pgd and kw_flush_tlb_all.</summary>
     private void FlushAll(long pgd = -1)
     {
-        if (_filled.Count > L.TlbSets / 8)
-        {
-            ClearTlb();
-        }
-        else
-        {
-            foreach (ushort i in _filled) ClearSet(i);
-            _filled.Clear();
-        }
-        DropStack();
+        ClearFilled();
         Unlink("all");
         _flushes++;
         if (s_restore && _shared == null)

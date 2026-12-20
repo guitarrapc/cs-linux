@@ -301,8 +301,11 @@ public readonly record struct GuestJitStats(bool Enabled, int Compiled, int Live
     /// <summary><see cref="GuestJit.BasicBlock"/>: instructions translated code retired.</summary>
     public long NativeInstructions { get; init; }
 
-    /// <summary><see cref="GuestJit.BasicBlock"/>: instructions the guest CPU's interpreter retired.</summary>
+    /// <summary><see cref="GuestJit.BasicBlock"/>: instructions the guest CPU's interpreter (kwemu) retired.</summary>
     public long InterpretedInstructions { get; init; }
+
+    /// <summary><see cref="GuestJit.BasicBlock"/>: instructions the block JIT's first tier retired (blocks before their native code is ready).</summary>
+    public long FirstTierInstructions { get; init; }
 }
 
 /// <summary>Describes one machine: its memory, command line, initramfs, disks and console.</summary>

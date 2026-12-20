@@ -358,7 +358,12 @@ internal sealed class BlockEmitter
 
     private static uint Bits(uint w, int hi, int lo) => A64.Bits(w, hi, lo);
 
-    internal static readonly bool s_count = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
+    /// <summary>
+    /// CSLINUX_BBJIT_EXITCOUNTS=1: translated code counts its entries and exits by kind in the
+    /// state (printed with CSLINUX_BBJIT_TRACE=1). The counts change the code: with them, links
+    /// into the region's own page are no bare jumps (NativeEmitter.BareLink).
+    /// </summary>
+    internal static readonly bool s_count = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_EXITCOUNTS") == "1";
 
     /// <summary>Adds 1 to a counter of the state (traces).</summary>
     private void Count(int offset)

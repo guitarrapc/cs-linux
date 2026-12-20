@@ -153,7 +153,7 @@ internal sealed unsafe partial class BlockCpu
         return _shared == null || b.Pure;
     }
 
-    /// <summary>Empties the TLB: the sets filled since it was last emptied, if few.</summary>
+    /// <summary>Empties the TLB: the sets filled since it was last emptied, if few (each once: <see cref="_filledBits"/>).</summary>
     private void ClearFilled()
     {
         if (_filled.Count > L.TlbSets / 8)
@@ -161,9 +161,14 @@ internal sealed unsafe partial class BlockCpu
             ClearTlb();
             return;
         }
-        foreach (ushort i in _filled) ClearSet(i);
+        foreach (ushort i in _filled)
+        {
+            ClearSet(i);
+            _filledBits[i >> 6] &= ~(1UL << i);
+        }
         _filled.Clear();
         DropStack();
+        _c.TlbClears++;
     }
 
     /// <summary>A shadow run's first access to a page: its copy, before it changes; false once a run has touched too many.</summary>
