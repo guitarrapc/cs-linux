@@ -177,6 +177,16 @@ rounds: this host's slow memory phases, described below.)
   On an arm64 Mac mini (`--cpus 4`) a CPU that has not run node yet took
   0.38-0.41 s instead of 0.77-0.80 s, and SDK new + build took 16.6 s
   instead of 26.2 s.
+  A switch of address space (`kw_set_pgd`) makes every page's translations wait for a check
+  before they run again: a walk of the page tables and a compare of the lines they were made
+  from. With one guest CPU, back in an address space, the pages it checked in its last turns are
+  walked at once instead, and those that map what they did, with no flush of that virtual page
+  since in any address space, run again without their lines compared: a page still mapped
+  where it was is not freed, and its code changes only by stores that translated code catches or
+  an IC IVAU reports (CTR_EL0.DIC is 0). `CSLINUX_BBJIT_RESTORE=0` turns this off. A pipe
+  ping-pong between two processes over 1,500 code pages went from 2.3-3.9 to 0.6-0.9 s; SDK
+  console new + build + run with the MSBuild server alive from 130 to 105-112 s on a cloud x64
+  box.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly

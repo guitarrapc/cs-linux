@@ -18,6 +18,7 @@
     <None Include="Guest/fjcvtzs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/group" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/excl" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/spaces" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/smp" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/inject" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/fuzz" CopyToOutputDirectory="PreserveNewest" />
