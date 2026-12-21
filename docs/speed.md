@@ -63,7 +63,8 @@ branch to another page goes to the form it went to last time while no TLB flush
 or new page in a slot came since (else it looks the page up in a small table of
 the pages it went to before); and instructions the shared first tier has no form for but which
 are frequent in compiled code (`FMOV` between general and FP registers,
-`MRS FPCR`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`) have forms of
+`MRS FPCR`, `MRS TPIDR_EL0`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`, `LDAR`/`STLR`,
+`LDXR`/`STXR` as the generic step runs them, `LDR` (literal)) have forms of
 the loop's own instead of a step through the generic decoder.
 Register operands are specialized by their shift too: `AND`, `ORR` and `EOR` of
 a register shifted by `LSL`, `LSR`, `ASR` or `ROR`, `ADD` and `SUB` of one

@@ -437,6 +437,33 @@ internal sealed unsafe partial class BlockCpu
                 f->K = K.MrsFpcr;
                 f->A = d.Rt == 31 ? SinkReg : (byte)d.Rt;
                 return;
+            case Op.Mrs when d.Sys == 1:
+                f->K = K.MrsTpidr;
+                f->A = d.Rt == 31 ? SinkReg : (byte)d.Rt;
+                return;
+            case Op.LoadStore when !d.Simd && d.Size >= 2 && d.Excl is 1 or 2:
+            {
+                // LDAR, STLR (and LDAPR), LDXR, LDAXR, STXR, STLXR of X and W: A the register
+                // loaded or stored, B the base (31: sp), C the status register of a store.
+                bool x64 = d.Size == 3;
+                f->K = (d.Excl, d.Load) switch
+                {
+                    (2, true) => x64 ? K.LdarX : K.LdarW,
+                    (2, false) => x64 ? K.StlrX : K.StlrW,
+                    (1, true) => x64 ? K.LdxrX : K.LdxrW,
+                    _ => x64 ? K.StxrX : K.StxrW,
+                };
+                f->A = d.Rt == 31 ? (d.Load ? SinkReg : ZeroReg) : (byte)d.Rt;
+                f->B = (byte)d.Rn;
+                f->C = d.Rs == 31 ? SinkReg : (byte)d.Rs;
+                return;
+            }
+            case Op.LoadStore when d.Mode == Mode.Literal && !d.Simd && d.Sext == 0:
+                // LDR (literal) of X and W: Imm the offset from the instruction.
+                f->K = d.Size == 3 ? K.LdLitX : K.LdLitW;
+                f->A = dst;
+                f->Imm = d.Off;
+                return;
             case Op.Simd:
                 switch (d.Sop)
                 {
@@ -1094,6 +1121,65 @@ internal sealed unsafe partial class BlockCpu
                     else if (mode == 2) x[f->B] = va + (ulong)imm;
                     break;
                 }
+                case K.LdarX: { ulong va = x[f->B]; if ((va & 7) != 0) goto Refused; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = System.Threading.Volatile.Read(ref *(ulong*)p); break; }
+                case K.StlrX: { ulong va = x[f->B]; if ((va & 7) != 0) goto Refused; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused; System.Threading.Volatile.Write(ref *(ulong*)p, (ulong)x[f->A]); break; }
+                case K.LdxrX:
+                {
+                    // As Step's ExclusiveOp: through the write TLB (the store after it must find
+                    // the page writable), setting the monitor's address and the value read.
+                    ulong va = x[f->B];
+                    if ((va & 7) != 0) goto Refused;
+                    ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused;
+                    ulong v = System.Threading.Volatile.Read(ref *(ulong*)p);
+                    *(ulong*)(s + L.ExAddr) = va;
+                    *(ulong*)(s + L.ExVal) = v;
+                    x[f->A] = v;
+                    break;
+                }
+                case K.StxrX:
+                {
+                    // Succeeds where the address is the monitor's and the memory still holds the
+                    // value read (one compare-exchange); a store at another address is kwemu's.
+                    ulong va = x[f->B];
+                    if ((va & 7) != 0 || va != *(ulong*)(s + L.ExAddr)) goto Refused;
+                    ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused;
+                    ulong old = (ulong)*(ulong*)(s + L.ExVal);
+                    bool ok = System.Threading.Interlocked.CompareExchange(ref *(ulong*)p, (ulong)x[f->A], old) == old;
+                    x[f->C] = ok ? 0UL : 1UL;
+                    *(ulong*)(s + L.ExAddr) = ulong.MaxValue;
+                    break;
+                }
+                case K.LdLitX: { ulong va = PcOf(f) + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; break; }
+                case K.LdarW: { ulong va = x[f->B]; if ((va & 3) != 0) goto Refused; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = System.Threading.Volatile.Read(ref *(uint*)p); break; }
+                case K.StlrW: { ulong va = x[f->B]; if ((va & 3) != 0) goto Refused; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused; System.Threading.Volatile.Write(ref *(uint*)p, (uint)x[f->A]); break; }
+                case K.LdxrW:
+                {
+                    // As Step's ExclusiveOp: through the write TLB (the store after it must find
+                    // the page writable), setting the monitor's address and the value read.
+                    ulong va = x[f->B];
+                    if ((va & 3) != 0) goto Refused;
+                    ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused;
+                    ulong v = System.Threading.Volatile.Read(ref *(uint*)p);
+                    *(ulong*)(s + L.ExAddr) = va;
+                    *(ulong*)(s + L.ExVal) = v;
+                    x[f->A] = v;
+                    break;
+                }
+                case K.StxrW:
+                {
+                    // Succeeds where the address is the monitor's and the memory still holds the
+                    // value read (one compare-exchange); a store at another address is kwemu's.
+                    ulong va = x[f->B];
+                    if ((va & 3) != 0 || va != *(ulong*)(s + L.ExAddr)) goto Refused;
+                    ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused;
+                    uint old = (uint)*(ulong*)(s + L.ExVal);
+                    bool ok = System.Threading.Interlocked.CompareExchange(ref *(uint*)p, (uint)x[f->A], old) == old;
+                    x[f->C] = ok ? 0UL : 1UL;
+                    *(ulong*)(s + L.ExAddr) = ulong.MaxValue;
+                    break;
+                }
+                case K.LdLitW: { ulong va = PcOf(f) + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; break; }
+                case K.MrsTpidr: x[f->A] = *(ulong*)(s + L.Tpidr); break;
                 case K.Rbit: x[f->A] = BlockOps.Rbit64(x[f->B]); break;
                 case K.Rbit32: x[f->A] = BlockOps.Rbit32(x[f->B]); break;
                 case K.Rev: x[f->A] = BlockOps.Rev64(x[f->B]); break;

@@ -120,7 +120,12 @@ internal sealed unsafe partial class BlockCpu
             // Loads and stores at a register's offset of each size and option (U: UXTW, S: SXTW), Imm the shift.
             LdRXU = 194, LdRXS = 195, LdRWU = 196, LdRWS = 197, LdRH = 26, LdRHU = 198, LdRHS = 199,
             LdRBU = 200, LdRBS = 27, StRX = 47, StRXU = 201, StRXS = 202, StRW = 48, StRWU = 203,
-            StRWS = 204, StRH = 205, StRHU = 206, StRHS = 207, StRB = 208, StRBU = 209, StRBS = 210;
+            StRWS = 204, StRH = 205, StRHU = 206, StRHS = 207, StRB = 208, StRBU = 209, StRBS = 210,
+            // The loop's own (LoopOnly) too: LDAR, STLR, LDXR, STXR and LDR (literal) of X and W
+            // (A the register, B the base, C a store's status register; Imm a literal's offset),
+            // MRS of TPIDR_EL0.
+            LdarX = 211, LdarW = 212, StlrX = 213, StlrW = 214, LdxrX = 215, LdxrW = 216, StxrX = 217, StxrW = 218,
+            LdLitX = 219, LdLitW = 220, MrsTpidr = 221;
     }
 
     /// <summary>The form of word w, from its decoding (which says what is a valid instruction).</summary>
