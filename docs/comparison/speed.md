@@ -8,11 +8,11 @@ measurement; earlier ones are in the git history of this file. Charts show the t
 
 | | |
 | --- | --- |
-| Run | [bench run 50646974418](https://github.com/guitarrapc/cs-linux/actions/runs/50646974418), 2026-12-20 (`gh workflow run bench.yml -f dotnet=true`) |
-| Hosts | GitHub's `ubuntu-latest` (linux-x64, AMD EPYC 9V74 this run) and `ubuntu-24.04-arm` (linux-arm64), 4 cores each |
-| Versions | cs-linux 20a5de8 (main after v0.1.0), go-linux 063ee59, Rulidot 55ef135, kakuji v0.1.0 |
+| Run | [bench run 50879854302](https://github.com/guitarrapc/cs-linux/actions/runs/50879854302), 2026-12-21 (`gh workflow run bench.yml -f dotnet=true -f node=true`) |
+| Hosts | GitHub's `ubuntu-latest` (linux-x64, AMD EPYC 9V45 this run) and `ubuntu-24.04-arm` (linux-arm64), 4 cores each |
+| Versions | cs-linux bd20548 (main), go-linux 9e9fbe8, Rulidot 186eef8 (v0.2.0 + 36, the wasm64 kernel), kakuji v0.2.0 |
 | Builds | cs-linux and Rulidot (`rulic`) are Native AOT; go-linux is `go build ./cmd/golinux` with [golinux-jit.patch](../../scripts/bench/golinux-jit.patch) on arm64 (its CLI has no JIT flag); kakuji is its latest release binary |
-| Images | `public.ecr.aws/docker/library/alpine:3.22` (512 MiB of guest memory) for the shell rows; `mcr.microsoft.com/dotnet/sdk:11.0` (2 GiB) for the .NET SDK and ASP.NET Core rows |
+| Images | `public.ecr.aws/docker/library/alpine:3.22` (512 MiB of guest memory) for the shell rows; `public.ecr.aws/docker/library/node:22-alpine` (1 GiB) for the JavaScript rows; `mcr.microsoft.com/dotnet/sdk:11.0` (2 GiB) for the .NET SDK and ASP.NET Core rows |
 | Host column | the same command on the runner itself, with its own tools and .NET SDK 11.0 |
 | Timing | wall clock of the whole command (boot, workload, stop). Shell rows: the fastest of 3 runs, the columns taking turns. SDK rows: one run, each step timed inside the guest. ASP.NET Core: `dotnet run` until the first answer on a published port, then one more request |
 | Warm-up | one `true` per column first (image pulled and converted, kernels compiled, caches filled) |
@@ -65,13 +65,15 @@ GOLINUX_SRC=$T/go-linux scripts/bench/embed.sh -n 5
 
 ## Where cs-linux stands
 
-- **Rulidot's JIT is ahead**: the .NET SDK rows take it 24.5 s against cs-linux's 66.8 s on x64 (2.7x) and 31.1
-  against 77.2 s on arm64 (2.5x); ASP.NET Core 29.9 against 65.2 s (2.2x) and 34.9 against 117.5 s (3.4x); the
-  shell rows are closer, 1.25x and 1.36x. Work on the gap: [#224](https://github.com/guitarrapc/cs-linux/issues/224).
-- **Against go-linux** (arm64, its JIT): cs-linux's JIT takes 1.9x less on the shell rows and 4.0x less on the SDK
-  rows.
-- **Interpreters**: Rulidot's own is about 2.2x as fast as kwemu (cs-linux's and go-linux's) on the shell rows;
-  kakuji's is about even with kwemu.
+- **Rulidot's JIT is ahead**: the .NET SDK rows take it 19.6 s against cs-linux's 38.7 s on x64 (2.0x) and 39.2
+  against 97.9 s on arm64 (2.5x); ASP.NET Core 21.1 against 46.5 s (2.2x) and 38.5 against 89.9 s (2.3x); the
+  shell rows are closer, 1.31x and 1.36x, and JavaScript 1.57x and 1.40x. Work on the gap:
+  [#224](https://github.com/guitarrapc/cs-linux/issues/224).
+- **Against go-linux** (arm64, its JIT): cs-linux's JIT takes 1.9x less on the shell rows, 5.6x less on JavaScript
+  and 3.8x less on the SDK rows.
+- **Interpreters**: Rulidot's own is about 2x as fast as kwemu (cs-linux's and go-linux's) on the shell rows;
+  kakuji's is level with kwemu on arm64 (ahead on gzip, [#264](https://github.com/guitarrapc/cs-linux/issues/264))
+  and 12% behind on x64.
 
 ## linux-x64
 
@@ -79,18 +81,36 @@ GOLINUX_SRC=$T/go-linux scripts/bench/embed.sh -n 5
 xychart-beta horizontal
   title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
   x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "kakuji interpreter", "host"]
-  y-axis "seconds" 0 --> 40
-  bar [35.74, 3.3, 36.69, 15.97, 2.63, 2.04, 38.4, 0.32]
+  y-axis "seconds" 0 --> 32
+  bar [27.11, 2.6, 27.89, 13.54, 1.98, 1.47, 30.39, 0.23]
 ```
 
 <details><summary>Table (seconds)</summary>
 
 | | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | kakuji interpreter | host |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| boot (`true`) | 0.06 | 0.07 | 0.34 | 0.10 | 0.08 | 0.12 | 0.37 | 0.00 |
-| shell loop, 100,000 iterations | 10.94 | 0.91 | 11.39 | 5.14 | 0.70 | 0.50 | 11.61 | 0.10 |
-| `dd 32M \| sha256sum` | 5.22 | 0.44 | 5.62 | 2.59 | 0.46 | 0.44 | 7.02 | 0.03 |
-| `seq 1000000 \| gzip \| gunzip` | 19.58 | 1.95 | 19.68 | 8.24 | 1.47 | 1.10 | 19.77 | 0.19 |
+| boot (`true`) | 0.05 | 0.06 | 0.32 | 0.07 | 0.08 | 0.10 | 0.33 | 0.00 |
+| shell loop, 100,000 iterations | 9.57 | 0.74 | 9.81 | 6.53 | 0.54 | 0.39 | 10.56 | 0.06 |
+| `dd 32M \| sha256sum` | 3.75 | 0.31 | 4.00 | 1.60 | 0.32 | 0.31 | 4.34 | 0.03 |
+| `seq 1000000 \| gzip \| gunzip` | 13.79 | 1.55 | 14.08 | 5.41 | 1.12 | 0.77 | 15.49 | 0.14 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title "JavaScript (node): start + loop + JSON (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "kakuji interpreter", "host"]
+  y-axis "seconds" 0 --> 17
+  bar [10.98, 2.39, 11.7, 5.81, 1.52, 1.45, 15.78, 0.25]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | kakuji interpreter | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `node -e 0` | 0.40 | 0.28 | 0.68 | 0.32 | 0.20 | 0.23 | 1.08 | 0.02 |
+| node loop, 3e7 iterations | 1.84 | 0.50 | 2.13 | 0.92 | 0.37 | 0.40 | 2.79 | 0.07 |
+| node: 300k objects to JSON and back, sorted | 8.74 | 1.61 | 8.89 | 4.57 | 0.95 | 0.82 | 11.91 | 0.16 |
 
 </details>
 
@@ -98,8 +118,8 @@ xychart-beta horizontal
 xychart-beta horizontal
   title ".NET SDK: new console + build + run (s, lower is better)"
   x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "host"]
-  y-axis "seconds" 0 --> 357
-  bar [339.7, 66.8, 328.2, 106.3, 24.5, 20, 11.1]
+  y-axis "seconds" 0 --> 259
+  bar [246.6, 38.7, 225.6, 102.4, 19.6, 15.4, 10.5]
 ```
 
 Not in the chart (not measured or failed): kakuji interpreter.
@@ -108,10 +128,10 @@ Not in the chart (not measured or failed): kakuji interpreter.
 
 | | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | kakuji interpreter | host |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dotnet --version` | 0.5 | 0.3 | 0.5 | 0.3 | 0.1 | 0.1 | 0.9 | 0.0 |
-| `dotnet new console` | 86.1 | 16.3 | 84.3 | 24.8 | 8.1 | 6.6 | dotnet FAIL | 8.5 |
-| `dotnet build` | 180.9 | 28.8 | 166.7 | 50.5 | 10.3 | 9.7 | FAIL | 1.6 |
-| `dotnet run` | 72.7 | 21.7 | 77.2 | 31.0 | 6.1 | 3.7 | FAIL | 1.0 |
+| `dotnet --version` | 0.4 | 0.2 | 0.4 | 0.2 | 0.1 | 0.1 | 0.7 | 0.0 |
+| `dotnet new console` | 45.7 | 11.8 | 45.6 | 25.1 | 6.8 | 5.5 | dotnet FAIL | 7.4 |
+| `dotnet build` | 140.2 | 17.7 | 123.3 | 48.6 | 9.6 | 7.3 | FAIL | 2.3 |
+| `dotnet run` | 60.7 | 9.2 | 56.7 | 28.7 | 3.2 | 2.6 | FAIL | 0.8 |
 
 </details>
 
@@ -119,8 +139,8 @@ Not in the chart (not measured or failed): kakuji interpreter.
 xychart-beta horizontal
   title "ASP.NET Core: new web + build + run to the first response (s, lower is better)"
   x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "cs-linux JIT --cpus 4", "host"]
-  y-axis "seconds" 0 --> 437
-  bar [416.4, 65.2, 406.5, 130.3, 29.9, 24.2, 71.8, 8.8]
+  y-axis "seconds" 0 --> 333
+  bar [316.9, 46.5, 312.2, 127.4, 21.1, 16.6, 53.5, 8.4]
 ```
 
 Not in the chart (not measured or failed): kakuji interpreter.
@@ -129,10 +149,10 @@ Not in the chart (not measured or failed): kakuji interpreter.
 
 | | cs-linux interpreter | cs-linux JIT | go-linux interpreter | Rulidot interpreter | Rulidot JIT | Rulidot hypervisor | kakuji interpreter | cs-linux JIT --cpus 4 | host |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dotnet new web` | 91.9 | 17.4 | 93.5 | 26.3 | 8.6 | 6.9 | FAIL | 20.5 | 1.4 |
-| `dotnet build` (web) | 238.2 | 39.3 | 232.7 | 71.7 | 13.9 | 12.6 | FAIL | 34.7 | 4.6 |
-| `dotnet run` to the first response | 86.3 | 8.5 | 80.3 | 32.3 | 7.4 | 4.7 | FAIL | 16.6 | 2.8 |
-| a later request | 0.032 | 0.066 | 0.043 | 0.081 | 0.034 | 0.018 | FAIL | 0.234 | 0.011 |
+| `dotnet new web` | 49.0 | 13.4 | 48.8 | 27.2 | 6.5 | 5.0 | FAIL | 15.1 | 1.0 |
+| `dotnet build` (web) | 201.3 | 26.9 | 195.5 | 72.2 | 11.1 | 9.2 | FAIL | 28.8 | 5.1 |
+| `dotnet run` to the first response | 66.6 | 6.2 | 67.9 | 28.0 | 3.5 | 2.4 | FAIL | 9.6 | 2.3 |
+| a later request | 0.022 | 0.056 | 0.034 | 0.049 | 0.021 | 0.018 | FAIL | 0.568 | 0.009 |
 
 </details>
 
@@ -142,18 +162,36 @@ Not in the chart (not measured or failed): kakuji interpreter.
 xychart-beta horizontal
   title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
   x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "kakuji interpreter", "host"]
-  y-axis "seconds" 0 --> 41
-  bar [34.75, 3.19, 39.39, 5.93, 17.13, 2.35, 33.22, 0.38]
+  y-axis "seconds" 0 --> 40
+  bar [34.56, 3.23, 38.51, 6.12, 16.66, 2.38, 34.56, 0.38]
 ```
 
 <details><summary>Table (seconds)</summary>
 
 | | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | kakuji interpreter | host |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| boot (`true`) | 0.05 | 0.06 | 0.34 | 0.76 | 0.06 | 0.06 | 0.32 | 0.00 |
-| shell loop, 100,000 iterations | 7.92 | 0.96 | 9.16 | 1.97 | 3.96 | 0.67 | 8.41 | 0.12 |
-| `dd 32M \| sha256sum` | 5.36 | 0.38 | 6.61 | 1.19 | 3.01 | 0.27 | 6.49 | 0.03 |
-| `seq 1000000 \| gzip \| gunzip` | 21.47 | 1.85 | 23.62 | 2.77 | 10.16 | 1.41 | 18.32 | 0.23 |
+| boot (`true`) | 0.06 | 0.06 | 0.32 | 0.87 | 0.08 | 0.08 | 0.37 | 0.00 |
+| shell loop, 100,000 iterations | 7.91 | 0.99 | 8.97 | 2.06 | 4.03 | 0.68 | 9.02 | 0.12 |
+| `dd 32M \| sha256sum` | 5.36 | 0.36 | 6.23 | 1.23 | 3.05 | 0.28 | 6.44 | 0.03 |
+| `seq 1000000 \| gzip \| gunzip` | 21.29 | 1.88 | 23.31 | 2.83 | 9.58 | 1.42 | 19.10 | 0.23 |
+
+</details>
+
+```mermaid
+xychart-beta horizontal
+  title "JavaScript (node): start + loop + JSON (s, lower is better)"
+  x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "kakuji interpreter", "host"]
+  y-axis "seconds" 0 --> 21
+  bar [15.97, 3.07, 18.59, 17.15, 9.11, 2.2, 19.9, 0.41]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | kakuji interpreter | host |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `node -e 0` | 0.59 | 0.35 | 1.00 | 2.09 | 0.42 | 0.28 | 1.25 | 0.02 |
+| node loop, 3e7 iterations | 2.81 | 0.59 | 3.57 | 3.03 | 1.81 | 0.51 | 4.21 | 0.10 |
+| node: 300k objects to JSON and back, sorted | 12.57 | 2.13 | 14.02 | 12.03 | 6.88 | 1.41 | 14.44 | 0.29 |
 
 </details>
 
@@ -161,8 +199,8 @@ xychart-beta horizontal
 xychart-beta horizontal
   title ".NET SDK: new console + build + run (s, lower is better)"
   x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "host"]
-  y-axis "seconds" 0 --> 365
-  bar [301.3, 77.2, 347.5, 308.8, 103.6, 31.1, 15.5]
+  y-axis "seconds" 0 --> 391
+  bar [289.3, 97.9, 355, 372.6, 105.3, 39.2, 10.5]
 ```
 
 Not in the chart (not measured or failed): kakuji interpreter.
@@ -171,10 +209,10 @@ Not in the chart (not measured or failed): kakuji interpreter.
 
 | | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | kakuji interpreter | host |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dotnet --version` | 0.5 | 0.2 | 0.6 | 0.7 | 0.3 | 0.1 | 0.8 | 0.0 |
-| `dotnet new console` | 77.9 | 17.8 | 85.7 | 61.4 | 23.7 | 10.5 | dotnet FAIL | 12.6 |
-| `dotnet build` | 151.7 | 33.1 | 161.5 | 174.1 | 49.3 | 14.3 | FAIL | 1.8 |
-| `dotnet run` | 71.7 | 26.3 | 100.3 | 73.3 | 30.6 | 6.3 | FAIL | 1.1 |
+| `dotnet --version` | 0.5 | 0.2 | 0.6 | 0.8 | 0.3 | 0.1 | 0.8 | 0.0 |
+| `dotnet new console` | 56.1 | 22.5 | 89.4 | 69.2 | 24.5 | 11.2 | dotnet FAIL | 6.9 |
+| `dotnet build` | 156.9 | 49.8 | 179.4 | 225.3 | 49.6 | 17.4 | FAIL | 2.3 |
+| `dotnet run` | 76.3 | 25.6 | 86.2 | 78.1 | 31.2 | 10.6 | FAIL | 1.3 |
 
 </details>
 
@@ -182,8 +220,8 @@ Not in the chart (not measured or failed): kakuji interpreter.
 xychart-beta horizontal
   title "ASP.NET Core: new web + build + run to the first response (s, lower is better)"
   x-axis ["cs-linux interpreter", "cs-linux JIT", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "cs-linux JIT --cpus 4", "host"]
-  y-axis "seconds" 0 --> 628
-  bar [342.8, 117.5, 462.9, 598, 126.3, 34.9, 70.9, 10.2]
+  y-axis "seconds" 0 --> 557
+  bar [388.2, 89.9, 434.4, 530.4, 136.3, 38.5, 76.5, 7.8]
 ```
 
 Not in the chart (not measured or failed): kakuji interpreter.
@@ -192,10 +230,10 @@ Not in the chart (not measured or failed): kakuji interpreter.
 
 | | cs-linux interpreter | cs-linux JIT | go-linux interpreter | go-linux JIT | Rulidot interpreter | Rulidot JIT | kakuji interpreter | cs-linux JIT --cpus 4 | host |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dotnet new web` | 54.1 | 20.0 | 94.7 | 67.9 | 25.1 | 10.0 | FAIL | 21.7 | 1.6 |
-| `dotnet build` (web) | 214.8 | 71.3 | 254.2 | 358.9 | 71.8 | 17.9 | FAIL | 35.6 | 5.8 |
-| `dotnet run` to the first response | 73.9 | 26.2 | 114.0 | 171.2 | 29.4 | 7.0 | FAIL | 13.6 | 2.8 |
-| a later request | 0.054 | 0.113 | 0.044 | 0.263 | 0.118 | 0.017 | FAIL | 0.064 | 0.007 |
+| `dotnet new web` | 87.8 | 23.3 | 94.5 | 67.9 | 27.1 | 11.3 | FAIL | 23.5 | 1.7 |
+| `dotnet build` (web) | 225.7 | 52.9 | 250.0 | 363.2 | 78.5 | 20.7 | FAIL | 38.8 | 4.4 |
+| `dotnet run` to the first response | 74.7 | 13.7 | 89.9 | 99.3 | 30.7 | 6.5 | FAIL | 14.2 | 1.7 |
+| a later request | 0.022 | 0.107 | 0.036 | 0.137 | 0.021 | 0.043 | FAIL | 0.069 | 0.007 |
 
 </details>
 
@@ -211,8 +249,8 @@ default ([docs/speed.md](../speed.md#time-to-the-first-result)); "boots" is `CSL
 xychart-beta horizontal
   title "New machine to its first result, whole process, NativeAOT from a template vs go-linux (ms)"
   x-axis ["cs-linux x64", "go-linux x64", "cs-linux arm64", "go-linux arm64"]
-  y-axis "milliseconds" 0 --> 80
-  bar [40, 72, 38, 72]
+  y-axis "milliseconds" 0 --> 90
+  bar [33, 63, 26, 82]
 ```
 
 <details><summary>Tables (milliseconds)</summary>
@@ -221,21 +259,21 @@ linux-x64:
 
 | program | start | first result (in program) | whole process | second command |
 | --- | --- | ---: | ---: | ---: |
-| cs-linux NativeAOT | from a template | 29.3 | 40 | 1.6 |
-| cs-linux NativeAOT | boots | 111.3 | 125 | 1.2 |
-| cs-linux JIT | from a template | 52.3 | 94 | 5.4 |
-| cs-linux JIT | boots | 328.0 | 370 | 5.3 |
-| go-linux | boots | 60.5 | 72 | 1.3 |
+| cs-linux NativeAOT | from a template | 21.5 | 33 | 1.3 |
+| cs-linux NativeAOT | boots | 94.3 | 110 | 1.1 |
+| cs-linux JIT | from a template | 47.5 | 85 | 2.2 |
+| cs-linux JIT | boots | 120.8 | 161 | 1.9 |
+| go-linux | boots | 53.9 | 63 | 0.7 |
 
 linux-arm64:
 
 | program | start | first result (in program) | whole process | second command |
 | --- | --- | ---: | ---: | ---: |
-| cs-linux NativeAOT | from a template | 27.6 | 38 | 2.2 |
-| cs-linux NativeAOT | boots | 95.5 | 104 | 1.2 |
-| cs-linux JIT | from a template | 50.6 | 80 | 3.8 |
-| cs-linux JIT | boots | 233.1 | 265 | 4.1 |
-| go-linux | boots | 63.0 | 72 | 1.2 |
+| cs-linux NativeAOT | from a template | 16.5 | 26 | 1.8 |
+| cs-linux NativeAOT | boots | 97.0 | 106 | 1.3 |
+| cs-linux JIT | from a template | 51.0 | 87 | 2.7 |
+| cs-linux JIT | boots | 138.6 | 175 | 2.4 |
+| go-linux | boots | 72.2 | 82 | 1.6 |
 
 </details>
 
