@@ -306,6 +306,32 @@ xychart-beta horizontal
 With the hypervisor cs-linux and Rulidot are close to each other and to the host (SDK rows 4.3 s and 3.9 s
 against 2.2 s).
 
+## Linux arm64, KVM nested on an Apple M4 (reference only)
+
+No bare-metal arm64 host with `/dev/kvm` was available, so cs-linux's KVM path was measured in a Linux VM
+with nested virtualization (Lima, `vz`, Ubuntu 24.04, kernel 6.8, 4 CPUs, 8 GiB, THP `madvise`) on the Mac
+mini above, 2026-12-21. Under nested virtualization every exit to the host costs tens of microseconds, so these
+numbers say little about KVM on bare metal; there the JIT is the faster choice. The interpreter and JIT
+rows are from an earlier build (dab6929) in the same VM; the hypervisor rows are from #312 (1ff229b).
+
+```mermaid
+xychart-beta horizontal
+  title "Nested KVM: dotnet new console + dotnet build (s, lower is better)"
+  x-axis ["cs-linux JIT", "cs-linux hypervisor"]
+  y-axis "seconds" 0 --> 210
+  bar [16.0, 199.1]
+```
+
+<details><summary>Table (seconds)</summary>
+
+| | cs-linux interpreter | cs-linux JIT | cs-linux hypervisor |
+| --- | --- | --- | --- |
+| shell loop + sha256sum + gzip | 20.7 | 1.51 | 4.24 |
+| `dotnet new console` (median of 3) | ― | 7.2 | 44.9 |
+| `dotnet build` | ― | 8.8 | 154.2 |
+
+</details>
+
 ## Size
 
 linux-x64, one executable each with the kernel inside (cs-linux's and Rulidot's each carry two kernels, UP and
