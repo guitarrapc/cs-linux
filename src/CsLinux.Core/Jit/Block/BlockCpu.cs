@@ -138,15 +138,51 @@ internal sealed unsafe partial class BlockCpu
     private readonly byte[] _counts = new byte[1 << CountBits];
     private readonly List<ushort> _filled = [];
 
-    // Region's and Cycle's collections (this CPU's thread only), kept between calls.
-    private readonly List<(ulong Vpn, ulong Lin)> _regionPages = [];
-    private readonly List<(ulong Pc, Insn[] Code)> _regionMore = [];
-    private readonly Queue<(ulong Pc, Insn[] Code)> _regionQueue = new();
-    private readonly HashSet<ulong> _regionSeen = [];
-    private readonly List<(ulong Pc, Insn[] Code)> _cycleNodes = [];
-    private readonly Dictionary<ulong, int> _cycleIndex = [];
-    private readonly List<(int From, int To)> _cycleEdges = [];
-    private readonly HashSet<ulong> _cycle = [];
+    /// <summary>Region's and Cycle's collections, kept between calls by the thread that makes regions.</summary>
+    private sealed class RegionScratch
+    {
+        public readonly List<(ulong Vpn, ulong Lin)> Pages = [];
+        public readonly List<(ulong Pc, Insn[] Code)> More = [];
+        public readonly Queue<(ulong Pc, Insn[] Code)> Queue = new();
+        public readonly HashSet<ulong> Seen = [];
+        public readonly List<(ulong Pc, Insn[] Code)> Nodes = [];
+        public readonly Dictionary<ulong, int> Index = [];
+        public readonly List<(int From, int To)> Edges = [];
+        public readonly HashSet<ulong> Cycle = [];
+    }
+
+    /// <summary>The dispatcher's (this CPU's thread).</summary>
+    private readonly RegionScratch _scratch = new();
+
+    /// <summary>A native worker's (<see cref="s_lateRegion"/>).</summary>
+    [ThreadStatic] private static RegionScratch? t_scratch;
+
+    /// <summary>
+    /// CSLINUX_BBJIT_LATEREGION=1: the native worker makes a block's region (<see cref="Region"/>)
+    /// before it compiles it, not the dispatcher when it translates the block; the dispatcher takes
+    /// the region in when it first finds the code ready (<see cref="TakeLate"/>). Only for regions
+    /// in one page (CSLINUX_BBJIT_PAGES=0), workers of the CPU's own (not a shared arena), and not
+    /// with shadow runs.
+    /// </summary>
+    private static readonly bool s_lateRegion = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATEREGION") == "1";
+
+    /// <summary>
+    /// The pcs the dispatcher translated, for a worker's <see cref="Region"/> (which cannot read
+    /// <see cref="_byPc"/>): direct-mapped by pc, never cleared. A pc wrongly taken as known or
+    /// not only changes the region's shape.
+    /// </summary>
+    private readonly ulong[] _known = NewKnown();
+
+    private const int KnownBits = 16;
+
+    private static ulong[] NewKnown()
+    {
+        var t = new ulong[1 << KnownBits];
+        Array.Fill(t, ulong.MaxValue);
+        return t;
+    }
+
+    private static int KnownIndex(ulong pc) => (int)((pc >> 2) * 0x9E3779B97F4A7C15UL >> (64 - KnownBits));
 
     /// <summary>
     /// A bit per page of guest memory: set once the write TLB took the page (<see cref="SetTlb"/>),
@@ -175,7 +211,7 @@ internal sealed unsafe partial class BlockCpu
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
         public long TlbFullClears, TlbClears;
-        public long FirstTier, ColdWaiting, PgdReturns, Restored, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+        public long FirstTier, ColdWaiting, PgdReturns, Restored, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext, LateDropped, LateTaken;
     }
 
     private struct JumpEntry
@@ -314,6 +350,13 @@ internal sealed unsafe partial class BlockCpu
         public bool Shadowed;
         /// <summary>The <see cref="_resetGen"/> it was made in: the native worker drops it after a reset.</summary>
         public int ResetGen;
+        /// <summary>
+        /// Its region is made by the native worker (<see cref="s_lateRegion"/>), and the dispatcher
+        /// has not taken it in yet (<see cref="TakeLate"/>).
+        /// </summary>
+        public bool Late;
+        /// <summary>The words the worker made the region's other blocks from (<see cref="Late"/>).</summary>
+        public (ulong Pc, uint[] Words)[]? LateWords;
     }
 
     private const ulong Dead = ulong.MaxValue;
@@ -434,7 +477,7 @@ internal sealed unsafe partial class BlockCpu
             Console.Error.WriteLine($"bbjit: gc last gen{gi.Generation} heap {gi.HeapSizeBytes >> 20} MB (loh {gi.GenerationInfo[3].SizeAfterBytes >> 20} MB) committed {gi.TotalCommittedBytes >> 20} MB load {gi.MemoryLoadBytes >> 20}/{gi.HighMemoryLoadThresholdBytes >> 20} MB available {gi.TotalAvailableMemoryBytes >> 20} MB");
         }
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted} late-taken {_c.LateTaken} late-dropped {_c.LateDropped}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         JitCrash.Unregister(_crashSlot);
@@ -560,6 +603,16 @@ internal sealed unsafe partial class BlockCpu
                 // Made but not ready yet (queued for native code): kwemu runs it meanwhile.
                 if (b != null) _c.ColdWaiting++;
                 if (!Cold(cpu, regs, ref left, out uint ev)) return ev;
+                continue;
+            }
+            if (b.Late && !TakeLate(b))
+            {
+                // Translated again at the next lookup, from the page as it is now (a block that
+                // is out of its page's lists already is still found by pc, and run again if its
+                // page holds what it held: Lookup).
+                if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b) _byPc.Remove(b.Pc);
+                Forget(b);
+                _c.LateDropped++;
                 continue;
             }
             int ji = JumpIndex(_pc);
@@ -1478,7 +1531,8 @@ internal sealed unsafe partial class BlockCpu
             p.Blocks.Add(nb);
             nb.Page = p;
             Mark(p, lin, pc, code.Length);
-            if (!s_verifyBlocksOnly) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
+            if (s_lateRegion && !s_verifyBlocksOnly && _nc != null && s_async && !_nc.Shared && !s_shadow && MaxRegionPages == 0) nb.Late = true;
+            else if (!s_verifyBlocksOnly) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
             if (s_shadow && nb.More != null) nb.MoreWords = Array.ConvertAll(nb.More, m => (m.Pc, Array.ConvertAll(m.Code, i => i.W)));
             // Verify runs only what writes no memory: a region's other blocks too.
             if (nb.More != null && !Array.TrueForAll(nb.More, m => Array.TrueForAll(m.Code, i => !i.Stores && i.Op != Op.Svc))) nb.Pure = false;
@@ -1530,6 +1584,7 @@ internal sealed unsafe partial class BlockCpu
         nb.VP = page;
         if (nb.Pages == null) nb.Cell = page.Cell;
         _byPc[pc] = nb;
+        Volatile.Write(ref _known[KnownIndex(pc)], pc);
         Cache(nb);
         return nb;
     }
@@ -1597,6 +1652,11 @@ internal sealed unsafe partial class BlockCpu
     private bool TryNative(Block b)
     {
         if (_nc == null) return false;
+        if (b.Late && b.LateWords == null)
+        {
+            b.More = Region(0, b.Pc, b.Lin, b.Code!, out _, worker: true);
+            b.LateWords = b.More == null ? [] : Array.ConvertAll(b.More, m => (m.Pc, Array.ConvertAll(m.Code, i => i.W)));
+        }
         (ulong Pc, Insn[] Code)[] blocks = [(b.Pc, b.Code!), .. b.More ?? []];
         if (!(NativeCode.IsArm64 ? Arm64Emitter.Handles(blocks, out uint refused) : NativeEmitter.Handles(blocks, out refused)))
         {
@@ -1621,6 +1681,28 @@ internal sealed unsafe partial class BlockCpu
         // Last: the dispatcher runs the code once it sees it ready (volatile: the rest before).
         b.Ready = true;
         Interlocked.Increment(ref _c.Native2);
+        return true;
+    }
+
+    /// <summary>
+    /// Takes in the region a worker made for b (<see cref="Block.Late"/>), before its code first
+    /// runs: false if the words it was made from are not in the page any more (a store the page's
+    /// protection did not see: the lines were not marked yet). Then marks them, as
+    /// <see cref="Lookup"/> does for a region it makes itself.
+    /// </summary>
+    private bool TakeLate(Block b)
+    {
+        b.Late = false;
+        if (b.Page == null) return false;
+        var words = b.LateWords ?? [];
+        foreach (var (mpc, w) in words)
+            if (!new ReadOnlySpan<uint>(_base + b.Lin + (mpc & 0xfff), w.Length).SequenceEqual(w)) return false;
+        foreach (var (mpc, w) in words)
+        {
+            Mark(b.Page, b.Lin, mpc, w.Length);
+            _c.GuestInsns += w.Length;
+        }
+        if (words.Length > 0) _c.LateTaken++;
         return true;
     }
 
@@ -1770,14 +1852,16 @@ internal sealed unsafe partial class BlockCpu
     /// (and fall-throughs) reach and that have run (they are translated, or counted half way), so that
     /// a loop over them runs in one method with the guest registers in locals.
     /// </summary>
-    private (ulong Pc, Insn[] Code)[]? Region(ulong cpu, ulong pc, ulong lin, Insn[] code, out (ulong Vpn, ulong Lin)[]? pages)
+    private (ulong Pc, Insn[] Code)[]? Region(ulong cpu, ulong pc, ulong lin, Insn[] code, out (ulong Vpn, ulong Lin)[]? pages, bool worker = false)
     {
-        // The collections are this CPU's own, kept from one region to the next (a region is made
-        // for each block translated: new ones made several objects each time).
-        var other = _regionPages;
-        var more = _regionMore;
-        var queue = _regionQueue;
-        var seen = _regionSeen;
+        var sc = worker ? t_scratch ??= new RegionScratch() : _scratch;
+        // The collections are the thread's own, kept from one region to the next (a region is made
+        // for each block translated: new ones made several objects each time). A worker's region
+        // stays in the block's page: FetchPage is the dispatcher's.
+        var other = sc.Pages;
+        var more = sc.More;
+        var queue = sc.Queue;
+        var seen = sc.Seen;
         other.Clear();
         more.Clear();
         queue.Clear();
@@ -1789,7 +1873,7 @@ internal sealed unsafe partial class BlockCpu
         // A block that branches back in its page ends a loop (its latch): the region takes the loop.
         ulong top = pc + 4 * (ulong)(code.Length - 1) + (ulong)code[^1].Off;
         var cycle = s_loopRegions && code[^1] is { Op: Op.B or Op.BCond or Op.CB or Op.TB } last && A64.Bits(last.W, 31, 31) == 0 | last.Op != Op.B
-            && last.Off <= 0 && top >> 12 == pc >> 12 ? Cycle(pc, lin, code, top) : null;
+            && last.Off <= 0 && top >> 12 == pc >> 12 ? Cycle(pc, lin, code, top, sc) : null;
         while (queue.TryDequeue(out var blk))
         {
             int nn = Successors(blk.Pc, blk.Code, next);
@@ -1803,10 +1887,12 @@ internal sealed unsafe partial class BlockCpu
                 // the threshold one after another (the first one an iteration reaches before the
                 // others), and each took the next as known, which made one region of each block
                 // and a region entry, with the registers it keeps apart, at every block of the loop.
-                if (cycle?.Contains(t) != true && (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < _threshold / 2)) continue;
+                if (cycle?.Contains(t) != true && ((worker ? Volatile.Read(ref _known[KnownIndex(t)]) == t : _byPc.ContainsKey(t))
+                    || Volatile.Read(ref _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))]) < _threshold / 2)) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
+                    if (worker) continue;
                     int known = -1;
                     for (int q = 0; q < other.Count; q++)
                         if (other[q].Vpn == t >> 12) known = q;
@@ -1875,12 +1961,12 @@ internal sealed unsafe partial class BlockCpu
     /// <see cref="MaxRegionBlocks"/> it reaches; null if none. Only those between: the loop's body
     /// as compilers lay it out, and few blocks to decode for each block that ends a loop.
     /// </summary>
-    private HashSet<ulong>? Cycle(ulong pc, ulong lin, Insn[] code, ulong top)
+    private HashSet<ulong>? Cycle(ulong pc, ulong lin, Insn[] code, ulong top, RegionScratch sc)
     {
         // The blocks reached, and the edges between them, breadth first.
-        var nodes = _cycleNodes;
-        var index = _cycleIndex;
-        var edges = _cycleEdges;
+        var nodes = sc.Nodes;
+        var index = sc.Index;
+        var edges = sc.Edges;
         nodes.Clear();
         index.Clear();
         edges.Clear();
@@ -1918,7 +2004,7 @@ internal sealed unsafe partial class BlockCpu
             foreach (var (from, to) in edges)
                 if (reaches[to] && !reaches[from]) changed = reaches[from] = true;
         }
-        var cycle = _cycle;
+        var cycle = sc.Cycle;
         cycle.Clear();
         for (int i = 1; i < nodes.Count; i++)
             if (reaches[i]) cycle.Add(nodes[i].Pc);
