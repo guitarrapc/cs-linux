@@ -50,20 +50,26 @@ run past its budget by a page's worth, which is spent, as the block JIT's
 native code may); the zero register is a word of the state that reads as zero
 and another that takes what is written to it, so no form tests for it; an
 access's TLB entry is tagged with the page of its last byte, so a hit is also
-in one page; a compare or test (`SUBS`, `ANDS` of an immediate) runs the
-`B.cond` after it in the same step, from the flags it just made; and a branch
-to another page looks the page up in a small table of the pages it went to
-before.
+in one page, and a miss looks in the TLB's second way before it calls out; a
+compare or test (`SUBS`, `ANDS` of an immediate) runs the `B.cond` after it in
+the same step, from the flags it just made; a form whose next one is nearly
+always of one kind (a load pair after a load pair, `BR` after the epilogue's
+`LDP`, `B.cond` after `CCMP`) tests for that kind and jumps straight to it; a
+branch to another page looks the page up in a small table of the pages it went
+to before; and instructions the shared first tier has no form for but which
+are frequent in compiled code (`FMOV` between general and FP registers,
+`MRS FPCR`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`) have forms of
+the loop's own instead of a step through the generic decoder.
 
-Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22, whole command, best of
-three (Dec 21):
+Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22 (node:22-alpine for node),
+whole command, best of three (node: of two) (Dec 21):
 
 | | kwemu (`--jit=none`) | decoded forms | go-linux |
 | --- | --- | --- | --- |
-| shell loop, 100,000 iterations | 11.6 s | 8.2 s | 13.1 s |
-| `dd 32M \| sha256sum` | 4.2 s | 2.4 s | 6.0 s |
-| `seq 1000000 \| gzip \| gunzip` | 17.6 s | 9.8 s | 22.7 s |
-| node: 300k objects to JSON and back | 11.2 s | 9.0 s | 14.4 s |
+| shell loop, 100,000 iterations | 11.6 s | 7.8 s | 14.1 s |
+| `dd 32M \| sha256sum` | 4.5 s | 2.3 s | 5.9 s |
+| `seq 1000000 \| gzip \| gunzip` | 17.6 s | 8.6 s | 23.4 s |
+| node: 300k objects to JSON and back | 11.5 s | 7.8 s | 13.6 s |
 
 The NativeAOT binary is compiled with a profile of the CLI running shell
 commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):

@@ -507,6 +507,9 @@ internal sealed unsafe partial class BlockCpu
         JitCrash.Unregister(_crashSlot);
         if (_ring != null) NativeMemory.Free(_ring);
         if (_self.IsAllocated) _self.Free();
+        // Another CPU's workers write the link slots of every CPU on a shared arena (ZeroCells):
+        // this one's go from its list before the state that holds them is freed.
+        if (_nc is { Shared: true }) _nc.DropCpuSlots((ulong*)(_s + L.Slots));
         NativeMemory.AlignedFree(_s);
         NativeMemory.AlignedFree(_native);
         if (_nc != null)
