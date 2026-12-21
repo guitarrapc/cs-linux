@@ -1,0 +1,4 @@
+guest.bin
+guest.h
+kvmbench
+*.o
