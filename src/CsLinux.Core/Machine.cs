@@ -173,6 +173,10 @@ public sealed unsafe partial class Machine : IDisposable
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
         }
+        else if (_config.Jit == GuestJit.None && _hvf == null && !_smpHvf && !smp && Environment.GetEnvironmentVariable("CSLINUX_INTERP") == "decoded")
+        {
+            _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
+        }
         if (snapshot != null) ApplySnapshot(snapshot);
     }
 

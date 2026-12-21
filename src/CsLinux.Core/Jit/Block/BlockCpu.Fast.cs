@@ -71,7 +71,15 @@ internal sealed unsafe partial class BlockCpu
             Nop = 82,
             Dp2 = 83, Ccmp = 84, AddX = 85, AddsX = 86,
             VLd = 87, VSt = 88, VLdp = 89, VStp = 90,
-            Ubfiz = 91, Sbfiz = 92, Extr = 93, MovK32 = 94, MulL = 95;
+            Ubfiz = 91, Sbfiz = 92, Extr = 93, MovK32 = 94, MulL = 95,
+            // The end of a page's forms (BlockCpu.Loop.cs): on in the next page.
+            End = 96,
+            // The loop's own (BlockCpu.Loop.cs, Specialize): a load or store at an offset of one
+            // size and extension, Imm the offset.
+            LdX = 97, LdW = 98, LdH = 99, LdB = 100, LdSW = 101, LdSH = 102, LdSB = 103, LdSH32 = 104, LdSB32 = 105,
+            StX = 106, StW = 107, StH = 108, StB = 109,
+            // Pairs of X registers: at an offset, post-indexed loads, pre-indexed stores.
+            LdpX = 110, StpX = 111, LdpXPost = 112, StpXPre = 113;
     }
 
     /// <summary>The form of word w, from its decoding (which says what is a valid instruction).</summary>
