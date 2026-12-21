@@ -193,6 +193,17 @@ rounds: this host's slow memory phases, described below.)
   ping-pong between two processes over 1,500 code pages went from 2.3-3.9 to 0.6-0.9 s; SDK
   console new + build + run with the MSBuild server alive from 130 to 105-112 s on a cloud x64
   box.
+  Translations are kept per mapping of a virtual page: when a virtual page maps another
+  linear page (another process's code at the same address: with no ASLR, every PIE program
+  loads at the same base), the translations made from the page it mapped before are put
+  aside, not dropped, and run again once that mapping is back and its page compares
+  unchanged (`CSLINUX_BBJIT_PARK=0` drops them as before; on `--cpus` 2 or more with a
+  shared arena they are dropped too). On a cloud x64 box, a Debian loop of 100
+  `ls /usr/bin | grep -c a | cat` pipelines went from 0.83-0.92 to 0.32-0.38 s (72k to 10k
+  translations), a 6-stage `seq | sed | grep | cut | sort | uniq` pipeline from 0.52-0.57
+  to 0.39-0.42 s, and a pipe ping-pong between two processes that call 256 functions each
+  at the same addresses with different code from 410-470 to 85 µs a round trip (kwemu:
+  106 µs). SDK console and node runs are unchanged.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly

@@ -175,7 +175,7 @@ internal sealed unsafe partial class BlockCpu
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
         public long TlbFullClears, TlbClears;
-        public long FirstTier, ColdWaiting, PgdReturns, Restored, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+        public long FirstTier, ColdWaiting, PgdReturns, Restored, Parked, Unparked, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
     }
 
     private struct JumpEntry
@@ -434,7 +434,7 @@ internal sealed unsafe partial class BlockCpu
             Console.Error.WriteLine($"bbjit: gc last gen{gi.Generation} heap {gi.HeapSizeBytes >> 20} MB (loh {gi.GenerationInfo[3].SizeAfterBytes >> 20} MB) committed {gi.TotalCommittedBytes >> 20} MB load {gi.MemoryLoadBytes >> 20}/{gi.HighMemoryLoadThresholdBytes >> 20} MB available {gi.TotalAvailableMemoryBytes >> 20} MB");
         }
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} parked {_c.Parked} unparked {_c.Unparked} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         JitCrash.Unregister(_crashSlot);
@@ -1418,7 +1418,7 @@ internal sealed unsafe partial class BlockCpu
         {
             // The page is as it was translated: its blocks mapped at this virtual page run again (a
             // region over other pages too if they are as they were).
-            if (b.Pages == null || b.Gen != Dead && PagesHold(cpu, b))
+            if ((b.Pages == null || b.Gen != Dead && PagesHold(cpu, b)) && (!Parking || CurrentVPage(pc >> 12, lin) == b.VP))
             {
                 Recheck(b.VP!, lin);
                 if (b.Pages != null) *b.Cell = _gen;
@@ -1433,6 +1433,23 @@ internal sealed unsafe partial class BlockCpu
         }
         // Looked up again only if it was there: what took it out (above) adds nothing.
         if (known) known = _byPc.TryGetValue(pc, out b);
+        if (known && b!.Lin != lin && _parked.Remove((pc, lin), out var pb))
+        {
+            // Code another mapping of this virtual page had here (another address space's, most
+            // often: two programs at one address), kept since: it runs again if its page is as it was.
+            if (pb.Gen != Dead && pb.Page is { Dropped: false } pp && Unchanged(pp, lin)
+                && (pb.Pages == null || PagesHold(cpu, pb)) && CurrentVPage(pc >> 12, lin) == pb.VP)
+            {
+                if (!Park(b)) Forget(b);
+                Recheck(pb.VP!, lin);
+                if (pb.Pages != null) *pb.Cell = _gen;
+                _byPc[pc] = pb;
+                _c.Unparked++;
+                Cache(pb);
+                return pb;
+            }
+            if (pb.Gen != Dead) Forget(pb);
+        }
         if (!known)
         {
             ref byte count = ref _counts[(int)((pc * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))];
@@ -1522,9 +1539,15 @@ internal sealed unsafe partial class BlockCpu
                 Enqueue(nb);
             }
         }
-        if (known) { if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}"); DropVPage(pc >> 12, _byPc[pc].Lin); }
-        ref var page = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, pc >> 12, out _);
-        page ??= new VPage(NewCell()) { Vpn = pc >> 12 };
+        if (known)
+        {
+            if (s_trace) Console.Error.WriteLine($"bbjit: retranslate {pc:x} lin {_byPc[pc].Lin:x} -> {lin:x}");
+            var old = _byPc[pc];
+            if (Park(old)) { }
+            else if (Parking) Forget(old);
+            else DropVPage(pc >> 12, old.Lin);
+        }
+        var page = CurrentVPage(pc >> 12, lin);
         Recheck(page, lin);
         page.Blocks.Add(nb);
         nb.VP = page;
@@ -2050,7 +2073,13 @@ internal sealed unsafe partial class BlockCpu
     /// </summary>
     private void ForgetUntranslated(ulong vpn, ulong lin)
     {
-        if (!_vpages.TryGetValue(vpn, out var vp)) return;
+        if (!_vpages.TryGetValue(vpn, out var vp) && !_parkedPages.TryGetValue((vpn, lin), out vp)) return;
+        if (vp.Lin != lin && _parkedPages.TryGetValue((vpn, lin), out var pv)) ForgetUntranslated(pv, lin);
+        ForgetUntranslated(vp, lin);
+    }
+
+    private void ForgetUntranslated(VPage vp, ulong lin)
+    {
         foreach (var b in vp.Blocks.ToArray())
         {
             if (b.N != 0 || b.Lin != lin) continue;
@@ -2059,8 +2088,105 @@ internal sealed unsafe partial class BlockCpu
         }
     }
 
+    private static readonly bool s_park = NativeCode.Supported && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_PARK") != "0";
+    private const int MaxParked = 1 << 16;
+    /// <summary>
+    /// Translations whose virtual page maps another linear page now, by (pc, linear page): kept
+    /// (their <see cref="VPage"/> put aside) until that mapping returns (<see cref="Lookup"/>), their page changes, or a reset.
+    /// </summary>
+    private readonly Dictionary<(ulong Pc, ulong Lin), Block> _parked = [];
+
+    /// <summary>
+    /// Keeps b, the translation at its pc for a mapping that is not current now, for when it is
+    /// again; false where it is not kept (the caller drops it).
+    /// </summary>
+    private bool Park(Block b)
+    {
+        if (!Parking || b.Gen == Dead || b.Native == 0 || b.Page is not { Dropped: false } || b.VP == null || b.VP.Lin != b.Lin) return false;
+        if (_parked.Count >= MaxParked)
+        {
+            DropParked();
+            // b's page may have been one of them: dropped already.
+            if (b.Gen == Dead) return true;
+        }
+        int ji = JumpIndex(b.Pc);
+        if (_jump[ji].Block == b) _jump[ji] = new JumpEntry { Tag = InvalidTag };
+        ulong tag = b.Pc ^ _epoch;
+        if (_native[4 * ji] == tag) _native[4 * ji] = InvalidTag;
+        if (_xjump[4 * ji] == tag) _xjump[4 * ji] = InvalidTag;
+        if (_parked.Remove((b.Pc, b.Lin), out var was) && was != b && was.Gen != Dead) Forget(was);
+        _parked[(b.Pc, b.Lin)] = b;
+        _c.Parked++;
+        return true;
+    }
+
+    /// <summary>Whether translations of other mappings are kept (<see cref="Park"/>): each linear page a virtual page maps has its own <see cref="VPage"/>.</summary>
+    private bool Parking => s_park && _nc is { Shared: false };
+
+    /// <summary>
+    /// Virtual pages of other mappings (vpn, linear page): their cells hold 0, so nothing runs
+    /// their blocks (links and jump caches compare the cell) until <see cref="CurrentVPage"/> takes one back.
+    /// </summary>
+    private readonly Dictionary<(ulong Vpn, ulong Lin), VPage> _parkedPages = [];
+
+    /// <summary>
+    /// The virtual page vpn as it maps lin, made the one its translations are looked up in. With
+    /// <see cref="Parking"/> that is the one of lin (the other mapping's is put aside); else the
+    /// one of vpn, whose blocks of another mapping <see cref="Recheck"/> guards.
+    /// </summary>
+    private VPage CurrentVPage(ulong vpn, ulong lin)
+    {
+        ref var cur = ref CollectionsMarshal.GetValueRefOrAddDefault(_vpages, vpn, out _);
+        if (cur == null)
+        {
+            if (!Parking || !_parkedPages.Remove((vpn, lin), out cur)) cur = new VPage(NewCell()) { Vpn = vpn, Lin = lin };
+            return cur;
+        }
+        if (cur.Lin == lin || !Parking) return cur;
+        if (cur.Blocks.Count == 0)
+        {
+            // Nothing to keep of it (Recheck takes it to lin), unless lin's is kept.
+            if (_parkedPages.Remove((vpn, lin), out var back))
+            {
+                RetireCell(cur.Cell);
+                cur = back;
+            }
+            return cur;
+        }
+        var old = cur;
+        if (!_parkedPages.Remove((vpn, lin), out cur)) cur = new VPage(NewCell()) { Vpn = vpn, Lin = lin };
+        // Nothing of it runs from now on: its cell (its blocks') and its regions' cells end.
+        old.Gen = 0;
+        foreach (var b in old.Blocks) if (b.Pages != null && b.Gen != Dead) *b.Cell = 0;
+        if (_parkedPages.Remove((vpn, old.Lin), out var was)) DropBlocks(was);
+        _parkedPages[(vpn, old.Lin)] = old;
+        return cur;
+    }
+
+    /// <summary>Forgets the blocks of vp (no longer current).</summary>
+    private void DropBlocks(VPage vp)
+    {
+        foreach (var b in vp.Blocks.ToArray())
+        {
+            if (_byPc.TryGetValue(b.Pc, out var c) && c == b) _byPc.Remove(b.Pc);
+            Forget(b);
+        }
+    }
+
+    /// <summary>Forgets every translation kept for other mappings.</summary>
+    private void DropParked()
+    {
+        var pages = _parkedPages.Values.ToArray();
+        foreach (var vp in pages) DropBlocks(vp);
+        foreach (var b in _parked.Values.ToArray()) if (b.Gen != Dead) Forget(b);
+        _parked.Clear();
+        foreach (var vp in _parkedPages.Values) RetireCell(vp.Cell);
+        _parkedPages.Clear();
+    }
+
     private void DropVPage(ulong vpn, ulong lin)
     {
+        if (_parkedPages.TryGetValue((vpn, lin), out var pv)) DropBlocks(pv);
         if (!_vpages.TryGetValue(vpn, out var vp)) return;
         foreach (var b in vp.Blocks.ToArray())
         {
@@ -2086,12 +2212,16 @@ internal sealed unsafe partial class BlockCpu
         if (_native[4 * ji] == tag) _native[4 * ji] = InvalidTag;
         if (_nc != null && _xjump[4 * ji] == tag) _xjump[4 * ji] = InvalidTag;
         ulong vpn = b.Pc >> 12;
-        if (_vpages.TryGetValue(vpn, out var vp))
+        bool current = _vpages.TryGetValue(vpn, out var vp) && (b.VP == null || b.VP == vp);
+        if (!current && b.VP != null && _parkedPages.TryGetValue((vpn, b.VP.Lin), out var pv) && pv == b.VP) vp = pv;
+        else if (!current) vp = null;
+        if (vp != null)
         {
             vp.Blocks.Remove(b);
             if (vp.Blocks.Count == 0)
             {
-                _vpages.Remove(vpn);
+                if (current) _vpages.Remove(vpn);
+                else _parkedPages.Remove((vpn, vp.Lin));
                 RetireCell(vp.Cell);
             }
         }
@@ -2105,6 +2235,7 @@ internal sealed unsafe partial class BlockCpu
                 }
             RetireCell(b.Cell);
         }
+        if (_parked.Count != 0 && _parked.TryGetValue((b.Pc, b.Lin), out var parked) && parked == b) _parked.Remove((b.Pc, b.Lin));
         b.Gen = Dead;
     }
 
@@ -2130,6 +2261,9 @@ internal sealed unsafe partial class BlockCpu
         _spaces.Clear();
         _seen.Clear();
         _byPc.Clear();
+        _parked.Clear();
+        foreach (var vp in _parkedPages.Values) RetireCell(vp.Cell);
+        _parkedPages.Clear();
         foreach (var p in _pages.Values) p.Dropped = true;
         _pages.Clear();
         foreach (var vp in _vpages.Values) RetireCell(vp.Cell);
