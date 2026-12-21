@@ -1,0 +1,27 @@
+name: kvm-probe
+on:
+  push:
+    branches: [claude/project-thread-cuiclq]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-26.04-arm, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: |
+          uname -a; cat /etc/os-release | head -3; nproc
+          ls -l /dev/kvm || true
+          id
+          grep -m3 -i -E 'Features|CPU part|CPU implementer' /proc/cpuinfo || true
+          dmesg 2>/dev/null | grep -i -E 'kvm|hyp|EL2' | head -20 || sudo dmesg | grep -i -E 'kvm|hyp|EL2' | head -20 || true
+          cat /sys/module/kvm/parameters/* 2>/dev/null || true
+          lsmod | grep -i kvm || true
+          sudo modprobe kvm 2>&1 || true
+          ls -l /dev/kvm || true
+          cat /sys/devices/system/cpu/cpu0/regs/identification/midr_el1 2>/dev/null || true
+          sudo cat /sys/firmware/devicetree/base/compatible 2>/dev/null || true
+          sudo dmidecode -s system-product-name 2>/dev/null || true
