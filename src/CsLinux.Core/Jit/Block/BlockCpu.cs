@@ -971,10 +971,10 @@ internal sealed unsafe partial class BlockCpu
     /// reports (CTR_EL0.DIC is 0: a program that changes code says so). Walking is what
     /// CSLINUX_BBJIT_PGDGEN=1 lacks: an address space that is not loaded may change with no flush
     /// here. Pages of other address spaces at the same virtual address (one cell each) are taken
-    /// back too. A flush of all clears what each kept. One CPU only. Off by default (each page is
-    /// compared again at its next run, as for any flush); CSLINUX_BBJIT_RESTORE=1: on.
+    /// back too. A flush of all clears what each kept. One CPU only. CSLINUX_BBJIT_RESTORE=0: off (each
+    /// page is compared again at its next run, as for any flush).
     /// </summary>
-    private static readonly bool s_restore = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_RESTORE") == "1";
+    private static readonly bool s_restore = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_RESTORE") != "0";
     /// <summary>The pages each address space (page table) left checked, with their flush counts then.</summary>
     private readonly Dictionary<long, List<(VPage Vp, uint Flushed, int Age)>> _spaces = [];
     /// <summary>The pages checked in the loaded address space's turn (and those taken on, by age).</summary>
