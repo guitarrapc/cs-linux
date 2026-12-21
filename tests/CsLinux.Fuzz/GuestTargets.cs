@@ -309,14 +309,41 @@ internal sealed class P9Target : ITarget
         }
     }
 
+    /// <summary>
+    /// Every entry under dir, never through a symbolic link: the guest makes links to anywhere
+    /// (to "/"), and Directory.Enumerate* with RecurseSubdirectories follows them.
+    /// </summary>
+    private static IEnumerable<string> Walk(string dir, string? skip)
+    {
+        var pending = new Stack<string>([dir]);
+        while (pending.TryPop(out var d))
+        {
+            string[] entries;
+            try
+            {
+                entries = Directory.GetFileSystemEntries(d, "*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+            foreach (var path in entries)
+            {
+                if (path == skip) continue;
+                yield return path;
+                var info = new FileInfo(path);
+                if (info.LinkTarget is null && (info.Attributes & FileAttributes.Directory) != 0) pending.Push(path);
+            }
+        }
+    }
+
     /// <summary>What is in root outside the export: names, kinds and the contents' hashes.</summary>
     private static string Inventory(string root, string export)
     {
         var sb = new StringBuilder();
-        foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true }).Order(StringComparer.Ordinal))
+        // The share's root is the guest's (its mode, its times); what is in it too.
+        foreach (var path in Walk(root, skip: export).Order(StringComparer.Ordinal))
         {
-            // The share's root is the guest's (its mode, its times); what is in it too.
-            if (path == export || path.StartsWith(export + Path.DirectorySeparatorChar, StringComparison.Ordinal)) continue;
             var info = new FileInfo(path);
             sb.Append(path[root.Length..]);
             if (info.LinkTarget is { } link) sb.Append(" -> ").Append(link);
@@ -329,9 +356,8 @@ internal sealed class P9Target : ITarget
 
     private static void MakeRemovable(string root)
     {
-        foreach (var d in Directory.EnumerateDirectories(root, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 }).Prepend(root))
+        foreach (var d in Walk(root, skip: null).Where(p => (File.GetAttributes(p) & FileAttributes.Directory) != 0 && new DirectoryInfo(p).LinkTarget is null).Prepend(root))
         {
-            if (new DirectoryInfo(d).LinkTarget is not null) continue;
             try
             {
                 File.SetUnixFileMode(d, (UnixFileMode)0x1C0);
