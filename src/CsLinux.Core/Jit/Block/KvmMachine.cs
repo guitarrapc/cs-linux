@@ -27,8 +27,10 @@ internal sealed unsafe class KvmMachine : IDisposable
     private const uint ExitIo = 2, ExitHlt = 5, ExitShutdown = 8, ExitFailEntry = 9, ExitInternalError = 17;
 
     // The mailbox (each of the two sides' flags on a cache line of its own).
-    private const int MTurn = 0, MSleeping = 64, MKind = 128, MState = 136, MCode = 144, MResult = 152, MFn = 160,
-        MA0 = 168, MA1 = 176, MA2 = 184, MVector = 192, MRip = 200, MErr = 208, MEntry = 216;
+    // What each hand-over needs sits in the turn's own cache line (one line moves each way); a run's
+    // state and code use the call arguments' places.
+    private const int MTurn = 0, MKind = 8, MResult = 16, MFn = 24, MA0 = 32, MA1 = 40, MA2 = 48, MEntry = 56,
+        MState = MA0, MCode = MA1, MSleeping = 64, MVector = 128, MRip = 136, MErr = 144;
     private const long KindFinish = 1, KindCall = 2, KindFault = 3, KindFatal = 4;
 
     // The machine's own pages: code, mailbox, IDT and GDT in one block, its stack in another.
@@ -406,7 +408,7 @@ internal sealed unsafe class KvmMachine : IDisposable
         Runs++;
         m[MState / 8] = state;
         m[MCode / 8] = code;
-        m[MEntry / 8] = entry;
+        if (m[MEntry / 8] != entry) m[MEntry / 8] = entry;
         Volatile.Write(ref m[MTurn / 8], 1);
         Interlocked.MemoryBarrier();
         if (Volatile.Read(ref m[MSleeping / 8]) != 0) { Wakes++; _wake.Set(); }

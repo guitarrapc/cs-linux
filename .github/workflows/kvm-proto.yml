@@ -69,11 +69,8 @@ jobs:
           sdk='cd /tmp && export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 && rm -rf b && dotnet new console -o b && dotnet build b'
           run() { s=$(date +%s.%N); env "$@" CSLINUX_BBJIT_TRACE=1 out-aot/cslinux --jit=block --image mcr.microsoft.com/dotnet/sdk:11.0 -m 2048 -c "$sdk" >/dev/null 2>trace.txt || true; e=$(date +%s.%N)
             echo "== $* wall $(echo "$e - $s" | bc)"; grep -E "^bbjit: x64 code" trace.txt | tail -1 | sed 's/.*translated/translated/'; }
-          for r in 1 2; do
+          for r in 1 2 3; do
             run X=off
             run CSLINUX_BBJIT_KVM=1
-            run CSLINUX_BBJIT_KVM=1 CSLINUX_BBJIT_KVM_PAUSE=1
-            run CSLINUX_BBJIT_KVM=1 CSLINUX_BBJIT_WORKERS=2
-            run X=off CSLINUX_BBJIT_WORKERS=2
           done
           grep /proc/cpuinfo -m1 -e "model name"; nproc
