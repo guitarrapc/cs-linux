@@ -463,7 +463,7 @@ internal sealed unsafe partial class BlockCpu
         NativeEmitter.WriteCounts();
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
-                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
+                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(_coldWords.TryGetValue(pc, out var w) ? $"{w.Item1:x8} {w.Item2:x8} {w.Item3:x8} {w.Item4:x8} {w.Item5:x8} {w.Item6:x8}" : "?")}]");
         if (s_trace && _nc != null && NativeCode.IsArm64) Console.Error.WriteLine($"bbjit: arm64 sites {_nc.SiteCount} linked {_nc.Links} far {_nc.FarLinks}");
         else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 {(BlockEmitter.s_count ? $"static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} " : "")}sites {_nc.SiteCount} linked {_nc.Links} unaligned {_nc.UnalignedLinks} guards {_nc.UnalignedGuards}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
@@ -688,8 +688,10 @@ internal sealed unsafe partial class BlockCpu
                     }
                     break;
                 case Exit.Budget:
-                    // The block is longer than the budget left: kwemu runs what fits.
-                    if (left != 0 && left < (ulong)b.N && !Cold(cpu, regs, ref left, out uint ev)) return ev;
+                    // The block charges more than the budget left (its own instructions, or on x64 a
+                    // way on through others, NativeEmitter.BudgetCharges): the first tier or kwemu
+                    // runs what fits, so the slice goes on to its end.
+                    if (left != 0 && !Cold(cpu, regs, ref left, out uint ev)) return ev;
                     break;
                 case Exit.Syscall:
                     StoreRegs(regs);
@@ -759,7 +761,10 @@ internal sealed unsafe partial class BlockCpu
     {
         ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out bool had);
         cc++;
-        if (!had) _coldWords[_pc] = string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (_pc & 0xfff) + 4 * (ulong)k).ToString("x8")));
+        // The words as numbers: formatting them here allocated a string for every new pc, which
+        // made a traced run's collections (that the trace reports) much more frequent.
+        ulong at = lin + (_pc & 0xfff);
+        if (!had) _coldWords[_pc] = (Le32(at), Le32(at + 4), Le32(at + 8), Le32(at + 12), Le32(at + 16), Le32(at + 20));
     }
 
     private bool Cold(ulong cpu, ulong regs, ref ulong left, out uint ev)
@@ -1032,6 +1037,8 @@ internal sealed unsafe partial class BlockCpu
     private readonly Dictionary<long, List<(VPage Vp, uint Flushed, int Age)>> _spaces = [];
     /// <summary>The pages checked in the loaded address space's turn (and those taken on, by age).</summary>
     private List<(VPage Vp, uint Flushed, int Age)> _seen = [];
+    /// <summary>A list <see cref="RestoreSpace"/> reads from and gives back, held in neither <see cref="_seen"/> nor <see cref="_spaces"/>.</summary>
+    private List<(VPage Vp, uint Flushed, int Age)> _spare = [];
 
     /// <summary>
     /// Returns a page is taken on for without a check of its own (CSLINUX_BBJIT_RESTOREAGE, 4):
@@ -1044,8 +1051,12 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Takes the pages kept for the address space now loaded (<see cref="_seen"/>) on in this generation where they hold (<see cref="s_restore"/>).</summary>
     private void RestoreSpace()
     {
+        // The list read is kept as the next one written (_spare): a new list at every switch of
+        // address space, grown as it filled, was a tenth of what the guest thread allocated.
         var list = _seen;
-        _seen = [];
+        _seen = _spare;
+        _seen.Clear();
+        _spare = list;
         foreach (var (vp, flushed, age) in list)
         {
             if (vp.Flushed != flushed || !_vpages.TryGetValue(vp.Vpn, out var cur) || cur != vp || vp.Gen == _gen) continue;
@@ -2611,7 +2622,7 @@ internal sealed unsafe partial class BlockCpu
                     CollectionsMarshal.GetValueRefOrAddDefault(s_fallbacks, w, out _)++;
             }
     }
-    private readonly Dictionary<ulong, string> _coldWords = [];
+    private readonly Dictionary<ulong, (uint, uint, uint, uint, uint, uint)> _coldWords = [];
     private long _watch;
     private static readonly bool s_trace2 = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "2";
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";

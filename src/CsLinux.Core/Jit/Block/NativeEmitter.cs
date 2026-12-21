@@ -110,8 +110,11 @@ internal sealed partial class NativeEmitter
                 // A block's shared exit to kwemu (L1): the instruction's index in eax; the block's n
                 // (N) and pc (P), the flags' state (L2, Flag) and the registers written (M).
                 a.Bind(c.L1);
-                a.AluImm(X64.Add, S(L.Budget), c.N);
-                a.Alu(X64.Sub, S(L.Budget), R.Rax);
+                if (c.N >= 0) // N < 0: the block charged nothing (its region's check did, BudgetCharges)
+                {
+                    a.AluImm(X64.Add, S(L.Budget), c.N);
+                    a.Alu(X64.Sub, S(L.Budget), R.Rax);
+                }
                 Spill((Flags)c.L2, c.Flag);
                 a.StoreImm(S(L.Reason), Exit.Kwemu, 4);
                 a.Shift(X64.Shl, R.Rax, 2);
@@ -130,6 +133,8 @@ internal sealed partial class NativeEmitter
     /// <summary>The host flags are those of what set the guest's (a lazy kind), as a compare of FlagA and FlagB would set them.</summary>
     private bool _host;
     private int _exK = -1, _exitK = -1;
+    /// <summary>What the block being emitted took from the budget at its start (<see cref="BudgetCharges"/>): 0, none, and none to give back.</summary>
+    private int _charge;
 
     private NativeEmitter(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
     {
@@ -509,6 +514,8 @@ internal sealed partial class NativeEmitter
         var before = WrittenBefore();
         Span<bool> check = _blocks.Length <= 256 ? stackalloc bool[_blocks.Length] : new bool[_blocks.Length];
         BudgetChecks(_blocks, _returns, check);
+        Span<int> charges = _blocks.Length <= 256 ? stackalloc int[_blocks.Length] : new int[_blocks.Length];
+        BudgetCharges(_blocks, check, charges);
         for (_bi = 0; _bi < _blocks.Length; _bi++)
         {
             (_pc0, _insns) = _blocks[_bi];
@@ -536,12 +543,12 @@ internal sealed partial class NativeEmitter
             }
             int nob = a.NewLabel();
             ulong pc0 = _pc0;
-            int n = _n;
-            a.AluImm(X64.Sub, S(L.Budget), n);
+            _charge = charges[_bi];
+            if (_charge > 0) a.AluImm(X64.Sub, S(L.Budget), _charge);
             if (check[_bi])
             {
                 a.J(CC.L, nob);
-                _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: n, P: pc0, M: m0));
+                _cold.Add(new ColdPath(ColdKind.Budget, L1: nob, N: _charge, P: pc0, M: m0));
             }
             bool ended = false;
             for (_k = 0; _k < _n; _k++)
@@ -604,6 +611,41 @@ internal sealed partial class NativeEmitter
                 if (code[k].Op is Op.B or Op.BCond or Op.CB or Op.TB) Mark(blocks, check, b, at + (ulong)code[k].Off);
             }
         }
+    }
+
+    /// <summary>
+    /// What each block's start takes from the budget (charges; x64): a block that looks at it
+    /// (check) charges its instructions and the most that a way on through blocks that do not look
+    /// may run before it leaves the region or comes to one that does; those others charge nothing.
+    /// They are only reached from blocks before them (<see cref="BudgetChecks"/>), so the longest
+    /// way is found backwards. A slice may end sooner than its instructions say, never later than
+    /// a region's instructions after. On x64 the budget is in memory: a subtraction at every block
+    /// was 4% of the host instructions run (node's start). Deterministic runs and
+    /// CSLINUX_BBJIT_BUDGET=all check and charge every block's own instructions.
+    /// </summary>
+    internal static void BudgetCharges((ulong Pc, Insn[] Code)[] blocks, ReadOnlySpan<bool> check, Span<int> charges)
+    {
+        for (int b = blocks.Length - 1; b >= 0; b--)
+        {
+            var (pc, code) = blocks[b];
+            int most = 0;
+            for (int k = 0; k < code.Length; k++)
+            {
+                ulong at = pc + 4 * (ulong)k;
+                most = Math.Max(most, Onward(blocks, check, charges, b, at + 4));
+                if (code[k].Op is Op.B or Op.BCond or Op.CB or Op.TB) most = Math.Max(most, Onward(blocks, check, charges, b, at + (ulong)code[k].Off));
+            }
+            // Here charges holds, for a block that does not look, what a way from its start runs.
+            charges[b] = code.Length + most;
+        }
+        for (int b = 0; b < blocks.Length; b++)
+            if (!check[b]) charges[b] = 0;
+    }
+
+    private static int Onward((ulong Pc, Insn[] Code)[] blocks, ReadOnlySpan<bool> check, Span<int> charges, int from, ulong pc)
+    {
+        int j = IndexOf(blocks, pc);
+        return j > from && !check[j] ? charges[j] : 0;
     }
 
     private static void Mark((ulong Pc, Insn[] Code)[] blocks, Span<bool> check, int from, ulong pc)
@@ -820,7 +862,7 @@ internal sealed partial class NativeEmitter
 
     /// <summary>A block's shared exit to kwemu (<see cref="ExitHere"/>): the instruction's index in eax.</summary>
     private void ExitStub(int stub, int n, ulong pc0, Flags fl, bool fl64, uint m) =>
-        _cold.Add(new ColdPath(ColdKind.KwemuExit, L1: stub, L2: (int)fl, N: n, P: pc0, M: m, Flag: fl64));
+        _cold.Add(new ColdPath(ColdKind.KwemuExit, L1: stub, L2: (int)fl, N: _charge > 0 ? n : -1, P: pc0, M: m, Flag: fl64));
 
     /// <summary>The block's shared exits to kwemu, by the flags' state and the registers written (<see cref="ExitHere"/>).</summary>
     private readonly Dictionary<(Flags, bool, uint), int> _exits;
@@ -1802,7 +1844,7 @@ internal sealed partial class NativeEmitter
                 {
                     // In an exclusive sequence (Translate): taken, it leaves the block here.
                     var (fl, fl64, host) = (_fl, _fl64, _host);
-                    a.AluImm(X64.Add, S(L.Budget), _n - _k - 1);
+                    if (_charge > 0) a.AluImm(X64.Add, S(L.Budget), _n - _k - 1);
                     ExitNext(Pc + (ulong)i.Off);
                     a.Bind(notTaken);
                     (_fl, _fl64, _host) = (fl, fl64, false);
@@ -2414,7 +2456,7 @@ internal sealed partial class NativeEmitter
         Plain(i);
         WriteBack(i);
         _groupEnd = end;
-        int left = _n - _k - 1;
+        int left = _charge > 0 ? _n - _k - 1 : 0;
         ulong next = Pc + 4;
         var (fl, fl64, wmask, cur) = (_fl, _fl64, _wmask, _cur);
         ColdAct(() =>
@@ -2425,7 +2467,7 @@ internal sealed partial class NativeEmitter
             a.Bind(alone);
             Plain(i);
             WriteBack(i);
-            a.AluImm(X64.Add, S(L.Budget), left);
+            if (left > 0) a.AluImm(X64.Add, S(L.Budget), left);
             ExitNext(next);
             (_fl, _fl64, _wmask, _cur) = (fl1, fl641, wmask1, cur1);
         });
