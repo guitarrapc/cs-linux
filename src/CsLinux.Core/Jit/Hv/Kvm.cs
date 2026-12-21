@@ -272,6 +272,9 @@ internal sealed unsafe class Kvm : Hypervisor
                 }
                 if (reason == ExitIntr || r < 0)
                 {
+                    // KVM_RUN puts the thread's own mask back before it returns: the kick's signal
+                    // stays pending, and would end every run after this one at once.
+                    TakeKickSignals();
                     // The virtual timer's line came up (the slice's end): an IRQ makes the stub store
                     // the registers and leave. A line that went down needs nothing.
                     if ((*(ulong*)(_run + RunIrqLevel) & 1) != 0 && Volatile.Read(ref _irq) == 0) Line(1);
@@ -286,6 +289,18 @@ internal sealed unsafe class Kvm : Hypervisor
                 throw new InvalidOperationException($"the virtual machine stopped for exit reason {reason}: " + Describe());
             }
             if (Interlocked.Exchange(ref _irq, 0) != 0) IrqLine(0);
+        }
+
+        /// <summary>Takes the pending signals of kicks (a real-time signal queues: every one of them).</summary>
+        private static void TakeKickSignals()
+        {
+            int sig = KickSignal;
+            byte* set = stackalloc byte[128];
+            new Span<byte>(set, 128).Clear();
+            set[(sig - 1) / 8] |= (byte)(1 << (sig - 1) % 8);
+            long* zero = stackalloc long[2];
+            zero[0] = zero[1] = 0;
+            while (sigtimedwait(set, null, zero) == sig) { }
         }
 
         /// <summary>Where the processor is at EL0, takes it to the stub's vector for an IRQ from EL0, as the processor would.</summary>
@@ -369,6 +384,7 @@ internal sealed unsafe class Kvm : Hypervisor
     [DllImport("libc")] private static extern int pthread_sigmask(int how, void* set, void* old);
     [DllImport("libc")] private static extern nuint pthread_self();
     [DllImport("libc")] private static extern int pthread_kill(nuint thread, int sig);
+    [DllImport("libc")] private static extern int sigtimedwait(void* set, void* info, void* timeout);
     [DllImport("libc", SetLastError = true)] private static extern int mprotect(void* addr, nuint length, int prot);
 
     private const int O_RDWR = 2, O_CLOEXEC = 0x80000, PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1;
