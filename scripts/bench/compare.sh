@@ -12,6 +12,7 @@
 #   cs-linux hypervisor            --hypervisor, with CSLINUX_HV=1 (macOS on Apple silicon, or
 #                                  Linux arm64 with a writable /dev/kvm)
 #   cs-linux JIT, NAME=VALUE       --jit=block with CSLINUX_B="NAME=VALUE ..." in its environment
+#                                  (the web rows also get a --cpus N column with it)
 #   go-linux interpreter / JIT     its CLI / its BasicBlockJIT, with GOLINUX_JIT=1: its CLI
 #                                  has no JIT flag, so GOLINUX must be built with
 #                                  scripts/bench/golinux-jit.patch (reads GOLINUX_JIT=block);
@@ -227,6 +228,8 @@ t dotnet new web -o app && cd app && t dotnet build && echo run && exec dotnet r
     # Roslyn compiles on several threads: the SMP kernel, one guest CPU per host core (at most 4).
     cpus=$(nproc 2>/dev/null || sysctl -n hw.ncpu); [ "$cpus" -gt 4 ] && cpus=4
     [ "$cpus" -gt 1 ] && WCOLS+=("cs-linux JIT --cpus $cpus|8080|$CSLINUX --jit=block --cpus $cpus --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
+    [ "$cpus" -gt 1 ] && [ -n "${CSLINUX_B:-}" ] &&
+      WCOLS+=("cs-linux JIT --cpus $cpus, $CSLINUX_B|8080|env $CSLINUX_B $CSLINUX --jit=block --cpus $cpus --image $SDK -m 2048 -p $WEB_PORT:8080 -c")
   fi
   command -v dotnet >/dev/null && WCOLS+=("host|$WEB_PORT|bash -c")
   echo
