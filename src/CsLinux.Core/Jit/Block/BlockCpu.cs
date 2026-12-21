@@ -211,7 +211,7 @@ internal sealed unsafe partial class BlockCpu
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
         public long TlbFullClears, TlbClears;
-        public long FirstTier, ColdWaiting, PgdReturns, Restored, Parked, Unparked, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext, LateDropped, LateTaken;
+        public long Wakes, FirstTier, ColdWaiting, PgdReturns, Restored, Parked, Unparked, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext, LateDropped, LateTaken;
     }
 
     private struct JumpEntry
@@ -495,7 +495,7 @@ internal sealed unsafe partial class BlockCpu
             Console.Error.WriteLine($"bbjit: gc last gen{gi.Generation} heap {gi.HeapSizeBytes >> 20} MB (loh {gi.GenerationInfo[3].SizeAfterBytes >> 20} MB) committed {gi.TotalCommittedBytes >> 20} MB load {gi.MemoryLoadBytes >> 20}/{gi.HighMemoryLoadThresholdBytes >> 20} MB available {gi.TotalAvailableMemoryBytes >> 20} MB");
         }
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} parked {_c.Parked} unparked {_c.Unparked} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted} late-taken {_c.LateTaken} late-dropped {_c.LateDropped}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} parked {_c.Parked} unparked {_c.Unparked} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted} late-taken {_c.LateTaken} late-dropped {_c.LateDropped} wakes {_c.Wakes}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         JitCrash.Unregister(_crashSlot);
@@ -2468,7 +2468,20 @@ internal sealed unsafe partial class BlockCpu
         // A release on every block contends with the workers for the semaphore's lock: only for
         // an idle one. The enqueue above is interlocked, so this read comes after it (a worker's
         // side is the increment below and its second look at the queue).
-        if (Volatile.Read(ref _npolling) == 0 && Volatile.Read(ref _nidle) > 0) _nsignal.Release();
+        // A wake costs the guest's thread a system call that waits on the sleeper's CPU (about 3%
+        // of a dotnet build's guest-thread time, 570k wakes per SDK console session): at most one
+        // every s_wakeTicks while a worker that took a block lately waits only a millisecond
+        // (_nshort; it looks at the queues again then), except for a block the guest waits on (hot).
+        if (Volatile.Read(ref _npolling) == 0 && Volatile.Read(ref _nidle) > 0)
+        {
+            long now = s_wakeTicks > 0 ? Stopwatch.GetTimestamp() : 0;
+            if (hot || Volatile.Read(ref _nshort) == 0 || now - _nwokeAt >= s_wakeTicks)
+            {
+                _nwokeAt = now;
+                _c.Wakes++;
+                _nsignal.Release();
+            }
+        }
         // No worker free to take it: start the missing ones (blocks come in bursts; a worker that
         // has had nothing to do for a while exits, NativeWork). Read after the enqueue, as a
         // leaving worker's count.
@@ -2535,6 +2548,22 @@ internal sealed unsafe partial class BlockCpu
 
     /// <summary>Workers polling the queues: while one is, a new block needs no signal (it looks again after it stops).</summary>
     private int _npolling;
+    /// <summary>When the last idle worker was signaled (<see cref="NativeEnqueue"/>).</summary>
+    private long _nwokeAt;
+
+    /// <summary>
+    /// CSLINUX_BBJIT_WAKE_US (200): the least time between two signals to idle workers; 0 signals
+    /// at every block as before.
+    /// </summary>
+    private static readonly long s_wakeTicks = (int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_WAKE_US"), out int wu) && wu >= 0 ? wu : 200) * Stopwatch.Frequency / 1_000_000;
+
+    /// <summary>
+    /// Idle workers waiting a millisecond at a time (<see cref="NativeEnqueue"/> may leave them
+    /// unsignaled): those that took a block in the last ShortMs. The others wait for a signal, so
+    /// that a guest that stopped translating keeps no worker waking up.
+    /// </summary>
+    private int _nshort;
+    private const int ShortMs = 20;
 
     /// <summary>Whether a block came into a queue within ticks (<see cref="PollTicks"/>).</summary>
     private bool Poll(long ticks)
@@ -2567,9 +2596,17 @@ internal sealed unsafe partial class BlockCpu
             if (_nqueue.IsEmpty && _nhot.IsEmpty && !Poll(poll))
             {
                 Interlocked.Increment(ref _nidle);
-                // A block queued before the count was seen: look again before waiting. The
-                // timeout only bounds the cost of a missed signal, which the protocol rules out.
-                if (_nqueue.IsEmpty && _nhot.IsEmpty) _nsignal.Wait(100);
+                // A block queued before the count was seen: look again before waiting. A short
+                // wait bounds how long a block left unsignaled waits (_nshort, read by the
+                // enqueue after its interlocked enqueue, like _nidle); a long one only the cost of
+                // a missed signal, which the protocol rules out.
+                if (s_wakeTicks > 0 && Environment.TickCount64 - Volatile.Read(ref _ntookAt) < ShortMs)
+                {
+                    Interlocked.Increment(ref _nshort);
+                    if (_nqueue.IsEmpty && _nhot.IsEmpty) _nsignal.Wait(1);
+                    Interlocked.Decrement(ref _nshort);
+                }
+                else if (_nqueue.IsEmpty && _nhot.IsEmpty) _nsignal.Wait(100);
                 Interlocked.Decrement(ref _nidle);
                 if (_nstop) return;
                 // Nothing came (a signal can be left from a block another worker took).
