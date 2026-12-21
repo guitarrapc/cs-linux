@@ -11,10 +11,11 @@ is in the [README](README.md).
 
 | | kakuji | cs-linux |
 | --- | --- | --- |
-| The kernel | Linux 7.3 (stable, its own patches: shutdown, share watches, software perf events) built for a virtual arm64 board (`kernel/board.dts`, virtio-mmio devices, PL011, PSCI), then the linked kernel image translated to safe Rust at build time (`tools/kernel-build`) and compiled into the `kakuji` executable | unkernel's release kernel (Linux 7.3 as WebAssembly, `arch/wasm`), translated to C# by wasm2cs (LinuxWasm2Cs) and compiled by Roslyn into the NativeAOT executable |
+| The kernel | Linux 7.3 (stable, its own patches: shutdown, share watches, software perf events) built for a virtual arm64 board (`kernel/board.dtsi`, with EL2 and KVM variants since ad5c438, virtio-mmio devices, PL011, PSCI), then the linked kernel image translated to safe Rust at build time (`tools/kernel-build`) and compiled into the `kakuji` executable | unkernel's kernel (Linux 7.3 as WebAssembly, `arch/wasm`; since LinuxWasm2Cs 0.20.0 built from unkernel's source as wasm64 by linuxwasm2cs), translated to C# by wasm2cs (LinuxWasm2Cs) and compiled by Roslyn into the NativeAOT executable |
 | The guest's CPU | an AArch64 interpreter in safe Rust with a decoded-instruction cache (`src/machine/cpu`): no machine code is generated at run time | kwemu (the kernel's own interpreter) and `--jit=block` (the CLI's default: x64 or arm64 machine code, each translation verified before it runs) |
 | Guest CPUs | one (`--host-cpus` limits host threads; parallel execution not yet) | `--cpus N` (the SMP kernel, an instance per CPU) |
-| Guest code in the host's hypervisor | ― none | ✅ opt-in `--hypervisor` on Apple silicon |
+| Guest code in the host's hypervisor | 🟡 on `develop` since ad5c438 (not released yet): opt-in `--host-kvm` on Linux arm64, a separate CPU worker on crosvm's KVM crates; the software CPU stays the default, and a host without KVM fails before boot | ✅ opt-in `--hypervisor` on Apple silicon |
+| Virtualization inside the guest | 🟡 on `develop` since ad5c438: `--kvm` gives the software CPU ARM's virtualization extensions (EL2), so the guest kernel makes its own `/dev/kvm` without the host's (one CPU, GICv2 for an inner Linux; kakuji inside kakuji) | ― none (unkernel's kernel has no KVM) |
 | Hosts | Linux arm64 and x64 (static musl), macOS arm64; Windows x64 and arm64 on `develop` since 53178bf (not released yet): local images only (`run`, `prepare`), no registries, container commands, PTYs, host mounts, external network, Control or GUI | Linux, macOS, Windows; x64 and arm64 (6 release targets) |
 
 ## Memory
@@ -47,5 +48,5 @@ tool's whole process tree): the guest writes 256 MiB of random data to `/dev/shm
 | Kernel features | modules (`insmod`), eBPF, namespaces and cgroups, WireGuard, mac80211_hwsim, TAP, netem, Btrfs, LVM, LUKS, Device Mapper, FUSE, systemd as PID 1, runc | unkernel's kernel config: namespaces and cgroups, FUSE, overlayfs; no modules or eBPF (see [compatibility.md](../compatibility.md)) |
 | Display | `--gui`: wland (Wayland) in a browser page | `--display` (framebuffer, virtio-gpu, WebGL through virgl, VA-API, per-window Wayland) |
 | Snapshots | ― none | ✅ `SnapshotAsync` / `Restore`, kept in a file and resumed in another process (`cslinux --save-snapshot` / `--restore`) |
-| Observability | `--event-log` (unsupported syscalls, denied connections, worker protections), `--profile` (time in Linux, user space, idle) | `--stats`, divergence bundles for the block JIT |
+| Observability | `--event-log` (denied connections, worker protections; unsupported syscalls on the software CPU only), `--profile` (time in Linux, user space, idle) | `--stats`, divergence bundles for the block JIT |
 | License | MIT (the executable as a whole GPL-2.0-only: it carries the kernel) | MIT (kernel package GPL-2.0-only) |
