@@ -530,6 +530,10 @@ takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
   virtual timer ends a slice (the kernel's budget of 200,000 is 200 µs). A budget under 256 is
   kwemu's, exactly. An exception leaves at least one instruction of the budget for kwemu to run, so a
   host whose exits are slow (nested virtualization, an emulated processor) still makes progress.
+  The budget is only the kernel's poll for interrupts and work to do. Where the kicker thread ends
+  a run for an interrupt (KVM, and any machine with several CPUs), a slice may outlast it: on KVM a
+  slice is 1 ms at least (`CSLINUX_HV_SLICE_US` sets it, up to 2,000), since each slice's end is an
+  exit.
 - **Interrupts on KVM.** The virtual machine has no interrupt controller in the kernel
   (`KVM_CAP_ARM_USER_IRQ`): when the stub's virtual timer fires, `KVM_RUN` comes back with
   `KVM_EXIT_INTR` and the timer's line in `device_irq_level`, and the processor's IRQ line is raised

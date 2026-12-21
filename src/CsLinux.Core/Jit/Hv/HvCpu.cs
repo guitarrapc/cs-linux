@@ -46,6 +46,15 @@ internal sealed unsafe class HvCpu
     /// <summary>The longest slice in the machine, in nanoseconds.</summary>
     private const ulong MaxSlice = 2_000_000;
 
+    /// <summary>
+    /// The shortest slice, in nanoseconds, whatever the kernel's budget (<see cref="Hypervisor.MinSlice"/>;
+    /// CSLINUX_HV_SLICE_US sets it). The kernel's budget (200,000) is a poll: when it runs out, the
+    /// kernel looks for interrupts and work to do before the user code goes on. Here the kicker
+    /// thread ends a run within 50 µs of an interrupt, so a slice past the budget delays none.
+    /// </summary>
+    private static readonly ulong s_minSlice = ulong.TryParse(Environment.GetEnvironmentVariable("CSLINUX_HV_SLICE_US"), out ulong us)
+        ? Math.Min(us * 1000, MaxSlice) : ulong.MaxValue;
+
     // The machine's addresses: the guest's memory at IPA _gpa (0 or below 2 MiB), the stub's region at HvIpa (1 GiB
     // aligned: EL1 maps it with a block). EL1 reaches both at KBase + IPA through TTBR1.
     private const ulong HvIpa = 1UL << 34, KBase = 0xffff_0000_0000_0000;
@@ -160,6 +169,7 @@ internal sealed unsafe class HvCpu
     /// <summary>When the run's slice is over (<see cref="Hypervisor.Timestamp"/>), for <see cref="Hypervisor.KicksAtDeadline"/>.</summary>
     private ulong _deadline;
     private readonly bool _kickable;
+    private readonly ulong _minSlice;
     private static readonly List<HvCpu> s_kickable = [];
     private static Thread? s_kicker;
     private long _kicks, _deadlineKicks, _icSkips, _icRuns, _tlbiRuns;
@@ -213,6 +223,8 @@ internal sealed unsafe class HvCpu
     {
         _hyp = hyp;
         _kickable = smp || hyp.KicksAtDeadline;
+        // Past the budget only where the kicker ends a run for an interrupt.
+        _minSlice = !_kickable ? 0 : s_minSlice != ulong.MaxValue ? s_minSlice : Math.Min(hyp.MinSlice, MaxSlice);
         _machine = machine;
         _number = number;
         _smp = smp;
@@ -377,7 +389,7 @@ internal sealed unsafe class HvCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"{_hyp.Name}: {(_smp ? $"cpu {_number} " : "")}runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills} kicks {_kicks} deadline-kicks {_deadlineKicks} ic-runs {_icRuns} tlbi-runs {_tlbiRuns} ic-skips {_icSkips}");
+            Console.Error.WriteLine($"{_hyp.Name}: {(_smp ? $"cpu {_number} " : "")}runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills} kicks {_kicks} deadline-kicks {_deadlineKicks} ic-runs {_icRuns} tlbi-runs {_tlbiRuns} ic-skips {_icSkips} min-slice {_minSlice / 1000} us discards {s_discards} ({s_discardBytes >> 20} MiB, {s_discardSmall} under 2 MiB, {s_discardPartial} host 2 MiB blocks in part)");
         lock (s_kickable) s_kickable.Remove(this);
         if (_abandoned) return; // its thread may still run in the region
         _stop = true;
@@ -398,7 +410,22 @@ internal sealed unsafe class HvCpu
         ulong start = (addr + page - 1) / page * page, end = Math.Min(addr + length, _size) / page * page;
         if (end <= start) return;
         _hyp.Remapped(_base + start, _gpa + start, end - start);
+        if (s_trace)
+        {
+            // Host 2 MiB blocks the discard covers only in part: a huge page there is split.
+            const ulong Huge = 2 << 20;
+            ulong hs = (ulong)_base + start, he = (ulong)_base + end;
+            long partial = (hs & (Huge - 1)) != 0 ? 1 : 0;
+            if ((he & (Huge - 1)) != 0 && (partial == 0 || (he - 1) / Huge != hs / Huge)) partial++;
+            Interlocked.Increment(ref s_discards);
+            Interlocked.Add(ref s_discardBytes, (long)(end - start));
+            Interlocked.Add(ref s_discardPartial, partial);
+            if (end - start < Huge) Interlocked.Increment(ref s_discardSmall);
+        }
     }
+
+    // Discards (trims, free page reporting) for CSLINUX_HVF_TRACE: count, bytes, under 2 MiB, host 2 MiB blocks covered in part.
+    private static long s_discards, s_discardBytes, s_discardSmall, s_discardPartial;
 
     // ---- the kernel's hooks ---------------------------------------------------------
 
@@ -485,7 +512,7 @@ internal sealed unsafe class HvCpu
         while (true)
         {
             if (_machine.Exited) throw StackDropped.Instance;
-            ulong slice = Math.Min(left, MaxSlice);
+            ulong slice = Math.Min(Math.Max(left, _minSlice), MaxSlice);
             Ctl(CtlSlice) = Math.Max(1, _hyp.CounterTicks(slice));
             ulong t0 = _hyp.Timestamp();
             if (_kickable)
@@ -528,11 +555,12 @@ internal sealed unsafe class HvCpu
                 _lastReport = Stopwatch.GetTimestamp();
                 Console.Error.WriteLine($"{_hyp.Name}: runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations}; last exit kind {kind} esr {Ctl(CtlEsr):x} far {Ctl(CtlFar):x} pc {Le64(regs + 256):x}, last fault's guest entry {_lastPte:x} shadow {_lastShadow:x}");
             }
-            // The slice's time is its instructions: all of the budget when the timer ended it. An
+            // The slice's time is its instructions: all of the budget when the timer ended it (the
+            // slice may be longer than the budget, see s_minSlice). An
             // exception leaves at least one instruction, its own: on a slow host (nested
             // virtualization, an emulated one) a single exit can take longer than the budget, and an
             // instruction that only kwemu runs would otherwise never run.
-            ulong ran = kind == 2 && slice == left ? left : Math.Min(Math.Max(ns, 1), kind == 1 ? left - 1 : left);
+            ulong ran = kind == 2 && slice >= left ? left : Math.Min(Math.Max(ns, 1), kind == 1 ? left - 1 : left);
             left -= ran;
             Put64(cpu + CpuICount, Le64(cpu + CpuICount) + ran);
             if (kind is not (1 or 2)) throw new InvalidOperationException($"{_hyp.Name}: the stub took exception kind {kind} from EL0 (FIQ or SError), ESR {Ctl(CtlEsr):x}");
