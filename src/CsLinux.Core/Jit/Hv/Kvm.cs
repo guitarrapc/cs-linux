@@ -212,6 +212,13 @@ internal sealed unsafe class Kvm : Hypervisor
     public override ulong Nanoseconds(ulong ticks) => (ulong)((UInt128)ticks * 1_000_000_000 / (ulong)Stopwatch.Frequency);
     public override ulong Ticks(ulong ns) => (ulong)((UInt128)ns * (ulong)Stopwatch.Frequency / 1_000_000_000);
     public override bool KicksAtDeadline => true;
+
+    /// <summary>
+    /// 1 ms: each slice's end costs an exit (tens of µs under nested virtualization). Measured in a
+    /// Linux VM on an M4 Mac: `dotnet new console` 8.3-9.1 s with 200 µs slices, 7.5 s with 1 ms;
+    /// 2 ms was no faster and made a loaded guest's sleeps later.
+    /// </summary>
+    public override ulong MinSlice => 1_000_000;
     public override ulong CounterTicks(ulong ns) => (ulong)((UInt128)ns * Volatile.Read(ref _counterHz) / 1_000_000_000);
     public override void SleepMicroseconds(uint us) => usleep(us);
 
