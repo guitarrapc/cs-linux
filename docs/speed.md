@@ -510,7 +510,8 @@ holds the guest's user space alone, and it takes the same four hooks of kwemu's 
 takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
 
 - **Memory.** The kernel's linear memory is the machine's memory at IPA 0, mapped once, with no
-  copy. EL0's page tables (Arm's format, 4 KiB pages) are made from the guest's as accesses fault,
+  copy. (KVM puts it at the host address's offset in its 2 MiB block instead, and asks for
+  transparent huge pages behind it, so that stage 2 can map it with 2 MiB blocks.) EL0's page tables (Arm's format, 4 KiB pages) are made from the guest's as accesses fault,
   with the 15 neighbours of the page in the same 64 KiB. Each address space (page table) keeps its
   tables and an ASID while others run (16 of them; the least recently used goes). The kernel's range
   flushes clear the current one's entries; since a flush does not say whose address space it is for,
