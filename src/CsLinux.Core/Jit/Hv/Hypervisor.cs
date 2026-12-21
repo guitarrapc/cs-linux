@@ -60,6 +60,12 @@ internal abstract unsafe class Hypervisor
     /// </summary>
     public virtual bool KicksAtDeadline => false;
 
+    /// <summary>
+    /// The shortest slice (ns) a run gets past the kernel's budget, where the kicker ends runs for
+    /// interrupts: 0 keeps slices within the budget.
+    /// </summary>
+    public virtual ulong MinSlice => 0;
+
     /// <summary>The guest's virtual counter's ticks in ns nanoseconds (a slice's length for the stub's timer).</summary>
     public abstract ulong CounterTicks(ulong ns);
 
