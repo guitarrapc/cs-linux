@@ -310,25 +310,27 @@ against 2.2 s).
 
 No bare-metal arm64 host with `/dev/kvm` was available, so cs-linux's KVM path was measured in a Linux VM
 with nested virtualization (Lima, `vz`, Ubuntu 24.04, kernel 6.8, 4 CPUs, 8 GiB, THP `madvise`) on the Mac
-mini above, 2026-12-21. Under nested virtualization every exit to the host costs tens of microseconds, so these
-numbers say little about KVM on bare metal; there the JIT is the faster choice. The interpreter and JIT
-rows are from an earlier build (dab6929) in the same VM; the hypervisor rows are from #312 (1ff229b).
+mini above, 2026-12-21, at cs-linux 6cfaefa (LinuxWasm2Cs 0.21.2, 1 ms slices); medians of 2-3 runs. Under nested
+virtualization every exit to the host costs tens of microseconds, so these numbers say little about KVM on
+bare metal. The interpreter's shell row is from an earlier build (dab6929) in the same VM.
 
 ```mermaid
 xychart-beta horizontal
-  title "Nested KVM: dotnet new console + dotnet build (s, lower is better)"
+  title "Nested KVM: dotnet new console + build + run (s, lower is better)"
   x-axis ["cs-linux JIT", "cs-linux hypervisor"]
-  y-axis "seconds" 0 --> 210
-  bar [16.0, 199.1]
+  y-axis "seconds" 0 --> 25
+  bar [18.5, 22.6]
 ```
 
 <details><summary>Table (seconds)</summary>
 
 | | cs-linux interpreter | cs-linux JIT | cs-linux hypervisor |
 | --- | --- | --- | --- |
-| shell loop + sha256sum + gzip | 20.7 | 1.51 | 4.24 |
-| `dotnet new console` (median of 3) | ― | 7.2 | 44.9 |
-| `dotnet build` | ― | 8.8 | 154.2 |
+| boot (`true`) | ― | ― | 0.72 |
+| shell loop + sha256sum + gzip | 20.7 | ― | 3.72 |
+| `dotnet new console` | ― | 6.3 | 7.7 |
+| `dotnet build` | ― | 7.2 | 9.0 |
+| `dotnet run` | ― | 5.0 | 5.9 |
 
 </details>
 
