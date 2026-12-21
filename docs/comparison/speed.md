@@ -246,7 +246,7 @@ The only host where cs-linux's `--hypervisor` runs, so measured separately: 2026
 with the hypervisor entitlement), host .NET SDK 11.0.101. Same script, with `CSLINUX_HV=1 RULIDOT_HV=1
 GOLINUX_JIT=1`. "host" runs macOS's own shell and tools, not BusyBox.
 
-```
+```mermaid
 xychart-beta horizontal
   title "Shell workloads: loop + sha256sum + gzip (s, lower is better)"
   x-axis ["cs-linux interpreter", "cs-linux JIT", "cs-linux hypervisor", "go-linux interpreter", "go-linux JIT", "Rulidot interpreter", "Rulidot JIT", "Rulidot hypervisor", "host"]
