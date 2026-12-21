@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace CsLinux.Jit.Block;
@@ -50,6 +51,10 @@ internal sealed unsafe class KvmMachine : IDisposable
 
     public long Faults { get; private set; }
     public long Calls { get; private set; }
+    public long Runs { get; private set; }
+    public long Wakes { get; private set; }
+    public long Halts { get; private set; }
+    private long _runTicks, _hostTicks;
 
     private KvmMachine(int kvm, int vm, int vcpu, byte* run, byte* own, byte* stack, byte* pool,
         delegate*<nint, ulong, int, nint> miss, delegate*<nint, uint, int, int> helper)
@@ -382,12 +387,14 @@ internal sealed unsafe class KvmMachine : IDisposable
     public ulong Run(nint entry, nint state, nint code)
     {
         long* m = _mail;
+        long t0 = Stopwatch.GetTimestamp();
+        Runs++;
         m[MState / 8] = state;
         m[MCode / 8] = code;
         m[MEntry / 8] = entry;
         Volatile.Write(ref m[MTurn / 8], 1);
         Interlocked.MemoryBarrier();
-        if (Volatile.Read(ref m[MSleeping / 8]) != 0) _wake.Set();
+        if (Volatile.Read(ref m[MSleeping / 8]) != 0) { Wakes++; _wake.Set(); }
         while (true)
         {
             int spins = 0;
@@ -396,9 +403,11 @@ internal sealed unsafe class KvmMachine : IDisposable
                 if (_dead is { } d) throw new InvalidOperationException(d);
                 if (++spins > 64) Thread.SpinWait(1);
             }
+            long th = m[MKind / 8] == KindFinish ? 0 : Stopwatch.GetTimestamp();
             switch (m[MKind / 8])
             {
                 case KindFinish:
+                    _runTicks += Stopwatch.GetTimestamp() - t0;
                     return (ulong)m[MResult / 8];
                 case KindCall:
                     Calls++;
@@ -421,6 +430,7 @@ internal sealed unsafe class KvmMachine : IDisposable
                     Fail($"bbjit kvm: exception {m[MVector / 8]} at rip {(ulong)m[MRip / 8]:x} (error {m[MErr / 8]:x})");
                     break;
             }
+            _hostTicks += Stopwatch.GetTimestamp() - th;
             Volatile.Write(ref m[MTurn / 8], 1);
         }
     }
@@ -447,6 +457,7 @@ internal sealed unsafe class KvmMachine : IDisposable
             if (reason == ExitHlt)
             {
                 if (Volatile.Read(ref _mail[MTurn / 8]) == 1 && Volatile.Read(ref _mail[MKind / 8]) == KindFatal) break;
+                Halts++;
                 _wake.WaitOne(100);
                 continue;
             }
@@ -461,7 +472,8 @@ internal sealed unsafe class KvmMachine : IDisposable
         }
     }
 
-    public string Stats => $"kvm faults {Faults} calls {Calls} slots {_nextSlot - 1} tables {_poolUsed / 4096}";
+    public string Stats => $"kvm runs {Runs} faults {Faults} calls {Calls} wakes {Wakes} halts {Halts} slots {_nextSlot - 1} tables {_poolUsed / 4096}"
+        + $" run {_runTicks * 1000 / Stopwatch.Frequency} ms (host side {_hostTicks * 1000 / Stopwatch.Frequency} ms)";
 
     public void Dispose()
     {
