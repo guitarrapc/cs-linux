@@ -83,6 +83,7 @@ internal sealed unsafe class Kvm : Hypervisor
         // Type 0: the default IPA size, 40 bits (the machine's addresses are under 36).
         _vm = ioctl(_kvm, KvmCreateVm, 0);
         if (_vm < 0) throw Error("KVM_CREATE_VM");
+        AdviseHuge(mem, size);
         try
         {
             Map(mem, 0, size);
@@ -102,6 +103,23 @@ internal sealed unsafe class Kvm : Hypervisor
         _vm = -1;
         _slots.Clear();
         _nextSlot = 0;
+    }
+
+    /// <summary>
+    /// Asks for transparent huge pages behind the guest's memory (MADV_HUGEPAGE), so that KVM maps it
+    /// with 2 MiB blocks at stage 2 where the host's THP mode is "madvise" (Ubuntu's default). On a
+    /// nested KVM (a Linux VM on an M4 Mac) this halved `dotnet new console`: the guest's 4 KiB pages
+    /// over 4 KiB stage-2 pages miss the TLB far more. Only the 2 MiB-aligned part of the range can
+    /// have them; a range the trim maps again gets ordinary pages. A host without THP ignores it.
+    /// </summary>
+    private static void AdviseHuge(byte* p, ulong size)
+    {
+        const ulong Huge = 2 << 20;
+        ulong start = ((ulong)p + Huge - 1) & ~(Huge - 1), end = ((ulong)p + size) & ~(Huge - 1);
+        if (end > start) madvise((void*)start, (nuint)(end - start), MADV_HUGEPAGE);
+        // KVM maps a 2 MiB block only where the host address and the IPA (0 here) agree mod 2 MiB.
+        if (Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE") is not (null or "" or "0"))
+            Console.Error.WriteLine($"kvm: guest memory at {(ulong)p:x} ({((ulong)p % Huge == 0 ? "2 MiB aligned" : "not 2 MiB aligned: no huge stage-2 blocks")}), MADV_HUGEPAGE on {(end > start ? end - start : 0) >> 20} MiB");
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -386,6 +404,8 @@ internal sealed unsafe class Kvm : Hypervisor
     [DllImport("libc")] private static extern int pthread_kill(nuint thread, int sig);
     [DllImport("libc")] private static extern int sigtimedwait(void* set, void* info, void* timeout);
     [DllImport("libc", SetLastError = true)] private static extern int mprotect(void* addr, nuint length, int prot);
+    [DllImport("libc", SetLastError = true)] private static extern int madvise(void* addr, nuint length, int advice);
+    private const int MADV_HUGEPAGE = 14;
 
     private const int O_RDWR = 2, O_CLOEXEC = 0x80000, PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1;
 
