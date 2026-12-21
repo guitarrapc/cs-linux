@@ -64,7 +64,7 @@ Its complete source, at the revisions built:
   [b52cea3a](https://gitlab.alpinelinux.org/alpine/aports/-/tree/b52cea3aa8201f39769a614bd1a3d422eafc8a1c/main/busybox),
   the package's build of `1.37.0-r32`.
 - The translation: [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs)
-  v0.21.1, which translates the assets with wasm2cs (replacing a few of
+  v0.21.2, which translates the assets with wasm2cs (replacing a few of
   the kernel's runtime helpers with C# bodies, `overrides/`) and
   publishes the package.
 
