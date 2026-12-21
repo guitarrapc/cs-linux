@@ -44,6 +44,16 @@ internal abstract unsafe class Hypervisor
 
     public abstract ulong Nanoseconds(ulong ticks);
 
+    /// <summary>The <see cref="Timestamp"/> ticks in ns nanoseconds.</summary>
+    public abstract ulong Ticks(ulong ns);
+
+    /// <summary>
+    /// Whether a thread of the machine's ends a run whose slice is over (<see cref="VirtualProcessor.Kick"/>),
+    /// in case the virtual timer's exit does not come: KVM's report of the timer's line to the
+    /// process (no in-kernel interrupt controller) does not reach it under every nested virtualization.
+    /// </summary>
+    public virtual bool KicksAtDeadline => false;
+
     /// <summary>The guest's virtual counter's ticks in ns nanoseconds (a slice's length for the stub's timer).</summary>
     public abstract ulong CounterTicks(ulong ns);
 

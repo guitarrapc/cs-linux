@@ -139,6 +139,8 @@ internal sealed unsafe class Kvm : Hypervisor
 
     public override ulong Timestamp() => (ulong)Stopwatch.GetTimestamp();
     public override ulong Nanoseconds(ulong ticks) => (ulong)((UInt128)ticks * 1_000_000_000 / (ulong)Stopwatch.Frequency);
+    public override ulong Ticks(ulong ns) => (ulong)((UInt128)ns * (ulong)Stopwatch.Frequency / 1_000_000_000);
+    public override bool KicksAtDeadline => true;
     public override ulong CounterTicks(ulong ns) => (ulong)((UInt128)ns * Volatile.Read(ref _counterHz) / 1_000_000_000);
     public override void SleepMicroseconds(uint us) => usleep(us);
 

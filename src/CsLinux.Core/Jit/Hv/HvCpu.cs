@@ -150,12 +150,17 @@ internal sealed unsafe class HvCpu
 
     // With several CPUs, an interrupt another CPU raises for this one (an IPI: a TLB flush it waits
     // for, a reschedule) ends the run at once instead of at the slice's end: a thread of the
-    // machine's looks at each running CPU's word of pending interrupts every 50 µs.
+    // machine's looks at each running CPU's word of pending interrupts every 50 µs. Where the
+    // hypervisor's timer exit may not come (KVM, <see cref="Hypervisor.KicksAtDeadline"/>), the same
+    // thread also ends a run whose slice is over, with every CPU's machine.
     private int _inVm;
     private int* _runIrq;
+    /// <summary>When the run's slice is over (<see cref="Hypervisor.Timestamp"/>), for <see cref="Hypervisor.KicksAtDeadline"/>.</summary>
+    private ulong _deadline;
+    private readonly bool _kickable;
     private static readonly List<HvCpu> s_kickable = [];
     private static Thread? s_kicker;
-    private long _kicks;
+    private long _kicks, _deadlineKicks;
 
     private static void Kicker()
     {
@@ -172,13 +177,17 @@ internal sealed unsafe class HvCpu
                 }
                 if (version != s_kickable.Count) (cpus, version) = ([.. s_kickable], s_kickable.Count);
             }
+            ulong now = s_hv.Timestamp();
             foreach (var c in cpus)
             {
-                if (Volatile.Read(ref c._inVm) == 0 || *c._runIrq == 0) continue;
+                if (Volatile.Read(ref c._inVm) == 0) continue;
+                bool late = c._hyp.KicksAtDeadline && now >= Volatile.Read(ref c._deadline);
+                if (*c._runIrq == 0 && !late) continue;
                 // Once a run: the run ends, and the next one is the kernel's after the interrupt.
                 if (Interlocked.Exchange(ref c._inVm, 0) == 0) continue;
                 c._vcpu!.Kick();
-                c._kicks++;
+                if (*c._runIrq == 0) c._deadlineKicks++;
+                else c._kicks++;
             }
             s_hv.SleepMicroseconds(50);
         }
@@ -199,6 +208,7 @@ internal sealed unsafe class HvCpu
     private HvCpu(Hypervisor hyp, Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange, int number, bool smp)
     {
         _hyp = hyp;
+        _kickable = smp || hyp.KicksAtDeadline;
         _machine = machine;
         _number = number;
         _smp = smp;
@@ -341,7 +351,7 @@ internal sealed unsafe class HvCpu
         }
         table.Set(slot + 3, new FuncRef((nint)(delegate*<object, long, long, long, void>)&FlushRangeEntry, cpu, flushRange.TypeId, $"{hyp.Name}.kw_flush_tlb_range"));
         if (s_trace && number == 0) Console.Error.WriteLine($"{hyp.Name}: virtual machine with {cpu._size >> 20} MiB of guest memory");
-        if (smp)
+        if (cpu._kickable)
         {
             lock (s_kickable)
             {
@@ -362,7 +372,7 @@ internal sealed unsafe class HvCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"{_hyp.Name}: {(_smp ? $"cpu {_number} " : "")}runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills} kicks {_kicks}");
+            Console.Error.WriteLine($"{_hyp.Name}: {(_smp ? $"cpu {_number} " : "")}runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills} kicks {_kicks} deadline-kicks {_deadlineKicks}");
         lock (s_kickable) s_kickable.Remove(this);
         if (_abandoned) return; // its thread may still run in the region
         _stop = true;
@@ -473,14 +483,16 @@ internal sealed unsafe class HvCpu
             ulong slice = Math.Min(left, MaxSlice);
             Ctl(CtlSlice) = Math.Max(1, _hyp.CounterTicks(slice));
             ulong t0 = _hyp.Timestamp();
-            if (_smp)
+            if (_kickable)
             {
                 _runIrq = irq;
+                // The timer's exit should come first: the kick is 50 µs past the slice.
+                Volatile.Write(ref _deadline, t0 + _hyp.Ticks(slice + 50_000));
                 Volatile.Write(ref _inVm, 1);
             }
             _go.Set();
             bool finished = _done.Wait(s_hang);
-            if (_smp) Volatile.Write(ref _inVm, 0);
+            if (_kickable) Volatile.Write(ref _inVm, 0);
             if (!finished)
             {
                 // A run is a slice of milliseconds at most: the processor is stuck. Stopped, and

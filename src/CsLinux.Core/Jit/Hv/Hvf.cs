@@ -123,6 +123,7 @@ internal sealed unsafe class Hvf : Hypervisor
 
     public override ulong Timestamp() => HvfNative.mach_absolute_time();
     public override ulong Nanoseconds(ulong ticks) => ticks * _numer / _denom;
+    public override ulong Ticks(ulong ns) => ns * _denom / _numer;
     public override ulong CounterTicks(ulong ns) => ns * _denom / _numer;
     public override void SleepMicroseconds(uint us) => HvfNative.usleep(us);
 
