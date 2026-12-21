@@ -78,6 +78,20 @@ internal sealed class CliRun : IDisposable
 public class CliArgsTests
 {
     [Fact]
+    public void HintForAShellWithoutNetwork()
+    {
+        // `cslinux --image debian -t` runs the image's bash: apt there needs --allow, as at the console.
+        foreach (var program in new[] { ["bash"], ["/bin/bash"], ["/bin/sh", "-l"], ["sh", "-i"], ["apt-get", "install", "procps"], (string[]?)null })
+        {
+            Assert.True(CliArgs.Hint(false, false, program) is string h && h.Contains("--allow", StringComparison.Ordinal), string.Join(' ', program ?? ["(console)"]));
+            Assert.Null(CliArgs.Hint(false, true, program));
+        }
+        // A program or a shell given a command or a script says nothing.
+        foreach (var program in new[] { ["sh", "-c", "ls"], ["bash", "-lc", "ls"], ["bash", "run.sh"], ["nginx", "-g", "daemon off;"], new[] { "python3" } })
+            Assert.Null(CliArgs.Hint(false, false, program));
+    }
+
+    [Fact]
     public void ParsePort()
     {
         foreach (var (spec, network, host, guest) in new[]

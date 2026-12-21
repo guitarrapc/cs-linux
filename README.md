@@ -233,6 +233,7 @@ cslinux -p 8080:80 -c 'printf "HTTP/1.0 200 OK\r\n\r\nhello\n" | nc -l -p 80'
 cslinux --allow example.com:80 -c 'wget -qO- http://example.com/ | head -c 100'
 cslinux -v "$PWD":/work -w /work --image python:3.13-alpine -- python3 script.py
 cslinux --distro debian --data debian.img --allow '*' # Debian with apt, what you install kept in debian.img
+cslinux --image debian -t --allow '*'                 # the image's bash; apt-get install procps gives ps and top
 cslinux run -p 8080:80 nginx                          # docker-like: run, pull, save -o, images, rmi
 cslinux save -o nginx.img nginx                       # one file for a program to open (OciImage.Read)
 ```
