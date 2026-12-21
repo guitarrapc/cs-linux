@@ -143,6 +143,7 @@ internal sealed unsafe partial class BlockCpu
             // Zeros: forms not made yet. The page's write entries go: its stores come by Fill.
             NativeMemory.Clear(fpage, OpsBytes);
             fpage[1024] = new FOp { K = K.End };
+            new ReadOnlySpan<uint>((uint*)(_base + lin), 1024).CopyTo(new Span<uint>(WordsOf(fpage), 1024));
             if (_slotLin[slot] != InvalidTag) _hitGen++;
             _slotLin[slot] = lin;
             _slotChecked![slot] = _opsFlushes;
@@ -160,12 +161,30 @@ internal sealed unsafe partial class BlockCpu
         return true;
     }
 
-    /// <summary>Unmakes the forms whose words are no longer theirs.</summary>
+    /// <summary>
+    /// Unmakes the forms whose words are no longer theirs. The slot keeps the word each form was
+    /// made from (<see cref="WordsOf"/>, the page's words as of its last check, and each form's
+    /// own word as it is made), so that a page whose words are all as they were is told by one
+    /// comparison of 4 KiB rather than form by form.
+    /// </summary>
     private static void CheckOps(FOp* ops, uint* words)
     {
+        var kept = new Span<uint>(WordsOf(ops), 1024);
+        var now = new ReadOnlySpan<uint>(words, 1024);
+        if (now.SequenceEqual(kept)) return;
         for (int i = 0; i < 1024; i++)
             if (ops[i].W != words[i] && (ops[i].W | ops[i].K) != 0) ops[i] = default;
+        now.CopyTo(kept);
     }
+
+    /// <summary>The slot's words, past its forms and the end's: for each form made, the word it was made from.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint* WordsOf(FOp* ops) => (uint*)((byte*)ops + OpsBytes + 64);
+
+    /// <summary>Notes the word the form at f (in a slot) was made from.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Made(FOp* f, uint w) =>
+        WordsOf((FOp*)((nint)f & ~(nint)(SlotBytes - 1)))[((nint)f & (SlotBytes - 1)) >> 4] = w;
 
     /// <summary>
     /// Has the compare or test at f run the B.cond after it too, where there is one in the page:
@@ -183,6 +202,7 @@ internal sealed unsafe partial class BlockCpu
         if (nx->W != w || nx->K == K.Slow)
         {
             Refill(nx, w);
+            Made(nx, w);
             Specialize(nx);
         }
         if (nx->K != K.BCond) return;
@@ -1220,6 +1240,7 @@ internal sealed unsafe partial class BlockCpu
                     if (f->W != w || w == 0)
                     {
                         Refill(f, w);
+                        Made(f, w);
                         Specialize(f);
                         if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32) Fuse(f);
                         else if (f->K == K.Slow) LoopOnly(f, w);

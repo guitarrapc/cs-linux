@@ -12926,6 +12926,7 @@ internal sealed unsafe partial class BlockCpu
             if (f->W != w || w == 0)
             {
                 Refill(f, w);
+                Made(f, w);
                 Specialize(f);
                 if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32) Fuse(f);
                 else if (f->K == K.Slow) LoopOnly(f, w);

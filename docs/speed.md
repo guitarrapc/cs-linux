@@ -42,7 +42,8 @@ for (FP and SIMD arithmetic, system instructions, faults) and stays the
 default. A form is not compared with its word again: stores into a page with
 forms (the page has no write entry in the TLB) unmake the forms they write
 over, an IC IVAU those of its page, and after a TLB flush a page's forms are
-compared with its words before they run again.
+compared with its words before they run again (the slot keeps the words its
+forms were made from, so an unchanged page is one comparison of 4 KiB).
 
 What each instruction costs in the loop is kept small: instructions are
 counted at the branches that end a run of them, not one by one (the loop may
