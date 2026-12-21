@@ -1,0 +1,477 @@
+using System.Runtime.InteropServices;
+
+namespace CsLinux.Jit.Block;
+
+/// <summary>
+/// Runs a CPU's x64 translated code in a KVM virtual machine (Linux on x64, CSLINUX_BBJIT_KVM=1, one
+/// CPU): the latency mode. The machine's processor stays in the machine on a thread of its own and
+/// waits for work in a loop at CPL 0; the CPU's thread hands it a run (the state and the code) and
+/// waits in turn, through a mailbox in memory both see, so that nothing leaves the machine for a run.
+/// The machine's addresses are the process's: its page tables map a page of the process at its own
+/// address, filled as the machine's code first touches each (a page fault in the machine is handed
+/// to the CPU's thread, which maps the page and the 15 after it). The code itself is the same as
+/// outside a machine (the TLB and all), so this is the first step only: the processor's paging in
+/// place of the TLB comes next. The two calls translated code makes of managed code (a TLB miss, a
+/// helper) are handed to the CPU's thread the same way.
+/// </summary>
+internal sealed unsafe class KvmMachine : IDisposable
+{
+    public static readonly bool Requested = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_KVM") == "1";
+
+    private const nuint KvmGetApiVersion = 0xae00, KvmCreateVm = 0xae01, KvmGetVcpuMmapSize = 0xae04, KvmCreateVcpu = 0xae41,
+        KvmSetUserMemoryRegion = 0x4020ae46, KvmRun = 0xae80, KvmGetSregs = 0x8138ae83, KvmSetSregs = 0x4138ae84,
+        KvmSetRegs = 0x4090ae82, KvmGetSupportedCpuid = 0xc008ae05, KvmSetCpuid2 = 0x4008ae90, KvmSetXcrs = 0x4188aea7;
+    private const uint ExitIo = 2, ExitHlt = 5, ExitShutdown = 8, ExitFailEntry = 9, ExitInternalError = 17;
+
+    // The mailbox (each of the two sides' flags on a cache line of its own).
+    private const int MTurn = 0, MSleeping = 64, MKind = 128, MState = 136, MCode = 144, MResult = 152, MFn = 160,
+        MA0 = 168, MA1 = 176, MA2 = 184, MVector = 192, MRip = 200, MErr = 208, MEntry = 216;
+    private const long KindFinish = 1, KindCall = 2, KindFault = 3, KindFatal = 4;
+
+    // The machine's own pages: code, mailbox, IDT and GDT in one block, its stack in another.
+    private const int OwnSize = 64 << 10, IdtAt = 32 << 10, GdtAt = 40 << 10, MailAt = 48 << 10, StackSize = 1 << 20;
+    // Page tables: a pool at guest-physical 1 MiB; the process's memory at 4 GiB and up, 1 GiB a slot.
+    private const ulong PoolGpa = 1 << 20, PoolSize = 64 << 20, ChunkBits = 30, FirstChunkGpa = 1UL << 32;
+    private const ulong PtePresent = 1, PteWrite = 2;
+
+    private readonly int _kvm, _vm, _vcpu;
+    private readonly byte* _run;
+    private readonly byte* _own, _stack, _pool;
+    private readonly long* _mail;
+    private ulong _poolUsed;
+    private readonly Dictionary<ulong, ulong> _chunks = [];
+    private uint _nextSlot = 1;
+    private ulong _nextChunkGpa = FirstChunkGpa;
+    private readonly Thread _thread;
+    private readonly AutoResetEvent _wake = new(false);
+    private volatile string? _dead;
+    private readonly delegate*<nint, ulong, int, nint> _miss;
+    private readonly delegate*<nint, uint, int, int> _helper;
+
+    public long Faults { get; private set; }
+    public long Calls { get; private set; }
+
+    private KvmMachine(int kvm, int vm, int vcpu, byte* run, byte* own, byte* stack, byte* pool,
+        delegate*<nint, ulong, int, nint> miss, delegate*<nint, uint, int, int> helper)
+    {
+        _kvm = kvm;
+        _vm = vm;
+        _vcpu = vcpu;
+        _run = run;
+        _own = own;
+        _stack = stack;
+        _pool = pool;
+        _miss = miss;
+        _helper = helper;
+        _mail = (long*)(own + MailAt);
+        _thread = new Thread(Processor) { IsBackground = true, Name = "bbjit kvm" };
+    }
+
+    /// <summary>
+    /// A machine for one CPU, or null with why not. miss and helper: what the calls run on the CPU's
+    /// thread. The entry of the translated code is given later (<see cref="Start"/>), as the arena
+    /// is made with this machine's call addresses.
+    /// </summary>
+    public static KvmMachine? Open(delegate*<nint, ulong, int, nint> miss, delegate*<nint, uint, int, int> helper, out string why)
+    {
+        why = "";
+        if (!OperatingSystem.IsLinux() || !System.Runtime.Intrinsics.X86.X86Base.IsSupported)
+        {
+            why = "KVM: Linux on x64 only";
+            return null;
+        }
+        int kvm = open("/dev/kvm", 2 | 0x80000);
+        if (kvm < 0)
+        {
+            why = $"KVM: /dev/kvm did not open (errno {Marshal.GetLastPInvokeError()}; the kvm group?)";
+            return null;
+        }
+        if (ioctl(kvm, KvmGetApiVersion, 0) != 12)
+        {
+            close(kvm);
+            why = "KVM: API version not 12";
+            return null;
+        }
+        int vm = ioctl(kvm, KvmCreateVm, 0);
+        if (vm < 0)
+        {
+            close(kvm);
+            why = $"KVM: KVM_CREATE_VM failed (errno {Marshal.GetLastPInvokeError()})";
+            return null;
+        }
+        byte* own = (byte*)Map(OwnSize), stack = (byte*)Map(StackSize), pool = (byte*)Map((nuint)PoolSize);
+        int vcpu = ioctl(vm, KvmCreateVcpu, 0);
+        int runSize = ioctl(kvm, KvmGetVcpuMmapSize, 0);
+        byte* run = vcpu < 0 || runSize <= 0 ? null : (byte*)mmap(null, (nuint)runSize, 3, 1, vcpu, 0);
+        if (own == null || stack == null || pool == null || vcpu < 0 || run == null || run == (byte*)-1)
+        {
+            why = $"KVM: no processor or memory (errno {Marshal.GetLastPInvokeError()})";
+            return null;
+        }
+        var m = new KvmMachine(kvm, vm, vcpu, run, own, stack, pool, miss, helper);
+        if (!m.Setup(out why)) return null;
+        return m;
+    }
+
+    private static void* Map(nuint size)
+    {
+        void* p = mmap(null, size, 3, 0x22, -1, 0);
+        return p == (void*)-1 ? null : p;
+    }
+
+    private long _missCall, _helperCall, _loop;
+
+    /// <summary>The machine's address of the call that hands miss (0) or helper (1) to the CPU's thread.</summary>
+    public long CallAddress(int fn) => fn == 0 ? _missCall : _helperCall;
+
+    private bool Setup(out string why)
+    {
+        why = "";
+        // The pool's slot: page tables, at guest-physical PoolGpa.
+        if (!SetSlot(0, PoolGpa, PoolSize, (ulong)_pool))
+        {
+            why = $"KVM: KVM_SET_USER_MEMORY_REGION failed (errno {Marshal.GetLastPInvokeError()})";
+            return false;
+        }
+        _poolUsed = 4096; // the PML4
+        // The machine's own code.
+        var a = new X64();
+        ulong mail = (ulong)_mail;
+        // The loop: waits for its turn (spinning, then halted: the processor's thread sleeps until woken),
+        // runs the entry with the state and the code, hands the pc back.
+        int loop = a.NewLabel(), wait = a.NewLabel(), go = a.NewLabel(), sleep = a.NewLabel(), awake = a.NewLabel();
+        a.Bind(loop);
+        a.MovImm(R.Rcx, mail);
+        a.MovImm(R.Rdx, 1 << 20);
+        a.Bind(wait);
+        a.AluImm(X64.Cmp, new Mem(R.Rcx, MTurn), 1);
+        a.J(CC.E, go);
+        Pause(a);
+        a.AluImm(X64.Sub, R.Rdx, 1);
+        a.J(CC.NE, wait);
+        a.Bind(sleep);
+        a.StoreImm(new Mem(R.Rcx, MSleeping), 1);
+        a.Byte(0x0f); a.Byte(0xae); a.Byte(0xf0); // mfence
+        a.AluImm(X64.Cmp, new Mem(R.Rcx, MTurn), 1);
+        a.J(CC.E, awake);
+        a.Byte(0xf4); // hlt: KVM_EXIT_HLT, the processor's thread waits to be woken
+        a.Bind(awake);
+        a.StoreImm(new Mem(R.Rcx, MSleeping), 0);
+        a.Jmp(loop);
+        a.Bind(go);
+        // Serializing (MOV to CR2): code made or linked since the last run is what runs.
+        a.Byte(0x0f); a.Byte(0x20); a.Byte(0xd0); // mov rax, cr2
+        a.Byte(0x0f); a.Byte(0x22); a.Byte(0xd0); // mov cr2, rax
+        a.Load(R.Rdi, new Mem(R.Rcx, MState));
+        a.Load(R.Rsi, new Mem(R.Rcx, MCode));
+        a.Load(R.R11, new Mem(R.Rcx, MEntry));
+        a.CallReg(R.R11);
+        a.MovImm(R.Rcx, mail);
+        a.Store(new Mem(R.Rcx, MResult), R.Rax);
+        a.StoreImm(new Mem(R.Rcx, MKind), (int)KindFinish);
+        a.StoreImm(new Mem(R.Rcx, MTurn), 0);
+        a.Jmp(loop);
+        // The calls: arguments in rdi, rsi, rdx (System V), the result in rax.
+        int[] calls = new int[2];
+        for (int fn = 0; fn < 2; fn++)
+        {
+            calls[fn] = a.Length;
+            int w = a.NewLabel();
+            a.MovImm(R.R11, mail);
+            a.Store(new Mem(R.R11, MA0), R.Rdi);
+            a.Store(new Mem(R.R11, MA1), R.Rsi);
+            a.Store(new Mem(R.R11, MA2), R.Rdx);
+            a.StoreImm(new Mem(R.R11, MFn), fn);
+            a.StoreImm(new Mem(R.R11, MKind), (int)KindCall);
+            a.StoreImm(new Mem(R.R11, MTurn), 0);
+            a.Bind(w);
+            Pause(a);
+            a.AluImm(X64.Cmp, new Mem(R.R11, MTurn), 1);
+            a.J(CC.NE, w);
+            a.Load(R.Rax, new Mem(R.R11, MResult));
+            a.Ret();
+        }
+        // The page fault: CR2 to the CPU's thread, which maps it; then the TLB flushed (CR3 again).
+        int pf = a.Length;
+        {
+            int w = a.NewLabel();
+            a.Push(R.Rax);
+            a.Push(R.Rcx);
+            a.Byte(0x0f); a.Byte(0x20); a.Byte(0xd0); // mov rax, cr2
+            a.MovImm(R.Rcx, mail);
+            a.Store(new Mem(R.Rcx, MA0), R.Rax);
+            a.Load(R.Rax, new Mem(R.Rsp, 24)); // rip (above rcx, rax and the error code)
+            a.Store(new Mem(R.Rcx, MRip), R.Rax);
+            a.StoreImm(new Mem(R.Rcx, MKind), (int)KindFault);
+            a.StoreImm(new Mem(R.Rcx, MTurn), 0);
+            a.Bind(w);
+            Pause(a);
+            a.AluImm(X64.Cmp, new Mem(R.Rcx, MTurn), 1);
+            a.J(CC.NE, w);
+            a.Byte(0x0f); a.Byte(0x20); a.Byte(0xd8); // mov rax, cr3
+            a.Byte(0x0f); a.Byte(0x22); a.Byte(0xd8); // mov cr3, rax
+            a.Pop(R.Rcx);
+            a.Pop(R.Rax);
+            a.AluImm(X64.Add, R.Rsp, 8);
+            a.Byte(0x48); a.Byte(0xcf); // iretq
+        }
+        // Any other exception: the vector, rip and error code to the CPU's thread, and stop.
+        int[] fatal = new int[32];
+        for (int v = 0; v < 32; v++)
+        {
+            fatal[v] = a.Length;
+            bool err = v is 8 or 10 or 11 or 12 or 13 or 14 or 17 or 21 or 29 or 30;
+            a.MovImm(R.Rcx, mail);
+            a.StoreImm(new Mem(R.Rcx, MVector), v);
+            a.Load(R.Rax, new Mem(R.Rsp, err ? 8 : 0));
+            a.Store(new Mem(R.Rcx, MRip), R.Rax);
+            if (err) a.Load(R.Rax, new Mem(R.Rsp, 0)); else a.MovImm(R.Rax, 0);
+            a.Store(new Mem(R.Rcx, MErr), R.Rax);
+            a.StoreImm(new Mem(R.Rcx, MKind), (int)KindFatal);
+            a.StoreImm(new Mem(R.Rcx, MTurn), 0);
+            int stop = a.NewLabel();
+            a.Bind(stop);
+            a.Byte(0xf4);
+            a.Jmp(stop);
+        }
+        a.Resolve();
+        if (a.Length > IdtAt)
+        {
+            why = "KVM: the machine's code does not fit";
+            return false;
+        }
+        a.CopyTo(_own, _own);
+        _loop = (long)_own;
+        _missCall = (long)_own + calls[0];
+        _helperCall = (long)_own + calls[1];
+        // IDT: 32 interrupt gates (type 0xe) at CPL 0, selector 8.
+        ulong* idt = (ulong*)(_own + IdtAt);
+        for (int v = 0; v < 32; v++)
+        {
+            ulong h = (ulong)_own + (ulong)(v == 14 ? pf : fatal[v]);
+            idt[2 * v] = (h & 0xffff) | (8UL << 16) | (0x8eUL << 40) | ((h >> 16 & 0xffff) << 48);
+            idt[2 * v + 1] = h >> 32;
+        }
+        // GDT: null, 64-bit code (8), data (16).
+        ulong* gdt = (ulong*)(_own + GdtAt);
+        gdt[0] = 0;
+        gdt[1] = 0x00af9b000000ffff;
+        gdt[2] = 0x00cf93000000ffff;
+        // The machine's own pages and stack mapped before it runs (a fault there could not be handled).
+        for (ulong p = 0; p < OwnSize; p += 4096) if (!MapPage((ulong)_own + p)) { why = "KVM: map"; return false; }
+        for (ulong p = 0; p < StackSize; p += 4096) if (!MapPage((ulong)_stack + p)) { why = "KVM: map"; return false; }
+        // The processor: CPUID as KVM supports it, 64-bit mode, paging from the pool's PML4.
+        int n = 256;
+        byte* cpuid = (byte*)NativeMemory.AllocZeroed((nuint)(8 + 40 * n));
+        *(uint*)cpuid = (uint)n;
+        if (ioctl(_kvm, KvmGetSupportedCpuid, (nint)cpuid) == 0) ioctl(_vcpu, KvmSetCpuid2, (nint)cpuid);
+        NativeMemory.Free(cpuid);
+        byte* sregs = stackalloc byte[312];
+        if (ioctl(_vcpu, KvmGetSregs, (nint)sregs) < 0) { why = "KVM: KVM_GET_SREGS"; return false; }
+        Segment(sregs + 0, 8, 11, l: true); // cs
+        for (int s = 1; s < 6; s++) Segment(sregs + 24 * s, 16, 3, l: false); // ds es fs gs ss
+        *(ulong*)(sregs + 192) = (ulong)_own + GdtAt;
+        *(ushort*)(sregs + 200) = 3 * 8 - 1;
+        *(ulong*)(sregs + 208) = (ulong)_own + IdtAt;
+        *(ushort*)(sregs + 216) = 32 * 16 - 1;
+        *(ulong*)(sregs + 224) = 0x80000001 | 0x2 | 0x10 | 0x20 | 0x10000; // PG PE MP ET NE WP
+        *(ulong*)(sregs + 240) = PoolGpa;                                      // CR3: the PML4
+        *(ulong*)(sregs + 248) = 0x20 | 0x200 | 0x400 | 0x40000;              // PAE OSFXSR OSXMMEXCPT OSXSAVE
+        *(ulong*)(sregs + 264) = 0x500;                                        // EFER LME LMA
+        if (ioctl(_vcpu, KvmSetSregs, (nint)sregs) < 0) { why = $"KVM: KVM_SET_SREGS (errno {Marshal.GetLastPInvokeError()})"; return false; }
+        // XCR0: x87, SSE and AVX state (the host's code uses VEX forms).
+        byte* xcrs = stackalloc byte[392];
+        new Span<byte>(xcrs, 392).Clear();
+        *(uint*)xcrs = 1;
+        *(uint*)(xcrs + 8) = 0;
+        *(ulong*)(xcrs + 16) = 7;
+        ioctl(_vcpu, KvmSetXcrs, (nint)xcrs);
+        byte* regs = stackalloc byte[144];
+        new Span<byte>(regs, 144).Clear();
+        *(ulong*)(regs + 48) = (ulong)_stack + StackSize - 64; // rsp
+        *(ulong*)(regs + 128) = (ulong)_loop;                   // rip
+        *(ulong*)(regs + 136) = 2;                              // rflags (IF clear)
+        if (ioctl(_vcpu, KvmSetRegs, (nint)regs) < 0) { why = "KVM: KVM_SET_REGS"; return false; }
+        _thread.Start();
+        return true;
+
+        static void Segment(byte* s, ushort selector, byte type, bool l)
+        {
+            new Span<byte>(s, 24).Clear();
+            *(uint*)(s + 8) = 0xffffffff;
+            *(ushort*)(s + 12) = selector;
+            s[14] = type;
+            s[15] = 1;          // present
+            s[17] = (byte)(l ? 0 : 1); // db
+            s[18] = 1;          // s
+            s[19] = (byte)(l ? 1 : 0);
+            s[20] = 1;          // g
+        }
+    }
+
+    private static void Pause(X64 a)
+    {
+        a.Byte(0xf3);
+        a.Byte(0x90);
+    }
+
+    private bool SetSlot(uint slot, ulong gpa, ulong size, ulong hva)
+    {
+        ulong* r = stackalloc ulong[4];
+        *(uint*)r = slot;
+        *((uint*)r + 1) = 0;
+        r[1] = gpa;
+        r[2] = size;
+        r[3] = hva;
+        return ioctl(_vm, KvmSetUserMemoryRegion, (nint)r) == 0;
+    }
+
+    /// <summary>The guest-physical address of the process's page at va (its 1 GiB slot made if new), 0 if none.</summary>
+    private ulong Gpa(ulong va)
+    {
+        ulong chunk = va >> (int)ChunkBits;
+        if (!_chunks.TryGetValue(chunk, out ulong gpa))
+        {
+            gpa = _nextChunkGpa;
+            if (!SetSlot(_nextSlot, gpa, 1UL << (int)ChunkBits, chunk << (int)ChunkBits)) return 0;
+            _nextSlot++;
+            _nextChunkGpa += 1UL << (int)ChunkBits;
+            _chunks[chunk] = gpa;
+        }
+        return gpa + (va & ((1UL << (int)ChunkBits) - 1) & ~0xfffUL);
+    }
+
+    /// <summary>The page table entry of va's page (its tables made as needed), null if the pool is full.</summary>
+    private ulong* Pte(ulong va)
+    {
+        ulong* table = (ulong*)_pool; // the PML4
+        for (int level = 3; level > 0; level--)
+        {
+            int i = (int)(va >> (12 + 9 * level) & 511);
+            if ((table[i] & PtePresent) == 0)
+            {
+                if (_poolUsed + 4096 > PoolSize) return null;
+                ulong at = _poolUsed;
+                _poolUsed += 4096;
+                table[i] = (PoolGpa + at) | PtePresent | PteWrite;
+            }
+            table = (ulong*)(_pool + ((table[i] & ~0xfffUL & ((1UL << 52) - 1)) - PoolGpa));
+        }
+        return table + (va >> 12 & 511);
+    }
+
+    /// <summary>Maps the process's page at va at its own address in the machine: false if it has none.</summary>
+    private bool MapPage(ulong va)
+    {
+        if (va >= 1UL << 47) return false;
+        byte vec;
+        if (mincore((void*)(va & ~0xfffUL), 4096, &vec) != 0) return false;
+        ulong* pte = Pte(va);
+        if (pte == null) return false;
+        if ((*pte & PtePresent) != 0) return true;
+        ulong gpa = Gpa(va);
+        if (gpa == 0) return false;
+        *pte = gpa | PtePresent | PteWrite;
+        return true;
+    }
+
+    /// <summary>
+    /// Runs code (translated code's address) with state from the entry, in the machine: the pc to
+    /// go on at, as the entry returns it.
+    /// </summary>
+    public ulong Run(nint entry, nint state, nint code)
+    {
+        long* m = _mail;
+        m[MState / 8] = state;
+        m[MCode / 8] = code;
+        m[MEntry / 8] = entry;
+        Volatile.Write(ref m[MTurn / 8], 1);
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref m[MSleeping / 8]) != 0) _wake.Set();
+        while (true)
+        {
+            int spins = 0;
+            while (Volatile.Read(ref m[MTurn / 8]) != 0)
+            {
+                if (_dead is { } d) throw new InvalidOperationException(d);
+                if (++spins > 64) Thread.SpinWait(1);
+            }
+            switch (m[MKind / 8])
+            {
+                case KindFinish:
+                    return (ulong)m[MResult / 8];
+                case KindCall:
+                    Calls++;
+                    m[MResult / 8] = m[MFn / 8] == 0
+                        ? _miss((nint)m[MA0 / 8], (ulong)m[MA1 / 8], (int)m[MA2 / 8])
+                        : _helper((nint)m[MA0 / 8], (uint)m[MA1 / 8], (int)m[MA2 / 8]);
+                    break;
+                case KindFault:
+                {
+                    Faults++;
+                    ulong va = (ulong)m[MA0 / 8];
+                    if (!MapPage(va))
+                        Fail($"bbjit kvm: page fault at {va:x} (rip {(ulong)m[MRip / 8]:x}) on a page the process has not mapped");
+                    // The pages after it too, as far as the process has them.
+                    for (int k = 1; k < 16; k++)
+                        if (!MapPage((va & ~0xfffUL) + 4096UL * (ulong)k)) break;
+                    break;
+                }
+                case KindFatal:
+                    Fail($"bbjit kvm: exception {m[MVector / 8]} at rip {(ulong)m[MRip / 8]:x} (error {m[MErr / 8]:x})");
+                    break;
+            }
+            Volatile.Write(ref m[MTurn / 8], 1);
+        }
+    }
+
+    private void Fail(string why)
+    {
+        _dead = why;
+        throw new InvalidOperationException(why);
+    }
+
+    /// <summary>The processor's thread: in KVM_RUN while the machine runs; a halt waits to be woken.</summary>
+    private void Processor()
+    {
+        while (_dead == null)
+        {
+            if (ioctl(_vcpu, KvmRun, 0) < 0)
+            {
+                int e = Marshal.GetLastPInvokeError();
+                if (e == 4 || e == 11) continue; // EINTR, EAGAIN
+                _dead = $"bbjit kvm: KVM_RUN failed (errno {e})";
+                break;
+            }
+            uint reason = *(uint*)(_run + 8);
+            if (reason == ExitHlt)
+            {
+                if (Volatile.Read(ref _mail[MTurn / 8]) == 1 && Volatile.Read(ref _mail[MKind / 8]) == KindFatal) break;
+                _wake.WaitOne(100);
+                continue;
+            }
+            _dead = reason switch
+            {
+                ExitShutdown => "bbjit kvm: the machine shut down (a triple fault)",
+                ExitFailEntry => $"bbjit kvm: entry failed ({*(ulong*)(_run + 32):x})",
+                ExitInternalError => $"bbjit kvm: internal error ({*(uint*)(_run + 32)})",
+                ExitIo => $"bbjit kvm: unexpected port I/O ({*(ushort*)(_run + 34):x})",
+                _ => $"bbjit kvm: unexpected exit {reason}",
+            };
+        }
+    }
+
+    public string Stats => $"kvm faults {Faults} calls {Calls} slots {_nextSlot - 1} tables {_poolUsed / 4096}";
+
+    public void Dispose()
+    {
+        _dead ??= "disposed";
+        _wake.Set();
+    }
+
+    [DllImport("libc", SetLastError = true)] private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
+    [DllImport("libc", SetLastError = true)] private static extern int ioctl(int fd, nuint request, nint arg);
+    [DllImport("libc", SetLastError = true)] private static extern void* mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
+    [DllImport("libc", SetLastError = true)] private static extern int mincore(void* addr, nuint length, byte* vec);
+}

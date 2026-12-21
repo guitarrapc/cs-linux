@@ -405,6 +405,11 @@ internal sealed unsafe partial class BlockCpu
         {
             bool one = shared != null && s_sharedArena;
             if (one) (_nc, _arenaSeen) = shared!.Arena(s_makeShared);
+            else if (KvmMachine.Requested && OpenKvm() is { } kvm)
+            {
+                _kvm = kvm;
+                _nc = new NativeCode(kvm.CallAddress(0), kvm.CallAddress(1));
+            }
             else _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
             {
                 Smp = shared != null,
@@ -494,7 +499,7 @@ internal sealed unsafe partial class BlockCpu
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(_coldWords.TryGetValue(pc, out var w) ? $"{w.Item1:x8} {w.Item2:x8} {w.Item3:x8} {w.Item4:x8} {w.Item5:x8} {w.Item6:x8}" : "?")}]");
         if (s_trace && _nc != null && NativeCode.IsArm64) Console.Error.WriteLine($"bbjit: arm64 sites {_nc.SiteCount} linked {_nc.Links} far {_nc.FarLinks}");
         else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 {(BlockEmitter.s_count ? $"static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} " : "")}sites {_nc.SiteCount} linked {_nc.Links} unaligned {_nc.UnalignedLinks} guards {_nc.UnalignedGuards}");
-        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
+        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms){(_kvm != null ? " " + _kvm.Stats : "")}");
         // What the process allocated and how long collections stopped every thread (the guest's too).
         if (s_trace) Console.Error.WriteLine($"bbjit: gc allocated {GC.GetTotalAllocatedBytes() >> 20} MB, collections {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}, paused {GC.GetTotalPauseDuration().TotalMilliseconds:F0} ms");
         if (s_trace)
@@ -1413,6 +1418,7 @@ internal sealed unsafe partial class BlockCpu
         {
             // The arm64 code keeps NZCV in the host's flags, from the state's (not lazy ones).
             if (NativeCode.IsArm64 && *(int*)(_s + L.FlagKind) != 0) BlockOps.LoadFlags((nint)_s);
+            if (_kvm != null) return _kvm.Run(_nc!.Entry, (nint)_s, b.Native);
             return ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
         }
         return JitCode.Direct ? ((delegate*<object, nint, ulong>)b.Fn)(b.Target!, (nint)_s) : b.Del!((nint)_s);
@@ -1439,6 +1445,49 @@ internal sealed unsafe partial class BlockCpu
         _xjump[4 * i + 1] = (ulong)b.Native;
         _xjump[4 * i + 2] = (ulong)b.Cell;
         _xjump[4 * i] = b.Pc ^ _epoch;
+    }
+
+    /// <summary>The machine that runs this CPU's translated code (CSLINUX_BBJIT_KVM=1), if any.</summary>
+    private KvmMachine? _kvm;
+
+    /// <summary>The machine for this CPU's code (CSLINUX_BBJIT_KVM=1): one CPU, x64 only; null (and why, once) where there is none.</summary>
+    private KvmMachine? OpenKvm()
+    {
+        if (_shared != null || NativeCode.IsArm64)
+        {
+            if (Interlocked.Exchange(ref s_kvmTold, 1) == 0) Console.Error.WriteLine("bbjit: CSLINUX_BBJIT_KVM=1 runs one CPU on x64 only; translated code runs outside a machine");
+            return null;
+        }
+        var m = KvmMachine.Open(&MissManaged, &HelperManaged, out string why);
+        if (m == null && Interlocked.Exchange(ref s_kvmTold, 1) == 0) Console.Error.WriteLine($"bbjit: {why}; translated code runs outside a machine");
+        return m;
+    }
+
+    private static int s_kvmTold;
+
+    /// <summary>A TLB miss of native code run in a machine (<see cref="KvmMachine"/>), on this CPU's thread.</summary>
+    private static nint MissManaged(nint state, ulong va, int info)
+    {
+        try
+        {
+            return Miss(state, va, info);
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static int HelperManaged(nint state, uint w, int group)
+    {
+        try
+        {
+            return SimdFp.Exec(state, w, group);
+        }
+        catch
+        {
+            return 1;
+        }
     }
 
     /// <summary>A TLB miss of native code (<see cref="Miss"/>).</summary>
