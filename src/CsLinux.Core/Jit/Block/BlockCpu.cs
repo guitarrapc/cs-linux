@@ -169,9 +169,9 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>
     /// The pcs the dispatcher translated, for a worker's <see cref="Region"/> (which cannot read
     /// <see cref="_byPc"/>): direct-mapped by pc, never cleared. A pc wrongly taken as known or
-    /// not only changes the region's shape.
+    /// not only changes the region's shape. Made only with the switch on (512 KB).
     /// </summary>
-    private readonly ulong[] _known = NewKnown();
+    private readonly ulong[]? _known = s_lateRegion ? NewKnown() : null;
 
     private const int KnownBits = 16;
 
@@ -1584,7 +1584,7 @@ internal sealed unsafe partial class BlockCpu
         nb.VP = page;
         if (nb.Pages == null) nb.Cell = page.Cell;
         _byPc[pc] = nb;
-        Volatile.Write(ref _known[KnownIndex(pc)], pc);
+        if (_known != null) Volatile.Write(ref _known[KnownIndex(pc)], pc);
         Cache(nb);
         return nb;
     }
@@ -1887,7 +1887,7 @@ internal sealed unsafe partial class BlockCpu
                 // the threshold one after another (the first one an iteration reaches before the
                 // others), and each took the next as known, which made one region of each block
                 // and a region entry, with the registers it keeps apart, at every block of the loop.
-                if (cycle?.Contains(t) != true && ((worker ? Volatile.Read(ref _known[KnownIndex(t)]) == t : _byPc.ContainsKey(t))
+                if (cycle?.Contains(t) != true && ((worker ? Volatile.Read(ref _known![KnownIndex(t)]) == t : _byPc.ContainsKey(t))
                     || Volatile.Read(ref _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))]) < _threshold / 2)) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
