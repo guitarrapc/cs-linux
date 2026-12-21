@@ -19,6 +19,8 @@ internal sealed unsafe class KvmMachine : IDisposable
 {
     public static readonly bool Requested = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_KVM") == "1";
 
+    private const nuint KvmCheckExtension = 0xae03, KvmEnableCap = 0x4068aea3;
+    private const uint CapDisableExits = 143, DisablePause = 1 << 2;
     private const nuint KvmGetApiVersion = 0xae00, KvmCreateVm = 0xae01, KvmGetVcpuMmapSize = 0xae04, KvmCreateVcpu = 0xae41,
         KvmSetUserMemoryRegion = 0x4020ae46, KvmRun = 0xae80, KvmGetSregs = 0x8138ae83, KvmSetSregs = 0x4138ae84,
         KvmSetRegs = 0x4090ae82, KvmGetSupportedCpuid = 0xc008ae05, KvmSetCpuid2 = 0x4008ae90, KvmSetXcrs = 0x4188aea7;
@@ -52,6 +54,8 @@ internal sealed unsafe class KvmMachine : IDisposable
     public long Faults { get; private set; }
     public long Calls { get; private set; }
     public long Runs { get; private set; }
+    public long Misses { get; private set; }
+    private bool _noPause;
     public long Wakes { get; private set; }
     public long Halts { get; private set; }
     private long _runTicks, _hostTicks;
@@ -104,6 +108,17 @@ internal sealed unsafe class KvmMachine : IDisposable
             why = $"KVM: KVM_CREATE_VM failed (errno {Marshal.GetLastPInvokeError()})";
             return null;
         }
+        // The processor spins (pause) while the host works; pause-loop exits would hand its core away.
+        bool noPause = false;
+        if (Environment.GetEnvironmentVariable("CSLINUX_BBJIT_KVM_PAUSE") != "1"
+            && (ioctl(vm, KvmCheckExtension, (nint)CapDisableExits) & DisablePause) != 0)
+        {
+            byte* cap = stackalloc byte[104];
+            new Span<byte>(cap, 104).Clear();
+            *(uint*)cap = CapDisableExits;
+            *(ulong*)(cap + 8) = DisablePause;
+            noPause = ioctl(vm, KvmEnableCap, (nint)cap) == 0;
+        }
         byte* own = (byte*)Map(OwnSize), stack = (byte*)Map(StackSize), pool = (byte*)Map((nuint)PoolSize);
         int vcpu = ioctl(vm, KvmCreateVcpu, 0);
         int runSize = ioctl(kvm, KvmGetVcpuMmapSize, 0);
@@ -113,7 +128,7 @@ internal sealed unsafe class KvmMachine : IDisposable
             why = $"KVM: no processor or memory (errno {Marshal.GetLastPInvokeError()})";
             return null;
         }
-        var m = new KvmMachine(kvm, vm, vcpu, run, own, stack, pool, miss, helper);
+        var m = new KvmMachine(kvm, vm, vcpu, run, own, stack, pool, miss, helper) { _noPause = noPause };
         if (!m.Setup(out why)) return null;
         return m;
     }
@@ -411,6 +426,7 @@ internal sealed unsafe class KvmMachine : IDisposable
                     return (ulong)m[MResult / 8];
                 case KindCall:
                     Calls++;
+                    if (m[MFn / 8] == 0) Misses++;
                     m[MResult / 8] = m[MFn / 8] == 0
                         ? _miss((nint)m[MA0 / 8], (ulong)m[MA1 / 8], (int)m[MA2 / 8])
                         : _helper((nint)m[MA0 / 8], (uint)m[MA1 / 8], (int)m[MA2 / 8]);
@@ -472,7 +488,7 @@ internal sealed unsafe class KvmMachine : IDisposable
         }
     }
 
-    public string Stats => $"kvm runs {Runs} faults {Faults} calls {Calls} wakes {Wakes} halts {Halts} slots {_nextSlot - 1} tables {_poolUsed / 4096}"
+    public string Stats => $"kvm{(_noPause ? "" : " (pause exits)")} runs {Runs} faults {Faults} calls {Calls} (misses {Misses}) wakes {Wakes} halts {Halts} slots {_nextSlot - 1} tables {_poolUsed / 4096}"
         + $" run {_runTicks * 1000 / Stopwatch.Frequency} ms (host side {_hostTicks * 1000 / Stopwatch.Frequency} ms)";
 
     public void Dispose()
