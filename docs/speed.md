@@ -156,6 +156,11 @@ rounds: this host's slow memory phases, described below.)
   translates nothing, which tests use). `CSLINUX_BBJIT_VERIFY` checks
   translations against the guest CPU while a workload runs (shadow runs,
   below).
+  `CSLINUX_BBJIT_TRACE=1` prints a summary at exit without changing the code;
+  `CSLINUX_BBJIT_EXITCOUNTS=1` adds the translated code's own counts of entries and exits by kind
+  to it, which changes the code (links into a region's own page are no longer bare jumps).
+  `Machine.JitStats` splits the guest's instructions into native, first tier
+  (`FirstTierInstructions`) and the guest CPU's (`InterpretedInstructions`).
   `CSLINUX_BBJIT_FALLBACKS=<file>` writes the instructions left to the
   guest CPU, by word and count, when the process exits. Machine
   code is checked before it runs (below; `CSLINUX_BBJIT_CHECK=0`

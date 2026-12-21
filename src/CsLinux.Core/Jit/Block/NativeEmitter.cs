@@ -1193,7 +1193,7 @@ internal sealed partial class NativeEmitter
         return true;
     }
 
-    /// <summary>Counts in the state's trace counters (CSLINUX_BBJIT_TRACE=1): {static exits, relinked; dynamic exits, missed}.</summary>
+    /// <summary>Counts in the state's trace counters (CSLINUX_BBJIT_EXITCOUNTS=1): {static exits, relinked; dynamic exits, missed}.</summary>
     private void Count(int k)
     {
         if (BlockEmitter.s_count) _a.AluImm(X64.Add, S(L.Entries + k), 1);
