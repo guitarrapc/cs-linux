@@ -49,50 +49,59 @@ internal sealed unsafe partial class BlockCpu
         return t;
     }
 
-    /// <summary>What a form is. Slow: <see cref="Step"/> runs it (or refuses it).</summary>
+    /// <summary>
+    /// What a form is. Slow: <see cref="Step"/> runs it (or refuses it). The numbers go by how often
+    /// the decoded-form loop runs each form (in shell, sha256sum, gzip, find/sort and node runs),
+    /// the most frequent first: each form's own jump to the next in the threaded loop
+    /// (BlockCpu.Loop.g.cs) has a table of those below <see cref="LoopHot"/> alone, small enough
+    /// to stay in the cache, and the others go by the loop's full one.
+    /// </summary>
     internal static class K
     {
+        /// <summary>The forms numbered below it are the loop's frequent ones.</summary>
+        public const byte LoopHot = 48;
+
         public const byte Slow = 0,
-            AddI = 1, AddI32 = 2, SubI = 3, SubI32 = 4,
-            AddsI = 5, AddsI32 = 6, SubsI = 7, SubsI32 = 8,
-            Const = 9, MovK = 10,
-            AndI = 11, AndI32 = 12, OrrI = 13, OrrI32 = 14, EorI = 15, EorI32 = 16, AndsI = 17, AndsI32 = 18,
-            AddR = 19, AddR32 = 20, SubR = 21, SubR32 = 22, AddsR = 23, AddsR32 = 24, SubsR = 25, SubsR32 = 26,
-            AndR = 27, AndR32 = 28, OrrR = 29, OrrR32 = 30, EorR = 31, EorR32 = 32, AndsR = 33, AndsR32 = 34,
-            Lsr = 35, Lsr32 = 36, Asr = 37, Asr32 = 38, Ubfx = 39, Sbfx = 40, Lsl = 41, Lsl32 = 42,
-            Adr = 43, Adrp = 44,
-            B = 45, Bl = 46, BCond = 47, Cbz = 48, Cbz32 = 49, Cbnz = 50, Cbnz32 = 51, Tbz = 52, Tbnz = 53,
-            Br = 54, Blr = 55,
-            Csel = 56, Csel32 = 57, Csinc = 58, Csinc32 = 59, Csinv = 60, Csinv32 = 61, Csneg = 62, Csneg32 = 63,
-            Ld = 64, LdPre = 65, LdPost = 66, St = 67, StPre = 68, StPost = 69,
-            LdR = 70, StR = 71,
-            Ldp = 72, LdpPre = 73, LdpPost = 74, Stp = 75, StpPre = 76, StpPost = 77,
-            Madd = 78, Madd32 = 79, Msub = 80, Msub32 = 81,
-            Nop = 82,
-            Dp2 = 83, Ccmp = 84, AddX = 85, AddsX = 86,
-            VLd = 87, VSt = 88, VLdp = 89, VStp = 90,
-            Ubfiz = 91, Sbfiz = 92, Extr = 93, MovK32 = 94, MulL = 95,
+            AddI = 2, AddI32 = 31, SubI = 44, SubI32 = 32,
+            AddsI = 105, AddsI32 = 66, SubsI = 73, SubsI32 = 48,
+            Const = 7, MovK = 71,
+            AndI = 49, AndI32 = 29, OrrI = 112, OrrI32 = 91, EorI = 123, EorI32 = 116, AndsI = 94, AndsI32 = 110,
+            AddR = 56, AddR32 = 64, SubR = 100, SubR32 = 108, AddsR = 106, AddsR32 = 126, SubsR = 120, SubsR32 = 119,
+            AndR = 80, AndR32 = 17, OrrR = 54, OrrR32 = 65, EorR = 96, EorR32 = 5, AndsR = 83, AndsR32 = 87,
+            Lsr = 39, Lsr32 = 82, Asr = 95, Asr32 = 101, Ubfx = 138, Sbfx = 38, Lsl = 79, Lsl32 = 72,
+            Adr = 88, Adrp = 21,
+            B = 8, Bl = 19, BCond = 27, Cbz = 35, Cbz32 = 28, Cbnz = 62, Cbnz32 = 26, Tbz = 30, Tbnz = 43,
+            Br = 16, Blr = 103,
+            Csel = 67, Csel32 = 61, Csinc = 92, Csinc32 = 69, Csinv = 133, Csinv32 = 114, Csneg = 136, Csneg32 = 127,
+            Ld = 139, LdPre = 107, LdPost = 129, St = 140, StPre = 99, StPost = 81,
+            LdR = 25, StR = 45,
+            Ldp = 51, LdpPre = 128, LdpPost = 141, Stp = 74, StpPre = 142, StpPost = 130,
+            Madd = 90, Madd32 = 98, Msub = 124, Msub32 = 113,
+            Nop = 97,
+            Dp2 = 118, Ccmp = 53, AddX = 34, AddsX = 70,
+            VLd = 93, VSt = 125, VLdp = 102, VStp = 111,
+            Ubfiz = 37, Sbfiz = 121, Extr = 18, MovK32 = 75, MulL = 68,
             // The end of a page's forms (BlockCpu.Loop.cs): on in the next page.
-            End = 96,
+            End = 104,
             // The loop's own (BlockCpu.Loop.cs, Specialize): a load or store at an offset of one
             // size and extension, Imm the offset.
-            LdX = 97, LdW = 98, LdH = 99, LdB = 100, LdSW = 101, LdSH = 102, LdSB = 103, LdSH32 = 104, LdSB32 = 105,
-            StX = 106, StW = 107, StH = 108, StB = 109,
+            LdX = 1, LdW = 11, LdH = 58, LdB = 10, LdSW = 109, LdSH = 137, LdSB = 131, LdSH32 = 134, LdSB32 = 132,
+            StX = 12, StW = 20, StH = 85, StB = 60,
             // Pairs of X registers: at an offset, post-indexed loads, pre-indexed stores.
-            LdpX = 110, StpX = 111, LdpXPost = 112, StpXPre = 113,
+            LdpX = 15, StpX = 14, LdpXPost = 41, StpXPre = 40,
             // Register forms with no shift (MOV: ORR with the zero register).
-            MovR = 114, MovR32 = 115, AddR0 = 116, SubR0 = 117, SubsR0 = 118, SubsR320 = 119, AddR320 = 120, SubR320 = 121,
+            MovR = 4, MovR32 = 3, AddR0 = 22, SubR0 = 46, SubsR0 = 57, SubsR320 = 76, AddR320 = 6, SubR320 = 50,
             // Loads at a register's offset, LSL by the size or none: X, W, B.
-            LdRX = 122, LdRW = 123, LdRB = 124,
+            LdRX = 36, LdRW = 47, LdRB = 33,
             // UBFX with its mask in Imm; shifts by a register (LSLV, LSRV, ASRV); post-indexed
             // loads of one size, Imm the step.
-            UbfxM = 125, LslV = 126, LslV32 = 127, LsrV = 128, LsrV32 = 129, AsrV = 130, AsrV32 = 131,
-            LdXPost = 132, LdWPost = 133, LdBPost = 134,
+            UbfxM = 42, LslV = 59, LslV32 = 78, LsrV = 86, LsrV32 = 84, AsrV = 135, AsrV32 = 115,
+            LdXPost = 122, LdWPost = 117, LdBPost = 55,
             // A compare (SUBS of an immediate or of a register with no shift) or a test (ANDS of
             // an immediate) that runs the B.cond after it too (BlockCpu.Loop.cs, Fuse).
-            SubsIBc = 135, SubsI32Bc = 136, SubsRBc = 137, SubsR32Bc = 138, AndsIBc = 139, AndsI32Bc = 140,
+            SubsIBc = 23, SubsI32Bc = 9, SubsRBc = 24, SubsR32Bc = 13, AndsIBc = 52, AndsI32Bc = 89,
             // Stores of one Q register and of a pair of them (Imm as VSt's, VStp's).
-            VStQ = 141, VStpQ = 142,
+            VStQ = 63, VStpQ = 77,
             // Made by the loop alone (BlockCpu.Loop.cs, LoopOnly) for instructions with no form
             // here: RBIT, REV, CLZ; BFM (BFI, BFXIL), C the rotation and Imm the bits it moves;
             // MRS of FPCR; FMOV to and from Dd, Sd and Vd.D[1] (B or A the V register); MOVI (set,
