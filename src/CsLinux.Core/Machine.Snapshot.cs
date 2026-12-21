@@ -156,7 +156,8 @@ public sealed partial class Machine
     {
         if (s.Cpus > 1) new Span<byte>(_memory.Base, checked((int)KernelImageBytesFor(s.Cpus))).Clear();
         if (s.Stored is { } stored) LoadStored(stored);
-        foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
+        else if (s.SharedImage() is { } image) LoadStored(image);
+        else foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
         // Interrupts raised for the saved kernel are gone with their host.
         *(int*)(_memory.Base + _irqWord) = 0;
         if (s.Vsock.Ready) _vsock.GuestReady(s.Vsock.GuestCid, s.Vsock.MaxPacket);
@@ -165,7 +166,7 @@ public sealed partial class Machine
     }
 
     /// <summary>
-    /// Puts a boot template's memory in place: on Linux and macOS its file is mapped privately over
+    /// Puts a boot template's memory (or a snapshot's shared image) in place: on Linux and macOS its file is mapped privately over
     /// the memory (pages are read from it as the guest first touches them, and copied as it first
     /// writes them; a page given back to the host reads the template's again, which only free pages
     /// are), elsewhere its runs are read into the memory.

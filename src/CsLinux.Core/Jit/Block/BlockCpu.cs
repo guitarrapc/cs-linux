@@ -590,6 +590,10 @@ internal sealed unsafe partial class BlockCpu
         _cpu = cpu;
         if (_shared != null && _shared.Seq != _sharedSeen) CatchUp();
         if (_nc != null && _nc.Shared && _shared!.ArenaNo != _arenaSeen) Reset();
+        // The entry reads the pc as a branch does (LoadRegs), kwemu's also before it stops at once
+        // for the budget or an interrupt: struct kw_regs never holds a tagged pc after kw_run.
+        ulong pc0 = Le64(regs + RegsPC);
+        if (A64.Untag(pc0) != pc0) Put64(regs + RegsPC, A64.Untag(pc0));
         ulong left = Le64(cpu + CpuBudget);
         if (left == 0) return Event(cpu, EvBudget, 0);
         int* irq = IrqWord(cpu);

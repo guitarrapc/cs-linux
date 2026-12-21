@@ -280,15 +280,7 @@ internal static class BootTemplates
         // A template is taken before anything of a config's own is put in: no mounts, no programs.
         // Its memory is stored in chunks of whole 64 KiB pages (the runs, joined where they share
         // one), one after the other from an aligned offset: a machine maps each in place.
-        var chunks = new List<(ulong Offset, ulong Length)>();
-        foreach (var run in s.Pages)
-        {
-            ulong start = run.Offset / Align * Align, end = (run.Offset + (ulong)run.Data.Length + Align - 1) / Align * Align;
-            if (chunks.Count > 0 && start <= chunks[^1].Offset + chunks[^1].Length)
-                chunks[^1] = (chunks[^1].Offset, end - chunks[^1].Offset);
-            else
-                chunks.Add((start, end - start));
-        }
+        var chunks = Chunks(s.Pages);
         w.Write(chunks.Count);
         foreach (var (offset, length) in chunks)
         {
@@ -296,13 +288,33 @@ internal static class BootTemplates
             w.Write(length);
         }
         w.Flush();
-        long at = (output.Position + (long)Align - 1) / (long)Align * (long)Align;
+        WriteChunks(output, (output.Position + (long)Align - 1) / (long)Align * (long)Align, s.Pages, chunks);
+    }
+
+    /// <summary>The chunks of whole 64 KiB pages that hold <paramref name="pages"/>: the runs, joined where they share one.</summary>
+    internal static List<(ulong Offset, ulong Length)> Chunks(IReadOnlyList<MachineSnapshot.PageRun> pages)
+    {
+        var chunks = new List<(ulong Offset, ulong Length)>();
+        foreach (var run in pages)
+        {
+            ulong start = run.Offset / Align * Align, end = (run.Offset + (ulong)run.Data.Length + Align - 1) / Align * Align;
+            if (chunks.Count > 0 && start <= chunks[^1].Offset + chunks[^1].Length)
+                chunks[^1] = (chunks[^1].Offset, end - chunks[^1].Offset);
+            else
+                chunks.Add((start, end - start));
+        }
+        return chunks;
+    }
+
+    /// <summary>Writes the chunks' memory one after the other from <paramref name="at"/> (aligned): the pages' bytes, zeros elsewhere.</summary>
+    internal static void WriteChunks(Stream output, long at, IReadOnlyList<MachineSnapshot.PageRun> pages, List<(ulong Offset, ulong Length)> chunks)
+    {
         int next = 0;
         foreach (var (offset, length) in chunks)
         {
             var data = new byte[length];
-            for (; next < s.Pages.Count && s.Pages[next].Offset < offset + length; next++)
-                s.Pages[next].Data.CopyTo(data, (long)(s.Pages[next].Offset - offset));
+            for (; next < pages.Count && pages[next].Offset < offset + length; next++)
+                pages[next].Data.CopyTo(data, (long)(pages[next].Offset - offset));
             output.Position = at;
             output.Write(data);
             at += (long)length;

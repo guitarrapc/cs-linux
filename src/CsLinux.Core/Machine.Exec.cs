@@ -93,9 +93,14 @@ public sealed partial class Machine
         {
             throw Stopped();
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (Exception error) when (ct.IsCancellationRequested)
         {
-            throw new TimeoutException($"the program ran longer than ExecTimeout ({_config.ExecTimeout})");
+            if (!cancellationToken.IsCancellationRequested)
+                throw new TimeoutException($"the program ran longer than ExecTimeout ({_config.ExecTimeout})");
+            if (error is OperationCanceledException) throw;
+            // The kill that cancelling sent can close the session before the wait sees the token,
+            // failing the wait with that (a VsockException): the call was still cancelled.
+            throw new OperationCanceledException(cancellationToken);
         }
         string o = await stdout.ConfigureAwait(false), e = await stderr.ConfigureAwait(false);
         if (budget.Exceeded) throw new ExecOutputLimitException(_config.MaxExecOutputBytes);
