@@ -88,6 +88,47 @@ public sealed class MachineSnapshot
     /// </summary>
     internal StoredMemory? Stored { get; init; }
 
+    private readonly Lock _imageLock = new();
+    private int _restores;
+    private StoredMemory? _image;
+    private bool _imageFailed;
+
+    /// <summary>
+    /// The memory of a snapshot restored more than once, as a file of <see cref="Stored"/>'s form
+    /// that every later restore maps copy-on-write: the machines share the pages none of them has
+    /// written (go-linux's shared restores). The first restore copies the pages, as a snapshot
+    /// restored once needs no file. Null: copy (the first restore, a snapshot read from a template,
+    /// a host that does not map files, or no room for the file).
+    /// </summary>
+    internal StoredMemory? SharedImage()
+    {
+        if (Stored is not null || Pages.Count == 0 || !BootTemplates.MapFiles || !(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())) return null;
+        lock (_imageLock)
+        {
+            if (_image is not null || _imageFailed) return _image;
+            if (++_restores < 2) return null;
+            string path = Path.Combine(Path.GetTempPath(), $"cslinux-snapshot-{Environment.ProcessId}-{Guid.NewGuid():N}.mem");
+            FileStream? f = null;
+            try
+            {
+                f = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, 1 << 16);
+                // The open file keeps its contents, and the mappings keep them after it closes.
+                File.Delete(path);
+                var chunks = BootTemplates.Chunks(Pages);
+                BootTemplates.WriteChunks(f, 0, Pages, chunks);
+                f.Flush();
+                _image = new StoredMemory(path, f, 0, chunks);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                f?.Dispose();
+                try { File.Delete(path); } catch (Exception d) when (d is IOException or UnauthorizedAccessException) { }
+                _imageFailed = true;
+            }
+            return _image;
+        }
+    }
+
     /// <remarks>
     /// <paramref name="File"/> stays open as long as the snapshot: the template's file may be replaced
     /// or removed (the oldest beyond the directory's limit) while this process still starts machines

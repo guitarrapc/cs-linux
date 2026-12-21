@@ -80,6 +80,30 @@ public sealed class SnapshotRestoreTests : IDisposable
     }
 
     [Fact]
+    public async Task MachinesRestoredFromOneSnapshotShareItsMemory()
+    {
+        // go-linux's TestRestoredKernelsShareTheSnapshotsMemory: from the second restore on, the
+        // snapshot's pages are a file that each machine maps copy-on-write.
+        if (!OperatingSystem.IsLinux()) return;
+        var vm = Boot();
+        await Output(vm, "echo template > /tmp/state");
+        var snap = await Snap(vm);
+        static bool Mapped() => File.ReadAllText("/proc/self/maps").Contains("cslinux-snapshot-");
+        Machine a = Restore(snap);
+        Assert.Equal("template\n", await Output(a, "cat /tmp/state; echo a > /tmp/state"));
+        Machine b = Restore(snap), c = Restore(snap);
+        Assert.True(Mapped(), "no restored machine maps the snapshot's image");
+        Assert.Equal("template\n", await Output(b, "cat /tmp/state; echo b > /tmp/state"));
+        Assert.Equal("template\n", await Output(c, "cat /tmp/state"));
+        Assert.Equal("a\n", await Output(a, "cat /tmp/state"));
+        Assert.Equal("b\n", await Output(b, "cat /tmp/state"));
+        // Writes in one stay its own: a page copied there is a page the others still read the image's.
+        await Output(c, "dd if=/dev/urandom of=/tmp/big bs=1M count=8 2>/dev/null; sync");
+        Assert.Equal("b\n", await Output(b, "cat /tmp/state"));
+        Assert.Equal("", await Output(b, "ls /tmp/big 2>/dev/null || true"));
+    }
+
+    [Fact]
     public async Task SnapshotKeepsBackgroundProgramsAndEndsCommands()
     {
         var vm = Boot();
