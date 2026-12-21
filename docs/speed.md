@@ -558,6 +558,8 @@ outside one version bubble, so the wasm64 kernel's memory-access helper (`W.Ea64
 Wasm2Cs.Runtime) stayed a call in `kw_run` (1,260 of them). On a RID without the package's
 ReadyToRun code the same happens through MinOpts (methods past the JIT's size limits are not
 optimized); linuxwasm2cs's CI counts those calls statically (`scripts/minopts-calls`).
+LinuxWasm2Cs 0.21.1 compiles the package's four assemblies as one version bubble, which brought
+the JIT back (the playground sample's C# hello: 1.27 s -> 0.58 s on a cloud x64 machine).
 
 ```sh
 scripts/bench/regress.sh                          # the working tree against origin/main
