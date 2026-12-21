@@ -427,9 +427,14 @@ internal sealed unsafe partial class BlockCpu
         return cpu;
     }
 
+    private bool _freed;
+
     /// <summary>Gives back the state's memory; the CPU must not run again.</summary>
     public void Free()
     {
+        // A machine may be disposed of more than once.
+        if (_freed) return;
+        _freed = true;
         NativeEmitter.WriteCounts();
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))

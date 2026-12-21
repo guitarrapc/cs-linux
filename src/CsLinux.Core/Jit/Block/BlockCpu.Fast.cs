@@ -79,7 +79,11 @@ internal sealed unsafe partial class BlockCpu
             LdX = 97, LdW = 98, LdH = 99, LdB = 100, LdSW = 101, LdSH = 102, LdSB = 103, LdSH32 = 104, LdSB32 = 105,
             StX = 106, StW = 107, StH = 108, StB = 109,
             // Pairs of X registers: at an offset, post-indexed loads, pre-indexed stores.
-            LdpX = 110, StpX = 111, LdpXPost = 112, StpXPre = 113;
+            LdpX = 110, StpX = 111, LdpXPost = 112, StpXPre = 113,
+            // Register forms with no shift (MOV: ORR with the zero register).
+            MovR = 114, MovR32 = 115, AddR0 = 116, SubR0 = 117, SubsR0 = 118, SubsR320 = 119, AddR320 = 120, SubR320 = 121,
+            // Loads at a register's offset, LSL by the size or none: X, W, B.
+            LdRX = 122, LdRW = 123, LdRB = 124;
     }
 
     /// <summary>The form of word w, from its decoding (which says what is a valid instruction).</summary>
