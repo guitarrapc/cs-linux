@@ -27230,6 +27230,15 @@ internal sealed unsafe partial class BlockCpu
         goto Again;
     Away:
         n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+        if (n <= 0)
+        {
+            _pc = t;
+            return n;
+        }
+        f = Hop(f, t);
+        if (f == null) return n;
+        *(FOp**)(s + L.LoopSeg) = f;
+        goto Again;
     Next:
         if (n <= 0)
         {

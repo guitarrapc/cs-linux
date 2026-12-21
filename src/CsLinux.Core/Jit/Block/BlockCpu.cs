@@ -376,6 +376,7 @@ internal sealed unsafe partial class BlockCpu
         if (interp)
         {
             _slots = NewSlots();
+            _links = (Link*)NativeMemory.AllocZeroed((nuint)SlotBytes << (SlotBits + 1));
             _slotLin = new ulong[1 << SlotBits];
             _slotChecked = new ulong[1 << SlotBits];
             Array.Fill(_slotLin, InvalidTag);
@@ -523,6 +524,7 @@ internal sealed unsafe partial class BlockCpu
         foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
         _cellChunks.Clear();
         if (_slots != null) NativeMemory.AlignedFree(_slots);
+        if (_links != null) NativeMemory.Free(_links);
     }
 
     public GuestJitStats Stats(bool enabled) => new(
@@ -1117,6 +1119,7 @@ internal sealed unsafe partial class BlockCpu
     private void FlushAll(long pgd = -1)
     {
         _opsFlushes++;
+        _hitGen++;
         ClearFilled();
         Unlink("all");
         _flushes++;
@@ -1216,6 +1219,7 @@ internal sealed unsafe partial class BlockCpu
     {
         if (end <= start) return;
         _opsFlushes++;
+        _hitGen++;
         _pgdGens.Clear();
         ulong first = start >> 12, last = (end - 1) >> 12;
         if (last - first >= L.TlbSets)
