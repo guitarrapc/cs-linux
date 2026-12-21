@@ -8,12 +8,17 @@ namespace CsLinux.Jit.Hv;
 /// the kernel (KVM_CAP_ARM_USER_IRQ), whose processors get their IRQ line from KVM_IRQ_LINE. The
 /// stub's virtual timer is reported by KVM_RUN (KVM_EXIT_INTR, device_irq_level) and raised as that
 /// line, as Hypervisor.framework's vtimer exit is; the stub leaves with a store to the doorbell.
+/// A kick (the end of a slice, another CPU's interrupt) is a signal to the processor's thread, which
+/// ends KVM_RUN with EINTR: where the guest is at EL0, the process makes the IRQ exception's entry to
+/// the stub itself (ELR_EL1, SPSR_EL1, pc at the vector). Under nested virtualization (Apple's vz)
+/// neither the timer's report nor KVM_IRQ_LINE's line reached a running guest; the signal does.
 /// </summary>
 internal sealed unsafe class Kvm : Hypervisor
 {
     private const nuint KvmGetApiVersion = 0xae00, KvmCreateVm = 0xae01, KvmCheckExtension = 0xae03, KvmGetVcpuMmapSize = 0xae04,
         KvmCreateVcpu = 0xae41, KvmSetUserMemoryRegion = 0x4020ae46, KvmIrqLine = 0x4008ae61, KvmRun = 0xae80,
-        KvmGetOneReg = 0x4010aeab, KvmSetOneReg = 0x4010aeac, KvmArmVcpuInit = 0x4020aeae, KvmArmPreferredTarget = 0x8020aeaf;
+        KvmGetOneReg = 0x4010aeab, KvmSetOneReg = 0x4010aeac, KvmArmVcpuInit = 0x4020aeae, KvmArmPreferredTarget = 0x8020aeaf,
+        KvmSetSignalMask = 0x4004ae8b;
     private const int CapUserMemory = 3, CapOneReg = 70, CapArmUserIrq = 144;
     private const uint ExitMmio = 6, ExitFailEntry = 9, ExitIntr = 10, ExitSystemEvent = 24;
     private const int EINTR = 4, EAGAIN = 11, ENOENT = 2, EACCES = 13, EPERM = 1;
@@ -152,8 +157,13 @@ internal sealed unsafe class Kvm : Hypervisor
         private readonly int _index, _fd;
         private readonly byte* _run;
         private readonly ulong _doorbell;
-        /// <summary>Whether this processor's IRQ line is up (the timer's or a kick's), to put down when the stub has left.</summary>
+        /// <summary>Whether this processor's IRQ line is up (the timer's), to put down when the stub has left.</summary>
         private int _irq;
+        /// <summary>A kick came (<see cref="Kick"/>): the next EINTR at EL0 enters the stub's IRQ vector.</summary>
+        private int _kicked;
+        private readonly nuint _thread;
+        private ulong _vbar;
+        private long _injected;
 
         public Processor(Kvm kvm, int index, ulong doorbell)
         {
@@ -172,6 +182,18 @@ internal sealed unsafe class Kvm : Hypervisor
             if (ioctl(kvm._vm, KvmArmPreferredTarget, (nint)init) < 0) throw Error("KVM_ARM_PREFERRED_TARGET");
             for (int i = 1; i < 8; i++) init[i] = 0;
             if (ioctl(_fd, KvmArmVcpuInit, (nint)init) < 0) throw Error("KVM_ARM_VCPU_INIT");
+            // The kick's signal: blocked on this thread but in KVM_RUN (KVM_SET_SIGNAL_MASK), so that
+            // one sent before a run ends that run at once instead of being lost.
+            int sig = KickSignal;
+            byte* set = stackalloc byte[128], old = stackalloc byte[128];
+            new Span<byte>(set, 128).Clear();
+            set[(sig - 1) / 8] |= (byte)(1 << (sig - 1) % 8);
+            if (pthread_sigmask(SIG_BLOCK, set, old) != 0) throw Error("pthread_sigmask");
+            uint* mask = stackalloc uint[3];
+            mask[0] = 8;
+            *(ulong*)(mask + 1) = *(ulong*)old & ~(1UL << (sig - 1));
+            if (ioctl(_fd, KvmSetSignalMask, (nint)mask) < 0) throw Error("KVM_SET_SIGNAL_MASK");
+            _thread = pthread_self();
         }
 
         private void Set(ulong id, ulong value)
@@ -192,7 +214,11 @@ internal sealed unsafe class Kvm : Hypervisor
         }
 
         // SP_EL1 is one of KVM's core registers, not a system register.
-        public override void SetSys(ushort reg, ulong value) => Set(reg == SysReg.SpEl1 ? CoreSpEl1 : RegSys | reg, value);
+        public override void SetSys(ushort reg, ulong value)
+        {
+            Set(reg == SysReg.SpEl1 ? CoreSpEl1 : RegSys | reg, value);
+            if (reg == SysReg.Vbar) _vbar = value;
+        }
 
         public override void SetPc(ulong pc, ulong cpsr)
         {
@@ -248,7 +274,10 @@ internal sealed unsafe class Kvm : Hypervisor
                 {
                     // The virtual timer's line came up (the slice's end): an IRQ makes the stub store
                     // the registers and leave. A line that went down needs nothing.
-                    if ((*(ulong*)(_run + RunIrqLevel) & 1) != 0) Line(1);
+                    if ((*(ulong*)(_run + RunIrqLevel) & 1) != 0 && Volatile.Read(ref _irq) == 0) Line(1);
+                    // A kick: at EL0 the IRQ's entry to the stub is made here. At EL1 (in the stub)
+                    // the run goes on; the stub leaves soon, or the kicker sends another kick.
+                    if (Interlocked.Exchange(ref _kicked, 0) != 0) EnterIrq();
                     continue;
                 }
                 if (reason == ExitFailEntry)
@@ -257,6 +286,18 @@ internal sealed unsafe class Kvm : Hypervisor
                 throw new InvalidOperationException($"the virtual machine stopped for exit reason {reason}: " + Describe());
             }
             if (Interlocked.Exchange(ref _irq, 0) != 0) IrqLine(0);
+        }
+
+        /// <summary>Where the processor is at EL0, takes it to the stub's vector for an IRQ from EL0, as the processor would.</summary>
+        private void EnterIrq()
+        {
+            ulong pstate = Get(CorePstate);
+            if ((pstate & 0xf) != 0 || pstate == ulong.MaxValue) return; // not EL0t
+            Set(CoreElrEl1, Get(CorePc));
+            Set(CoreSpsrEl1, pstate);
+            Set(CorePc, _vbar + 0x480);
+            Set(CorePstate, 0x3c5); // EL1h, DAIF masked
+            _injected++;
         }
 
         private void Line(int level)
@@ -274,16 +315,17 @@ internal sealed unsafe class Kvm : Hypervisor
             if (ioctl(_kvm._vm, KvmIrqLine, (nint)irq) < 0) throw Error("KVM_IRQ_LINE");
         }
 
-        public override void Kick() => Line(1);
+        public override void Kick()
+        {
+            Volatile.Write(ref _kicked, 1);
+            pthread_kill(_thread, KickSignal);
+        }
 
-        /// <summary>
-        /// False: a run stuck at EL1 with interrupts masked has no way out but a signal to its thread,
-        /// which this process does not take; the thread is left as it is.
-        /// </summary>
+        /// <summary>The kick ends the run where it is; the run then sees <see cref="VirtualProcessor.Hung"/>.</summary>
         public override bool Cancel()
         {
             Kick();
-            return false;
+            return true;
         }
 
         public override string Describe() =>
@@ -297,6 +339,37 @@ internal sealed unsafe class Kvm : Hypervisor
             close(_fd);
         }
     }
+
+    /// <summary>
+    /// The signal of kicks (SIGRTMAX - 2, which the .NET runtime does not use), with a handler that is
+    /// one RET in a page of its own: the signal is only there to end KVM_RUN, and a handler in managed
+    /// code could not run on a thread that the signal finds anywhere.
+    /// </summary>
+    private static int KickSignal => s_kickSignal.Value;
+
+    private static readonly Lazy<int> s_kickSignal = new(() =>
+    {
+        int sig = __libc_current_sigrtmax() - 2;
+        uint* page = (uint*)mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (page == (uint*)-1) throw Error("mmap of the kick handler");
+        page[0] = 0xd65f03c0; // ret
+        // A fresh anonymous page was never executed: no instruction cache line holds it.
+        if (mprotect(page, 4096, PROT_READ | PROT_EXEC) != 0) throw Error("mprotect of the kick handler");
+        // struct sigaction (glibc, arm64): handler, sa_mask (128 bytes), sa_flags, sa_restorer.
+        byte* act = stackalloc byte[152];
+        new Span<byte>(act, 152).Clear();
+        *(nint*)act = (nint)page;
+        if (sigaction(sig, act, null) != 0) throw Error("sigaction");
+        return sig;
+    });
+
+    private const int SIG_BLOCK = 0, MAP_PRIVATE = 2, MAP_ANONYMOUS = 0x20, PROT_EXEC = 4;
+    [DllImport("libc")] private static extern int __libc_current_sigrtmax();
+    [DllImport("libc", SetLastError = true)] private static extern int sigaction(int sig, void* act, void* old);
+    [DllImport("libc")] private static extern int pthread_sigmask(int how, void* set, void* old);
+    [DllImport("libc")] private static extern nuint pthread_self();
+    [DllImport("libc")] private static extern int pthread_kill(nuint thread, int sig);
+    [DllImport("libc", SetLastError = true)] private static extern int mprotect(void* addr, nuint length, int prot);
 
     private const int O_RDWR = 2, O_CLOEXEC = 0x80000, PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1;
 

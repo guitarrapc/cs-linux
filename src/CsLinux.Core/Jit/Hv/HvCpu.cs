@@ -183,8 +183,10 @@ internal sealed unsafe class HvCpu
                 if (Volatile.Read(ref c._inVm) == 0) continue;
                 bool late = c._hyp.KicksAtDeadline && now >= Volatile.Read(ref c._deadline);
                 if (*c._runIrq == 0 && !late) continue;
-                // Once a run: the run ends, and the next one is the kernel's after the interrupt.
-                if (Interlocked.Exchange(ref c._inVm, 0) == 0) continue;
+                // Once a run: the run ends, and the next one is the kernel's after the interrupt. A
+                // KVM kick that finds the processor in the stub (EL1) does nothing: it is sent again
+                // every poll until the run ends.
+                if (!c._hyp.KicksAtDeadline && Interlocked.Exchange(ref c._inVm, 0) == 0) continue;
                 c._vcpu!.Kick();
                 if (*c._runIrq == 0) c._deadlineKicks++;
                 else c._kicks++;
