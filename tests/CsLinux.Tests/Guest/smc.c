@@ -1,9 +1,10 @@
 // Code that rewrites itself: each round writes a function with a loop into a fresh slot of an
 // RWX mapping, calls it (short calls: some return before the block JIT has the loop's code
 // ready), then rewrites the block the loop returns from with a plain store and calls it again
-// (long). The block JIT's region of the loop takes that block in, so the rewrite can come after
-// the region was read and before its code first runs (a native worker reads it, unless
-// CSLINUX_BBJIT_LATEREGION=0). Prints a hash of the results. Built (no libc) with:
+// (long), and then the B.cond after the loop's compare (long). The block JIT's region of the
+// loop takes that block in, so the rewrite can come after the region was read and before its code
+// first runs (a native worker reads it, unless CSLINUX_BBJIT_LATEREGION=0). Prints a hash of the
+// results. Built (no libc) with:
 //   clang --target=aarch64-linux-gnu -O2 -ffreestanding -nostdlib -static -fno-stack-protector \
 //     -fuse-ld=lld smc.c -o smc && llvm-strip smc
 typedef unsigned long u64;
@@ -49,6 +50,13 @@ void _start(void){
     asm volatile("dsb ish\n isb" ::: "memory");
     r = fn(n * 4000);
     if (r != (n * 4000 - 1) * k + j) { sys6(64, 1, (long)"bad\n", 4, 0, 0, 0); sys6(93, 1, 0, 0, 0, 0, 0); }
+    h = h * 31 + r;
+    // And the B.cond right after the compare (which an interpreter may run with it as one form):
+    // b.lo leaves the loop one round later.
+    f[15] = 0x54000223;            // b.lo out (+17)
+    asm volatile("dsb ish\n isb" ::: "memory");
+    r = fn(n * 4000);
+    if (r != n * 4000 * k + j) { sys6(64, 1, (long)"bad\n", 4, 0, 0, 0); sys6(93, 1, 0, 0, 0, 0, 0); }
     h = h * 31 + r;
   }
   char buf[17]; for (int i = 0; i < 16; i++) buf[i] = "0123456789abcdef"[(h >> (60 - 4*i)) & 15]; buf[16] = '\n';

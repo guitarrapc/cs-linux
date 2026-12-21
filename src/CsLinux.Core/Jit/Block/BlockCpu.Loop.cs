@@ -31,6 +31,9 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>The instructions the loop runs before it looks for an interrupt.</summary>
     private const int Slice = 1 << 14;
 
+    /// <summary>How far past its n the loop may run: a page of instructions with no branch, and one.</summary>
+    private const int Overrun = 1025;
+
     /// <summary>Slots: 1,024 forms (16 KiB) and the end's, at a multiple of SlotBytes.</summary>
     private const int SlotBits = 9, SlotBytes = 1 << 15, OpsBytes = 1 << 14;
 
@@ -104,8 +107,9 @@ internal sealed unsafe partial class BlockCpu
             _bias = bias;
             long rest = s_threaded ? Loop(f, n) : LoopSource(f, n);
             bool refused = _refused;
+            // What it ran past the budget is spent, as native code's (BlockCpu.Run): the slice is over.
             ulong ran = (ulong)(n - rest);
-            left -= ran;
+            left = ran >= left ? 0 : left - ran;
             _c.FirstTier += (long)ran;
             Put64(cpu + CpuICount, Le64(cpu + CpuICount) + ran);
             if (refused)
@@ -163,6 +167,32 @@ internal sealed unsafe partial class BlockCpu
     }
 
     /// <summary>
+    /// Has the compare or test at f run the B.cond after it too, where there is one in the page:
+    /// that form made now (the B.cond's own, which runs it where something jumps to it), and
+    /// looked at by the compare's each run (a form unmade or made again from another word is
+    /// no B.cond's: the compare then runs alone, the next form after it).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Fuse(FOp* f)
+    {
+        if ((((nint)f & (SlotBytes - 1)) >> 4) >= 1023) return;
+        FOp* nx = f + 1;
+        uint w = *(uint*)(((nint)nx >> 2) + _bias);
+        if ((w & 0xff000010) != 0x54000000) return;
+        if (nx->W != w || nx->K == K.Slow)
+        {
+            Refill(nx, w);
+            Specialize(nx);
+        }
+        if (nx->K != K.BCond) return;
+        f->K = f->K switch
+        {
+            K.SubsI => K.SubsIBc, K.SubsI32 => K.SubsI32Bc, K.SubsR0 => K.SubsRBc, K.SubsR320 => K.SubsR32Bc,
+            K.AndsI => K.AndsIBc, _ => K.AndsI32Bc,
+        };
+    }
+
+    /// <summary>
     /// A store of bytes at va (in the page at lin) of the loop or kwemu: unmakes the forms it
     /// writes over; true if the page has forms (its write entry stays out of the TLB).
     /// </summary>
@@ -183,8 +213,60 @@ internal sealed unsafe partial class BlockCpu
         if (_slotLin![slot] == lin) NativeMemory.Clear(Ops(slot), OpsBytes);
     }
 
-    /// <summary>The loop's own forms for the first tier's (<see cref="K.LdX"/> and on).</summary>
+    /// <summary>
+    /// The loop's own forms for the first tier's (<see cref="K.LdX"/> and on), with the zero
+    /// register as a source at <see cref="ZeroReg"/> and as a destination at <see cref="SinkReg"/>
+    /// (so the loop reads and writes its registers without a test for it).
+    /// </summary>
     private static void Specialize(FOp* f)
+    {
+        SpecializeKind(f);
+        byte roles = s_roles[f->K];
+        if (roles == 0) return;
+        if (f->A == Zr) f->A = (roles & RoleADst) != 0 ? SinkReg : (roles & RoleASrc) != 0 ? ZeroReg : Zr;
+        if (f->B == Zr && (roles & RoleBSrc) != 0) f->B = ZeroReg;
+        if (f->C == Zr) f->C = (roles & RoleCDst) != 0 ? SinkReg : (roles & RoleCSrc) != 0 ? ZeroReg : Zr;
+    }
+
+    /// <summary>
+    /// x[ZeroReg] (a word of the state nothing writes) is zero; x[SinkReg] the next word, which
+    /// nothing reads: where the loop's forms have the zero register.
+    /// </summary>
+    internal const byte ZeroReg = (L.LoopZero - L.X) / 8, SinkReg = ZeroReg + 1;
+
+    private const byte RoleADst = 1, RoleASrc = 2, RoleBSrc = 4, RoleCSrc = 8, RoleCDst = 16;
+
+    /// <summary>What the loop's forms' A, B and C are where they name a register (none: the form keeps the zero register as it is).</summary>
+    private static readonly byte[] s_roles = Roles();
+
+    private static byte[] Roles()
+    {
+        var r = new byte[256];
+        void Set(byte roles, params byte[] ks) { foreach (byte k in ks) r[k] = roles; }
+        const byte DB = RoleADst | RoleBSrc, DBC = DB | RoleCSrc;
+        Set(DB, K.AddI, K.AddI32, K.SubI, K.SubI32, K.AddsI, K.AddsI32, K.SubsI, K.SubsI32,
+            K.AndI, K.AndI32, K.OrrI, K.OrrI32, K.EorI, K.EorI32, K.AndsI, K.AndsI32,
+            K.Lsr, K.Lsr32, K.Asr, K.Asr32, K.Lsl, K.Lsl32, K.Ubfx, K.Sbfx, K.Ubfiz, K.Sbfiz);
+        Set(RoleADst, K.Const, K.MovK, K.MovK32, K.Adr, K.Adrp);
+        Set(DBC, K.AddR, K.AddR32, K.SubR, K.SubR32, K.AddsR, K.AddsR32, K.SubsR, K.SubsR32,
+            K.AndR, K.AndR32, K.OrrR, K.OrrR32, K.EorR, K.EorR32, K.AndsR, K.AndsR32,
+            K.Csel, K.Csel32, K.Csinc, K.Csinc32, K.Csinv, K.Csinv32, K.Csneg, K.Csneg32,
+            K.Madd, K.Madd32, K.Msub, K.Msub32, K.Extr, K.MulL, K.Dp2,
+            K.MovR, K.MovR32, K.AddR0, K.AddR320, K.SubR0, K.SubR320, K.SubsR0, K.SubsR320,
+            K.LdR, K.LdRX, K.LdRW, K.LdRB);
+        Set(RoleASrc, K.Cbz, K.Cbz32, K.Cbnz, K.Cbnz32, K.Tbz, K.Tbnz);
+        Set(RoleBSrc, K.Br, K.Blr);
+        Set(DB, K.UbfxM, K.LdXPost, K.LdWPost, K.LdBPost, K.SubsIBc, K.SubsI32Bc, K.AndsIBc, K.AndsI32Bc);
+        Set(DBC, K.SubsRBc, K.SubsR32Bc);
+        Set(DBC, K.LslV, K.LslV32, K.LsrV, K.LsrV32, K.AsrV, K.AsrV32);
+        Set(DB, K.Ld, K.LdPre, K.LdPost, K.LdX, K.LdW, K.LdH, K.LdB, K.LdSW, K.LdSH, K.LdSB, K.LdSH32, K.LdSB32);
+        Set(RoleASrc | RoleBSrc, K.St, K.StPre, K.StPost, K.StX, K.StW, K.StH, K.StB);
+        Set(RoleASrc | RoleBSrc | RoleCSrc, K.StR, K.Stp, K.StpPre, K.StpPost, K.StpX, K.StpXPre);
+        Set(DB | RoleCDst, K.Ldp, K.LdpPre, K.LdpPost, K.LdpX, K.LdpXPost);
+        return r;
+    }
+
+    private static void SpecializeKind(FOp* f)
     {
         long imm = f->Imm >> 8;
         int sz = (int)(f->Imm & 0xff);
@@ -214,6 +296,35 @@ internal sealed unsafe partial class BlockCpu
             case K.SubR32 when f->Imm == 0: f->K = K.SubR320; return;
             case K.SubsR when f->Imm == 0: f->K = K.SubsR0; return;
             case K.SubsR32 when f->Imm == 0: f->K = K.SubsR320; return;
+            case K.BCond:
+            {
+                // Its conditions' NZCV mask in A (low byte) and B, for a compare that runs it (Fuse).
+                ushort mask = f->C >= 14 ? (ushort)0xffff : s_conds[f->C];
+                f->A = (byte)mask;
+                f->B = (byte)(mask >> 8);
+                return;
+            }
+            case K.VSt when (f->Imm & 7) == 4: f->K = K.VStQ; return;
+            case K.VStp when (f->Imm & 7) == 4: f->K = K.VStpQ; return;
+            case K.Ubfx:
+                f->K = K.UbfxM;
+                f->Imm = f->Imm >= 64 ? -1 : (long)((1UL << (int)f->Imm) - 1);
+                return;
+            case K.Dp2:
+            {
+                bool sf = (f->Imm >> 8) != 0;
+                f->K = (f->Imm & 0x3f) switch
+                {
+                    8 => sf ? K.LslV : K.LslV32,
+                    9 => sf ? K.LsrV : K.LsrV32,
+                    10 => sf ? K.AsrV : K.AsrV32,
+                    _ => K.Dp2,
+                };
+                return;
+            }
+            case K.LdPost:
+                f->K = sz switch { 3 => K.LdXPost, 2 => K.LdWPost, 0 => K.LdBPost, _ => K.LdPost };
+                break;
             case K.LdR:
             {
                 // Bits 8-10 the option (3: LSL/UXTX), 12-17 the shift (0 or the size).
@@ -239,15 +350,14 @@ internal sealed unsafe partial class BlockCpu
         *(int*)(s + L.FlagKind) = kind;
     }
 
-    /// <summary>The host address of size bytes at va for a load (write: a store), through the TLB; null where kwemu has to run the access.</summary>
+    /// <summary>
+    /// The TLB entry of va (its write one for a store), indexed by the page of an access's first
+    /// byte: it holds the access where its tag is the page of the last (an access across pages
+    /// misses). Else <see cref="MemMiss"/>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private byte* Mem(byte* s, ulong va, int size, bool write)
-    {
-        ulong vpn = va >> 12;
-        ulong* e = (ulong*)(s + L.Tlb + (int)(vpn & (L.TlbSets - 1)) * L.TlbEntry + (write ? 16 : 0));
-        if (e[0] == vpn && (va & 0xfff) <= (ulong)(PageSize - size)) return (byte*)(e[1] + (va & 0xfff));
-        return MemMiss(va, size, write);
-    }
+    private static ulong* TlbOf(byte* s, ulong va, bool write) =>
+        (ulong*)(s + L.Tlb + (int)((va >> 12) & (L.TlbSets - 1)) * L.TlbEntry + (write ? 16 : 0));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private byte* MemMiss(ulong va, int size, bool write)
@@ -262,6 +372,36 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>The bias of the page <see cref="Far"/> went to.</summary>
     private nint _bias;
 
+    /// <summary>A page the loop went to, for going there again without the look-ups of <see cref="Far"/>: true while its flushes and slot are the same.</summary>
+    private struct PageHit
+    {
+        public ulong Vpn, Flushes, OpsFlushes, Lin;
+        public nint Bias;
+        public FOp* Ops;
+        public int Slot;
+    }
+
+    private const int Hits = 256;
+
+    /// <summary>The pages the loop went to, by virtual page number.</summary>
+    private PageHit[]? _hits;
+
+    /// <summary>The form at t, in another page: <see cref="Far"/> but for the pages it went to before.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private FOp* Near(ulong t)
+    {
+        ulong vpn = t >> 12;
+        ref PageHit h = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_hits!), (int)(vpn & (Hits - 1)));
+        if (h.Vpn == vpn && h.Flushes == _flushes && h.OpsFlushes == _opsFlushes && (t & 3) == 0
+            && Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_slotLin!), h.Slot) == h.Lin)
+        {
+            _pageVa = t & ~0xfffUL;
+            _bias = h.Bias;
+            return h.Ops + (int)((t & 0xfff) >> 2);
+        }
+        return Far(t);
+    }
+
     /// <summary>
     /// The form at t, in another page (its bias in <see cref="_bias"/>); null where the fetch
     /// faults or t is not aligned (_pc is t). Out of the loop, which keeps its form and bias in
@@ -275,11 +415,20 @@ internal sealed unsafe partial class BlockCpu
         nint bias = 0;
         if ((t & 3) != 0 || !EnterPage(_cpu, t, ref f, ref bias)) return null;
         _bias = bias;
+        ulong vpn = t >> 12;
+        ref PageHit h = ref _hits![(int)(vpn & (Hits - 1))];
+        FOp* ops = (FOp*)((nint)f & ~(nint)(SlotBytes - 1));
+        int slot = (int)(((byte*)ops - (byte*)_slots) >> 15);
+        h = new PageHit { Vpn = vpn, Flushes = _flushes, OpsFlushes = _opsFlushes, Lin = _slotLin![slot], Bias = bias, Ops = ops, Slot = slot };
         return f;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ulong PcOf(FOp* f) => _pageVa + (ulong)(((nint)f & 0x7ff0) >> 2);
+
+    /// <summary>The instructions from a to b (forms of one page, b not before a).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static long Run(FOp* a, FOp* b) => (long)((ulong)((nint)b - (nint)a) >> 4);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool SamePage(FOp* a, FOp* b) => (((nint)a ^ (nint)b) & ~(nint)0x3fff) == 0;
@@ -290,7 +439,9 @@ internal sealed unsafe partial class BlockCpu
     private static readonly bool s_threaded = Environment.GetEnvironmentVariable("CSLINUX_INTERP_THREADED") != "0";
 
     /// <summary>
-    /// Runs from f for at most n instructions; the instructions left of n. The source of
+    /// Runs from f for n instructions and up to <see cref="Overrun"/> more (it counts them at the
+    /// branches and stops that end each run of them): the instructions left of n, below zero
+    /// where it ran past. The source of
     /// <see cref="Loop"/> (BlockCpu.Loop.g.cs), which scripts/gen-interp-loop.py makes from this
     /// method: each case its own label, and each ending in a jump by the next form of its own
     /// (one indirect jump the host predicts by what came before, where a switch has one for all).
@@ -304,6 +455,9 @@ internal sealed unsafe partial class BlockCpu
         byte* s = _s;
         ulong* x = (ulong*)(s + L.X);
         ulong t;
+        // The form the run of instructions not counted yet starts at (in the state: read and
+        // written at branches only, it would take a register the forms want).
+        *(FOp**)(s + L.LoopSeg) = f;
         _refused = false;
         while (true)
         {
@@ -315,46 +469,46 @@ internal sealed unsafe partial class BlockCpu
                 case K.AddI32: x[f->A] = (uint)(x[f->B] + (ulong)f->Imm); break;
                 case K.SubI: x[f->A] = x[f->B] - (ulong)f->Imm; break;
                 case K.SubI32: x[f->A] = (uint)(x[f->B] - (ulong)f->Imm); break;
-                case K.AddsI: { ulong a = x[f->B]; SetF(s, 1 + 2 * 1, a, (ulong)f->Imm); W(x, f->A, a + (ulong)f->Imm); break; }
-                case K.AddsI32: { ulong a = x[f->B]; SetF(s, 1 + 2 * 1 + 1, a, (ulong)f->Imm); W(x, f->A, (uint)(a + (ulong)f->Imm)); break; }
-                case K.SubsI: { ulong a = x[f->B]; SetF(s, 1, a, (ulong)f->Imm); W(x, f->A, a - (ulong)f->Imm); break; }
-                case K.SubsI32: { ulong a = x[f->B]; SetF(s, 2, a, (ulong)f->Imm); W(x, f->A, (uint)(a - (ulong)f->Imm)); break; }
+                case K.AddsI: { ulong a = x[f->B]; SetF(s, 1 + 2 * 1, a, (ulong)f->Imm); x[f->A] = a + (ulong)f->Imm; break; }
+                case K.AddsI32: { ulong a = x[f->B]; SetF(s, 1 + 2 * 1 + 1, a, (ulong)f->Imm); x[f->A] = (uint)(a + (ulong)f->Imm); break; }
+                case K.SubsI: { ulong a = x[f->B]; SetF(s, 1, a, (ulong)f->Imm); x[f->A] = a - (ulong)f->Imm; break; }
+                case K.SubsI32: { ulong a = x[f->B]; SetF(s, 2, a, (ulong)f->Imm); x[f->A] = (uint)(a - (ulong)f->Imm); break; }
                 case K.Const: x[f->A] = (ulong)f->Imm; break;
                 case K.MovK: x[f->A] = x[f->A] & ~(0xffffUL << f->C) | (ulong)f->Imm; break;
-                case K.AndI: x[f->A] = R(x, f->B) & (ulong)f->Imm; break;
-                case K.AndI32: x[f->A] = (uint)(R(x, f->B) & (ulong)f->Imm); break;
-                case K.OrrI: x[f->A] = R(x, f->B) | (ulong)f->Imm; break;
-                case K.OrrI32: x[f->A] = (uint)(R(x, f->B) | (ulong)f->Imm); break;
-                case K.EorI: x[f->A] = R(x, f->B) ^ (ulong)f->Imm; break;
-                case K.EorI32: x[f->A] = (uint)(R(x, f->B) ^ (ulong)f->Imm); break;
-                case K.AndsI: { ulong v = R(x, f->B) & (ulong)f->Imm; SetF(s, 1 + 2 * 2, v, 0); W(x, f->A, v); break; }
-                case K.AndsI32: { ulong v = (uint)(R(x, f->B) & (ulong)f->Imm); SetF(s, 1 + 2 * 2 + 1, v, 0); W(x, f->A, v); break; }
-                case K.AddR: W(x, f->A, R(x, f->B) + Shift(R(x, f->C), f->Imm, true)); break;
-                case K.AddR32: W(x, f->A, (uint)(R(x, f->B) + Shift(R(x, f->C), f->Imm, false))); break;
-                case K.SubR: W(x, f->A, R(x, f->B) - Shift(R(x, f->C), f->Imm, true)); break;
-                case K.SubR32: W(x, f->A, (uint)(R(x, f->B) - Shift(R(x, f->C), f->Imm, false))); break;
-                case K.AddsR: { ulong a = R(x, f->B), b = Shift(R(x, f->C), f->Imm, true); SetF(s, 1 + 2 * 1, a, b); W(x, f->A, a + b); break; }
-                case K.AddsR32: { ulong a = R(x, f->B), b = (uint)Shift(R(x, f->C), f->Imm, false); SetF(s, 1 + 2 * 1 + 1, a, b); W(x, f->A, (uint)(a + b)); break; }
-                case K.SubsR: { ulong a = R(x, f->B), b = Shift(R(x, f->C), f->Imm, true); SetF(s, 1, a, b); W(x, f->A, a - b); break; }
-                case K.SubsR32: { ulong a = R(x, f->B), b = (uint)Shift(R(x, f->C), f->Imm, false); SetF(s, 2, a, b); W(x, f->A, (uint)(a - b)); break; }
-                case K.AndR: W(x, f->A, R(x, f->B) & (Shift(R(x, f->C), f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1))); break;
-                case K.AndR32: W(x, f->A, (uint)(R(x, f->B) & (Shift(R(x, f->C), f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1)))); break;
-                case K.OrrR: W(x, f->A, R(x, f->B) | (Shift(R(x, f->C), f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1))); break;
-                case K.OrrR32: W(x, f->A, (uint)(R(x, f->B) | (Shift(R(x, f->C), f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1)))); break;
-                case K.EorR: W(x, f->A, R(x, f->B) ^ (Shift(R(x, f->C), f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1))); break;
-                case K.EorR32: W(x, f->A, (uint)(R(x, f->B) ^ (Shift(R(x, f->C), f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1)))); break;
-                case K.AndsR: { ulong v = R(x, f->B) & (Shift(R(x, f->C), f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); SetF(s, 1 + 2 * 2, v, 0); W(x, f->A, v); break; }
-                case K.AndsR32: { ulong v = (uint)(R(x, f->B) & (Shift(R(x, f->C), f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); SetF(s, 1 + 2 * 2 + 1, v, 0); W(x, f->A, v); break; }
-                case K.Lsr: x[f->A] = R(x, f->B) >> f->C; break;
-                case K.Lsr32: x[f->A] = (uint)R(x, f->B) >> f->C; break;
-                case K.Asr: x[f->A] = (ulong)((long)R(x, f->B) >> f->C); break;
-                case K.Asr32: x[f->A] = (uint)((int)R(x, f->B) >> f->C); break;
-                case K.Lsl: x[f->A] = R(x, f->B) << f->C; break;
-                case K.Lsl32: x[f->A] = (uint)(R(x, f->B) << f->C); break;
+                case K.AndI: x[f->A] = x[f->B] & (ulong)f->Imm; break;
+                case K.AndI32: x[f->A] = (uint)(x[f->B] & (ulong)f->Imm); break;
+                case K.OrrI: x[f->A] = x[f->B] | (ulong)f->Imm; break;
+                case K.OrrI32: x[f->A] = (uint)(x[f->B] | (ulong)f->Imm); break;
+                case K.EorI: x[f->A] = x[f->B] ^ (ulong)f->Imm; break;
+                case K.EorI32: x[f->A] = (uint)(x[f->B] ^ (ulong)f->Imm); break;
+                case K.AndsI: { ulong v = x[f->B] & (ulong)f->Imm; SetF(s, 1 + 2 * 2, v, 0); x[f->A] = v; break; }
+                case K.AndsI32: { ulong v = (uint)(x[f->B] & (ulong)f->Imm); SetF(s, 1 + 2 * 2 + 1, v, 0); x[f->A] = v; break; }
+                case K.AddR: x[f->A] = x[f->B] + Shift(x[f->C], f->Imm, true); break;
+                case K.AddR32: x[f->A] = (uint)(x[f->B] + Shift(x[f->C], f->Imm, false)); break;
+                case K.SubR: x[f->A] = x[f->B] - Shift(x[f->C], f->Imm, true); break;
+                case K.SubR32: x[f->A] = (uint)(x[f->B] - Shift(x[f->C], f->Imm, false)); break;
+                case K.AddsR: { ulong a = x[f->B], b = Shift(x[f->C], f->Imm, true); SetF(s, 1 + 2 * 1, a, b); x[f->A] = a + b; break; }
+                case K.AddsR32: { ulong a = x[f->B], b = (uint)Shift(x[f->C], f->Imm, false); SetF(s, 1 + 2 * 1 + 1, a, b); x[f->A] = (uint)(a + b); break; }
+                case K.SubsR: { ulong a = x[f->B], b = Shift(x[f->C], f->Imm, true); SetF(s, 1, a, b); x[f->A] = a - b; break; }
+                case K.SubsR32: { ulong a = x[f->B], b = (uint)Shift(x[f->C], f->Imm, false); SetF(s, 2, a, b); x[f->A] = (uint)(a - b); break; }
+                case K.AndR: x[f->A] = x[f->B] & (Shift(x[f->C], f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); break;
+                case K.AndR32: x[f->A] = (uint)(x[f->B] & (Shift(x[f->C], f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); break;
+                case K.OrrR: x[f->A] = x[f->B] | (Shift(x[f->C], f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); break;
+                case K.OrrR32: x[f->A] = (uint)(x[f->B] | (Shift(x[f->C], f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); break;
+                case K.EorR: x[f->A] = x[f->B] ^ (Shift(x[f->C], f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); break;
+                case K.EorR32: x[f->A] = (uint)(x[f->B] ^ (Shift(x[f->C], f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); break;
+                case K.AndsR: { ulong v = x[f->B] & (Shift(x[f->C], f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); SetF(s, 1 + 2 * 2, v, 0); x[f->A] = v; break; }
+                case K.AndsR32: { ulong v = (uint)(x[f->B] & (Shift(x[f->C], f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); SetF(s, 1 + 2 * 2 + 1, v, 0); x[f->A] = v; break; }
+                case K.Lsr: x[f->A] = x[f->B] >> f->C; break;
+                case K.Lsr32: x[f->A] = (uint)x[f->B] >> f->C; break;
+                case K.Asr: x[f->A] = (ulong)((long)x[f->B] >> f->C); break;
+                case K.Asr32: x[f->A] = (uint)((int)x[f->B] >> f->C); break;
+                case K.Lsl: x[f->A] = x[f->B] << f->C; break;
+                case K.Lsl32: x[f->A] = (uint)(x[f->B] << f->C); break;
                 case K.Ubfx:
                 {
                     int width = (int)f->Imm;
-                    ulong v = R(x, f->B) >> f->C;
+                    ulong v = x[f->B] >> f->C;
                     x[f->A] = width >= 64 ? v : v & ((1UL << width) - 1);
                     break;
                 }
@@ -363,7 +517,7 @@ internal sealed unsafe partial class BlockCpu
                 case K.B:
                 {
                     FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
-                    if (SamePage(f, g)) { f = g; goto Taken; }
+                    if (SamePage(f, g)) { n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1; f = g; *(FOp**)(s + L.LoopSeg) = g; goto Taken; }
                     t = PcOf(f) + (ulong)f->Imm;
                     goto Away;
                 }
@@ -372,7 +526,7 @@ internal sealed unsafe partial class BlockCpu
                     ulong pc = PcOf(f);
                     x[30] = pc + 4;
                     FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
-                    if (SamePage(f, g)) { f = g; goto Taken; }
+                    if (SamePage(f, g)) { n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1; f = g; *(FOp**)(s + L.LoopSeg) = g; goto Taken; }
                     t = pc + (ulong)f->Imm;
                     goto Away;
                 }
@@ -380,29 +534,47 @@ internal sealed unsafe partial class BlockCpu
                     if (!Cond(f->C)) break;
                     goto Jump;
                 case K.Cbz:
-                    if (R(x, f->A) != 0) break;
+                    if (x[f->A] != 0) break;
                     goto Jump;
                 case K.Cbz32:
-                    if ((uint)R(x, f->A) != 0) break;
+                    if ((uint)x[f->A] != 0) break;
                     goto Jump;
                 case K.Cbnz:
-                    if (R(x, f->A) == 0) break;
+                    if (x[f->A] == 0) break;
                     goto Jump;
                 case K.Cbnz32:
-                    if ((uint)R(x, f->A) == 0) break;
+                    if ((uint)x[f->A] == 0) break;
                     goto Jump;
                 case K.Tbz:
-                    if ((R(x, f->A) >> f->C & 1) != 0) break;
+                    if ((x[f->A] >> f->C & 1) != 0) break;
                     goto Jump;
                 case K.Tbnz:
-                    if ((R(x, f->A) >> f->C & 1) == 0) break;
+                    if ((x[f->A] >> f->C & 1) == 0) break;
                     goto Jump;
-                case K.Br: t = Untag(R(x, f->B)); goto Away;
-                case K.Blr: t = Untag(R(x, f->B)); x[30] = PcOf(f) + 4; goto Away;
-                case K.Csel: W(x, f->A, Cond((int)f->Imm) ? R(x, f->B) : R(x, f->C)); break;
-                case K.Csel32: W(x, f->A, (uint)(Cond((int)f->Imm) ? R(x, f->B) : R(x, f->C))); break;
-                case K.Csinc: W(x, f->A, Cond((int)f->Imm) ? R(x, f->B) : R(x, f->C) + 1); break;
-                case K.Csinc32: W(x, f->A, (uint)(Cond((int)f->Imm) ? R(x, f->B) : R(x, f->C) + 1)); break;
+                case K.Br:
+                {
+                    t = Untag(x[f->B]);
+                    if (((t ^ _pageVa) >> 12) != 0 || (t & 3) != 0) goto Away;
+                    // Within the page (a return to the caller's page): its form, without a look-up.
+                    FOp* g = (FOp*)((nint)f & ~(nint)(SlotBytes - 1)) + (int)((t & 0xfff) >> 2);
+                    n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+                    f = g; *(FOp**)(s + L.LoopSeg) = g;
+                    goto Taken;
+                }
+                case K.Blr:
+                {
+                    t = Untag(x[f->B]);
+                    x[30] = PcOf(f) + 4;
+                    if (((t ^ _pageVa) >> 12) != 0 || (t & 3) != 0) goto Away;
+                    FOp* g = (FOp*)((nint)f & ~(nint)(SlotBytes - 1)) + (int)((t & 0xfff) >> 2);
+                    n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+                    f = g; *(FOp**)(s + L.LoopSeg) = g;
+                    goto Taken;
+                }
+                case K.Csel: x[f->A] = Cond((int)f->Imm) ? x[f->B] : x[f->C]; break;
+                case K.Csel32: x[f->A] = (uint)(Cond((int)f->Imm) ? x[f->B] : x[f->C]); break;
+                case K.Csinc: x[f->A] = Cond((int)f->Imm) ? x[f->B] : x[f->C] + 1; break;
+                case K.Csinc32: x[f->A] = (uint)(Cond((int)f->Imm) ? x[f->B] : x[f->C] + 1); break;
                 case K.Ld:
                 case K.LdPre:
                 case K.LdPost:
@@ -412,7 +584,7 @@ internal sealed unsafe partial class BlockCpu
                     ulong b = x[f->B], va = f->K == K.LdPost ? b : b + (ulong)imm;
                     byte* p = At(va, 1 << (sz & 3), false);
                     if (p == null) goto Refused;
-                    W(x, f->A, Load(p, sz));
+                    x[f->A] = Load(p, sz);
                     if (f->K != K.Ld) x[f->B] = f->K == K.LdPre ? va : va + (ulong)imm;
                     break;
                 }
@@ -425,7 +597,7 @@ internal sealed unsafe partial class BlockCpu
                     ulong b = x[f->B], va = f->K == K.StPost ? b : b + (ulong)imm;
                     byte* p = At(va, 1 << (sz & 3), true);
                     if (p == null) goto Refused;
-                    Store(p, sz, R(x, f->A));
+                    Store(p, sz, x[f->A]);
                     if (f->K != K.St) x[f->B] = f->K == K.StPre ? va : va + (ulong)imm;
                     break;
                 }
@@ -439,8 +611,8 @@ internal sealed unsafe partial class BlockCpu
                     byte* p = At(va, 2 * bytes, false);
                     if (p == null) goto Refused;
                     ulong v0 = Load(p, sz), v1 = Load(p + bytes, sz);
-                    W(x, f->C, v1);
-                    W(x, f->A, v0);
+                    x[f->C] = v1;
+                    x[f->A] = v0;
                     if (f->K != K.Ldp) x[f->B] = f->K == K.LdpPre ? va : va + (ulong)imm;
                     break;
                 }
@@ -453,35 +625,35 @@ internal sealed unsafe partial class BlockCpu
                     ulong b = x[f->B], va = f->K == K.StpPost ? b : b + (ulong)imm;
                     byte* p = At(va, 2 * bytes, true);
                     if (p == null) goto Refused;
-                    Store(p, sz, R(x, f->A));
-                    Store(p + bytes, sz, R(x, f->C));
+                    Store(p, sz, x[f->A]);
+                    Store(p + bytes, sz, x[f->C]);
                     if (f->K != K.Stp) x[f->B] = f->K == K.StpPre ? va : va + (ulong)imm;
                     break;
                 }
                 case K.Sbfx:
                 {
                     int width = (int)(f->Imm & 0xff);
-                    long v = (long)(R(x, f->B) >> f->C << (64 - width)) >> (64 - width);
+                    long v = (long)(x[f->B] >> f->C << (64 - width)) >> (64 - width);
                     x[f->A] = (f->Imm >> 8) != 0 ? (uint)v : (ulong)v;
                     break;
                 }
-                case K.Csinv: W(x, f->A, Cond((int)f->Imm) ? R(x, f->B) : ~R(x, f->C)); break;
-                case K.Csinv32: W(x, f->A, (uint)(Cond((int)f->Imm) ? R(x, f->B) : ~R(x, f->C))); break;
-                case K.Csneg: W(x, f->A, Cond((int)f->Imm) ? R(x, f->B) : 0 - R(x, f->C)); break;
-                case K.Csneg32: W(x, f->A, (uint)(Cond((int)f->Imm) ? R(x, f->B) : 0 - R(x, f->C))); break;
-                case K.Madd: W(x, f->A, R(x, (byte)f->Imm) + R(x, f->B) * R(x, f->C)); break;
-                case K.Madd32: W(x, f->A, (uint)(R(x, (byte)f->Imm) + R(x, f->B) * R(x, f->C))); break;
-                case K.Msub: W(x, f->A, R(x, (byte)f->Imm) - R(x, f->B) * R(x, f->C)); break;
-                case K.Msub32: W(x, f->A, (uint)(R(x, (byte)f->Imm) - R(x, f->B) * R(x, f->C))); break;
+                case K.Csinv: x[f->A] = Cond((int)f->Imm) ? x[f->B] : ~x[f->C]; break;
+                case K.Csinv32: x[f->A] = (uint)(Cond((int)f->Imm) ? x[f->B] : ~x[f->C]); break;
+                case K.Csneg: x[f->A] = Cond((int)f->Imm) ? x[f->B] : 0 - x[f->C]; break;
+                case K.Csneg32: x[f->A] = (uint)(Cond((int)f->Imm) ? x[f->B] : 0 - x[f->C]); break;
+                case K.Madd: x[f->A] = R(x, (byte)f->Imm) + x[f->B] * x[f->C]; break;
+                case K.Madd32: x[f->A] = (uint)(R(x, (byte)f->Imm) + x[f->B] * x[f->C]); break;
+                case K.Msub: x[f->A] = R(x, (byte)f->Imm) - x[f->B] * x[f->C]; break;
+                case K.Msub32: x[f->A] = (uint)(R(x, (byte)f->Imm) - x[f->B] * x[f->C]); break;
                 case K.LdR:
                 case K.StR:
                 {
                     int sz = (int)(f->Imm & 0xff);
-                    ulong va = x[f->B] + ExtendReg(R(x, f->C), (int)(f->Imm >> 8 & 7), (int)(f->Imm >> 12 & 63));
+                    ulong va = x[f->B] + ExtendReg(x[f->C], (int)(f->Imm >> 8 & 7), (int)(f->Imm >> 12 & 63));
                     byte* p = At(va, 1 << (sz & 3), f->K == K.StR);
                     if (p == null) goto Refused;
-                    if (f->K == K.LdR) W(x, f->A, Load(p, sz));
-                    else Store(p, sz, R(x, f->A));
+                    if (f->K == K.LdR) x[f->A] = Load(p, sz);
+                    else Store(p, sz, x[f->A]);
                     break;
                 }
                 case K.MovK32: x[f->A] = (uint)(x[f->A] & ~(0xffffUL << f->C) | (ulong)f->Imm); break;
@@ -489,7 +661,7 @@ internal sealed unsafe partial class BlockCpu
                 case K.Sbfiz:
                 {
                     int width = (int)(f->Imm & 0xff);
-                    ulong v = R(x, f->B);
+                    ulong v = x[f->B];
                     v = f->K == K.Ubfiz ? (width >= 64 ? v : v & ((1UL << width) - 1)) : (ulong)((long)(v << (64 - width)) >> (64 - width));
                     v <<= f->C;
                     x[f->A] = (f->Imm >> 8) != 0 ? (uint)v : v;
@@ -499,16 +671,16 @@ internal sealed unsafe partial class BlockCpu
                 {
                     bool sf = (f->Imm >> 8) != 0;
                     int lsb = (int)(f->Imm & 63);
-                    ulong lo = R(x, f->C), hi = R(x, f->B);
+                    ulong lo = x[f->C], hi = x[f->B];
                     if (!sf) { lo = (uint)lo; hi = (uint)hi; }
                     ulong v = lsb == 0 ? lo : lo >> lsb | hi << ((sf ? 64 : 32) - lsb);
-                    W(x, f->A, sf ? v : (uint)v);
+                    x[f->A] = sf ? v : (uint)v;
                     break;
                 }
                 case K.MulL:
                 {
                     long m = f->Imm;
-                    ulong nn = R(x, f->B), mm = R(x, f->C), v;
+                    ulong nn = x[f->B], mm = x[f->C], v;
                     switch (m & 7)
                     {
                         case 2: v = BlockOps.Smulh(nn, mm); break;
@@ -522,75 +694,253 @@ internal sealed unsafe partial class BlockCpu
                             break;
                         }
                     }
-                    W(x, f->A, v);
+                    x[f->A] = v;
                     break;
                 }
-                case K.LdX: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 8, false); if (p == null) goto Refused; W(x, f->A, *(ulong*)p); break; }
-                case K.LdW: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 4, false); if (p == null) goto Refused; W(x, f->A, *(uint*)p); break; }
-                case K.LdH: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 2, false); if (p == null) goto Refused; W(x, f->A, *(ushort*)p); break; }
-                case K.LdB: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 1, false); if (p == null) goto Refused; W(x, f->A, *p); break; }
-                case K.LdSW: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 4, false); if (p == null) goto Refused; W(x, f->A, (ulong)*(int*)p); break; }
-                case K.LdSH: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 2, false); if (p == null) goto Refused; W(x, f->A, (ulong)*(short*)p); break; }
-                case K.LdSB: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 1, false); if (p == null) goto Refused; W(x, f->A, (ulong)*(sbyte*)p); break; }
-                case K.LdSH32: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 2, false); if (p == null) goto Refused; W(x, f->A, (uint)*(short*)p); break; }
-                case K.LdSB32: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 1, false); if (p == null) goto Refused; W(x, f->A, (uint)*(sbyte*)p); break; }
-                case K.StX: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 8, true); if (p == null) goto Refused; *(ulong*)p = R(x, f->A); break; }
-                case K.StW: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 4, true); if (p == null) goto Refused; *(uint*)p = (uint)R(x, f->A); break; }
-                case K.StH: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 2, true); if (p == null) goto Refused; *(ushort*)p = (ushort)R(x, f->A); break; }
-                case K.StB: { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 1, true); if (p == null) goto Refused; *p = (byte)R(x, f->A); break; }
+                case K.LdX: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; break; }
+                case K.LdW: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; break; }
+                case K.LdH: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = *(ushort*)p; break; }
+                case K.LdB: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = *p; break; }
+                case K.LdSW: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = (ulong)*(int*)p; break; }
+                case K.LdSH: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = (ulong)*(short*)p; break; }
+                case K.LdSB: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = (ulong)*(sbyte*)p; break; }
+                case K.LdSH32: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = (uint)*(short*)p; break; }
+                case K.LdSB32: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = (uint)*(sbyte*)p; break; }
+                case K.StX: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused; *(ulong*)p = x[f->A]; break; }
+                case K.StW: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused; *(uint*)p = (uint)x[f->A]; break; }
+                case K.StH: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, true)) == null) goto Refused; *(ushort*)p = (ushort)x[f->A]; break; }
+                case K.StB: { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, true)) == null) goto Refused; *p = (byte)x[f->A]; break; }
                 case K.LdpX:
                 {
-                    byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 16, false);
-                    if (p == null) goto Refused;
+                    ulong va = x[f->B] + (ulong)f->Imm;
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 16, false)) == null) goto Refused;
                     ulong v0 = *(ulong*)p, v1 = *(ulong*)(p + 8);
-                    W(x, f->C, v1);
-                    W(x, f->A, v0);
+                    x[f->C] = v1;
+                    x[f->A] = v0;
                     break;
                 }
                 case K.LdpXPost:
                 {
                     ulong va = x[f->B];
-                    byte* p = Mem(s, va, 16, false);
-                    if (p == null) goto Refused;
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 16, false)) == null) goto Refused;
                     ulong v0 = *(ulong*)p, v1 = *(ulong*)(p + 8);
-                    W(x, f->C, v1);
-                    W(x, f->A, v0);
+                    x[f->C] = v1;
+                    x[f->A] = v0;
                     x[f->B] = va + (ulong)f->Imm;
                     break;
                 }
                 case K.StpX:
                 {
-                    byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 16, true);
-                    if (p == null) goto Refused;
-                    *(ulong*)p = R(x, f->A);
-                    *(ulong*)(p + 8) = R(x, f->C);
+                    ulong va = x[f->B] + (ulong)f->Imm;
+                    ulong* e = TlbOf(s, va, true);
+                    byte* p;
+                    if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 16, true)) == null) goto Refused;
+                    *(ulong*)p = x[f->A];
+                    *(ulong*)(p + 8) = x[f->C];
                     break;
                 }
                 case K.StpXPre:
                 {
                     ulong va = x[f->B] + (ulong)f->Imm;
-                    byte* p = Mem(s, va, 16, true);
-                    if (p == null) goto Refused;
-                    *(ulong*)p = R(x, f->A);
-                    *(ulong*)(p + 8) = R(x, f->C);
+                    ulong* e = TlbOf(s, va, true);
+                    byte* p;
+                    if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 16, true)) == null) goto Refused;
+                    *(ulong*)p = x[f->A];
+                    *(ulong*)(p + 8) = x[f->C];
                     x[f->B] = va;
                     break;
                 }
-                case K.MovR: W(x, f->A, R(x, f->C)); break;
-                case K.MovR32: W(x, f->A, (uint)R(x, f->C)); break;
-                case K.AddR0: W(x, f->A, R(x, f->B) + R(x, f->C)); break;
-                case K.AddR320: W(x, f->A, (uint)(R(x, f->B) + R(x, f->C))); break;
-                case K.SubR0: W(x, f->A, R(x, f->B) - R(x, f->C)); break;
-                case K.SubR320: W(x, f->A, (uint)(R(x, f->B) - R(x, f->C))); break;
-                case K.SubsR0: { ulong a = R(x, f->B), b = R(x, f->C); SetF(s, 1, a, b); W(x, f->A, a - b); break; }
-                case K.SubsR320: { ulong a = R(x, f->B), b = (uint)R(x, f->C); SetF(s, 2, a, b); W(x, f->A, (uint)(a - b)); break; }
-                case K.LdRX: { byte* p = Mem(s, x[f->B] + (R(x, f->C) << (int)f->Imm), 8, false); if (p == null) goto Refused; W(x, f->A, *(ulong*)p); break; }
-                case K.LdRW: { byte* p = Mem(s, x[f->B] + (R(x, f->C) << (int)f->Imm), 4, false); if (p == null) goto Refused; W(x, f->A, *(uint*)p); break; }
-                case K.LdRB: { byte* p = Mem(s, x[f->B] + R(x, f->C), 1, false); if (p == null) goto Refused; W(x, f->A, *p); break; }
+                case K.UbfxM: x[f->A] = x[f->B] >> f->C & (ulong)f->Imm; break;
+                case K.LslV: x[f->A] = x[f->B] << (int)x[f->C]; break;
+                case K.LslV32: x[f->A] = (uint)x[f->B] << (int)x[f->C]; break;
+                case K.LsrV: x[f->A] = x[f->B] >> (int)x[f->C]; break;
+                case K.LsrV32: x[f->A] = (uint)x[f->B] >> ((int)x[f->C] & 31); break;
+                case K.AsrV: x[f->A] = (ulong)((long)x[f->B] >> (int)x[f->C]); break;
+                case K.AsrV32: x[f->A] = (uint)((int)x[f->B] >> (int)x[f->C]); break;
+                case K.LdXPost:
+                {
+                    ulong va = x[f->B];
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 8, false)) == null) goto Refused;
+                    ulong v = *(ulong*)p;
+                    x[f->A] = v;
+                    x[f->B] = va + (ulong)f->Imm;
+                    break;
+                }
+                case K.LdWPost:
+                {
+                    ulong va = x[f->B];
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 4, false)) == null) goto Refused;
+                    ulong v = *(uint*)p;
+                    x[f->A] = v;
+                    x[f->B] = va + (ulong)f->Imm;
+                    break;
+                }
+                case K.LdBPost:
+                {
+                    ulong va = x[f->B];
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == va >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 1, false)) == null) goto Refused;
+                    ulong v = *p;
+                    x[f->A] = v;
+                    x[f->B] = va + (ulong)f->Imm;
+                    break;
+                }
+                case K.SubsIBc:
+                {
+                    ulong a = x[f->B], b = (ulong)f->Imm, r = a - b;
+                    SetF(s, 1, a, b);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 63) << 3 | (r == 0 ? 4 : 0) | (a >= b ? 2 : 0) | (int)(((a ^ b) & (a ^ r)) >> 63);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.SubsI32Bc:
+                {
+                    ulong a = x[f->B];
+                    uint a32 = (uint)a, b32 = (uint)f->Imm, r = a32 - b32;
+                    SetF(s, 2, a, b32);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 31) << 3 | (r == 0 ? 4 : 0) | (a32 >= b32 ? 2 : 0) | (int)(((a32 ^ b32) & (a32 ^ r)) >> 31);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.SubsRBc:
+                {
+                    ulong a = x[f->B], b = x[f->C], r = a - b;
+                    SetF(s, 1, a, b);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 63) << 3 | (r == 0 ? 4 : 0) | (a >= b ? 2 : 0) | (int)(((a ^ b) & (a ^ r)) >> 63);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.SubsR32Bc:
+                {
+                    ulong a = x[f->B];
+                    uint a32 = (uint)a, b32 = (uint)x[f->C], r = a32 - b32;
+                    SetF(s, 2, a, b32);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 31) << 3 | (r == 0 ? 4 : 0) | (a32 >= b32 ? 2 : 0) | (int)(((a32 ^ b32) & (a32 ^ r)) >> 31);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AndsIBc:
+                {
+                    ulong v = x[f->B] & (ulong)f->Imm;
+                    SetF(s, 1 + 2 * 2, v, 0);
+                    x[f->A] = v;
+                    int nzcv = (int)(v >> 63) << 3 | (v == 0 ? 4 : 0);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AndsI32Bc:
+                {
+                    ulong v = (uint)(x[f->B] & (ulong)f->Imm);
+                    SetF(s, 1 + 2 * 2 + 1, v, 0);
+                    x[f->A] = v;
+                    int nzcv = (int)(v >> 31) << 3 | (v == 0 ? 4 : 0);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AddX:
+                case K.AddsX:
+                {
+                    long m = f->Imm;
+                    bool sf = (m >> 9 & 1) != 0, sub = (m >> 8 & 1) != 0;
+                    ulong a = x[f->B], b = ExtendReg(R(x, f->C), (int)(m & 7), (int)(m >> 3 & 7));
+                    if (!sf) { a = (uint)a; b = (uint)b; }
+                    ulong v = sub ? a - b : a + b;
+                    if (f->K == K.AddsX)
+                    {
+                        SetF(s, 1 + 2 * (sub ? 0 : 1) + (sf ? 0 : 1), a, b);
+                        W(x, f->A, sf ? v : (uint)v);
+                    }
+                    else x[f->A] = sf ? v : (uint)v;
+                    break;
+                }
+                case K.VStQ:
+                {
+                    long m = f->Imm, imm = m >> 8;
+                    int mode = (int)(m >> 4 & 3);
+                    ulong b = x[f->B], va = mode == 2 ? b : b + (ulong)imm;
+                    ulong* e = TlbOf(s, va, true);
+                    byte* p;
+                    if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 16, true)) == null) goto Refused;
+                    ulong* q = (ulong*)(*(byte**)(s + L.VRegs) + 16 * f->A);
+                    Unsafe.WriteUnaligned(p, q[0]);
+                    Unsafe.WriteUnaligned(p + 8, q[1]);
+                    if (mode == 1) x[f->B] = va;
+                    else if (mode == 2) x[f->B] = va + (ulong)imm;
+                    break;
+                }
+                case K.VStpQ:
+                {
+                    long m = f->Imm, imm = m >> 8;
+                    int mode = (int)(m >> 4 & 3);
+                    ulong b = x[f->B], va = mode == 2 ? b : b + (ulong)imm;
+                    ulong* e = TlbOf(s, va, true);
+                    byte* p;
+                    if (e[0] == (va + 31) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 32, true)) == null) goto Refused;
+                    byte* vr = *(byte**)(s + L.VRegs);
+                    ulong* q = (ulong*)(vr + 16 * f->A), q2 = (ulong*)(vr + 16 * f->C);
+                    Unsafe.WriteUnaligned(p, q[0]);
+                    Unsafe.WriteUnaligned(p + 8, q[1]);
+                    Unsafe.WriteUnaligned(p + 16, q2[0]);
+                    Unsafe.WriteUnaligned(p + 24, q2[1]);
+                    if (mode == 1) x[f->B] = va;
+                    else if (mode == 2) x[f->B] = va + (ulong)imm;
+                    break;
+                }
+                case K.MovR: x[f->A] = x[f->C]; break;
+                case K.MovR32: x[f->A] = (uint)x[f->C]; break;
+                case K.AddR0: x[f->A] = x[f->B] + x[f->C]; break;
+                case K.AddR320: x[f->A] = (uint)(x[f->B] + x[f->C]); break;
+                case K.SubR0: x[f->A] = x[f->B] - x[f->C]; break;
+                case K.SubR320: x[f->A] = (uint)(x[f->B] - x[f->C]); break;
+                case K.SubsR0: { ulong a = x[f->B], b = x[f->C]; SetF(s, 1, a, b); x[f->A] = a - b; break; }
+                case K.SubsR320: { ulong a = x[f->B], b = (uint)x[f->C]; SetF(s, 2, a, b); x[f->A] = (uint)(a - b); break; }
+                case K.LdRX: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; break; }
+                case K.LdRW: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; break; }
+                case K.LdRB: { ulong va = x[f->B] + x[f->C]; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = *p; break; }
                 case K.Dp2:
                 {
                     bool sf = (f->Imm >> 8) != 0;
-                    ulong a = R(x, f->B), b = R(x, f->C);
+                    ulong a = x[f->B], b = x[f->C];
                     if (!sf) { a = (uint)a; b = (uint)b; }
                     int sh = (int)b & (sf ? 63 : 31);
                     ulong v = (f->Imm & 0x3f) switch
@@ -602,7 +952,7 @@ internal sealed unsafe partial class BlockCpu
                         9 => a >> sh,
                         _ => sf ? (ulong)((long)a >> sh) : (uint)((int)a >> sh),
                     };
-                    W(x, f->A, sf ? v : (uint)v);
+                    x[f->A] = sf ? v : (uint)v;
                     break;
                 }
                 case K.Ccmp:
@@ -622,7 +972,7 @@ internal sealed unsafe partial class BlockCpu
                     }
                     break;
                 }
-                case K.End: t = _pageVa + PageSize; goto Next;
+                case K.End: t = _pageVa + PageSize; n -= Run(*(FOp**)(s + L.LoopSeg), f); goto Next;
                 case K.Slow:
                 {
                     // Not made yet (or no form takes it): made from its word, or run by Step.
@@ -631,6 +981,7 @@ internal sealed unsafe partial class BlockCpu
                     {
                         Refill(f, w);
                         Specialize(f);
+                        if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32) Fuse(f);
                         if (f->K != K.Slow) goto Again;
                     }
                     int r = SlowStep(w, x, PcOf(f));
@@ -655,8 +1006,8 @@ internal sealed unsafe partial class BlockCpu
                 }
             }
             // On to the next instruction: the next form (the end's, at the end of the page).
+            // Not counted here: the run from L.LoopSeg is, at the branch or stop that ends it.
             f++;
-            if (--n == 0) break;
             continue;
         Jump:
             {
@@ -664,27 +1015,35 @@ internal sealed unsafe partial class BlockCpu
                 FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
                 if (SamePage(f, g))
                 {
-                    f = g;
+                    n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+                    f = g; *(FOp**)(s + L.LoopSeg) = g;
                     goto Taken;
                 }
                 t = PcOf(f) + (ulong)f->Imm;
             }
         Away:
-            n--;
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
         Next:
-            f = Far(t);
+            if (n <= 0)
+            {
+                // Done before the next page: its forms wait for the next run there.
+                _pc = t;
+                return n;
+            }
+            f = Near(t);
             if (f == null) return n;
-            if (n == 0) return 0;
+            *(FOp**)(s + L.LoopSeg) = f;
             continue;
         Taken:
-            if (--n == 0) break;
+            if (n <= 0) break;
             continue;
         Refused:
+            n -= Run(*(FOp**)(s + L.LoopSeg), f);
             _pc = PcOf(f);
             _refused = true;
             return n;
         }
         _pc = PcOf(f);
-        return 0;
+        return n;
     }
 }

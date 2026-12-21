@@ -83,7 +83,16 @@ internal sealed unsafe partial class BlockCpu
             // Register forms with no shift (MOV: ORR with the zero register).
             MovR = 114, MovR32 = 115, AddR0 = 116, SubR0 = 117, SubsR0 = 118, SubsR320 = 119, AddR320 = 120, SubR320 = 121,
             // Loads at a register's offset, LSL by the size or none: X, W, B.
-            LdRX = 122, LdRW = 123, LdRB = 124;
+            LdRX = 122, LdRW = 123, LdRB = 124,
+            // UBFX with its mask in Imm; shifts by a register (LSLV, LSRV, ASRV); post-indexed
+            // loads of one size, Imm the step.
+            UbfxM = 125, LslV = 126, LslV32 = 127, LsrV = 128, LsrV32 = 129, AsrV = 130, AsrV32 = 131,
+            LdXPost = 132, LdWPost = 133, LdBPost = 134,
+            // A compare (SUBS of an immediate or of a register with no shift) or a test (ANDS of
+            // an immediate) that runs the B.cond after it too (BlockCpu.Loop.cs, Fuse).
+            SubsIBc = 135, SubsI32Bc = 136, SubsRBc = 137, SubsR32Bc = 138, AndsIBc = 139, AndsI32Bc = 140,
+            // Stores of one Q register and of a pair of them (Imm as VSt's, VStp's).
+            VStQ = 141, VStpQ = 142;
     }
 
     /// <summary>The form of word w, from its decoding (which says what is a valid instruction).</summary>

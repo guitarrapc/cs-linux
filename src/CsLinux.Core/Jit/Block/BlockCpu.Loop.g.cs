@@ -16,6 +16,9 @@ internal sealed unsafe partial class BlockCpu
         byte* s = _s;
         ulong* x = (ulong*)(s + L.X);
         ulong t;
+        // The form the run of instructions not counted yet starts at (in the state: read and
+        // written at branches only, it would take a register the forms want).
+        *(FOp**)(s + L.LoopSeg) = f;
         _refused = false;
         Again:
         switch (f->K)
@@ -124,6 +127,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -147,7 +170,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_Nop:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -254,6 +276,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -277,7 +319,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_AddI:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -384,6 +425,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -407,7 +468,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_AddI32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -514,6 +574,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -537,7 +617,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_SubI:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -644,6 +723,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -667,7 +766,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_SubI32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -774,6 +872,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -793,11 +911,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AddsI:
         {
-            { ulong a = x[f->B]; SetF(s, 1 + 2 * 1, a, (ulong)f->Imm); W(x, f->A, a + (ulong)f->Imm); goto Seq_AddsI; }
+            { ulong a = x[f->B]; SetF(s, 1 + 2 * 1, a, (ulong)f->Imm); x[f->A] = a + (ulong)f->Imm; goto Seq_AddsI; }
         }
     Seq_AddsI:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -904,6 +1021,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -923,11 +1060,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AddsI32:
         {
-            { ulong a = x[f->B]; SetF(s, 1 + 2 * 1 + 1, a, (ulong)f->Imm); W(x, f->A, (uint)(a + (ulong)f->Imm)); goto Seq_AddsI32; }
+            { ulong a = x[f->B]; SetF(s, 1 + 2 * 1 + 1, a, (ulong)f->Imm); x[f->A] = (uint)(a + (ulong)f->Imm); goto Seq_AddsI32; }
         }
     Seq_AddsI32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -1034,6 +1170,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -1053,11 +1209,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubsI:
         {
-            { ulong a = x[f->B]; SetF(s, 1, a, (ulong)f->Imm); W(x, f->A, a - (ulong)f->Imm); goto Seq_SubsI; }
+            { ulong a = x[f->B]; SetF(s, 1, a, (ulong)f->Imm); x[f->A] = a - (ulong)f->Imm; goto Seq_SubsI; }
         }
     Seq_SubsI:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -1164,6 +1319,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -1183,11 +1358,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubsI32:
         {
-            { ulong a = x[f->B]; SetF(s, 2, a, (ulong)f->Imm); W(x, f->A, (uint)(a - (ulong)f->Imm)); goto Seq_SubsI32; }
+            { ulong a = x[f->B]; SetF(s, 2, a, (ulong)f->Imm); x[f->A] = (uint)(a - (ulong)f->Imm); goto Seq_SubsI32; }
         }
     Seq_SubsI32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -1294,6 +1468,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -1317,7 +1511,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_Const:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -1424,6 +1617,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -1447,7 +1660,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_MovK:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -1554,6 +1766,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -1573,11 +1805,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AndI:
         {
-            x[f->A] = R(x, f->B) & (ulong)f->Imm; goto Seq_AndI;
+            x[f->A] = x[f->B] & (ulong)f->Imm; goto Seq_AndI;
         }
     Seq_AndI:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -1684,6 +1915,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -1703,11 +1954,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AndI32:
         {
-            x[f->A] = (uint)(R(x, f->B) & (ulong)f->Imm); goto Seq_AndI32;
+            x[f->A] = (uint)(x[f->B] & (ulong)f->Imm); goto Seq_AndI32;
         }
     Seq_AndI32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -1814,6 +2064,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -1833,11 +2103,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_OrrI:
         {
-            x[f->A] = R(x, f->B) | (ulong)f->Imm; goto Seq_OrrI;
+            x[f->A] = x[f->B] | (ulong)f->Imm; goto Seq_OrrI;
         }
     Seq_OrrI:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -1944,6 +2213,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -1963,11 +2252,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_OrrI32:
         {
-            x[f->A] = (uint)(R(x, f->B) | (ulong)f->Imm); goto Seq_OrrI32;
+            x[f->A] = (uint)(x[f->B] | (ulong)f->Imm); goto Seq_OrrI32;
         }
     Seq_OrrI32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -2074,6 +2362,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -2093,11 +2401,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_EorI:
         {
-            x[f->A] = R(x, f->B) ^ (ulong)f->Imm; goto Seq_EorI;
+            x[f->A] = x[f->B] ^ (ulong)f->Imm; goto Seq_EorI;
         }
     Seq_EorI:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -2204,6 +2511,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -2223,11 +2550,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_EorI32:
         {
-            x[f->A] = (uint)(R(x, f->B) ^ (ulong)f->Imm); goto Seq_EorI32;
+            x[f->A] = (uint)(x[f->B] ^ (ulong)f->Imm); goto Seq_EorI32;
         }
     Seq_EorI32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -2334,6 +2660,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -2353,11 +2699,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AndsI:
         {
-            { ulong v = R(x, f->B) & (ulong)f->Imm; SetF(s, 1 + 2 * 2, v, 0); W(x, f->A, v); goto Seq_AndsI; }
+            { ulong v = x[f->B] & (ulong)f->Imm; SetF(s, 1 + 2 * 2, v, 0); x[f->A] = v; goto Seq_AndsI; }
         }
     Seq_AndsI:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -2464,6 +2809,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -2483,11 +2848,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AndsI32:
         {
-            { ulong v = (uint)(R(x, f->B) & (ulong)f->Imm); SetF(s, 1 + 2 * 2 + 1, v, 0); W(x, f->A, v); goto Seq_AndsI32; }
+            { ulong v = (uint)(x[f->B] & (ulong)f->Imm); SetF(s, 1 + 2 * 2 + 1, v, 0); x[f->A] = v; goto Seq_AndsI32; }
         }
     Seq_AndsI32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -2594,6 +2958,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -2613,11 +2997,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AddR:
         {
-            W(x, f->A, R(x, f->B) + Shift(R(x, f->C), f->Imm, true)); goto Seq_AddR;
+            x[f->A] = x[f->B] + Shift(x[f->C], f->Imm, true); goto Seq_AddR;
         }
     Seq_AddR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -2724,6 +3107,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -2743,11 +3146,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AddR32:
         {
-            W(x, f->A, (uint)(R(x, f->B) + Shift(R(x, f->C), f->Imm, false))); goto Seq_AddR32;
+            x[f->A] = (uint)(x[f->B] + Shift(x[f->C], f->Imm, false)); goto Seq_AddR32;
         }
     Seq_AddR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -2854,6 +3256,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -2873,11 +3295,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubR:
         {
-            W(x, f->A, R(x, f->B) - Shift(R(x, f->C), f->Imm, true)); goto Seq_SubR;
+            x[f->A] = x[f->B] - Shift(x[f->C], f->Imm, true); goto Seq_SubR;
         }
     Seq_SubR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -2984,6 +3405,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -3003,11 +3444,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubR32:
         {
-            W(x, f->A, (uint)(R(x, f->B) - Shift(R(x, f->C), f->Imm, false))); goto Seq_SubR32;
+            x[f->A] = (uint)(x[f->B] - Shift(x[f->C], f->Imm, false)); goto Seq_SubR32;
         }
     Seq_SubR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -3114,6 +3554,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -3133,11 +3593,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AddsR:
         {
-            { ulong a = R(x, f->B), b = Shift(R(x, f->C), f->Imm, true); SetF(s, 1 + 2 * 1, a, b); W(x, f->A, a + b); goto Seq_AddsR; }
+            { ulong a = x[f->B], b = Shift(x[f->C], f->Imm, true); SetF(s, 1 + 2 * 1, a, b); x[f->A] = a + b; goto Seq_AddsR; }
         }
     Seq_AddsR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -3244,6 +3703,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -3263,11 +3742,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AddsR32:
         {
-            { ulong a = R(x, f->B), b = (uint)Shift(R(x, f->C), f->Imm, false); SetF(s, 1 + 2 * 1 + 1, a, b); W(x, f->A, (uint)(a + b)); goto Seq_AddsR32; }
+            { ulong a = x[f->B], b = (uint)Shift(x[f->C], f->Imm, false); SetF(s, 1 + 2 * 1 + 1, a, b); x[f->A] = (uint)(a + b); goto Seq_AddsR32; }
         }
     Seq_AddsR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -3374,6 +3852,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -3393,11 +3891,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubsR:
         {
-            { ulong a = R(x, f->B), b = Shift(R(x, f->C), f->Imm, true); SetF(s, 1, a, b); W(x, f->A, a - b); goto Seq_SubsR; }
+            { ulong a = x[f->B], b = Shift(x[f->C], f->Imm, true); SetF(s, 1, a, b); x[f->A] = a - b; goto Seq_SubsR; }
         }
     Seq_SubsR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -3504,6 +4001,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -3523,11 +4040,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubsR32:
         {
-            { ulong a = R(x, f->B), b = (uint)Shift(R(x, f->C), f->Imm, false); SetF(s, 2, a, b); W(x, f->A, (uint)(a - b)); goto Seq_SubsR32; }
+            { ulong a = x[f->B], b = (uint)Shift(x[f->C], f->Imm, false); SetF(s, 2, a, b); x[f->A] = (uint)(a - b); goto Seq_SubsR32; }
         }
     Seq_SubsR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -3634,6 +4150,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -3653,11 +4189,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AndR:
         {
-            W(x, f->A, R(x, f->B) & (Shift(R(x, f->C), f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1))); goto Seq_AndR;
+            x[f->A] = x[f->B] & (Shift(x[f->C], f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); goto Seq_AndR;
         }
     Seq_AndR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -3764,6 +4299,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -3783,11 +4338,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AndR32:
         {
-            W(x, f->A, (uint)(R(x, f->B) & (Shift(R(x, f->C), f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1)))); goto Seq_AndR32;
+            x[f->A] = (uint)(x[f->B] & (Shift(x[f->C], f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); goto Seq_AndR32;
         }
     Seq_AndR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -3894,6 +4448,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -3913,11 +4487,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_OrrR:
         {
-            W(x, f->A, R(x, f->B) | (Shift(R(x, f->C), f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1))); goto Seq_OrrR;
+            x[f->A] = x[f->B] | (Shift(x[f->C], f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); goto Seq_OrrR;
         }
     Seq_OrrR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -4024,6 +4597,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -4043,11 +4636,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_OrrR32:
         {
-            W(x, f->A, (uint)(R(x, f->B) | (Shift(R(x, f->C), f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1)))); goto Seq_OrrR32;
+            x[f->A] = (uint)(x[f->B] | (Shift(x[f->C], f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); goto Seq_OrrR32;
         }
     Seq_OrrR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -4154,6 +4746,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -4173,11 +4785,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_EorR:
         {
-            W(x, f->A, R(x, f->B) ^ (Shift(R(x, f->C), f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1))); goto Seq_EorR;
+            x[f->A] = x[f->B] ^ (Shift(x[f->C], f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); goto Seq_EorR;
         }
     Seq_EorR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -4284,6 +4895,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -4303,11 +4934,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_EorR32:
         {
-            W(x, f->A, (uint)(R(x, f->B) ^ (Shift(R(x, f->C), f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1)))); goto Seq_EorR32;
+            x[f->A] = (uint)(x[f->B] ^ (Shift(x[f->C], f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); goto Seq_EorR32;
         }
     Seq_EorR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -4414,6 +5044,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -4433,11 +5083,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AndsR:
         {
-            { ulong v = R(x, f->B) & (Shift(R(x, f->C), f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); SetF(s, 1 + 2 * 2, v, 0); W(x, f->A, v); goto Seq_AndsR; }
+            { ulong v = x[f->B] & (Shift(x[f->C], f->Imm, true) ^ (ulong)-(f->Imm >> 16 & 1)); SetF(s, 1 + 2 * 2, v, 0); x[f->A] = v; goto Seq_AndsR; }
         }
     Seq_AndsR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -4544,6 +5193,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -4563,11 +5232,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AndsR32:
         {
-            { ulong v = (uint)(R(x, f->B) & (Shift(R(x, f->C), f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); SetF(s, 1 + 2 * 2 + 1, v, 0); W(x, f->A, v); goto Seq_AndsR32; }
+            { ulong v = (uint)(x[f->B] & (Shift(x[f->C], f->Imm, false) ^ (ulong)-(f->Imm >> 16 & 1))); SetF(s, 1 + 2 * 2 + 1, v, 0); x[f->A] = v; goto Seq_AndsR32; }
         }
     Seq_AndsR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -4674,6 +5342,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -4693,11 +5381,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Lsr:
         {
-            x[f->A] = R(x, f->B) >> f->C; goto Seq_Lsr;
+            x[f->A] = x[f->B] >> f->C; goto Seq_Lsr;
         }
     Seq_Lsr:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -4804,6 +5491,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -4823,11 +5530,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Lsr32:
         {
-            x[f->A] = (uint)R(x, f->B) >> f->C; goto Seq_Lsr32;
+            x[f->A] = (uint)x[f->B] >> f->C; goto Seq_Lsr32;
         }
     Seq_Lsr32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -4934,6 +5640,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -4953,11 +5679,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Asr:
         {
-            x[f->A] = (ulong)((long)R(x, f->B) >> f->C); goto Seq_Asr;
+            x[f->A] = (ulong)((long)x[f->B] >> f->C); goto Seq_Asr;
         }
     Seq_Asr:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -5064,6 +5789,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -5083,11 +5828,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Asr32:
         {
-            x[f->A] = (uint)((int)R(x, f->B) >> f->C); goto Seq_Asr32;
+            x[f->A] = (uint)((int)x[f->B] >> f->C); goto Seq_Asr32;
         }
     Seq_Asr32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -5194,6 +5938,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -5213,11 +5977,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Lsl:
         {
-            x[f->A] = R(x, f->B) << f->C; goto Seq_Lsl;
+            x[f->A] = x[f->B] << f->C; goto Seq_Lsl;
         }
     Seq_Lsl:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -5324,6 +6087,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -5343,11 +6126,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Lsl32:
         {
-            x[f->A] = (uint)(R(x, f->B) << f->C); goto Seq_Lsl32;
+            x[f->A] = (uint)(x[f->B] << f->C); goto Seq_Lsl32;
         }
     Seq_Lsl32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -5454,6 +6236,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -5475,14 +6277,13 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             int width = (int)f->Imm;
-            ulong v = R(x, f->B) >> f->C;
+            ulong v = x[f->B] >> f->C;
             x[f->A] = width >= 64 ? v : v & ((1UL << width) - 1);
             goto Seq_Ubfx;
         }
         }
     Seq_Ubfx:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -5589,6 +6390,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -5612,7 +6433,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_Adr:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -5719,6 +6539,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -5742,7 +6582,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_Adrp:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -5849,6 +6688,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -5870,14 +6729,13 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
-            if (SamePage(f, g)) { f = g; goto Taken_B; }
+            if (SamePage(f, g)) { n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1; f = g; *(FOp**)(s + L.LoopSeg) = g; goto Taken_B; }
             t = PcOf(f) + (ulong)f->Imm;
             goto Away;
         }
         }
     Seq_B:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -5984,6 +6842,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -6002,7 +6880,7 @@ internal sealed unsafe partial class BlockCpu
             default: goto H_Default;
         }
     Taken_B:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -6109,6 +6987,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -6132,14 +7030,13 @@ internal sealed unsafe partial class BlockCpu
             ulong pc = PcOf(f);
             x[30] = pc + 4;
             FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
-            if (SamePage(f, g)) { f = g; goto Taken_Bl; }
+            if (SamePage(f, g)) { n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1; f = g; *(FOp**)(s + L.LoopSeg) = g; goto Taken_Bl; }
             t = pc + (ulong)f->Imm;
             goto Away;
         }
         }
     Seq_Bl:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -6246,6 +7143,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -6264,7 +7181,7 @@ internal sealed unsafe partial class BlockCpu
             default: goto H_Default;
         }
     Taken_Bl:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -6371,6 +7288,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -6395,7 +7332,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_BCond:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -6502,6 +7438,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -6527,10 +7483,11 @@ internal sealed unsafe partial class BlockCpu
                 t = PcOf(f) + (ulong)f->Imm;
                 goto Away;
             }
-            f = g;
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
         }
     Taken_BCond:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -6637,6 +7594,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -6656,12 +7633,11 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Cbz:
         {
-            if (R(x, f->A) != 0) goto Seq_Cbz;
+            if (x[f->A] != 0) goto Seq_Cbz;
             goto Jump_Cbz;
         }
     Seq_Cbz:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -6768,6 +7744,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -6793,10 +7789,11 @@ internal sealed unsafe partial class BlockCpu
                 t = PcOf(f) + (ulong)f->Imm;
                 goto Away;
             }
-            f = g;
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
         }
     Taken_Cbz:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -6903,6 +7900,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -6922,12 +7939,11 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Cbz32:
         {
-            if ((uint)R(x, f->A) != 0) goto Seq_Cbz32;
+            if ((uint)x[f->A] != 0) goto Seq_Cbz32;
             goto Jump_Cbz32;
         }
     Seq_Cbz32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -7034,6 +8050,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -7059,10 +8095,11 @@ internal sealed unsafe partial class BlockCpu
                 t = PcOf(f) + (ulong)f->Imm;
                 goto Away;
             }
-            f = g;
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
         }
     Taken_Cbz32:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -7169,6 +8206,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -7188,12 +8245,11 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Cbnz:
         {
-            if (R(x, f->A) == 0) goto Seq_Cbnz;
+            if (x[f->A] == 0) goto Seq_Cbnz;
             goto Jump_Cbnz;
         }
     Seq_Cbnz:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -7300,6 +8356,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -7325,10 +8401,11 @@ internal sealed unsafe partial class BlockCpu
                 t = PcOf(f) + (ulong)f->Imm;
                 goto Away;
             }
-            f = g;
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
         }
     Taken_Cbnz:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -7435,6 +8512,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -7454,12 +8551,11 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Cbnz32:
         {
-            if ((uint)R(x, f->A) == 0) goto Seq_Cbnz32;
+            if ((uint)x[f->A] == 0) goto Seq_Cbnz32;
             goto Jump_Cbnz32;
         }
     Seq_Cbnz32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -7566,6 +8662,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -7591,10 +8707,11 @@ internal sealed unsafe partial class BlockCpu
                 t = PcOf(f) + (ulong)f->Imm;
                 goto Away;
             }
-            f = g;
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
         }
     Taken_Cbnz32:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -7701,6 +8818,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -7720,12 +8857,11 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Tbz:
         {
-            if ((R(x, f->A) >> f->C & 1) != 0) goto Seq_Tbz;
+            if ((x[f->A] >> f->C & 1) != 0) goto Seq_Tbz;
             goto Jump_Tbz;
         }
     Seq_Tbz:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -7832,6 +8968,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -7857,10 +9013,11 @@ internal sealed unsafe partial class BlockCpu
                 t = PcOf(f) + (ulong)f->Imm;
                 goto Away;
             }
-            f = g;
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
         }
     Taken_Tbz:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -7967,6 +9124,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -7986,12 +9163,11 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Tbnz:
         {
-            if ((R(x, f->A) >> f->C & 1) == 0) goto Seq_Tbnz;
+            if ((x[f->A] >> f->C & 1) == 0) goto Seq_Tbnz;
             goto Jump_Tbnz;
         }
     Seq_Tbnz:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -8098,6 +9274,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -8123,10 +9319,11 @@ internal sealed unsafe partial class BlockCpu
                 t = PcOf(f) + (ulong)f->Imm;
                 goto Away;
             }
-            f = g;
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
         }
     Taken_Tbnz:
-        if (--n == 0) goto Done;
+        if (n <= 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -8233,6 +9430,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -8252,11 +9469,18 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Br:
         {
-            t = Untag(R(x, f->B)); goto Away;
+        {
+            t = Untag(x[f->B]);
+            if (((t ^ _pageVa) >> 12) != 0 || (t & 3) != 0) goto Away;
+            // Within the page (a return to the caller's page): its form, without a look-up.
+            FOp* g = (FOp*)((nint)f & ~(nint)(SlotBytes - 1)) + (int)((t & 0xfff) >> 2);
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
+            goto Taken_Br;
+        }
         }
     Seq_Br:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -8363,6 +9587,171 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    Taken_Br:
+        if (n <= 0) goto Done;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -8382,11 +9771,18 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Blr:
         {
-            t = Untag(R(x, f->B)); x[30] = PcOf(f) + 4; goto Away;
+        {
+            t = Untag(x[f->B]);
+            x[30] = PcOf(f) + 4;
+            if (((t ^ _pageVa) >> 12) != 0 || (t & 3) != 0) goto Away;
+            FOp* g = (FOp*)((nint)f & ~(nint)(SlotBytes - 1)) + (int)((t & 0xfff) >> 2);
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
+            goto Taken_Blr;
+        }
         }
     Seq_Blr:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -8493,6 +9889,171 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    Taken_Blr:
+        if (n <= 0) goto Done;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -8512,11 +10073,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Csel:
         {
-            W(x, f->A, Cond((int)f->Imm) ? R(x, f->B) : R(x, f->C)); goto Seq_Csel;
+            x[f->A] = Cond((int)f->Imm) ? x[f->B] : x[f->C]; goto Seq_Csel;
         }
     Seq_Csel:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -8623,6 +10183,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -8642,11 +10222,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Csel32:
         {
-            W(x, f->A, (uint)(Cond((int)f->Imm) ? R(x, f->B) : R(x, f->C))); goto Seq_Csel32;
+            x[f->A] = (uint)(Cond((int)f->Imm) ? x[f->B] : x[f->C]); goto Seq_Csel32;
         }
     Seq_Csel32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -8753,6 +10332,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -8772,11 +10371,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Csinc:
         {
-            W(x, f->A, Cond((int)f->Imm) ? R(x, f->B) : R(x, f->C) + 1); goto Seq_Csinc;
+            x[f->A] = Cond((int)f->Imm) ? x[f->B] : x[f->C] + 1; goto Seq_Csinc;
         }
     Seq_Csinc:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -8883,6 +10481,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -8902,11 +10520,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Csinc32:
         {
-            W(x, f->A, (uint)(Cond((int)f->Imm) ? R(x, f->B) : R(x, f->C) + 1)); goto Seq_Csinc32;
+            x[f->A] = (uint)(Cond((int)f->Imm) ? x[f->B] : x[f->C] + 1); goto Seq_Csinc32;
         }
     Seq_Csinc32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -9013,6 +10630,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -9038,14 +10675,13 @@ internal sealed unsafe partial class BlockCpu
             ulong b = x[f->B], va = f->K == K.LdPost ? b : b + (ulong)imm;
             byte* p = At(va, 1 << (sz & 3), false);
             if (p == null) goto Refused;
-            W(x, f->A, Load(p, sz));
+            x[f->A] = Load(p, sz);
             if (f->K != K.Ld) x[f->B] = f->K == K.LdPre ? va : va + (ulong)imm;
             goto Seq_Ld;
         }
         }
     Seq_Ld:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -9152,6 +10788,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -9177,14 +10833,13 @@ internal sealed unsafe partial class BlockCpu
             ulong b = x[f->B], va = f->K == K.StPost ? b : b + (ulong)imm;
             byte* p = At(va, 1 << (sz & 3), true);
             if (p == null) goto Refused;
-            Store(p, sz, R(x, f->A));
+            Store(p, sz, x[f->A]);
             if (f->K != K.St) x[f->B] = f->K == K.StPre ? va : va + (ulong)imm;
             goto Seq_St;
         }
         }
     Seq_St:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -9291,6 +10946,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -9317,15 +10992,14 @@ internal sealed unsafe partial class BlockCpu
             byte* p = At(va, 2 * bytes, false);
             if (p == null) goto Refused;
             ulong v0 = Load(p, sz), v1 = Load(p + bytes, sz);
-            W(x, f->C, v1);
-            W(x, f->A, v0);
+            x[f->C] = v1;
+            x[f->A] = v0;
             if (f->K != K.Ldp) x[f->B] = f->K == K.LdpPre ? va : va + (ulong)imm;
             goto Seq_Ldp;
         }
         }
     Seq_Ldp:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -9432,6 +11106,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -9457,15 +11151,14 @@ internal sealed unsafe partial class BlockCpu
             ulong b = x[f->B], va = f->K == K.StpPost ? b : b + (ulong)imm;
             byte* p = At(va, 2 * bytes, true);
             if (p == null) goto Refused;
-            Store(p, sz, R(x, f->A));
-            Store(p + bytes, sz, R(x, f->C));
+            Store(p, sz, x[f->A]);
+            Store(p + bytes, sz, x[f->C]);
             if (f->K != K.Stp) x[f->B] = f->K == K.StpPre ? va : va + (ulong)imm;
             goto Seq_Stp;
         }
         }
     Seq_Stp:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -9572,6 +11265,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -9593,14 +11306,13 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             int width = (int)(f->Imm & 0xff);
-            long v = (long)(R(x, f->B) >> f->C << (64 - width)) >> (64 - width);
+            long v = (long)(x[f->B] >> f->C << (64 - width)) >> (64 - width);
             x[f->A] = (f->Imm >> 8) != 0 ? (uint)v : (ulong)v;
             goto Seq_Sbfx;
         }
         }
     Seq_Sbfx:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -9707,6 +11419,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -9726,11 +11458,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Csinv:
         {
-            W(x, f->A, Cond((int)f->Imm) ? R(x, f->B) : ~R(x, f->C)); goto Seq_Csinv;
+            x[f->A] = Cond((int)f->Imm) ? x[f->B] : ~x[f->C]; goto Seq_Csinv;
         }
     Seq_Csinv:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -9837,6 +11568,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -9856,11 +11607,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Csinv32:
         {
-            W(x, f->A, (uint)(Cond((int)f->Imm) ? R(x, f->B) : ~R(x, f->C))); goto Seq_Csinv32;
+            x[f->A] = (uint)(Cond((int)f->Imm) ? x[f->B] : ~x[f->C]); goto Seq_Csinv32;
         }
     Seq_Csinv32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -9967,6 +11717,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -9986,11 +11756,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Csneg:
         {
-            W(x, f->A, Cond((int)f->Imm) ? R(x, f->B) : 0 - R(x, f->C)); goto Seq_Csneg;
+            x[f->A] = Cond((int)f->Imm) ? x[f->B] : 0 - x[f->C]; goto Seq_Csneg;
         }
     Seq_Csneg:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -10097,6 +11866,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -10116,11 +11905,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Csneg32:
         {
-            W(x, f->A, (uint)(Cond((int)f->Imm) ? R(x, f->B) : 0 - R(x, f->C))); goto Seq_Csneg32;
+            x[f->A] = (uint)(Cond((int)f->Imm) ? x[f->B] : 0 - x[f->C]); goto Seq_Csneg32;
         }
     Seq_Csneg32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -10227,6 +12015,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -10246,11 +12054,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Madd:
         {
-            W(x, f->A, R(x, (byte)f->Imm) + R(x, f->B) * R(x, f->C)); goto Seq_Madd;
+            x[f->A] = R(x, (byte)f->Imm) + x[f->B] * x[f->C]; goto Seq_Madd;
         }
     Seq_Madd:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -10357,6 +12164,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -10376,11 +12203,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Madd32:
         {
-            W(x, f->A, (uint)(R(x, (byte)f->Imm) + R(x, f->B) * R(x, f->C))); goto Seq_Madd32;
+            x[f->A] = (uint)(R(x, (byte)f->Imm) + x[f->B] * x[f->C]); goto Seq_Madd32;
         }
     Seq_Madd32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -10487,6 +12313,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -10506,11 +12352,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Msub:
         {
-            W(x, f->A, R(x, (byte)f->Imm) - R(x, f->B) * R(x, f->C)); goto Seq_Msub;
+            x[f->A] = R(x, (byte)f->Imm) - x[f->B] * x[f->C]; goto Seq_Msub;
         }
     Seq_Msub:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -10617,6 +12462,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -10636,11 +12501,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_Msub32:
         {
-            W(x, f->A, (uint)(R(x, (byte)f->Imm) - R(x, f->B) * R(x, f->C))); goto Seq_Msub32;
+            x[f->A] = (uint)(R(x, (byte)f->Imm) - x[f->B] * x[f->C]); goto Seq_Msub32;
         }
     Seq_Msub32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -10747,6 +12611,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -10768,17 +12652,16 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             int sz = (int)(f->Imm & 0xff);
-            ulong va = x[f->B] + ExtendReg(R(x, f->C), (int)(f->Imm >> 8 & 7), (int)(f->Imm >> 12 & 63));
+            ulong va = x[f->B] + ExtendReg(x[f->C], (int)(f->Imm >> 8 & 7), (int)(f->Imm >> 12 & 63));
             byte* p = At(va, 1 << (sz & 3), f->K == K.StR);
             if (p == null) goto Refused;
-            if (f->K == K.LdR) W(x, f->A, Load(p, sz));
-            else Store(p, sz, R(x, f->A));
+            if (f->K == K.LdR) x[f->A] = Load(p, sz);
+            else Store(p, sz, x[f->A]);
             goto Seq_LdR;
         }
         }
     Seq_LdR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -10885,6 +12768,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -10908,7 +12811,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_MovK32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -11015,6 +12917,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -11036,7 +12958,7 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             int width = (int)(f->Imm & 0xff);
-            ulong v = R(x, f->B);
+            ulong v = x[f->B];
             v = f->K == K.Ubfiz ? (width >= 64 ? v : v & ((1UL << width) - 1)) : (ulong)((long)(v << (64 - width)) >> (64 - width));
             v <<= f->C;
             x[f->A] = (f->Imm >> 8) != 0 ? (uint)v : v;
@@ -11045,7 +12967,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_Ubfiz:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -11152,6 +13073,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -11174,16 +13115,15 @@ internal sealed unsafe partial class BlockCpu
         {
             bool sf = (f->Imm >> 8) != 0;
             int lsb = (int)(f->Imm & 63);
-            ulong lo = R(x, f->C), hi = R(x, f->B);
+            ulong lo = x[f->C], hi = x[f->B];
             if (!sf) { lo = (uint)lo; hi = (uint)hi; }
             ulong v = lsb == 0 ? lo : lo >> lsb | hi << ((sf ? 64 : 32) - lsb);
-            W(x, f->A, sf ? v : (uint)v);
+            x[f->A] = sf ? v : (uint)v;
             goto Seq_Extr;
         }
         }
     Seq_Extr:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -11290,6 +13230,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -11311,7 +13271,7 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             long m = f->Imm;
-            ulong nn = R(x, f->B), mm = R(x, f->C), v;
+            ulong nn = x[f->B], mm = x[f->C], v;
             switch (m & 7)
             {
                 case 2: v = BlockOps.Smulh(nn, mm); break;
@@ -11325,13 +13285,12 @@ internal sealed unsafe partial class BlockCpu
                     break;
                 }
             }
-            W(x, f->A, v);
+            x[f->A] = v;
             goto Seq_MulL;
         }
         }
     Seq_MulL:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -11438,6 +13397,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -11457,11 +13436,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdX:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 8, false); if (p == null) goto Refused; W(x, f->A, *(ulong*)p); goto Seq_LdX; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; goto Seq_LdX; }
         }
     Seq_LdX:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -11568,6 +13546,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -11587,11 +13585,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdW:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 4, false); if (p == null) goto Refused; W(x, f->A, *(uint*)p); goto Seq_LdW; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; goto Seq_LdW; }
         }
     Seq_LdW:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -11698,6 +13695,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -11717,11 +13734,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdH:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 2, false); if (p == null) goto Refused; W(x, f->A, *(ushort*)p); goto Seq_LdH; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = *(ushort*)p; goto Seq_LdH; }
         }
     Seq_LdH:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -11828,6 +13844,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -11847,11 +13883,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdB:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 1, false); if (p == null) goto Refused; W(x, f->A, *p); goto Seq_LdB; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = *p; goto Seq_LdB; }
         }
     Seq_LdB:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -11958,6 +13993,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -11977,11 +14032,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdSW:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 4, false); if (p == null) goto Refused; W(x, f->A, (ulong)*(int*)p); goto Seq_LdSW; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = (ulong)*(int*)p; goto Seq_LdSW; }
         }
     Seq_LdSW:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -12088,6 +14142,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -12107,11 +14181,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdSH:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 2, false); if (p == null) goto Refused; W(x, f->A, (ulong)*(short*)p); goto Seq_LdSH; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = (ulong)*(short*)p; goto Seq_LdSH; }
         }
     Seq_LdSH:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -12218,6 +14291,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -12237,11 +14330,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdSB:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 1, false); if (p == null) goto Refused; W(x, f->A, (ulong)*(sbyte*)p); goto Seq_LdSB; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = (ulong)*(sbyte*)p; goto Seq_LdSB; }
         }
     Seq_LdSB:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -12348,6 +14440,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -12367,11 +14479,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdSH32:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 2, false); if (p == null) goto Refused; W(x, f->A, (uint)*(short*)p); goto Seq_LdSH32; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = (uint)*(short*)p; goto Seq_LdSH32; }
         }
     Seq_LdSH32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -12478,6 +14589,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -12497,11 +14628,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdSB32:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 1, false); if (p == null) goto Refused; W(x, f->A, (uint)*(sbyte*)p); goto Seq_LdSB32; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = (uint)*(sbyte*)p; goto Seq_LdSB32; }
         }
     Seq_LdSB32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -12608,6 +14738,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -12627,11 +14777,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_StX:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 8, true); if (p == null) goto Refused; *(ulong*)p = R(x, f->A); goto Seq_StX; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused; *(ulong*)p = x[f->A]; goto Seq_StX; }
         }
     Seq_StX:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -12738,6 +14887,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -12757,11 +14926,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_StW:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 4, true); if (p == null) goto Refused; *(uint*)p = (uint)R(x, f->A); goto Seq_StW; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused; *(uint*)p = (uint)x[f->A]; goto Seq_StW; }
         }
     Seq_StW:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -12868,6 +15036,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -12887,11 +15075,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_StH:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 2, true); if (p == null) goto Refused; *(ushort*)p = (ushort)R(x, f->A); goto Seq_StH; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, true)) == null) goto Refused; *(ushort*)p = (ushort)x[f->A]; goto Seq_StH; }
         }
     Seq_StH:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -12998,6 +15185,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -13017,11 +15224,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_StB:
         {
-            { byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 1, true); if (p == null) goto Refused; *p = (byte)R(x, f->A); goto Seq_StB; }
+            { ulong va = x[f->B] + (ulong)f->Imm; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, true)) == null) goto Refused; *p = (byte)x[f->A]; goto Seq_StB; }
         }
     Seq_StB:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -13128,6 +15334,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -13148,17 +15374,19 @@ internal sealed unsafe partial class BlockCpu
     H_LdpX:
         {
         {
-            byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 16, false);
-            if (p == null) goto Refused;
+            ulong va = x[f->B] + (ulong)f->Imm;
+            ulong* e = TlbOf(s, va, false);
+            byte* p;
+            if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 16, false)) == null) goto Refused;
             ulong v0 = *(ulong*)p, v1 = *(ulong*)(p + 8);
-            W(x, f->C, v1);
-            W(x, f->A, v0);
+            x[f->C] = v1;
+            x[f->A] = v0;
             goto Seq_LdpX;
         }
         }
     Seq_LdpX:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -13265,6 +15493,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -13286,18 +15534,19 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             ulong va = x[f->B];
-            byte* p = Mem(s, va, 16, false);
-            if (p == null) goto Refused;
+            ulong* e = TlbOf(s, va, false);
+            byte* p;
+            if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 16, false)) == null) goto Refused;
             ulong v0 = *(ulong*)p, v1 = *(ulong*)(p + 8);
-            W(x, f->C, v1);
-            W(x, f->A, v0);
+            x[f->C] = v1;
+            x[f->A] = v0;
             x[f->B] = va + (ulong)f->Imm;
             goto Seq_LdpXPost;
         }
         }
     Seq_LdpXPost:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -13404,6 +15653,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -13424,16 +15693,18 @@ internal sealed unsafe partial class BlockCpu
     H_StpX:
         {
         {
-            byte* p = Mem(s, x[f->B] + (ulong)f->Imm, 16, true);
-            if (p == null) goto Refused;
-            *(ulong*)p = R(x, f->A);
-            *(ulong*)(p + 8) = R(x, f->C);
+            ulong va = x[f->B] + (ulong)f->Imm;
+            ulong* e = TlbOf(s, va, true);
+            byte* p;
+            if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 16, true)) == null) goto Refused;
+            *(ulong*)p = x[f->A];
+            *(ulong*)(p + 8) = x[f->C];
             goto Seq_StpX;
         }
         }
     Seq_StpX:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -13540,6 +15811,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -13561,17 +15852,18 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             ulong va = x[f->B] + (ulong)f->Imm;
-            byte* p = Mem(s, va, 16, true);
-            if (p == null) goto Refused;
-            *(ulong*)p = R(x, f->A);
-            *(ulong*)(p + 8) = R(x, f->C);
+            ulong* e = TlbOf(s, va, true);
+            byte* p;
+            if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 16, true)) == null) goto Refused;
+            *(ulong*)p = x[f->A];
+            *(ulong*)(p + 8) = x[f->C];
             x[f->B] = va;
             goto Seq_StpXPre;
         }
         }
     Seq_StpXPre:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -13678,6 +15970,3929 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_UbfxM:
+        {
+            x[f->A] = x[f->B] >> f->C & (ulong)f->Imm; goto Seq_UbfxM;
+        }
+    Seq_UbfxM:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_LslV:
+        {
+            x[f->A] = x[f->B] << (int)x[f->C]; goto Seq_LslV;
+        }
+    Seq_LslV:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_LslV32:
+        {
+            x[f->A] = (uint)x[f->B] << (int)x[f->C]; goto Seq_LslV32;
+        }
+    Seq_LslV32:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_LsrV:
+        {
+            x[f->A] = x[f->B] >> (int)x[f->C]; goto Seq_LsrV;
+        }
+    Seq_LsrV:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_LsrV32:
+        {
+            x[f->A] = (uint)x[f->B] >> ((int)x[f->C] & 31); goto Seq_LsrV32;
+        }
+    Seq_LsrV32:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_AsrV:
+        {
+            x[f->A] = (ulong)((long)x[f->B] >> (int)x[f->C]); goto Seq_AsrV;
+        }
+    Seq_AsrV:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_AsrV32:
+        {
+            x[f->A] = (uint)((int)x[f->B] >> (int)x[f->C]); goto Seq_AsrV32;
+        }
+    Seq_AsrV32:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_LdXPost:
+        {
+        {
+            ulong va = x[f->B];
+            ulong* e = TlbOf(s, va, false);
+            byte* p;
+            if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 8, false)) == null) goto Refused;
+            ulong v = *(ulong*)p;
+            x[f->A] = v;
+            x[f->B] = va + (ulong)f->Imm;
+            goto Seq_LdXPost;
+        }
+        }
+    Seq_LdXPost:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_LdWPost:
+        {
+        {
+            ulong va = x[f->B];
+            ulong* e = TlbOf(s, va, false);
+            byte* p;
+            if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 4, false)) == null) goto Refused;
+            ulong v = *(uint*)p;
+            x[f->A] = v;
+            x[f->B] = va + (ulong)f->Imm;
+            goto Seq_LdWPost;
+        }
+        }
+    Seq_LdWPost:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_LdBPost:
+        {
+        {
+            ulong va = x[f->B];
+            ulong* e = TlbOf(s, va, false);
+            byte* p;
+            if (e[0] == va >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 1, false)) == null) goto Refused;
+            ulong v = *p;
+            x[f->A] = v;
+            x[f->B] = va + (ulong)f->Imm;
+            goto Seq_LdBPost;
+        }
+        }
+    Seq_LdBPost:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_SubsIBc:
+        {
+        {
+            ulong a = x[f->B], b = (ulong)f->Imm, r = a - b;
+            SetF(s, 1, a, b);
+            x[f->A] = r;
+            int nzcv = (int)(r >> 63) << 3 | (r == 0 ? 4 : 0) | (a >= b ? 2 : 0) | (int)(((a ^ b) & (a ^ r)) >> 63);
+            FOp* nx = f + 1;
+            if (nx->K != K.BCond) goto Seq_SubsIBc;
+            f = nx;
+            if (((f->A | f->B << 8) >> nzcv & 1) == 0) goto Seq_SubsIBc;
+            goto Jump_SubsIBc;
+        }
+        }
+    Seq_SubsIBc:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    Jump_SubsIBc:
+        {
+            FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
+            if (!SamePage(f, g))
+            {
+                t = PcOf(f) + (ulong)f->Imm;
+                goto Away;
+            }
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
+        }
+    Taken_SubsIBc:
+        if (n <= 0) goto Done;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_SubsI32Bc:
+        {
+        {
+            ulong a = x[f->B];
+            uint a32 = (uint)a, b32 = (uint)f->Imm, r = a32 - b32;
+            SetF(s, 2, a, b32);
+            x[f->A] = r;
+            int nzcv = (int)(r >> 31) << 3 | (r == 0 ? 4 : 0) | (a32 >= b32 ? 2 : 0) | (int)(((a32 ^ b32) & (a32 ^ r)) >> 31);
+            FOp* nx = f + 1;
+            if (nx->K != K.BCond) goto Seq_SubsI32Bc;
+            f = nx;
+            if (((f->A | f->B << 8) >> nzcv & 1) == 0) goto Seq_SubsI32Bc;
+            goto Jump_SubsI32Bc;
+        }
+        }
+    Seq_SubsI32Bc:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    Jump_SubsI32Bc:
+        {
+            FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
+            if (!SamePage(f, g))
+            {
+                t = PcOf(f) + (ulong)f->Imm;
+                goto Away;
+            }
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
+        }
+    Taken_SubsI32Bc:
+        if (n <= 0) goto Done;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_SubsRBc:
+        {
+        {
+            ulong a = x[f->B], b = x[f->C], r = a - b;
+            SetF(s, 1, a, b);
+            x[f->A] = r;
+            int nzcv = (int)(r >> 63) << 3 | (r == 0 ? 4 : 0) | (a >= b ? 2 : 0) | (int)(((a ^ b) & (a ^ r)) >> 63);
+            FOp* nx = f + 1;
+            if (nx->K != K.BCond) goto Seq_SubsRBc;
+            f = nx;
+            if (((f->A | f->B << 8) >> nzcv & 1) == 0) goto Seq_SubsRBc;
+            goto Jump_SubsRBc;
+        }
+        }
+    Seq_SubsRBc:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    Jump_SubsRBc:
+        {
+            FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
+            if (!SamePage(f, g))
+            {
+                t = PcOf(f) + (ulong)f->Imm;
+                goto Away;
+            }
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
+        }
+    Taken_SubsRBc:
+        if (n <= 0) goto Done;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_SubsR32Bc:
+        {
+        {
+            ulong a = x[f->B];
+            uint a32 = (uint)a, b32 = (uint)x[f->C], r = a32 - b32;
+            SetF(s, 2, a, b32);
+            x[f->A] = r;
+            int nzcv = (int)(r >> 31) << 3 | (r == 0 ? 4 : 0) | (a32 >= b32 ? 2 : 0) | (int)(((a32 ^ b32) & (a32 ^ r)) >> 31);
+            FOp* nx = f + 1;
+            if (nx->K != K.BCond) goto Seq_SubsR32Bc;
+            f = nx;
+            if (((f->A | f->B << 8) >> nzcv & 1) == 0) goto Seq_SubsR32Bc;
+            goto Jump_SubsR32Bc;
+        }
+        }
+    Seq_SubsR32Bc:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    Jump_SubsR32Bc:
+        {
+            FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
+            if (!SamePage(f, g))
+            {
+                t = PcOf(f) + (ulong)f->Imm;
+                goto Away;
+            }
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
+        }
+    Taken_SubsR32Bc:
+        if (n <= 0) goto Done;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_AndsIBc:
+        {
+        {
+            ulong v = x[f->B] & (ulong)f->Imm;
+            SetF(s, 1 + 2 * 2, v, 0);
+            x[f->A] = v;
+            int nzcv = (int)(v >> 63) << 3 | (v == 0 ? 4 : 0);
+            FOp* nx = f + 1;
+            if (nx->K != K.BCond) goto Seq_AndsIBc;
+            f = nx;
+            if (((f->A | f->B << 8) >> nzcv & 1) == 0) goto Seq_AndsIBc;
+            goto Jump_AndsIBc;
+        }
+        }
+    Seq_AndsIBc:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    Jump_AndsIBc:
+        {
+            FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
+            if (!SamePage(f, g))
+            {
+                t = PcOf(f) + (ulong)f->Imm;
+                goto Away;
+            }
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
+        }
+    Taken_AndsIBc:
+        if (n <= 0) goto Done;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_AndsI32Bc:
+        {
+        {
+            ulong v = (uint)(x[f->B] & (ulong)f->Imm);
+            SetF(s, 1 + 2 * 2 + 1, v, 0);
+            x[f->A] = v;
+            int nzcv = (int)(v >> 31) << 3 | (v == 0 ? 4 : 0);
+            FOp* nx = f + 1;
+            if (nx->K != K.BCond) goto Seq_AndsI32Bc;
+            f = nx;
+            if (((f->A | f->B << 8) >> nzcv & 1) == 0) goto Seq_AndsI32Bc;
+            goto Jump_AndsI32Bc;
+        }
+        }
+    Seq_AndsI32Bc:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    Jump_AndsI32Bc:
+        {
+            FOp* g = (FOp*)((byte*)f + (f->Imm << 2));
+            if (!SamePage(f, g))
+            {
+                t = PcOf(f) + (ulong)f->Imm;
+                goto Away;
+            }
+            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            f = g; *(FOp**)(s + L.LoopSeg) = g;
+        }
+    Taken_AndsI32Bc:
+        if (n <= 0) goto Done;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_AddX:
+        {
+        {
+            long m = f->Imm;
+            bool sf = (m >> 9 & 1) != 0, sub = (m >> 8 & 1) != 0;
+            ulong a = x[f->B], b = ExtendReg(R(x, f->C), (int)(m & 7), (int)(m >> 3 & 7));
+            if (!sf) { a = (uint)a; b = (uint)b; }
+            ulong v = sub ? a - b : a + b;
+            if (f->K == K.AddsX)
+            {
+                SetF(s, 1 + 2 * (sub ? 0 : 1) + (sf ? 0 : 1), a, b);
+                W(x, f->A, sf ? v : (uint)v);
+            }
+            else x[f->A] = sf ? v : (uint)v;
+            goto Seq_AddX;
+        }
+        }
+    Seq_AddX:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_VStQ:
+        {
+        {
+            long m = f->Imm, imm = m >> 8;
+            int mode = (int)(m >> 4 & 3);
+            ulong b = x[f->B], va = mode == 2 ? b : b + (ulong)imm;
+            ulong* e = TlbOf(s, va, true);
+            byte* p;
+            if (e[0] == (va + 15) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 16, true)) == null) goto Refused;
+            ulong* q = (ulong*)(*(byte**)(s + L.VRegs) + 16 * f->A);
+            Unsafe.WriteUnaligned(p, q[0]);
+            Unsafe.WriteUnaligned(p + 8, q[1]);
+            if (mode == 1) x[f->B] = va;
+            else if (mode == 2) x[f->B] = va + (ulong)imm;
+            goto Seq_VStQ;
+        }
+        }
+    Seq_VStQ:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
+            case K.MovR: goto H_MovR;
+            case K.MovR32: goto H_MovR32;
+            case K.AddR0: goto H_AddR0;
+            case K.AddR320: goto H_AddR320;
+            case K.SubR0: goto H_SubR0;
+            case K.SubR320: goto H_SubR320;
+            case K.SubsR0: goto H_SubsR0;
+            case K.SubsR320: goto H_SubsR320;
+            case K.LdRX: goto H_LdRX;
+            case K.LdRW: goto H_LdRW;
+            case K.LdRB: goto H_LdRB;
+            case K.Dp2: goto H_Dp2;
+            case K.Ccmp: goto H_Ccmp;
+            case K.End: goto H_End;
+            case K.Slow: goto H_Slow;
+            default: goto H_Default;
+        }
+    H_VStpQ:
+        {
+        {
+            long m = f->Imm, imm = m >> 8;
+            int mode = (int)(m >> 4 & 3);
+            ulong b = x[f->B], va = mode == 2 ? b : b + (ulong)imm;
+            ulong* e = TlbOf(s, va, true);
+            byte* p;
+            if (e[0] == (va + 31) >> 12) p = (byte*)(e[1] + (va & 0xfff));
+            else if ((p = MemMiss(va, 32, true)) == null) goto Refused;
+            byte* vr = *(byte**)(s + L.VRegs);
+            ulong* q = (ulong*)(vr + 16 * f->A), q2 = (ulong*)(vr + 16 * f->C);
+            Unsafe.WriteUnaligned(p, q[0]);
+            Unsafe.WriteUnaligned(p + 8, q[1]);
+            Unsafe.WriteUnaligned(p + 16, q2[0]);
+            Unsafe.WriteUnaligned(p + 24, q2[1]);
+            if (mode == 1) x[f->B] = va;
+            else if (mode == 2) x[f->B] = va + (ulong)imm;
+            goto Seq_VStpQ;
+        }
+        }
+    Seq_VStpQ:
+        f++;
+        switch (f->K)
+        {
+            case K.Nop: goto H_Nop;
+            case K.AddI: goto H_AddI;
+            case K.AddI32: goto H_AddI32;
+            case K.SubI: goto H_SubI;
+            case K.SubI32: goto H_SubI32;
+            case K.AddsI: goto H_AddsI;
+            case K.AddsI32: goto H_AddsI32;
+            case K.SubsI: goto H_SubsI;
+            case K.SubsI32: goto H_SubsI32;
+            case K.Const: goto H_Const;
+            case K.MovK: goto H_MovK;
+            case K.AndI: goto H_AndI;
+            case K.AndI32: goto H_AndI32;
+            case K.OrrI: goto H_OrrI;
+            case K.OrrI32: goto H_OrrI32;
+            case K.EorI: goto H_EorI;
+            case K.EorI32: goto H_EorI32;
+            case K.AndsI: goto H_AndsI;
+            case K.AndsI32: goto H_AndsI32;
+            case K.AddR: goto H_AddR;
+            case K.AddR32: goto H_AddR32;
+            case K.SubR: goto H_SubR;
+            case K.SubR32: goto H_SubR32;
+            case K.AddsR: goto H_AddsR;
+            case K.AddsR32: goto H_AddsR32;
+            case K.SubsR: goto H_SubsR;
+            case K.SubsR32: goto H_SubsR32;
+            case K.AndR: goto H_AndR;
+            case K.AndR32: goto H_AndR32;
+            case K.OrrR: goto H_OrrR;
+            case K.OrrR32: goto H_OrrR32;
+            case K.EorR: goto H_EorR;
+            case K.EorR32: goto H_EorR32;
+            case K.AndsR: goto H_AndsR;
+            case K.AndsR32: goto H_AndsR32;
+            case K.Lsr: goto H_Lsr;
+            case K.Lsr32: goto H_Lsr32;
+            case K.Asr: goto H_Asr;
+            case K.Asr32: goto H_Asr32;
+            case K.Lsl: goto H_Lsl;
+            case K.Lsl32: goto H_Lsl32;
+            case K.Ubfx: goto H_Ubfx;
+            case K.Adr: goto H_Adr;
+            case K.Adrp: goto H_Adrp;
+            case K.B: goto H_B;
+            case K.Bl: goto H_Bl;
+            case K.BCond: goto H_BCond;
+            case K.Cbz: goto H_Cbz;
+            case K.Cbz32: goto H_Cbz32;
+            case K.Cbnz: goto H_Cbnz;
+            case K.Cbnz32: goto H_Cbnz32;
+            case K.Tbz: goto H_Tbz;
+            case K.Tbnz: goto H_Tbnz;
+            case K.Br: goto H_Br;
+            case K.Blr: goto H_Blr;
+            case K.Csel: goto H_Csel;
+            case K.Csel32: goto H_Csel32;
+            case K.Csinc: goto H_Csinc;
+            case K.Csinc32: goto H_Csinc32;
+            case K.Ld: goto H_Ld;
+            case K.LdPre: goto H_Ld;
+            case K.LdPost: goto H_Ld;
+            case K.St: goto H_St;
+            case K.StPre: goto H_St;
+            case K.StPost: goto H_St;
+            case K.Ldp: goto H_Ldp;
+            case K.LdpPre: goto H_Ldp;
+            case K.LdpPost: goto H_Ldp;
+            case K.Stp: goto H_Stp;
+            case K.StpPre: goto H_Stp;
+            case K.StpPost: goto H_Stp;
+            case K.Sbfx: goto H_Sbfx;
+            case K.Csinv: goto H_Csinv;
+            case K.Csinv32: goto H_Csinv32;
+            case K.Csneg: goto H_Csneg;
+            case K.Csneg32: goto H_Csneg32;
+            case K.Madd: goto H_Madd;
+            case K.Madd32: goto H_Madd32;
+            case K.Msub: goto H_Msub;
+            case K.Msub32: goto H_Msub32;
+            case K.LdR: goto H_LdR;
+            case K.StR: goto H_LdR;
+            case K.MovK32: goto H_MovK32;
+            case K.Ubfiz: goto H_Ubfiz;
+            case K.Sbfiz: goto H_Ubfiz;
+            case K.Extr: goto H_Extr;
+            case K.MulL: goto H_MulL;
+            case K.LdX: goto H_LdX;
+            case K.LdW: goto H_LdW;
+            case K.LdH: goto H_LdH;
+            case K.LdB: goto H_LdB;
+            case K.LdSW: goto H_LdSW;
+            case K.LdSH: goto H_LdSH;
+            case K.LdSB: goto H_LdSB;
+            case K.LdSH32: goto H_LdSH32;
+            case K.LdSB32: goto H_LdSB32;
+            case K.StX: goto H_StX;
+            case K.StW: goto H_StW;
+            case K.StH: goto H_StH;
+            case K.StB: goto H_StB;
+            case K.LdpX: goto H_LdpX;
+            case K.LdpXPost: goto H_LdpXPost;
+            case K.StpX: goto H_StpX;
+            case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -13697,11 +19912,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_MovR:
         {
-            W(x, f->A, R(x, f->C)); goto Seq_MovR;
+            x[f->A] = x[f->C]; goto Seq_MovR;
         }
     Seq_MovR:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -13808,6 +20022,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -13827,11 +20061,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_MovR32:
         {
-            W(x, f->A, (uint)R(x, f->C)); goto Seq_MovR32;
+            x[f->A] = (uint)x[f->C]; goto Seq_MovR32;
         }
     Seq_MovR32:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -13938,6 +20171,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -13957,11 +20210,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AddR0:
         {
-            W(x, f->A, R(x, f->B) + R(x, f->C)); goto Seq_AddR0;
+            x[f->A] = x[f->B] + x[f->C]; goto Seq_AddR0;
         }
     Seq_AddR0:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -14068,6 +20320,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -14087,11 +20359,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_AddR320:
         {
-            W(x, f->A, (uint)(R(x, f->B) + R(x, f->C))); goto Seq_AddR320;
+            x[f->A] = (uint)(x[f->B] + x[f->C]); goto Seq_AddR320;
         }
     Seq_AddR320:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -14198,6 +20469,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -14217,11 +20508,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubR0:
         {
-            W(x, f->A, R(x, f->B) - R(x, f->C)); goto Seq_SubR0;
+            x[f->A] = x[f->B] - x[f->C]; goto Seq_SubR0;
         }
     Seq_SubR0:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -14328,6 +20618,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -14347,11 +20657,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubR320:
         {
-            W(x, f->A, (uint)(R(x, f->B) - R(x, f->C))); goto Seq_SubR320;
+            x[f->A] = (uint)(x[f->B] - x[f->C]); goto Seq_SubR320;
         }
     Seq_SubR320:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -14458,6 +20767,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -14477,11 +20806,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubsR0:
         {
-            { ulong a = R(x, f->B), b = R(x, f->C); SetF(s, 1, a, b); W(x, f->A, a - b); goto Seq_SubsR0; }
+            { ulong a = x[f->B], b = x[f->C]; SetF(s, 1, a, b); x[f->A] = a - b; goto Seq_SubsR0; }
         }
     Seq_SubsR0:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -14588,6 +20916,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -14607,11 +20955,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_SubsR320:
         {
-            { ulong a = R(x, f->B), b = (uint)R(x, f->C); SetF(s, 2, a, b); W(x, f->A, (uint)(a - b)); goto Seq_SubsR320; }
+            { ulong a = x[f->B], b = (uint)x[f->C]; SetF(s, 2, a, b); x[f->A] = (uint)(a - b); goto Seq_SubsR320; }
         }
     Seq_SubsR320:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -14718,6 +21065,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -14737,11 +21104,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdRX:
         {
-            { byte* p = Mem(s, x[f->B] + (R(x, f->C) << (int)f->Imm), 8, false); if (p == null) goto Refused; W(x, f->A, *(ulong*)p); goto Seq_LdRX; }
+            { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; goto Seq_LdRX; }
         }
     Seq_LdRX:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -14848,6 +21214,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -14867,11 +21253,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdRW:
         {
-            { byte* p = Mem(s, x[f->B] + (R(x, f->C) << (int)f->Imm), 4, false); if (p == null) goto Refused; W(x, f->A, *(uint*)p); goto Seq_LdRW; }
+            { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; goto Seq_LdRW; }
         }
     Seq_LdRW:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -14978,6 +21363,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -14997,11 +21402,10 @@ internal sealed unsafe partial class BlockCpu
         }
     H_LdRB:
         {
-            { byte* p = Mem(s, x[f->B] + R(x, f->C), 1, false); if (p == null) goto Refused; W(x, f->A, *p); goto Seq_LdRB; }
+            { ulong va = x[f->B] + x[f->C]; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = *p; goto Seq_LdRB; }
         }
     Seq_LdRB:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -15108,6 +21512,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -15129,7 +21553,7 @@ internal sealed unsafe partial class BlockCpu
         {
         {
             bool sf = (f->Imm >> 8) != 0;
-            ulong a = R(x, f->B), b = R(x, f->C);
+            ulong a = x[f->B], b = x[f->C];
             if (!sf) { a = (uint)a; b = (uint)b; }
             int sh = (int)b & (sf ? 63 : 31);
             ulong v = (f->Imm & 0x3f) switch
@@ -15141,13 +21565,12 @@ internal sealed unsafe partial class BlockCpu
                 9 => a >> sh,
                 _ => sf ? (ulong)((long)a >> sh) : (uint)((int)a >> sh),
             };
-            W(x, f->A, sf ? v : (uint)v);
+            x[f->A] = sf ? v : (uint)v;
             goto Seq_Dp2;
         }
         }
     Seq_Dp2:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -15254,6 +21677,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -15292,7 +21735,6 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq_Ccmp:
         f++;
-        if (--n == 0) goto Done;
         switch (f->K)
         {
             case K.Nop: goto H_Nop;
@@ -15399,6 +21841,26 @@ internal sealed unsafe partial class BlockCpu
             case K.LdpXPost: goto H_LdpXPost;
             case K.StpX: goto H_StpX;
             case K.StpXPre: goto H_StpXPre;
+            case K.UbfxM: goto H_UbfxM;
+            case K.LslV: goto H_LslV;
+            case K.LslV32: goto H_LslV32;
+            case K.LsrV: goto H_LsrV;
+            case K.LsrV32: goto H_LsrV32;
+            case K.AsrV: goto H_AsrV;
+            case K.AsrV32: goto H_AsrV32;
+            case K.LdXPost: goto H_LdXPost;
+            case K.LdWPost: goto H_LdWPost;
+            case K.LdBPost: goto H_LdBPost;
+            case K.SubsIBc: goto H_SubsIBc;
+            case K.SubsI32Bc: goto H_SubsI32Bc;
+            case K.SubsRBc: goto H_SubsRBc;
+            case K.SubsR32Bc: goto H_SubsR32Bc;
+            case K.AndsIBc: goto H_AndsIBc;
+            case K.AndsI32Bc: goto H_AndsI32Bc;
+            case K.AddX: goto H_AddX;
+            case K.AddsX: goto H_AddX;
+            case K.VStQ: goto H_VStQ;
+            case K.VStpQ: goto H_VStpQ;
             case K.MovR: goto H_MovR;
             case K.MovR32: goto H_MovR32;
             case K.AddR0: goto H_AddR0;
@@ -15418,7 +21880,7 @@ internal sealed unsafe partial class BlockCpu
         }
     H_End:
         {
-            t = _pageVa + PageSize; goto Next;
+            t = _pageVa + PageSize; n -= Run(*(FOp**)(s + L.LoopSeg), f); goto Next;
         }
     H_Slow:
         {
@@ -15429,6 +21891,7 @@ internal sealed unsafe partial class BlockCpu
             {
                 Refill(f, w);
                 Specialize(f);
+                if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32) Fuse(f);
                 if (f->K != K.Slow) goto Again;
             }
             int r = SlowStep(w, x, PcOf(f));
@@ -15456,21 +21919,26 @@ internal sealed unsafe partial class BlockCpu
         }
     Seq:
         f++;
-        if (--n == 0) goto Done;
         goto Again;
     Away:
-        n--;
+        n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
     Next:
-        f = Far(t);
+        if (n <= 0)
+        {
+            _pc = t;
+            return n;
+        }
+        f = Near(t);
         if (f == null) return n;
-        if (n == 0) return 0;
+        *(FOp**)(s + L.LoopSeg) = f;
         goto Again;
     Refused:
+        n -= Run(*(FOp**)(s + L.LoopSeg), f);
         _pc = PcOf(f);
         _refused = true;
         return n;
     Done:
         _pc = PcOf(f);
-        return 0;
+        return n;
     }
 }
