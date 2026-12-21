@@ -160,7 +160,7 @@ internal sealed unsafe class HvCpu
     private readonly bool _kickable;
     private static readonly List<HvCpu> s_kickable = [];
     private static Thread? s_kicker;
-    private long _kicks, _deadlineKicks;
+    private long _kicks, _deadlineKicks, _icSkips, _icRuns, _tlbiRuns;
 
     private static void Kicker()
     {
@@ -374,7 +374,7 @@ internal sealed unsafe class HvCpu
         if (_freed) return;
         _freed = true;
         if (s_trace)
-            Console.Error.WriteLine($"{_hyp.Name}: {(_smp ? $"cpu {_number} " : "")}runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills} kicks {_kicks} deadline-kicks {_deadlineKicks}");
+            Console.Error.WriteLine($"{_hyp.Name}: {(_smp ? $"cpu {_number} " : "")}runs {_runs} exits {_exits} slices {_slices} syscalls {_syscalls} faults {_faults} fills {_fills} kwemu-steps {_kwemuSteps} resets {_resets} a/d-set {_adSets} refaults {_refaults} exclusive-reruns {_exclusiveReruns} switches {_switches} returns {_returns} new-spaces {_newSpaces} revalidations {_revalidations} cm-skips {_cmSkips} cm-faults {_cmFaults} direct-faults {_directFaults} prefills {_prefills} kicks {_kicks} deadline-kicks {_deadlineKicks} ic-runs {_icRuns} tlbi-runs {_tlbiRuns} ic-skips {_icSkips}");
         lock (s_kickable) s_kickable.Remove(this);
         if (_abandoned) return; // its thread may still run in the region
         _stop = true;
@@ -492,6 +492,12 @@ internal sealed unsafe class HvCpu
                 Volatile.Write(ref _deadline, t0 + _hyp.Ticks(slice + 50_000));
                 Volatile.Write(ref _inVm, 1);
             }
+            if (s_trace)
+            {
+                ulong f = Ctl(CtlFlags);
+                if ((f & FlagIc) != 0) _icRuns++;
+                if ((f & FlagTlbi) != 0) _tlbiRuns++;
+            }
             _go.Set();
             bool finished = _done.Wait(s_hang);
             if (_kickable) Volatile.Write(ref _inVm, 0);
@@ -599,8 +605,11 @@ internal sealed unsafe class HvCpu
             ulong retired = steps - Le64(cpu + CpuBudget);
             left -= Math.Min(retired, left);
             // IC IVAU (or whatever kwemu ran) may have changed code: the processor's instruction
-            // cache is emptied before it runs again.
-            Ctl(CtlFlags) |= FlagIc;
+            // cache is emptied before it runs again. Not after a system register read (MRS: the
+            // counters, which .NET's clock reads trap for) or WFI/WFE, which change no code: on a
+            // nested KVM each IC IALLUIS is expensive, and those are most of kwemu's steps.
+            if (ec == 0x01 || ec == 0x18 && (esr & 1) != 0) _icSkips++;
+            else Ctl(CtlFlags) |= FlagIc;
             if (ev != EvBudget || retired != steps)
             {
                 Put64(cpu + CpuBudget, left);
