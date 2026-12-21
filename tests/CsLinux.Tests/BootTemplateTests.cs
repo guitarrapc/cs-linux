@@ -2,6 +2,9 @@ using Xunit;
 
 namespace CsLinux.Tests;
 
+/// <summary>Run alone: <see cref="ATemplateReadsInPlaceOfAMapping"/> turns <see cref="BootTemplates.MapFiles"/> off for the process,
+/// which other tests' restores read (SnapshotRestoreTests.MachinesRestoredFromOneSnapshotShareItsMemory).</summary>
+[Collection("EnvironmentChanges")]
 public sealed class BootTemplateTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("cslinux-tmpl-").FullName;

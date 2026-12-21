@@ -8,7 +8,7 @@
     {
       "repository": "mayuki/Rulidot",
       "branch": "main",
-      "commit": "55ef1355a462acc9703860eeee6ead46280b890e",
+      "commit": "186eef8b9f9a18f32299f50c1a73f4834ae664ed",
       "kind": "competitor",
       "doc": "docs/comparison/rulidot-cs-linux.md",
       "speed": "docs/comparison/speed.md"
@@ -16,7 +16,7 @@
     {
       "repository": "nwtgck/kakuji",
       "branch": "develop",
-      "commit": "ad5c438e2c889f994030cd0f822402b5495ff5f9",
+      "commit": "6dc4b85e3e754a1ddeff23e831065162c714f736",
       "kind": "competitor",
       "doc": "docs/comparison/kakuji-cs-linux.md",
       "speed": "docs/comparison/speed.md"
