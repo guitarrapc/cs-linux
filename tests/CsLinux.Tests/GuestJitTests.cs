@@ -136,7 +136,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         // (dotnet test runs under the dotnet muxer: a copy of it signed with codesign --force --sign -
         // --entitlements src/CsLinux.Cli/hypervisor.entitlements, as DOTNET_HOST_PATH or on PATH);
         // elsewhere the machine says why it has none and this test has nothing to check.
-        if (!CsLinux.Jit.Hvf.HvfCpu.Supported) return;
+        if (!CsLinux.Jit.Hv.HvCpu.Supported) return;
         string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
         string[] programs = ["atomics", "simd", "simd2", "flags", "tbi", "fjcvtzs", "group", "excl"];
         var outputs = new List<List<ExecResult>>();
@@ -166,6 +166,49 @@ public sealed class GuestJitTests(ITestOutputHelper output)
             Assert.Equal(0, outputs[0][i].ExitCode);
             Assert.Equal(outputs[0][i].ExitCode, outputs[1][i].ExitCode);
             Assert.Equal(outputs[0][i].Stdout, outputs[1][i].Stdout);
+        }
+    }
+
+    [Fact]
+    public void TheHypervisorSaysWhyAHostHasNone()
+    {
+        var hv = CsLinux.Jit.Hv.Hypervisor.ForHost(out string why);
+        output.WriteLine(hv?.Name ?? why);
+        if (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.Arm64)
+        {
+            Assert.Null(hv);
+            Assert.Contains("arm64", why);
+        }
+        else if (OperatingSystem.IsLinux() && !File.Exists("/dev/kvm"))
+        {
+            Assert.Null(hv);
+            Assert.Contains("/dev/kvm", why);
+        }
+        else if (OperatingSystem.IsWindows()) Assert.Null(hv);
+    }
+
+    [Fact]
+    public unsafe void TheKvmStubLeavesByTheDoorbell()
+    {
+        // Without HVC (KVM's own), the stub's exits are stores to the doorbell: none of its words is an HVC.
+        byte* p = (byte*)System.Runtime.InteropServices.NativeMemory.AllocZeroed(0x1000);
+        try
+        {
+            CsLinux.Jit.Hv.HvStub.Write(p, hvc: false);
+            uint* w = (uint*)p;
+            for (int i = 0; i < 0x1000 / 4; i++) Assert.False((w[i] & 0xffe0001f) == 0xd4000002, $"hvc at {i * 4:x}");
+            // save's end: ldr x1, [x2, #56]; str x0, [x1]; b enter.
+            int end = Array.FindLastIndex(Enumerable.Range(0, 0x400).Select(i => w[i]).ToArray(), x => x != 0);
+            Assert.Equal(0xf9401c41u, w[end - 2]);
+            Assert.Equal(0xf9000020u, w[end - 1]);
+            int target = end + ((int)(w[end] << 6) >> 6);
+            Assert.Equal(CsLinux.Jit.Hv.HvStub.Enter / 4, target);
+            CsLinux.Jit.Hv.HvStub.Write(p, hvc: true);
+            Assert.Equal(0xd4000002u, w[end - 2]);
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free(p);
         }
     }
 

@@ -421,9 +421,9 @@ public sealed class MachineConfig
 
     /// <summary>
     /// Runs the guest's code unchanged in a virtual machine of the host's hypervisor, in place of
-    /// <see cref="Jit"/>: Hypervisor.framework on macOS on Apple silicon, up to 15 of <see cref="Cpus"/>
-    /// (a CPU past that runs by <see cref="Jit"/>), not with <see cref="Deterministic"/>. The executable must be signed with the
-    /// com.apple.security.hypervisor entitlement. Where there is no virtual machine, the machine
+    /// <see cref="Jit"/>: Hypervisor.framework on macOS on Apple silicon or KVM on Linux on arm64, up to 15 of <see cref="Cpus"/>
+    /// (a CPU past that runs by <see cref="Jit"/>), not with <see cref="Deterministic"/>. On macOS the executable must be signed with the
+    /// com.apple.security.hypervisor entitlement; on Linux the process needs read and write access to /dev/kvm. Where there is no virtual machine, the machine
     /// says why on stderr and runs the guest's code by <see cref="Jit"/>. The budgets of the guest
     /// CPU count nanoseconds there, not instructions.
     /// </summary>

@@ -40,9 +40,9 @@ public sealed unsafe partial class Machine : IDisposable
     private int _started;
     private readonly Jit.JitHost _jit;
     private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
-    private readonly CsLinux.Jit.Hvf.HvfCpu? _hvf;
-    /// <summary>Whether the SMP kernel's CPUs are virtual processors (<see cref="SmpCpus.InstallHvf"/>).</summary>
-    private readonly bool _smpHvf;
+    private readonly CsLinux.Jit.Hv.HvCpu? _hv;
+    /// <summary>Whether the SMP kernel's CPUs are virtual processors (<see cref="SmpCpus.InstallHv"/>).</summary>
+    private readonly bool _smpHv;
     private int _pendingIrqs;
     private readonly GuestDisplay? _display;
     private readonly GuestSound? _sound;
@@ -165,15 +165,15 @@ public sealed unsafe partial class Machine : IDisposable
         if (_config.Hypervisor)
         {
             if (_config.Deterministic) Console.Error.WriteLine("cslinux: --hypervisor is not deterministic; the guest's code runs as without it");
-            else if (smp) _smpHvf = _smp!.InstallHvf(0, _config.Jit == GuestJit.BasicBlock);
-            else _hvf = CsLinux.Jit.Hvf.HvfCpu.Install(this);
+            else if (smp) _smpHv = _smp!.InstallHv(0, _config.Jit == GuestJit.BasicBlock);
+            else _hv = CsLinux.Jit.Hv.HvCpu.Install(this);
         }
-        if (_config.Jit == GuestJit.BasicBlock && _hvf == null && !_smpHvf)
+        if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv)
         {
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
         }
-        else if (_config.Jit == GuestJit.None && _hvf == null && !_smpHvf && !smp && !_config.Deterministic && s_decodedInterpreter)
+        else if (_config.Jit == GuestJit.None && _hv == null && !_smpHv && !smp && !_config.Deterministic && s_decodedInterpreter)
         {
             // CSLINUX_INTERP=decoded (opt-in): cslinux's interpreter of decoded forms instead of
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
@@ -217,7 +217,7 @@ public sealed unsafe partial class Machine : IDisposable
     internal LinearMemory Memory => _memory;
 
     /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
-    public bool RunsInHypervisor => _hvf != null || _smpHvf;
+    public bool RunsInHypervisor => _hv != null || _smpHv;
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;
@@ -432,8 +432,8 @@ public sealed unsafe partial class Machine : IDisposable
         if (_tasks.Join(TimeSpan.FromSeconds(5)) && (_smp?.Join(TimeSpan.FromSeconds(5)) ?? true))
         {
             _blocks?.Free();
-            _hvf?.Free();
-            _smp?.FreeHvf();
+            _hv?.Free();
+            _smp?.FreeHv();
             _smp?.FreeBlocks();
             _memory.Dispose();
             // The volumes' files are the machine's own (other disks are the caller's).

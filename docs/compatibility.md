@@ -14,9 +14,9 @@ from it where the host allows them:
 | --- | --- | --- | --- | --- | --- | --- |
 | Linux x64 | ✅ | ✅ x64 machine code | ✅ x64 machine code, IL for blocks it refuses (one CPU) | ✅ .NET runtime only | ― | CI (`dotnet test`, smoke test, JIT tests), compat and runtime builds |
 | Windows x64 | ✅ | ✅ x64 machine code | ✅ as on Linux | ✅ .NET runtime only | ― | CI (NativeAOT, `--jit=block`), by hand |
-| Linux arm64 | ✅ | ✅ arm64 machine code | ✅ arm64 machine code, IL for blocks it refuses (one CPU) | ✅ .NET runtime only | ― | CI (NativeAOT, JIT tests), compat and runtime builds |
+| Linux arm64 | ✅ | ✅ arm64 machine code | ✅ arm64 machine code, IL for blocks it refuses (one CPU) | ✅ .NET runtime only | ✅ KVM, with `/dev/kvm` | CI (NativeAOT, JIT tests), compat and runtime builds; KVM by hand (no `/dev/kvm` on CI) |
 | Windows arm64 | ✅ | ✅ arm64 machine code | ✅ as on Linux | ✅ .NET runtime only | ― | CI (NativeAOT, `--jit=block`) |
-| macOS arm64 | ✅ | ✅ arm64 machine code where threads can switch MAP_JIT memory between writable and executable (Apple silicon Macs); interpreted in macOS virtual machines, which cannot | 🟡 IL only (CoreCLR's own MAP_JIT code rules the native back end out) | ✅ .NET runtime only | ✅ one CPU | release smoke test, by hand on an M4 Mac mini |
+| macOS arm64 | ✅ | ✅ arm64 machine code where threads can switch MAP_JIT memory between writable and executable (Apple silicon Macs); interpreted in macOS virtual machines, which cannot | 🟡 IL only (CoreCLR's own MAP_JIT code rules the native back end out) | ✅ .NET runtime only | ✅ Hypervisor.framework | release smoke test, by hand on an M4 Mac mini |
 | macOS x64 | ✅ | ❌ interpreted (no back end writes x64 code on macOS) | 🟡 IL only | ✅ .NET runtime only | ― | release smoke test |
 
 - **Machine code.** The block JIT writes x64 code on Linux and Windows x64 (the processor needs
@@ -29,10 +29,11 @@ from it where the host allows them:
 - **NativeAOT.** A NativeAOT binary makes no IL: blocks the native back end refuses stay with
   kwemu, `--jit` (Region, which compiles through WebAssembly to IL) is off, and on a host with no
   native back end `--jit=block` interprets.
-- **`--hypervisor`** runs the guest's user code unchanged at EL0 of a Hypervisor.framework
-  virtual CPU, Apple silicon only: one CPU, not with `--deterministic`, one such machine per
-  process, and the executable needs the `com.apple.security.hypervisor` entitlement
-  ([speed.md](speed.md#the-guests-code-in-a-virtual-machine-macos)).
+- **`--hypervisor`** runs the guest's user code unchanged at EL0 of a virtual CPU of the host's
+  hypervisor, arm64 hosts only: Hypervisor.framework on Apple silicon (the executable needs the
+  `com.apple.security.hypervisor` entitlement) and KVM on Linux arm64 (the user needs `/dev/kvm`).
+  Up to 15 CPUs, not with `--deterministic`, one such machine per process
+  ([speed.md](speed.md#the-guests-code-in-a-virtual-machine)).
 - **Windows.** Host directories have no Linux permissions (0777, or 0555 read-only) and
   case-insensitive names, and symbolic links in them need Developer Mode
   ([README](../README.md#host-systems)).

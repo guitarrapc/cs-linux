@@ -20,7 +20,7 @@ public sealed partial class Machine
     {
         ulong n = _memory.Discard(addr, length);
         // On macOS the discard maps fresh pages there: the virtual machine's mapping follows.
-        if (n > 0) (_hvf ?? _smp?.AnyHvf)?.Remapped(addr, length);
+        if (n > 0) (_hv ?? _smp?.AnyHv)?.Remapped(addr, length);
         return n;
     }
 
