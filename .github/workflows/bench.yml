@@ -22,6 +22,10 @@ on:
         description: "Environment for cs-linux's runs, as NAME=VALUE pairs separated by spaces (e.g. an experiment switch)"
         type: string
         default: ""
+      cslinux_env_b:
+        description: "A second cs-linux JIT column with these NAME=VALUE pairs too, run in the same rounds (an A/B on one machine)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -109,6 +113,7 @@ jobs:
           DOTNET_ROWS: ${{ inputs.dotnet && '--dotnet' || '' }}
           NODE_ROWS: ${{ inputs.node && '--node' || '' }}
           CSLINUX_ENV: ${{ inputs.cslinux_env }}
+          CSLINUX_ENV_B: ${{ inputs.cslinux_env_b }}
         run: |
           echo "cs-linux $(git rev-parse --short HEAD)${CSLINUX_ENV:+ with $CSLINUX_ENV}" >> "$RUNNER_TEMP/versions"
           for kv in $CSLINUX_ENV; do
@@ -117,6 +122,13 @@ jobs:
               *) echo "::error::cslinux_env takes CSLINUX_NAME=VALUE pairs: $kv"; exit 1 ;;
             esac
           done
+          for kv in $CSLINUX_ENV_B; do
+            case "$kv" in
+              CSLINUX_*=*) ;;
+              *) echo "::error::cslinux_env_b takes CSLINUX_NAME=VALUE pairs: $kv"; exit 1 ;;
+            esac
+          done
+          export CSLINUX_B="$CSLINUX_ENV_B"
           {
             cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs || true)
             echo "## $(date -u +%Y-%m-%d), ${{ matrix.rid }}, $(nproc) cores${cpu:+ ($cpu)}"
