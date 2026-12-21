@@ -298,7 +298,11 @@ public readonly record struct GuestJitStats(bool Enabled, int Compiled, int Live
     /// <summary><see cref="GuestJit.BasicBlock"/>: guest instructions in the translated blocks.</summary>
     public long GuestInstructions { get; init; }
 
-    /// <summary><see cref="GuestJit.BasicBlock"/>: instructions translated code retired.</summary>
+    /// <summary>
+    /// <see cref="GuestJit.BasicBlock"/>: instructions translated code retired. On x64 hosts an
+    /// upper bound: a region charges the longest way through it at the blocks a loop comes back to
+    /// (CSLINUX_BBJIT_BUDGET=all and deterministic runs count each block's own).
+    /// </summary>
     public long NativeInstructions { get; init; }
 
     /// <summary><see cref="GuestJit.BasicBlock"/>: instructions the guest CPU's interpreter (kwemu) retired.</summary>
