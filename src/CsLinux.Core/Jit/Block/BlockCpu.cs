@@ -164,8 +164,8 @@ internal sealed unsafe partial class BlockCpu
     /// in one page (CSLINUX_BBJIT_PAGES=0), workers of the CPU's own (not a shared arena), and not
     /// with shadow runs. CSLINUX_BBJIT_LATEREGION=0: the dispatcher makes it, in Lookup.
     /// </summary>
-    /// <summary>CSLINUX_BBJIT_LATESHARED=1: late regions in an SMP guest's shared arena too (experiment).</summary>
-    private static readonly bool s_lateShared = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATESHARED") == "1";
+    /// <summary>Late regions in an SMP guest's shared arena too (CSLINUX_BBJIT_LATESHARED=0 turns them off there).</summary>
+    private static readonly bool s_lateShared = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATESHARED") != "0";
 
     private static readonly bool s_lateRegion = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATEREGION") != "0";
 
