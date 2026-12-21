@@ -2443,14 +2443,15 @@ internal sealed unsafe partial class BlockCpu
 
     /// <summary>
     /// How long a worker with nothing to do looks at the queues before it sleeps
-    /// (CSLINUX_BBJIT_POLL, microseconds; 0 sleeps at once): 500 µs with more than one worker and
-    /// one guest CPU, else none (the workers of an SMP guest's CPUs polling took the host CPUs from
-    /// the guest's: four parallel jobs under --cpus 4 ran twice as long). Blocks come in bursts; waking a sleeping worker is a futex call on the guest's
-    /// thread (about 6% of its time in an SDK `dotnet new`, which polling made 11% faster), and
-    /// with a spare host CPU a polling one takes the block without it.
+    /// (CSLINUX_BBJIT_POLL, microseconds; 0, the default, sleeps at once). Polling took host CPU
+    /// for nothing: on a cloud x64 box (4 CPUs, three workers) an SDK `dotnet new` + `build` used
+    /// 107-111 s of user CPU polling 500 µs, 53-55 s sleeping at once, and ran 39-41 s instead of
+    /// 43-45; two such machines side by side 42-47 s instead of 52-53 s (the workers of an SMP
+    /// guest's CPUs polling had already taken the host CPUs from the guest's: four parallel jobs
+    /// under --cpus 4 ran twice as long). Five node starts and a JSON run took a third less CPU in the same time.
     /// </summary>
     private long PollTicks => (int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_POLL"), out int us) && us >= 0
-        ? us : _nworkers!.Length > 1 && _shared == null ? 500 : 0) * Stopwatch.Frequency / 1_000_000;
+        ? us : 0) * Stopwatch.Frequency / 1_000_000;
 
     /// <summary>Workers polling the queues: while one is, a new block needs no signal (it looks again after it stops).</summary>
     private int _npolling;
