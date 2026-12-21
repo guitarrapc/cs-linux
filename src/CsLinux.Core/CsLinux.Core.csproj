@@ -11,6 +11,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="CsLinux.Tests" />
     <InternalsVisibleTo Include="cslinux" />
+    <InternalsVisibleTo Include="CsLinux.Fuzz" />
   </ItemGroup>
   <ItemGroup>
     <!-- The translated kernel, with the Wasm2Cs.Runtime it runs on (guitarrapc/linuxwasm2cs). -->

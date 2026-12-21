@@ -168,9 +168,10 @@ rounds: this host's slow memory phases, described below.)
   runs the block (three per guest CPU with four or more host CPUs on x64,
   two with one guest CPU on arm64, else one; `CSLINUX_BBJIT_WORKERS=<n>`
   sets the count, `CSLINUX_BBJIT_ASYNC=0` makes it on the guest's thread;
-  with more than one and one guest CPU, an idle worker polls the queue
-  for 500 µs before it sleeps, so the guest's thread
-  rarely has to wake one, `CSLINUX_BBJIT_POLL=<µs>` sets it), a block the CPU keeps coming back to
+  an idle worker sleeps at once: polling the queue for 500 µs first, as
+  it did, doubled the host CPU an SDK `dotnet new` + `build` took and
+  made it no faster, two machines side by side 10-20% slower;
+  `CSLINUX_BBJIT_POLL=<µs>` polls), a block the CPU keeps coming back to
   before it is made going to the front of their queue; IL blocks (those it refuses) are compiled on the
   thread pool, the busiest first. Until its native code is ready, a block
   runs on a first tier in cslinux: the integer instructions, branches,
@@ -404,7 +405,8 @@ it keeps a record that reproduces the disagreement without the workload:
   skips to the earliest timeout. An SMP recording replays the same under
   the JIT mode it was recorded with. Native code takes no kernel steps,
   so `--jit=none` passes the baton at other points.
-- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
+- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`; the
+  host's readers and the guest's syscalls are fuzzed too: [fuzzing.md](fuzzing.md)).
   A guest program writes 1-12 random instructions (integer data
   processing and flags, AdvSIMD and FP of any encoding, loads, stores and
   LSE atomics on a buffer) and a RET into an executable page, and runs

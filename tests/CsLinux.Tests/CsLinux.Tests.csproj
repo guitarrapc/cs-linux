@@ -22,6 +22,7 @@
     <None Include="Guest/smp" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/inject" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/fuzz" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/smc" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Oci/testdata/layer.tar.zst" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

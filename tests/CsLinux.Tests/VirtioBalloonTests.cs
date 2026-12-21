@@ -80,6 +80,39 @@ public sealed unsafe class VirtioBalloonTests
         Assert.NotEqual(0, host.Save(balloon).Status & 0x40);
     }
 
+    // Rings the host would follow with acquire and release accesses at addresses that are not
+    // aligned, which fault on arm64 (tests/CsLinux.Fuzz found it on an arm64 runner): refused.
+    [Theory]
+    [InlineData(Desc + 8, Avail, Used)]
+    [InlineData(Desc, Avail + 1, Used)]
+    [InlineData(Desc, Avail, Used + 2)]
+    public void MisalignedRingsAreRefused(ulong desc, ulong avail, ulong used)
+    {
+        using var mem = new LinearMemory(64);
+        var host = new VirtioHost(new LinearMemoryView(mem), () => { });
+        host.Add(new VirtioBalloon((a, l) => l));
+        Assert.Equal(-22, host.QueueSet(0, 2, Num, (long)desc, (long)avail, (long)used));
+        Assert.Equal(0, host.QueueSet(0, 2, Num, (long)Desc, (long)Avail, (long)Used));
+    }
+
+    // An available index more than a queue's size ahead is no driver's: the device needs a reset,
+    // rather than taking 65,535 chains for it.
+    [Fact]
+    public void MoreChainsThanTheQueueHoldsNeedAReset()
+    {
+        using var mem = new LinearMemory(64);
+        var host = new VirtioHost(new LinearMemoryView(mem), () => { });
+        var balloon = new VirtioBalloon((a, l) => l);
+        host.Add(balloon);
+        host.QueueSet(0, 2, Num, (long)Desc, (long)Avail, (long)Used);
+        host.SetStatus(0, 15);
+        Descriptor(mem, 0, 0x100000, 0x1000, 2, 0);
+        *(ushort*)(mem.Base + Avail + 2) = Num + 1;
+        host.Notify(0, 2);
+        Assert.Equal(0, balloon.Statistics.Reports);
+        Assert.NotEqual(0, host.Save(balloon).Status & 0x40);
+    }
+
     [Fact]
     public void TheCommandLineReportsAsKakujiDoes()
     {

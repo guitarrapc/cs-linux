@@ -457,6 +457,9 @@ internal sealed unsafe partial class BlockCpu
         bool write = !i.Load;
         ulong vpn = va >> 12;
         if ((va + (ulong)total - 1) >> 12 != vpn) return 0;
+        // LDAR and STLR at an address that is not aligned: kwemu's (the native code's too). Here they
+        // are the host's acquire and release accesses, which fault on an arm64 host there.
+        if (i.Excl == 2 && (va & (ulong)(bytes - 1)) != 0) return 0;
         ulong* e = (ulong*)(_s + L.Tlb + (int)(vpn & (L.TlbSets - 1)) * L.TlbEntry + (write ? 16 : 0));
         byte* p;
         if (e[0] == vpn) p = (byte*)(e[1] + (va & 0xfff));

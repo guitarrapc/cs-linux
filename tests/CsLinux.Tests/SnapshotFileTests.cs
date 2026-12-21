@@ -100,7 +100,8 @@ public sealed class SnapshotFileTests : IDisposable
 
     /// <summary>
     /// Read refuses a file whose header is not one WriteTo writes. A file that ends early is an
-    /// EndOfStreamException, and the others an InvalidDataException or, for JSON that is broken, a JsonException.
+    /// EndOfStreamException, and the others an InvalidDataException (also for JSON that is broken:
+    /// the CLI shows that as a message, not a stack trace).
     /// </summary>
     [Fact]
     public async Task ReadRefusesABrokenHeader()
@@ -119,7 +120,8 @@ public sealed class SnapshotFileTests : IDisposable
             ("another magic", [.. "not a snapshot at all, no"u8], typeof(InvalidDataException)),
             ("a header larger than a megabyte", Changed("padding", new string('a', 2 << 20)), typeof(InvalidDataException)),
             ("a header longer than the file", WithHeader("{\"version\":1}"u8.ToArray(), [])[..(Magic.Length + 10)], typeof(EndOfStreamException)),
-            ("a header that is not JSON", WithHeader("{\"version\":"u8.ToArray(), memory), typeof(JsonException)),
+            ("a header that is not JSON", WithHeader("{\"version\":"u8.ToArray(), memory), typeof(InvalidDataException)),
+            ("a header of another shape", WithHeader("{\"version\":null}"u8.ToArray(), memory), typeof(InvalidDataException)),
             ("another version", Changed("version", 99), typeof(InvalidDataException)),
             ("a negative number of runs", Changed("runs", -1), typeof(InvalidDataException)),
             ("more runs than the file has", Changed("runs", runs + 1), typeof(EndOfStreamException)),
@@ -132,6 +134,48 @@ public sealed class SnapshotFileTests : IDisposable
             Assert.True(e is not null && kind.IsInstanceOfType(e), $"{what}: {e?.GetType().Name}: {e?.Message}, want {kind.Name}");
         }
         Assert.NotNull(MachineSnapshot.Read(new MemoryStream(Changed("version", header["version"]!.GetValue<int>()))));
+    }
+
+    /// <summary>
+    /// A run's size comes from the file: one that claims more than the file holds is refused
+    /// before its memory is allocated, so that a small file cannot make Read take gigabytes
+    /// (found by tests/CsLinux.Fuzz). A file read from a stream that cannot seek allocates as the
+    /// data arrives.
+    /// </summary>
+    [Fact]
+    public async Task ReadAllocatesNoMoreThanTheFileHolds()
+    {
+        byte[] good = await SnapshotFileAsync();
+        var (header, _) = HeaderOf(good);
+        var h = header.DeepClone().AsObject();
+        h["runs"] = 1;
+        var run = new byte[16 + 4096];
+        BinaryPrimitives.WriteUInt64LittleEndian(run, 0);
+        // All of the machine's memory in one run, of which the file holds a page.
+        BinaryPrimitives.WriteUInt64LittleEndian(run.AsSpan(8), Math.Min(header["memoryBytes"]!.GetValue<ulong>(), int.MaxValue / 4096 * 4096UL));
+        var file = WithHeader(JsonSerializer.SerializeToUtf8Bytes(h), run);
+        foreach (var (what, stream) in new (string, Func<Stream>)[] { ("seekable", () => new MemoryStream(file)), ("not seekable", () => new BufferedStream(new NoSeek(file))) })
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            Assert.ThrowsAny<EndOfStreamException>(() => MachineSnapshot.Read(stream()));
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(allocated < 64 << 20, $"{what}: Read allocated {allocated >> 20} MiB for a file of {file.Length} bytes");
+        }
+    }
+
+    private sealed class NoSeek(byte[] data) : Stream
+    {
+        private readonly MemoryStream _in = new(data);
+        public override int Read(byte[] buffer, int offset, int count) => _in.Read(buffer, offset, count);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     /// <summary>

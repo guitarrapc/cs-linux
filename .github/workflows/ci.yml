@@ -72,6 +72,10 @@ jobs:
             b=$(alone/cslinux --jit=none --timeout 300 -v "$PWD/tests/CsLinux.Tests/Guest:/g:ro" -c "/g/$p" 2>&1)
             [ "$a" = "$b" ] || { echo "::error::Guest/$p under CSLINUX_INTERP=decoded differs from kwemu"; diff <(echo "$b") <(echo "$a") | head -20; exit 1; }
           done
+      - name: Syscall fuzz in the guest (3 fixed seeds; compat.yml runs new ones daily)
+        # tests/CsLinux.Tests/Guest/sysfuzz.c: random syscalls on a share, sockets and devices; the
+        # host must stay up, end in time and keep what is outside the share. About 10 s.
+        run: scripts/sys-fuzz.sh alone/cslinux 1 3 20000
       - name: Publish (ReadyToRun)
         run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out
       - name: Smoke test
@@ -81,6 +85,10 @@ jobs:
       - name: Test (decoded-form interpreter)
         # The machines the tests boot (GuestJit.None) on CSLINUX_INTERP=decoded instead of kwemu.
         run: CSLINUX_INTERP=decoded dotnet test tests/CsLinux.Tests -c Release --no-build
+      - name: Fuzz the host's readers (10 s a target; compat.yml runs 3 minutes a target daily)
+        # tests/CsLinux.Fuzz: image files, snapshot files and what the guest sends the host, mutated
+        # from seeds; a failing input is printed (base64) with how to replay it.
+        run: dotnet run -c Release --project tests/CsLinux.Fuzz -- run all --seconds 80 --seed 1 --out fuzz-out
 
   # The samples build, the playground runs C# and Go programs in its sandboxes, and AspNetCoreDatabases
   # serves from Valkey and PostgreSQL in machines, with their data kept over a restart.

@@ -138,15 +138,51 @@ internal sealed unsafe partial class BlockCpu
     private readonly byte[] _counts = new byte[1 << CountBits];
     private readonly List<ushort> _filled = [];
 
-    // Region's and Cycle's collections (this CPU's thread only), kept between calls.
-    private readonly List<(ulong Vpn, ulong Lin)> _regionPages = [];
-    private readonly List<(ulong Pc, Insn[] Code)> _regionMore = [];
-    private readonly Queue<(ulong Pc, Insn[] Code)> _regionQueue = new();
-    private readonly HashSet<ulong> _regionSeen = [];
-    private readonly List<(ulong Pc, Insn[] Code)> _cycleNodes = [];
-    private readonly Dictionary<ulong, int> _cycleIndex = [];
-    private readonly List<(int From, int To)> _cycleEdges = [];
-    private readonly HashSet<ulong> _cycle = [];
+    /// <summary>Region's and Cycle's collections, kept between calls by the thread that makes regions.</summary>
+    private sealed class RegionScratch
+    {
+        public readonly List<(ulong Vpn, ulong Lin)> Pages = [];
+        public readonly List<(ulong Pc, Insn[] Code)> More = [];
+        public readonly Queue<(ulong Pc, Insn[] Code)> Queue = new();
+        public readonly HashSet<ulong> Seen = [];
+        public readonly List<(ulong Pc, Insn[] Code)> Nodes = [];
+        public readonly Dictionary<ulong, int> Index = [];
+        public readonly List<(int From, int To)> Edges = [];
+        public readonly HashSet<ulong> Cycle = [];
+    }
+
+    /// <summary>The dispatcher's (this CPU's thread).</summary>
+    private readonly RegionScratch _scratch = new();
+
+    /// <summary>A native worker's (<see cref="s_lateRegion"/>).</summary>
+    [ThreadStatic] private static RegionScratch? t_scratch;
+
+    /// <summary>
+    /// CSLINUX_BBJIT_LATEREGION=1: the native worker makes a block's region (<see cref="Region"/>)
+    /// before it compiles it, not the dispatcher when it translates the block; the dispatcher takes
+    /// the region in when it first finds the code ready (<see cref="TakeLate"/>). Only for regions
+    /// in one page (CSLINUX_BBJIT_PAGES=0), workers of the CPU's own (not a shared arena), and not
+    /// with shadow runs.
+    /// </summary>
+    private static readonly bool s_lateRegion = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATEREGION") == "1";
+
+    /// <summary>
+    /// The pcs the dispatcher translated, for a worker's <see cref="Region"/> (which cannot read
+    /// <see cref="_byPc"/>): direct-mapped by pc, never cleared. A pc wrongly taken as known or
+    /// not only changes the region's shape. Made only with the switch on (512 KB).
+    /// </summary>
+    private readonly ulong[]? _known = s_lateRegion ? NewKnown() : null;
+
+    private const int KnownBits = 16;
+
+    private static ulong[] NewKnown()
+    {
+        var t = new ulong[1 << KnownBits];
+        Array.Fill(t, ulong.MaxValue);
+        return t;
+    }
+
+    private static int KnownIndex(ulong pc) => (int)((pc >> 2) * 0x9E3779B97F4A7C15UL >> (64 - KnownBits));
 
     /// <summary>
     /// A bit per page of guest memory: set once the write TLB took the page (<see cref="SetTlb"/>),
@@ -175,7 +211,7 @@ internal sealed unsafe partial class BlockCpu
         public int Translated, Refused, Dropped, Resets, Misses;
         public long GuestInsns, Native, Kwemu, Guards;
         public long TlbFullClears, TlbClears;
-        public long FirstTier, ColdWaiting, PgdReturns, Restored, Parked, Unparked, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext;
+        public long FirstTier, ColdWaiting, PgdReturns, Restored, Parked, Unparked, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext, LateDropped, LateTaken;
     }
 
     private struct JumpEntry
@@ -314,6 +350,13 @@ internal sealed unsafe partial class BlockCpu
         public bool Shadowed;
         /// <summary>The <see cref="_resetGen"/> it was made in: the native worker drops it after a reset.</summary>
         public int ResetGen;
+        /// <summary>
+        /// Its region is made by the native worker (<see cref="s_lateRegion"/>), and the dispatcher
+        /// has not taken it in yet (<see cref="TakeLate"/>).
+        /// </summary>
+        public bool Late;
+        /// <summary>The words the worker made the region's other blocks from (<see cref="Late"/>).</summary>
+        public (ulong Pc, uint[] Words)[]? LateWords;
     }
 
     private const ulong Dead = ulong.MaxValue;
@@ -452,7 +495,7 @@ internal sealed unsafe partial class BlockCpu
             Console.Error.WriteLine($"bbjit: gc last gen{gi.Generation} heap {gi.HeapSizeBytes >> 20} MB (loh {gi.GenerationInfo[3].SizeAfterBytes >> 20} MB) committed {gi.TotalCommittedBytes >> 20} MB load {gi.MemoryLoadBytes >> 20}/{gi.HighMemoryLoadThresholdBytes >> 20} MB available {gi.TotalAvailableMemoryBytes >> 20} MB");
         }
         if (s_trace) Console.Error.WriteLine($"bbjit: guards {_c.Guards} unlinks " + string.Join(' ', _unlinks.Select(kv => $"{kv.Key} {kv.Value}")));
-        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} parked {_c.Parked} unparked {_c.Unparked} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted}");
+        if (s_trace) Console.Error.WriteLine($"bbjit: {(BlockEmitter.s_count ? $"entries {*(long*)(_s + L.Entries)} loops {*(long*)(_s + L.Entries + 8)} out-other {*(long*)(_s + L.Entries + 16)} out-dyn {*(long*)(_s + L.Entries + 24)} out-cond {*(long*)(_s + L.Entries + 32)} out-bl {*(long*)(_s + L.Entries + 40)} " : "")}calls {_c.Calls} next {_c.ExitNext} kwemu-exits {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls} waiting {_c.ColdWaiting} pgd-returns {_c.PgdReturns} restored {_c.Restored} parked {_c.Parked} unparked {_c.Unparked} kwemu-calls {_c.KwemuCalls} native {_c.Native} interp {_c.Kwemu} first-tier {_c.FirstTier} resets {_c.Resets} misses {_c.Misses} tlb-clears {_c.TlbClears} full {_c.TlbFullClears} translated {_c.Translated} x64 {_c.Native2} adopted {_c.Adopted} late-taken {_c.LateTaken} late-dropped {_c.LateDropped}");
         if (s_shadow) Console.Error.WriteLine($"bbjit: shadow runs {ShadowRuns} divergences {Divergences}{(_quarantine is { Count: > 0 } q ? " quarantined " + string.Join(' ', q.Select(p => p.ToString("x"))) : "")}");
         StopNative();
         JitCrash.Unregister(_crashSlot);
@@ -579,6 +622,16 @@ internal sealed unsafe partial class BlockCpu
                 // Made but not ready yet (queued for native code): kwemu runs it meanwhile.
                 if (b != null) _c.ColdWaiting++;
                 if (!Cold(cpu, regs, ref left, out uint ev)) return ev;
+                continue;
+            }
+            if (b.Late && !TakeLate(b))
+            {
+                // Translated again at the next lookup, from the page as it is now (a block that
+                // is out of its page's lists already is still found by pc, and run again if its
+                // page holds what it held: Lookup).
+                if (_byPc.TryGetValue(b.Pc, out var cur) && cur == b) _byPc.Remove(b.Pc);
+                Forget(b);
+                _c.LateDropped++;
                 continue;
             }
             int ji = JumpIndex(_pc);
@@ -1518,7 +1571,8 @@ internal sealed unsafe partial class BlockCpu
             p.Blocks.Add(nb);
             nb.Page = p;
             Mark(p, lin, pc, code.Length);
-            if (!s_verifyBlocksOnly) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
+            if (s_lateRegion && !s_verifyBlocksOnly && _nc != null && s_async && !_nc.Shared && !s_shadow && MaxRegionPages == 0) nb.Late = true;
+            else if (!s_verifyBlocksOnly) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
             if (s_shadow && nb.More != null) nb.MoreWords = Array.ConvertAll(nb.More, m => (m.Pc, Array.ConvertAll(m.Code, i => i.W)));
             // Verify runs only what writes no memory: a region's other blocks too.
             if (nb.More != null && !Array.TrueForAll(nb.More, m => Array.TrueForAll(m.Code, i => !i.Stores && i.Op != Op.Svc))) nb.Pure = false;
@@ -1576,6 +1630,7 @@ internal sealed unsafe partial class BlockCpu
         nb.VP = page;
         if (nb.Pages == null) nb.Cell = page.Cell;
         _byPc[pc] = nb;
+        if (_known != null) Volatile.Write(ref _known[KnownIndex(pc)], pc);
         Cache(nb);
         return nb;
     }
@@ -1643,6 +1698,11 @@ internal sealed unsafe partial class BlockCpu
     private bool TryNative(Block b)
     {
         if (_nc == null) return false;
+        if (b.Late && b.LateWords == null)
+        {
+            b.More = Region(0, b.Pc, b.Lin, b.Code!, out _, worker: true);
+            b.LateWords = b.More == null ? [] : Array.ConvertAll(b.More, m => (m.Pc, Array.ConvertAll(m.Code, i => i.W)));
+        }
         (ulong Pc, Insn[] Code)[] blocks = [(b.Pc, b.Code!), .. b.More ?? []];
         if (!(NativeCode.IsArm64 ? Arm64Emitter.Handles(blocks, out uint refused) : NativeEmitter.Handles(blocks, out refused)))
         {
@@ -1667,6 +1727,28 @@ internal sealed unsafe partial class BlockCpu
         // Last: the dispatcher runs the code once it sees it ready (volatile: the rest before).
         b.Ready = true;
         Interlocked.Increment(ref _c.Native2);
+        return true;
+    }
+
+    /// <summary>
+    /// Takes in the region a worker made for b (<see cref="Block.Late"/>), before its code first
+    /// runs: false if the words it was made from are not in the page any more (a store the page's
+    /// protection did not see: the lines were not marked yet). Then marks them, as
+    /// <see cref="Lookup"/> does for a region it makes itself.
+    /// </summary>
+    private bool TakeLate(Block b)
+    {
+        b.Late = false;
+        if (b.Page == null) return false;
+        var words = b.LateWords ?? [];
+        foreach (var (mpc, w) in words)
+            if (!new ReadOnlySpan<uint>(_base + b.Lin + (mpc & 0xfff), w.Length).SequenceEqual(w)) return false;
+        foreach (var (mpc, w) in words)
+        {
+            Mark(b.Page, b.Lin, mpc, w.Length);
+            _c.GuestInsns += w.Length;
+        }
+        if (words.Length > 0) _c.LateTaken++;
         return true;
     }
 
@@ -1816,14 +1898,16 @@ internal sealed unsafe partial class BlockCpu
     /// (and fall-throughs) reach and that have run (they are translated, or counted half way), so that
     /// a loop over them runs in one method with the guest registers in locals.
     /// </summary>
-    private (ulong Pc, Insn[] Code)[]? Region(ulong cpu, ulong pc, ulong lin, Insn[] code, out (ulong Vpn, ulong Lin)[]? pages)
+    private (ulong Pc, Insn[] Code)[]? Region(ulong cpu, ulong pc, ulong lin, Insn[] code, out (ulong Vpn, ulong Lin)[]? pages, bool worker = false)
     {
-        // The collections are this CPU's own, kept from one region to the next (a region is made
-        // for each block translated: new ones made several objects each time).
-        var other = _regionPages;
-        var more = _regionMore;
-        var queue = _regionQueue;
-        var seen = _regionSeen;
+        var sc = worker ? t_scratch ??= new RegionScratch() : _scratch;
+        // The collections are the thread's own, kept from one region to the next (a region is made
+        // for each block translated: new ones made several objects each time). A worker's region
+        // stays in the block's page: FetchPage is the dispatcher's.
+        var other = sc.Pages;
+        var more = sc.More;
+        var queue = sc.Queue;
+        var seen = sc.Seen;
         other.Clear();
         more.Clear();
         queue.Clear();
@@ -1835,7 +1919,7 @@ internal sealed unsafe partial class BlockCpu
         // A block that branches back in its page ends a loop (its latch): the region takes the loop.
         ulong top = pc + 4 * (ulong)(code.Length - 1) + (ulong)code[^1].Off;
         var cycle = s_loopRegions && code[^1] is { Op: Op.B or Op.BCond or Op.CB or Op.TB } last && A64.Bits(last.W, 31, 31) == 0 | last.Op != Op.B
-            && last.Off <= 0 && top >> 12 == pc >> 12 ? Cycle(pc, lin, code, top) : null;
+            && last.Off <= 0 && top >> 12 == pc >> 12 ? Cycle(pc, lin, code, top, sc) : null;
         while (queue.TryDequeue(out var blk))
         {
             int nn = Successors(blk.Pc, blk.Code, next);
@@ -1849,10 +1933,12 @@ internal sealed unsafe partial class BlockCpu
                 // the threshold one after another (the first one an iteration reaches before the
                 // others), and each took the next as known, which made one region of each block
                 // and a region entry, with the registers it keeps apart, at every block of the loop.
-                if (cycle?.Contains(t) != true && (_byPc.ContainsKey(t) || _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))] < _threshold / 2)) continue;
+                if (cycle?.Contains(t) != true && ((worker ? Volatile.Read(ref _known![KnownIndex(t)]) == t : _byPc.ContainsKey(t))
+                    || Volatile.Read(ref _counts[(int)((t * 0x9E3779B97F4A7C15UL) >> (64 - CountBits))]) < _threshold / 2)) continue;
                 ulong tlin = lin;
                 if (t >> 12 != pc >> 12)
                 {
+                    if (worker) continue;
                     int known = -1;
                     for (int q = 0; q < other.Count; q++)
                         if (other[q].Vpn == t >> 12) known = q;
@@ -1921,12 +2007,12 @@ internal sealed unsafe partial class BlockCpu
     /// <see cref="MaxRegionBlocks"/> it reaches; null if none. Only those between: the loop's body
     /// as compilers lay it out, and few blocks to decode for each block that ends a loop.
     /// </summary>
-    private HashSet<ulong>? Cycle(ulong pc, ulong lin, Insn[] code, ulong top)
+    private HashSet<ulong>? Cycle(ulong pc, ulong lin, Insn[] code, ulong top, RegionScratch sc)
     {
         // The blocks reached, and the edges between them, breadth first.
-        var nodes = _cycleNodes;
-        var index = _cycleIndex;
-        var edges = _cycleEdges;
+        var nodes = sc.Nodes;
+        var index = sc.Index;
+        var edges = sc.Edges;
         nodes.Clear();
         index.Clear();
         edges.Clear();
@@ -1964,7 +2050,7 @@ internal sealed unsafe partial class BlockCpu
             foreach (var (from, to) in edges)
                 if (reaches[to] && !reaches[from]) changed = reaches[from] = true;
         }
-        var cycle = _cycle;
+        var cycle = sc.Cycle;
         cycle.Clear();
         for (int i = 1; i < nodes.Count; i++)
             if (reaches[i]) cycle.Add(nodes[i].Pc);
@@ -2339,7 +2425,7 @@ internal sealed unsafe partial class BlockCpu
     private readonly SemaphoreSlim _nsignal = new(0);
     /// <summary>Held (shared) while a worker makes code, and (alone) by <see cref="Reset"/>.</summary>
     private readonly ReaderWriterLockSlim _nlock = new();
-    private Thread[]? _nworkers;
+    private readonly List<Thread> _nthreads = [];
     private volatile bool _nstop;
     /// <summary>Workers about to wait or waiting: only then does a new block signal one.</summary>
     private int _nidle;
@@ -2363,31 +2449,78 @@ internal sealed unsafe partial class BlockCpu
     private void NativeEnqueue(Block b, bool hot = false)
     {
         (hot ? _nhot : _nqueue).Enqueue(b);
-        if (_nworkers == null)
+        if (_nmax == 0)
         {
-            _nworkers = new Thread[NativeWorkers];
-            for (int i = 0; i < _nworkers.Length; i++)
-            {
-                _nworkers[i] = new Thread(NativeWork) { IsBackground = true, Name = "bbjit native" };
-                _nworkers[i].Start();
-            }
+            _nmax = NativeWorkers;
+            _npoll = PollTicks;
         }
         // A release on every block contends with the workers for the semaphore's lock: only for
         // an idle one. The enqueue above is interlocked, so this read comes after it (a worker's
         // side is the increment below and its second look at the queue).
         if (Volatile.Read(ref _npolling) == 0 && Volatile.Read(ref _nidle) > 0) _nsignal.Release();
+        // No worker free to take it: start the missing ones (blocks come in bursts; a worker that
+        // has had nothing to do for a while exits, NativeWork). Read after the enqueue, as a
+        // leaving worker's count.
+        else if (Volatile.Read(ref _npolling) == 0)
+        {
+            Volatile.Write(ref _nbusyAt, Environment.TickCount64);
+            // All at the first block (a guest's first code comes in a burst); later one at a time,
+            // for code that comes after the workers left.
+            int live = Volatile.Read(ref _nlive), want = _nstarted ? live + 1 : _nmax;
+            if (live < _nmax && Interlocked.CompareExchange(ref _nlive, want, live) == live)
+            {
+                _nstarted = true;
+                for (int i = live; i < want; i++) StartNativeWorker();
+            }
+        }
+    }
+
+    /// <summary>Workers running or starting (<see cref="NativeWorkers"/> at most, one more briefly).</summary>
+    private int _nlive;
+    /// <summary>NativeWorkers and PollTicks, read at the first block.</summary>
+    private int _nmax;
+    private long _npoll;
+    private bool _nstarted;
+
+    /// <summary>
+    /// How long the workers wait with less to do than they are before one exits
+    /// (CSLINUX_BBJIT_IDLE_MS, 2 s): all but one go once no block has found every worker busy for
+    /// that long, the last once no block came at all. A guest that runs code it has translated
+    /// keeps no threads for translating.
+    /// </summary>
+    private static readonly long s_nidleMs =
+        int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_IDLE_MS"), out int ms) && ms > 0 ? ms : 2000;
+
+    /// <summary>When (Environment.TickCount64) a block last found no worker free, and a worker last took one.</summary>
+    private long _nbusyAt, _ntookAt;
+
+    private void StartNativeWorker()
+    {
+        var t = new Thread(NativeWork) { IsBackground = true, Name = "bbjit native" };
+        lock (_nthreads)
+        {
+            if (_nstop)
+            {
+                Interlocked.Decrement(ref _nlive);
+                return;
+            }
+            _nthreads.RemoveAll(w => (w.ThreadState & System.Threading.ThreadState.Stopped) != 0);
+            _nthreads.Add(t);
+            t.Start();
+        }
     }
 
     /// <summary>
     /// How long a worker with nothing to do looks at the queues before it sleeps
-    /// (CSLINUX_BBJIT_POLL, microseconds; 0 sleeps at once): 500 µs with more than one worker and
-    /// one guest CPU, else none (the workers of an SMP guest's CPUs polling took the host CPUs from
-    /// the guest's: four parallel jobs under --cpus 4 ran twice as long). Blocks come in bursts; waking a sleeping worker is a futex call on the guest's
-    /// thread (about 6% of its time in an SDK `dotnet new`, which polling made 11% faster), and
-    /// with a spare host CPU a polling one takes the block without it.
+    /// (CSLINUX_BBJIT_POLL, microseconds; 0, the default, sleeps at once). Polling took host CPU
+    /// for nothing: on a cloud x64 box (4 CPUs, three workers) an SDK `dotnet new` + `build` used
+    /// 107-111 s of user CPU polling 500 µs, 53-55 s sleeping at once, and ran 39-41 s instead of
+    /// 43-45; two such machines side by side 42-47 s instead of 52-53 s (the workers of an SMP
+    /// guest's CPUs polling had already taken the host CPUs from the guest's: four parallel jobs
+    /// under --cpus 4 ran twice as long). Five node starts and a JSON run took a third less CPU in the same time.
     /// </summary>
     private long PollTicks => (int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_POLL"), out int us) && us >= 0
-        ? us : _nworkers!.Length > 1 && _shared == null ? 500 : 0) * Stopwatch.Frequency / 1_000_000;
+        ? us : 0) * Stopwatch.Frequency / 1_000_000;
 
     /// <summary>Workers polling the queues: while one is, a new block needs no signal (it looks again after it stops).</summary>
     private int _npolling;
@@ -2417,7 +2550,7 @@ internal sealed unsafe partial class BlockCpu
 
     private void NativeWork()
     {
-        long poll = PollTicks;
+        long poll = _npoll;
         while (true)
         {
             if (_nqueue.IsEmpty && _nhot.IsEmpty && !Poll(poll))
@@ -2427,10 +2560,21 @@ internal sealed unsafe partial class BlockCpu
                 // timeout only bounds the cost of a missed signal, which the protocol rules out.
                 if (_nqueue.IsEmpty && _nhot.IsEmpty) _nsignal.Wait(100);
                 Interlocked.Decrement(ref _nidle);
+                if (_nstop) return;
+                // Nothing came (a signal can be left from a block another worker took).
+                if (_nqueue.IsEmpty && _nhot.IsEmpty && Quiet())
+                {
+                    // Leave; a block queued after this count was seen starts another
+                    // (NativeEnqueue), and one queued before it is seen here.
+                    Interlocked.Decrement(ref _nlive);
+                    if (_nqueue.IsEmpty && _nhot.IsEmpty) return;
+                    Interlocked.Increment(ref _nlive);
+                }
             }
             if (_nstop) return;
             while (_nhot.TryDequeue(out var b) || _nqueue.TryDequeue(out b))
             {
+                Volatile.Write(ref _ntookAt, Environment.TickCount64);
                 if (_nstop) return;
                 if (b.Gen == Dead || _machine.Exited || Interlocked.Exchange(ref b.Claimed, 1) != 0) continue;
                 bool made, live;
@@ -2454,13 +2598,26 @@ internal sealed unsafe partial class BlockCpu
         }
     }
 
+    /// <summary>Whether a worker waiting with nothing to do is one too many (<see cref="s_nidleMs"/>).</summary>
+    private bool Quiet()
+    {
+        long now = Environment.TickCount64;
+        return now - Volatile.Read(ref _nbusyAt) > s_nidleMs
+            && (Volatile.Read(ref _nlive) > 1 || now - Volatile.Read(ref _ntookAt) > s_nidleMs);
+    }
+
     /// <summary>Stops the native worker (before the arena goes).</summary>
     private void StopNative()
     {
-        if (_nworkers == null) return;
-        _nstop = true;
-        _nsignal.Release(_nworkers.Length);
-        foreach (var t in _nworkers) t.Join();
+        Thread[] threads;
+        lock (_nthreads)
+        {
+            _nstop = true;
+            threads = [.. _nthreads];
+        }
+        if (threads.Length == 0) return;
+        _nsignal.Release(threads.Length);
+        foreach (var t in threads) t.Join();
     }
 
     /// <summary>Threads of the pool that compile at once.</summary>
