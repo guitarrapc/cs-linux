@@ -164,6 +164,9 @@ internal sealed unsafe partial class BlockCpu
     /// in one page (CSLINUX_BBJIT_PAGES=0), workers of the CPU's own (not a shared arena), and not
     /// with shadow runs. CSLINUX_BBJIT_LATEREGION=0: the dispatcher makes it, in Lookup.
     /// </summary>
+    /// <summary>CSLINUX_BBJIT_LATESHARED=1: late regions in an SMP guest's shared arena too (experiment).</summary>
+    private static readonly bool s_lateShared = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATESHARED") == "1";
+
     private static readonly bool s_lateRegion = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATEREGION") != "0";
 
     /// <summary>
@@ -1591,7 +1594,7 @@ internal sealed unsafe partial class BlockCpu
             p.Blocks.Add(nb);
             nb.Page = p;
             Mark(p, lin, pc, code.Length);
-            if (s_lateRegion && !s_verifyBlocksOnly && _nc != null && s_async && !_nc.Shared && !s_shadow && MaxRegionPages == 0)
+            if (s_lateRegion && !s_verifyBlocksOnly && _nc != null && s_async && (!_nc.Shared || s_lateShared) && !s_shadow && MaxRegionPages == 0)
             {
                 nb.Late = true;
                 _known ??= NewKnown();
@@ -1729,7 +1732,7 @@ internal sealed unsafe partial class BlockCpu
             // The words were read after the blocks were decoded: a block they do not decode to
             // the same way (a store between) leaves the region with the head alone.
             foreach (var (mpc, n, w) in b.LateWords)
-                if (!SameBlock(Scan(w, false, mpc), b.More!, mpc))
+                if (!SameBlock(Scan(w, _shared != null, mpc), b.More!, mpc))
                 {
                     b.More = null;
                     b.LateWords = [];
