@@ -93,6 +93,17 @@ display and a GPU (compat.yml).
   kernel's memory accesses are checked, so memory that is no kernel's
   ends the machine, not the host.
 
+- On an arm64 host, a virtqueue whose rings the driver put at addresses
+  that are not aligned made the host's acquire read of the ring's index
+  fault (an alignment fault, reported as a `NullReferenceException`):
+  rings must now be aligned as virtio requires (descriptors 16, available
+  2, used 4), else the queue is refused. An available index more than a
+  queue's size ahead now makes the device need a reset instead of taking
+  up to 65,535 chains. The same review found the first tier running a
+  guest's LDAR or STLR at an address that is not aligned as the host's
+  acquire or release access, which faults on arm64 too: those go to kwemu
+  now, as the native code's do.
+
 The syscall fuzzer has found nothing in the host yet. What it shows, by
 design and as in go-linux: a guest's root user can set any mode bits on
 files of a writable share, setuid and setgid included, and fill the
