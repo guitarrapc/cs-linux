@@ -70,6 +70,9 @@ internal enum Mode : byte
 }
 
 /// <summary>A decoded guest instruction: the operation, and the fields of loads, stores and branches.</summary>
+// Auto layout: the fields sorted by size take 64 bytes, where their order here took 80 (padding
+// after the byte fields). Nothing reads an Insn as bytes.
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
 internal struct Insn
 {
     public uint W;

@@ -49,6 +49,12 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Any shadow runs: blocks keep their words for bundles.</summary>
     private static readonly bool s_shadow = s_verifyEnv is "1" or "blocks" or "regions" or "all" || SampleEvery(s_verifyEnv) > 0;
 
+    /// <summary>
+    /// Shadow runs compare kwemu running as many instructions as the budget says the translated
+    /// run took: every block charges its own (<see cref="NativeEmitter.BudgetCharges"/>).
+    /// </summary>
+    internal static bool ExactBudget => s_deterministic || s_shadow;
+
     /// <summary>CSLINUX_BBJIT_VERIFY=1: blocks are translated alone, not in regions.</summary>
     private static readonly bool s_verifyBlocksOnly = s_verifyEnv is "1" or "blocks";
 

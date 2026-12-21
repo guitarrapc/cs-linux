@@ -158,20 +158,21 @@ internal sealed unsafe partial class BlockCpu
     [ThreadStatic] private static RegionScratch? t_scratch;
 
     /// <summary>
-    /// CSLINUX_BBJIT_LATEREGION=1: the native worker makes a block's region (<see cref="Region"/>)
+    /// The native worker makes a block's region (<see cref="Region"/>)
     /// before it compiles it, not the dispatcher when it translates the block; the dispatcher takes
     /// the region in when it first finds the code ready (<see cref="TakeLate"/>). Only for regions
     /// in one page (CSLINUX_BBJIT_PAGES=0), workers of the CPU's own (not a shared arena), and not
-    /// with shadow runs.
+    /// with shadow runs. CSLINUX_BBJIT_LATEREGION=0: the dispatcher makes it, in Lookup.
     /// </summary>
-    private static readonly bool s_lateRegion = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATEREGION") == "1";
+    private static readonly bool s_lateRegion = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATEREGION") != "0";
 
     /// <summary>
     /// The pcs the dispatcher translated, for a worker's <see cref="Region"/> (which cannot read
     /// <see cref="_byPc"/>): direct-mapped by pc, never cleared. A pc wrongly taken as known or
-    /// not only changes the region's shape. Made only with the switch on (512 KB).
+    /// not only changes the region's shape. Made at the first late region (512 KB), before a
+    /// worker can read it.
     /// </summary>
-    private readonly ulong[]? _known = s_lateRegion ? NewKnown() : null;
+    private ulong[]? _known;
 
     private const int KnownBits = 16;
 
@@ -355,8 +356,12 @@ internal sealed unsafe partial class BlockCpu
         /// has not taken it in yet (<see cref="TakeLate"/>).
         /// </summary>
         public bool Late;
-        /// <summary>The words the worker made the region's other blocks from (<see cref="Late"/>).</summary>
-        public (ulong Pc, uint[] Words)[]? LateWords;
+        /// <summary>
+        /// The region's other blocks (<see cref="Late"/>): their instructions, and the words the
+        /// worker read for them, which run on past the block where <see cref="Mark"/>'s lines do
+        /// (an exclusive load's translation looks at the 16 after: <see cref="Rerunnable"/>).
+        /// </summary>
+        public (ulong Pc, int N, uint[] Words)[]? LateWords;
     }
 
     private const ulong Dead = ulong.MaxValue;
@@ -482,7 +487,7 @@ internal sealed unsafe partial class BlockCpu
         NativeEmitter.WriteCounts();
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
-                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{_coldWords.GetValueOrDefault(pc, "?")}]");
+                Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(_coldWords.TryGetValue(pc, out var w) ? $"{w.Item1:x8} {w.Item2:x8} {w.Item3:x8} {w.Item4:x8} {w.Item5:x8} {w.Item6:x8}" : "?")}]");
         if (s_trace && _nc != null && NativeCode.IsArm64) Console.Error.WriteLine($"bbjit: arm64 sites {_nc.SiteCount} linked {_nc.Links} far {_nc.FarLinks}");
         else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 {(BlockEmitter.s_count ? $"static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} " : "")}sites {_nc.SiteCount} linked {_nc.Links} unaligned {_nc.UnalignedLinks} guards {_nc.UnalignedGuards}");
         if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
@@ -708,8 +713,10 @@ internal sealed unsafe partial class BlockCpu
                     }
                     break;
                 case Exit.Budget:
-                    // The block is longer than the budget left: kwemu runs what fits.
-                    if (left != 0 && left < (ulong)b.N && !Cold(cpu, regs, ref left, out uint ev)) return ev;
+                    // The block charges more than the budget left (its own instructions, or on x64 a
+                    // way on through others, NativeEmitter.BudgetCharges): the first tier or kwemu
+                    // runs what fits, so the slice goes on to its end.
+                    if (left != 0 && !Cold(cpu, regs, ref left, out uint ev)) return ev;
                     break;
                 case Exit.Syscall:
                     StoreRegs(regs);
@@ -779,7 +786,10 @@ internal sealed unsafe partial class BlockCpu
     {
         ref int cc = ref CollectionsMarshal.GetValueRefOrAddDefault(_coldHist, _pc, out bool had);
         cc++;
-        if (!had) _coldWords[_pc] = string.Join(' ', Enumerable.Range(0, 6).Select(k => Le32(lin + (_pc & 0xfff) + 4 * (ulong)k).ToString("x8")));
+        // The words as numbers: formatting them here allocated a string for every new pc, which
+        // made a traced run's collections (that the trace reports) much more frequent.
+        ulong at = lin + (_pc & 0xfff);
+        if (!had) _coldWords[_pc] = (Le32(at), Le32(at + 4), Le32(at + 8), Le32(at + 12), Le32(at + 16), Le32(at + 20));
     }
 
     private bool Cold(ulong cpu, ulong regs, ref ulong left, out uint ev)
@@ -1054,6 +1064,8 @@ internal sealed unsafe partial class BlockCpu
     private readonly Dictionary<long, List<(VPage Vp, uint Flushed, int Age)>> _spaces = [];
     /// <summary>The pages checked in the loaded address space's turn (and those taken on, by age).</summary>
     private List<(VPage Vp, uint Flushed, int Age)> _seen = [];
+    /// <summary>A list <see cref="RestoreSpace"/> reads from and gives back, held in neither <see cref="_seen"/> nor <see cref="_spaces"/>.</summary>
+    private List<(VPage Vp, uint Flushed, int Age)> _spare = [];
 
     /// <summary>
     /// Returns a page is taken on for without a check of its own (CSLINUX_BBJIT_RESTOREAGE, 4):
@@ -1066,8 +1078,12 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Takes the pages kept for the address space now loaded (<see cref="_seen"/>) on in this generation where they hold (<see cref="s_restore"/>).</summary>
     private void RestoreSpace()
     {
+        // The list read is kept as the next one written (_spare): a new list at every switch of
+        // address space, grown as it filled, was a tenth of what the guest thread allocated.
         var list = _seen;
-        _seen = [];
+        _seen = _spare;
+        _seen.Clear();
+        _spare = list;
         foreach (var (vp, flushed, age) in list)
         {
             if (vp.Flushed != flushed || !_vpages.TryGetValue(vp.Vpn, out var cur) || cur != vp || vp.Gen == _gen) continue;
@@ -1572,7 +1588,11 @@ internal sealed unsafe partial class BlockCpu
             p.Blocks.Add(nb);
             nb.Page = p;
             Mark(p, lin, pc, code.Length);
-            if (s_lateRegion && !s_verifyBlocksOnly && _nc != null && s_async && !_nc.Shared && !s_shadow && MaxRegionPages == 0) nb.Late = true;
+            if (s_lateRegion && !s_verifyBlocksOnly && _nc != null && s_async && !_nc.Shared && !s_shadow && MaxRegionPages == 0)
+            {
+                nb.Late = true;
+                _known ??= NewKnown();
+            }
             else if (!s_verifyBlocksOnly) nb.More = Region(cpu, pc, lin, code, out nb.Pages);
             if (s_shadow && nb.More != null) nb.MoreWords = Array.ConvertAll(nb.More, m => (m.Pc, Array.ConvertAll(m.Code, i => i.W)));
             // Verify runs only what writes no memory: a region's other blocks too.
@@ -1702,7 +1722,16 @@ internal sealed unsafe partial class BlockCpu
         if (b.Late && b.LateWords == null)
         {
             b.More = Region(0, b.Pc, b.Lin, b.Code!, out _, worker: true);
-            b.LateWords = b.More == null ? [] : Array.ConvertAll(b.More, m => (m.Pc, Array.ConvertAll(m.Code, i => i.W)));
+            b.LateWords = b.More == null ? [] : Array.ConvertAll(b.More, m => (m.Pc, m.Code.Length, LateRead(b.Lin, m.Pc, m.Code.Length)));
+            // The words were read after the blocks were decoded: a block they do not decode to
+            // the same way (a store between) leaves the region with the head alone.
+            foreach (var (mpc, n, w) in b.LateWords)
+                if (!SameBlock(Scan(w, false, mpc), b.More!, mpc))
+                {
+                    b.More = null;
+                    b.LateWords = [];
+                    break;
+                }
         }
         (ulong Pc, Insn[] Code)[] blocks = [(b.Pc, b.Code!), .. b.More ?? []];
         if (!(NativeCode.IsArm64 ? Arm64Emitter.Handles(blocks, out uint refused) : NativeEmitter.Handles(blocks, out refused)))
@@ -1742,16 +1771,29 @@ internal sealed unsafe partial class BlockCpu
         b.Late = false;
         if (b.Page == null) return false;
         var words = b.LateWords ?? [];
-        foreach (var (mpc, w) in words)
+        foreach (var (mpc, _, w) in words)
             if (!new ReadOnlySpan<uint>(_base + b.Lin + (mpc & 0xfff), w.Length).SequenceEqual(w)) return false;
-        foreach (var (mpc, w) in words)
+        foreach (var (mpc, n, _) in words)
         {
-            Mark(b.Page, b.Lin, mpc, w.Length);
-            _c.GuestInsns += w.Length;
+            Mark(b.Page, b.Lin, mpc, n);
+            _c.GuestInsns += n;
         }
         if (words.Length > 0) _c.LateTaken++;
         return true;
     }
+
+    private static bool SameBlock(Insn[]? again, (ulong Pc, Insn[] Code)[] more, ulong pc)
+    {
+        var code = Array.Find(more, m => m.Pc == pc).Code;
+        if (again == null || again.Length != code.Length) return false;
+        for (int k = 0; k < code.Length; k++)
+            if (again[k].W != code[k].W || again[k].Op != code[k].Op) return false;
+        return true;
+    }
+
+    /// <summary>The words of the n instructions at pc in page lin and the 16 after (to the page's end), as <see cref="Mark"/> takes their lines.</summary>
+    private uint[] LateRead(ulong lin, ulong pc, int n)
+        => new ReadOnlySpan<uint>(_base + lin + (pc & 0xfff), (int)Math.Min((ulong)(n + 16), (PageSize - (pc & 0xfff)) / 4)).ToArray();
 
     /// <summary>The instructions of the block at pc, in page lin: null where kwemu runs the first.</summary>
     private Insn[]? Translate(ulong pc, ulong lin)
@@ -2705,7 +2747,7 @@ internal sealed unsafe partial class BlockCpu
                     CollectionsMarshal.GetValueRefOrAddDefault(s_fallbacks, w, out _)++;
             }
     }
-    private readonly Dictionary<ulong, string> _coldWords = [];
+    private readonly Dictionary<ulong, (uint, uint, uint, uint, uint, uint)> _coldWords = [];
     private long _watch;
     private static readonly bool s_trace2 = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "2";
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TRACE") == "1";
