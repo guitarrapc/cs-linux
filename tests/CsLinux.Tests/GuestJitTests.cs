@@ -135,7 +135,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         // (dotnet test runs under the dotnet muxer: a copy of it signed with codesign --force --sign -
         // --entitlements src/CsLinux.Cli/hypervisor.entitlements, as DOTNET_HOST_PATH or on PATH);
         // elsewhere the machine says why it has none and this test has nothing to check.
-        if (!CsLinux.Jit.Hvf.HvfCpu.Supported) return;
+        if (!CsLinux.Jit.Hv.HvCpu.Supported) return;
         string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
         string[] programs = ["atomics", "simd", "simd2", "flags", "tbi", "fjcvtzs", "group", "excl"];
         var outputs = new List<List<ExecResult>>();

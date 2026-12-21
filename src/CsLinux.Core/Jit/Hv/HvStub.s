@@ -1,5 +1,5 @@
-// EL1 stub of HvfCpu. TPIDR_EL1 = the control page; SP_EL1 = the guest's struct kw_regs (EL1 VA).
-// Control page: +0 regs, +8 flags (bit 0: TLBI VMALLE1, bit 1: IC IALLU, bit 2: TTBR0_EL1 from +48), +16 slice ticks, +24 kind, +32 ESR, +40 FAR.
+// EL1 stub of HvCpu (as Hypervisor.framework runs it; HvStub.Write makes the KVM version, see HvStub.cs). TPIDR_EL1 = the control page; SP_EL1 = the guest's struct kw_regs (EL1 VA).
+// Control page: +0 regs, +8 flags (bit 0: TLBI VMALLE1, bit 1: IC IALLU, bit 2: TTBR0_EL1 from +48), +16 slice ticks, +24 kind, +32 ESR, +40 FAR, +48 TTBR0_EL1, +56 the doorbell (KVM: the stub leaves with a store there).
 .text
 .balign 2048
 vectors:

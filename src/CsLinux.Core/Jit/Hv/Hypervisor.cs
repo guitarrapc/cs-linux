@@ -1,0 +1,132 @@
+using System.Runtime.InteropServices;
+
+namespace CsLinux.Jit.Hv;
+
+/// <summary>
+/// The host's hypervisor, as <see cref="HvCpu"/> uses it: Hypervisor.framework on macOS on Apple
+/// silicon (<see cref="Hvf"/>), KVM on Linux on arm64 (<see cref="Kvm"/>). One virtual machine in the
+/// process, with the guest's memory at IPA 0 and a region of each CPU's; a virtual processor per CPU.
+/// </summary>
+internal abstract unsafe class Hypervisor
+{
+    /// <summary>The name in messages ("hvf", "kvm").</summary>
+    public abstract string Name { get; }
+
+    /// <summary>The alignment of the host memory and of the sizes that <see cref="Map"/> takes.</summary>
+    public abstract ulong PageSize { get; }
+
+    /// <summary>
+    /// How the stub leaves the processor (<see cref="HvStub"/>): with HVC (Hypervisor.framework
+    /// gives each one to the process) or, false, with a store to <see cref="HvCpu"/>'s doorbell,
+    /// an address of no memory, which KVM gives the process as MMIO (an HVC is KVM's own).
+    /// </summary>
+    public abstract bool LeavesByHvc { get; }
+
+    /// <summary>Makes the virtual machine, with the guest's memory [mem, mem + size) at IPA 0.</summary>
+    public abstract void CreateVm(byte* mem, ulong size);
+
+    /// <summary>Gives back the virtual machine (its memory at IPA 0 is size bytes).</summary>
+    public abstract void DestroyVm(ulong size);
+
+    /// <summary>Maps host memory [p, p + size) at ipa (size a multiple of <see cref="PageSize"/>).</summary>
+    public abstract void Map(byte* p, ulong ipa, ulong size);
+
+    public abstract void Unmap(ulong ipa, ulong size);
+
+    /// <summary>The host memory behind [p, p + size) at ipa was mapped again: the machine sees the new pages.</summary>
+    public abstract void Remapped(byte* p, ulong ipa, ulong size);
+
+    /// <summary>Makes CPU <paramref name="index"/>'s virtual processor, on the thread that will run it.</summary>
+    public abstract VirtualProcessor CreateProcessor(int index, ulong doorbell);
+
+    /// <summary>A monotonic timestamp, in the units <see cref="Nanoseconds"/> takes.</summary>
+    public abstract ulong Timestamp();
+
+    public abstract ulong Nanoseconds(ulong ticks);
+
+    /// <summary>The guest's virtual counter's ticks in ns nanoseconds (a slice's length for the stub's timer).</summary>
+    public abstract ulong CounterTicks(ulong ns);
+
+    public abstract void SleepMicroseconds(uint us);
+
+    private static readonly object s_lock = new();
+    private static bool s_looked;
+    private static Hypervisor? s_host;
+    private static string s_why = "";
+
+    /// <summary>The hypervisor of this host (looked for once), or null with why there is none.</summary>
+    public static Hypervisor? ForHost(out string why)
+    {
+        lock (s_lock)
+        {
+            if (!s_looked)
+            {
+                s_host = Find(out s_why);
+                s_looked = true;
+            }
+            why = s_why;
+            return s_host;
+        }
+    }
+
+    private static Hypervisor? Find(out string why)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
+            {
+                why = "--hypervisor needs Apple silicon on macOS (the guest is arm64, and the hypervisor runs its code on the host's processor)";
+                return null;
+            }
+            why = "";
+            return Hvf.Instance;
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
+            {
+                why = $"--hypervisor needs an arm64 host; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()} (the guest is arm64, and KVM runs its code on the host's processor)";
+                return null;
+            }
+            return Kvm.Open(out why);
+        }
+        why = "--hypervisor needs macOS on Apple silicon or Linux on arm64 with KVM";
+        return null;
+    }
+
+    /// <summary>Whether this host may have a virtual machine at all (macOS or Linux, on arm64).</summary>
+    public static bool MaySupport => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && (OperatingSystem.IsMacOS() || OperatingSystem.IsLinux());
+}
+
+/// <summary>A virtual processor of <see cref="Hypervisor"/>'s machine, run by the thread that made it.</summary>
+internal abstract unsafe class VirtualProcessor
+{
+    /// <summary>Set by another thread before <see cref="Cancel"/>: the run is stuck and ends with an error.</summary>
+    public volatile bool Hung;
+
+    /// <summary>Sets a system register (hv_sys_reg_t's encoding: op0 &lt;&lt; 14 | op1 &lt;&lt; 11 | CRn &lt;&lt; 7 | CRm &lt;&lt; 3 | op2).</summary>
+    public abstract void SetSys(ushort reg, ulong value);
+
+    /// <summary>Sets pc and PSTATE (the processor must not be in a run).</summary>
+    public abstract void SetPc(ulong pc, ulong cpsr);
+
+    /// <summary>
+    /// Runs the stub's probe at pc (<see cref="HvStub.Probe"/>) with x0 = doorbell (the probe's
+    /// address of the doorbell in that view of memory), and checks the processor got there.
+    /// </summary>
+    public abstract void Probe(ulong pc, ulong doorbell, string what);
+
+    /// <summary>Runs the processor until the stub leaves: the guest took an exception at EL0.</summary>
+    public abstract void Run();
+
+    /// <summary>From any thread: an IRQ for the processor, which ends a run of EL0 soon.</summary>
+    public abstract void Kick();
+
+    /// <summary>From another thread, with <see cref="Hung"/> set: stops a run; false when the hypervisor cannot.</summary>
+    public abstract bool Cancel();
+
+    /// <summary>The processor's state, for an error (on its thread, outside a run).</summary>
+    public abstract string Describe();
+
+    public abstract void Destroy();
+}
