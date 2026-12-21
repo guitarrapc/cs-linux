@@ -474,9 +474,15 @@ takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
 - **Interrupts on KVM.** The virtual machine has no interrupt controller in the kernel
   (`KVM_CAP_ARM_USER_IRQ`): when the stub's virtual timer fires, `KVM_RUN` comes back with
   `KVM_EXIT_INTR` and the timer's line in `device_irq_level`, and the processor's IRQ line is raised
-  with `KVM_IRQ_LINE`, as Hypervisor.framework's vtimer exit is answered with a pending IRQ. The same
-  ioctl from another thread is the kick that ends a run for an interrupt of another CPU. A host page
-  given back to the system and mapped again needs nothing: KVM follows the process's own mappings.
+  with `KVM_IRQ_LINE`, as Hypervisor.framework's vtimer exit is answered with a pending IRQ. Under
+  nested virtualization (a Linux VM on an M4 Mac) neither reaches a running guest, so a kick does not
+  rely on them: it is a signal to the processor's thread (SIGRTMAX-2, its handler a single RET,
+  unblocked only inside `KVM_RUN` by `KVM_SET_SIGNAL_MASK`, then taken with `sigtimedwait`), which ends
+  `KVM_RUN` with EINTR; where the guest is at EL0 the process makes the IRQ's entry to the stub itself
+  (ELR_EL1, SPSR_EL1, pc at the vector). The machine's kicker thread sends it 50 µs past each slice
+  and for another CPU's interrupt, again every 50 µs until the run ends (a kick that finds the
+  processor in the stub does nothing). A host page given back to the system and mapped again needs
+  nothing: KVM follows the process's own mappings.
 - **Threads.** `hv_vcpu_run` must be called by the thread that made the processor, and the kernel
   calls `kw_run` from whichever task's thread runs, so a thread of its own runs the processor and
   `kw_run` hands it each run (spinning 50 µs, then asleep).
