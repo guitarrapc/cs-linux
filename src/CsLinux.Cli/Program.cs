@@ -553,10 +553,18 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
     catch (Exception e)
     {
         if (raw) { Terminal.Restore(); raw = false; }
+        // The command failed because the machine stopped: its end, which comes just after, says why.
+        if (!run.IsCompleted) ((IAsyncResult)run).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(2));
         var exit = run.IsCompletedSuccessfully ? run.Result : null;
         if (exit is { Kind: ExitKind.Panic })
         {
             Console.Error.WriteLine("cslinux: kernel panic: " + exit.Message);
+            return 125;
+        }
+        if (run.IsFaulted && run.Exception?.InnerException is { } failed)
+        {
+            // The kernel trapped (memory it was given that is no kernel's, as a broken snapshot's).
+            Console.Error.WriteLine("cslinux: " + failed.Message);
             return 125;
         }
         if (ct.IsCancellationRequested)

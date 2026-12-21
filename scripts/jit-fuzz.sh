@@ -4,7 +4,8 @@
 # 12 times from the same state, the first runs on the first tier (and kwemu) and the later ones
 # translated (CSLINUX_BBJIT_DETERMINISTIC=1); every run must match the first. Each seed runs again
 # with the first runs on kwemu alone (CSLINUX_BBJIT_INTERP=0): the hash of all the runs' results
-# must be the same, so the first tier agrees with kwemu. A failing seed prints the case's words and
+# must be the same, so the first tier agrees with kwemu; and so must the decoded-form interpreter's
+# (CSLINUX_INTERP=decoded --jit=none). A failing seed prints the case's words and
 # inputs and reproduces with:  cslinux --jit=block -v <Guest>:/g:ro -c '/g/fuzz <seed> <cases>'
 # usage: scripts/jit-fuzz.sh <cslinux binary> [first seed] [seeds] [cases]
 set -uo pipefail
@@ -29,6 +30,12 @@ for s in $(seq "$first" $((first + seeds - 1))); do
   if [ "$ref" != "$(echo "$line" | grep -o "hash=[0-9a-f]*")" ]; then
     failed=1
     echo "::error::fuzz seed $s: the first tier's hash differs from kwemu's (${ref:-no result}); find the case with CSLINUX_BBJIT_INTERP=only and -v"
+  fi
+  # The decoded-form interpreter (CSLINUX_INTERP=decoded, docs/speed.md) against kwemu too.
+  dec=$(CSLINUX_INTERP=decoded "$bin" --jit=none --timeout 900 -v "$guest:/g:ro" -c "/g/fuzz $s $cases" 2>&1 | grep -o "hash=[0-9a-f]*" || true)
+  if [ "$dec" != "$ref" ]; then
+    failed=1
+    echo "::error::fuzz seed $s: the decoded-form interpreter's hash differs from kwemu's (${dec:-no result}); find the case with CSLINUX_INTERP=decoded --jit=none and -v"
   fi
 done
 exit $failed

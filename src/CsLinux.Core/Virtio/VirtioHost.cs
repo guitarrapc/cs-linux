@@ -74,6 +74,9 @@ internal sealed unsafe class Virtqueue
     public VirtqChain? Pop()
     {
         if (!Alive || Pending == 0) return null;
+        // A driver never makes more chains available than the queue holds (virtio 1.x, 2.7.13):
+        // an index past that is a broken driver, and taking 65,535 chains for it is work for nothing.
+        if (Pending > Num) throw new InvalidDataException($"queue {Index}: {Pending} chains available in a queue of {Num}");
         ushort head = U16(Avail + 4 + 2 * (ulong)(LastAvail % Num));
         LastAvail++;
         if (head >= Num) throw new InvalidDataException($"queue {Index}: head {head} out of range");
@@ -302,6 +305,9 @@ internal sealed class VirtioHost(LinearMemoryView memory, Action raise)
         if (num < 0 || num > d.Model.QueueSizes[index] || (num & (num - 1)) != 0) return -22;
         if (!memory.InRange((ulong)desc, 16UL * (ulong)num) || !memory.InRange((ulong)avail, 6 + 2UL * (ulong)num) || !memory.InRange((ulong)used, 6 + 8UL * (ulong)num))
             return -22;
+        // The rings' alignments (virtio 1.x, 2.7): the host reads and writes their indexes with
+        // acquire and release accesses, which fault on arm64 at an address that is not aligned.
+        if ((desc & 15) != 0 || (avail & 1) != 0 || (used & 3) != 0) return -22;
         d.Queues[index] = new Virtqueue(index, num, (ulong)desc, (ulong)avail, (ulong)used, memory, q => Pushed(d, q));
         return 0;
     }

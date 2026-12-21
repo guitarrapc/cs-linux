@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Fuzzes what cs-linux reads from outside: image files, snapshot files and what the guest sends
+       the host (docs/fuzzing.md). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CsLinux.Core/CsLinux.Core.csproj" />
+  </ItemGroup>
+</Project>

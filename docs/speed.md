@@ -26,6 +26,33 @@ interpreter with `--cpus 2` ran 2-4x slower than with one CPU (x64, loop
 one; with it 10.9 s). Under `dotnet run` set
 `DOTNET_JitMaxLocalsToTrack=16384` for the same.
 
+### The decoded-form interpreter (opt-in)
+
+`CSLINUX_INTERP=decoded` with `--jit=none` (one CPU, not `--deterministic`)
+runs the guest's code on cslinux's own interpreter instead of kwemu's: the
+block JIT's first-tier forms (16 bytes an instruction, decoded the first time
+it runs) in pages of 1,024, run by one loop that goes from form to form and
+page to page without going back to the kernel's `kw_run`, each form ending in
+a jump of its own by the next form's kind (`BlockCpu.Loop.cs`; the loop is
+made by `scripts/gen-interp-loop.py`, `CSLINUX_INTERP_THREADED=0` runs the
+plain switch to compare). No code is made, so it runs where the block JIT
+cannot. It takes over kw_run, kw_set_pgd and the TLB flushes, as the block JIT
+does; the kernel is unchanged, and kwemu runs every instruction it has no form
+for (FP and SIMD arithmetic, system instructions, faults) and stays the
+default. A form is not compared with its word again: stores into a page with
+forms (the page has no write entry in the TLB) unmake the forms they write
+over, an IC IVAU those of its page, and after a TLB flush a page's forms are
+compared with its words before they run again.
+
+Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22, whole command (Dec 21):
+
+| | kwemu (`--jit=none`) | decoded forms | go-linux |
+| --- | --- | --- | --- |
+| shell loop, 100,000 iterations | 11.4 s | 9.3 s | 12.9 s |
+| `dd 32M \| sha256sum` | 4.2 s | 3.4 s | 5.8 s |
+| `seq 1000000 \| gzip \| gunzip` | 17.1 s | 13.0 s | 22.0 s |
+| node: 300k objects to JSON and back | 11.4 s | 9.9 s | 17.0 s |
+
 The NativeAOT binary is compiled with a profile of the CLI running shell
 commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
 process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`
@@ -141,9 +168,10 @@ rounds: this host's slow memory phases, described below.)
   runs the block (three per guest CPU with four or more host CPUs on x64,
   two with one guest CPU on arm64, else one; `CSLINUX_BBJIT_WORKERS=<n>`
   sets the count, `CSLINUX_BBJIT_ASYNC=0` makes it on the guest's thread;
-  with more than one and one guest CPU, an idle worker polls the queue
-  for 500 µs before it sleeps, so the guest's thread
-  rarely has to wake one, `CSLINUX_BBJIT_POLL=<µs>` sets it), a block the CPU keeps coming back to
+  an idle worker sleeps at once: polling the queue for 500 µs first, as
+  it did, doubled the host CPU an SDK `dotnet new` + `build` took and
+  made it no faster, two machines side by side 10-20% slower;
+  `CSLINUX_BBJIT_POLL=<µs>` polls), a block the CPU keeps coming back to
   before it is made going to the front of their queue; IL blocks (those it refuses) are compiled on the
   thread pool, the busiest first. Until its native code is ready, a block
   runs on a first tier in cslinux: the integer instructions, branches,
@@ -184,15 +212,25 @@ rounds: this host's slow memory phases, described below.)
   instead of 26.2 s.
   A switch of address space (`kw_set_pgd`) makes every page's translations wait for a check
   before they run again: a walk of the page tables and a compare of the lines they were made
-  from. With `CSLINUX_BBJIT_RESTORE=1` (off by default while it is checked on more workloads)
-  and one guest CPU, back in an address space, the pages it checked in its last turns are
+  from. With one guest CPU, back in an address space, the pages it checked in its last turns are
   walked at once instead, and those that map what they did, with no flush of that virtual page
   since in any address space, run again with only their first and last lines compared: a page still mapped
   where it was is not freed, and its code changes only by stores that translated code catches or
-  an IC IVAU reports (CTR_EL0.DIC is 0). A pipe
+  an IC IVAU reports (CTR_EL0.DIC is 0). `CSLINUX_BBJIT_RESTORE=0` turns this off. A pipe
   ping-pong between two processes over 1,500 code pages went from 2.3-3.9 to 0.6-0.9 s; SDK
   console new + build + run with the MSBuild server alive from 130 to 105-112 s on a cloud x64
   box.
+  Translations are kept per mapping of a virtual page: when a virtual page maps another
+  linear page (another process's code at the same address: with no ASLR, every PIE program
+  loads at the same base), the translations made from the page it mapped before are put
+  aside, not dropped, and run again once that mapping is back and its page compares
+  unchanged (`CSLINUX_BBJIT_PARK=0` drops them as before; on `--cpus` 2 or more with a
+  shared arena they are dropped too). On a cloud x64 box, a Debian loop of 100
+  `ls /usr/bin | grep -c a | cat` pipelines went from 0.83-0.92 to 0.32-0.38 s (72k to 10k
+  translations), a 6-stage `seq | sed | grep | cut | sort | uniq` pipeline from 0.52-0.57
+  to 0.39-0.42 s, and a pipe ping-pong between two processes that call 256 functions each
+  at the same addresses with different code from 410-470 to 85 µs a round trip (kwemu:
+  106 µs). SDK console and node runs are unchanged.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a
   block has run 2^17 instructions, the guest CPU translates it with the
   hot blocks it branches to into a small integer-only WebAssembly
@@ -367,7 +405,8 @@ it keeps a record that reproduces the disagreement without the workload:
   skips to the earliest timeout. An SMP recording replays the same under
   the JIT mode it was recorded with. Native code takes no kernel steps,
   so `--jit=none` passes the baton at other points.
-- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
+- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`; the
+  host's readers and the guest's syscalls are fuzzed too: [fuzzing.md](fuzzing.md)).
   A guest program writes 1-12 random instructions (integer data
   processing and flags, AdvSIMD and FP of any encoding, loads, stores and
   LSE atomics on a buffer) and a RET into an executable page, and runs

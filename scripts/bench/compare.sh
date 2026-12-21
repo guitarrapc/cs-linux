@@ -11,6 +11,7 @@
 #   cs-linux interpreter / JIT     --jit=none / --jit=block
 #   cs-linux hypervisor            --hypervisor, with CSLINUX_HV=1 (macOS on Apple silicon, or
 #                                  Linux arm64 with a writable /dev/kvm)
+#   cs-linux JIT, NAME=VALUE       --jit=block with CSLINUX_B="NAME=VALUE ..." in its environment
 #   go-linux interpreter / JIT     its CLI / its BasicBlockJIT, with GOLINUX_JIT=1: its CLI
 #                                  has no JIT flag, so GOLINUX must be built with
 #                                  scripts/bench/golinux-jit.patch (reads GOLINUX_JIT=block);
@@ -78,6 +79,10 @@ cols() {
   if [ -n "${CSLINUX:-}" ]; then
     COLS+=("cs-linux interpreter|$CSLINUX --jit=none --image $img -m $mem $cp -c")
     COLS+=("cs-linux JIT|$CSLINUX --jit=block --image $img -m $mem $cp -c")
+    # CSLINUX_B: NAME=VALUE pairs for a second JIT column, on the same machine and in the
+    # same rounds (an A/B of an experiment switch).
+    [ -n "${CSLINUX_B:-}" ] &&
+      COLS+=("cs-linux JIT, $CSLINUX_B|env $CSLINUX_B $CSLINUX --jit=block --image $img -m $mem $cp -c")
     [ "${CSLINUX_HV:-}" = 1 ] &&
       COLS+=("cs-linux hypervisor|$CSLINUX --hypervisor --image $img -m $mem $cp -c")
   fi

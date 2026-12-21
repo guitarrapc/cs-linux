@@ -189,26 +189,71 @@ public sealed class MachineSnapshot
         if (length > MaxHeader) throw new InvalidDataException("the snapshot's header is too large");
         var bytes = new byte[length];
         input.ReadExactly(bytes);
-        var h = JsonSerializer.Deserialize(bytes, SnapshotJson.Default.SnapshotHeader) ?? throw new InvalidDataException("the snapshot has no header");
+        SnapshotHeader h;
+        try
+        {
+            h = JsonSerializer.Deserialize(bytes, SnapshotJson.Default.SnapshotHeader) ?? throw new InvalidDataException("the snapshot has no header");
+        }
+        catch (JsonException e)
+        {
+            throw new InvalidDataException($"the snapshot's header is corrupt: {e.Message}", e);
+        }
         if (h.Version != Version) throw new InvalidDataException($"the snapshot is of version {h.Version}; this one reads {Version}");
         if (h.Runs < 0) throw new InvalidDataException("the snapshot's header is corrupt");
-        var runs = new List<PageRun>();
-        for (int i = 0; i < h.Runs; i++)
-        {
-            input.ReadExactly(u);
-            ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(u), size = BinaryPrimitives.ReadUInt64LittleEndian(u[8..]);
-            if (size == 0 || size > h.MemoryBytes || size > int.MaxValue) throw new InvalidDataException("the snapshot's memory runs are corrupt");
-            var data = new byte[size];
-            input.ReadExactly(data);
-            runs.Add(new PageRun(offset, data));
-        }
-        var s = new MachineSnapshot(h.Kernel ?? "", h.MemoryBytes, runs, h.MonotonicNs,
+        MachineSnapshot Make(IReadOnlyList<PageRun> runs) => new(h.Kernel ?? "", h.MemoryBytes, runs, h.MonotonicNs,
             new VsockState(h.Vsock?.Ready ?? false, h.Vsock?.GuestCid ?? 0, h.Vsock?.MaxPacket ?? 0), h.Network,
             h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], [.. (h.Programs ?? []).Select(ProgramPath)], h.GuestEnd, h.Cpus ?? 1,
             h.Balloon is not { } b ? null : new BalloonState(new Virtio.VirtioDeviceState(b.Device, b.Status, b.Features,
                 [.. (b.Queues ?? []).Select(q => new Virtio.VirtqState(q.Index, q.Num, q.Desc, q.Avail, q.Used, q.LastAvail))]), b.Actual));
+        // The header first: a file of another kernel build, or of a memory no machine has, is
+        // refused before its runs are read.
+        Make([]).Validate();
+        var runs = new List<PageRun>();
+        ulong end = 0;
+        for (int i = 0; i < h.Runs; i++)
+        {
+            input.ReadExactly(u);
+            ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(u), size = BinaryPrimitives.ReadUInt64LittleEndian(u[8..]);
+            if (size == 0 || size > int.MaxValue || offset < end || offset > h.MemoryBytes || size > h.MemoryBytes - offset)
+                throw new InvalidDataException("the snapshot's memory runs are corrupt");
+            end = offset + size;
+            runs.Add(new PageRun(offset, ReadRun(input, (int)size)));
+        }
+        var s = Make(runs);
         s.Validate();
         return s;
+    }
+
+    /// <summary>
+    /// The size bytes of a run: allocated as they arrive, so that a file that claims more than it
+    /// holds runs out of data, not of memory.
+    /// </summary>
+    private static byte[] ReadRun(Stream input, int size)
+    {
+        if (input.CanSeek && size > input.Length - input.Position) throw new EndOfStreamException("the snapshot is cut short in its memory");
+        const int Chunk = 16 << 20;
+        if (size <= Chunk || input.CanSeek)
+        {
+            var data = new byte[size];
+            input.ReadExactly(data);
+            return data;
+        }
+        var pieces = new List<byte[]>();
+        for (int left = size; left > 0;)
+        {
+            var piece = new byte[Math.Min(left, Chunk)];
+            input.ReadExactly(piece);
+            pieces.Add(piece);
+            left -= piece.Length;
+        }
+        var whole = new byte[size];
+        int at = 0;
+        foreach (var piece in pieces)
+        {
+            piece.CopyTo(whole, at);
+            at += piece.Length;
+        }
+        return whole;
     }
 }
 

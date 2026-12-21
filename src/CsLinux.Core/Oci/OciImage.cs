@@ -438,7 +438,15 @@ public sealed partial class OciImage : MachineImage, IDisposable
         var raw = new byte[length];
         if (r.ReadAtLeast(raw, raw.Length, throwOnEndOfStream: false) < raw.Length)
             throw new InvalidDataException("not a converted image: its configuration is cut short");
-        var said = JsonSerializer.Deserialize(raw, OciJson.Default.TrailerConfig) ?? new TrailerConfig();
+        TrailerConfig said;
+        try
+        {
+            said = JsonSerializer.Deserialize(raw, OciJson.Default.TrailerConfig) ?? new TrailerConfig();
+        }
+        catch (JsonException e)
+        {
+            throw new InvalidDataException($"not a converted image: its configuration is corrupt: {e.Message}", e);
+        }
         return (size, said.ToImageConfig());
     }
 
@@ -523,7 +531,7 @@ public sealed partial class OciImage : MachineImage, IDisposable
         output.SetLength(size + trailer.Length);
     }
 
-    private static void ApplyLayer(RootFsTree tree, Stream layer)
+    internal static void ApplyLayer(RootFsTree tree, Stream layer)
     {
         var head = new byte[4];
         int n = layer.ReadAtLeast(head, 4, throwOnEndOfStream: false);

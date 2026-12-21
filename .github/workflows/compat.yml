@@ -20,6 +20,9 @@ on:
       - "scripts/compat/**"
       - "scripts/jit-fuzz.sh"
       - "tests/CsLinux.Tests/Guest/fuzz*"
+      - "scripts/sys-fuzz.sh"
+      - "tests/CsLinux.Tests/Guest/sysfuzz*"
+      - "tests/CsLinux.Fuzz/**"
       - ".github/workflows/compat.yml"
 
 permissions:
@@ -82,6 +85,54 @@ jobs:
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
       - name: Fuzz (40 seeds x 3000 cases)
         run: scripts/jit-fuzz.sh out-aot/cslinux $(( 10#$(date -u +%j) * 1000 )) 40 3000
+
+  # What the host reads from outside, fuzzed with new seeds every day (tests/CsLinux.Fuzz): image
+  # files, snapshot files, and what the guest sends the host's vsock, 9P shares, virtqueues and host
+  # program sessions; a failing input is printed (base64) with how to replay it. Then syscalls in
+  # the guest (tests/CsLinux.Tests/Guest/sysfuzz.c, scripts/sys-fuzz.sh) on a share, sockets and
+  # devices, on one CPU, on two with a network device, and with a display and a GPU: the host must
+  # stay up, end in time and keep what is outside the share.
+  host-fuzz:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, runner: ubuntu-latest }
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
+    name: host fuzz (${{ matrix.rid }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Build
+        run: |
+          dotnet build tests/CsLinux.Fuzz -c Release -o out-fuzz
+          dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
+      - name: Fuzz the host's readers (3 minutes a target, restore 8)
+        run: |
+          seed=$(( 10#$(date -u +%j) * 1000 + ${{ matrix.rid == 'linux-x64' && 1 || 2 }} ))
+          failed=0
+          for t in snapshot converted layer archive vsock p9 virtqueue wire; do
+            out-fuzz/CsLinux.Fuzz run $t --seconds 180 --seed $seed --out fuzz-out || failed=1
+          done
+          out-fuzz/CsLinux.Fuzz run restore --seconds 480 --seed $seed --out fuzz-out || failed=1
+          exit $failed
+      - name: Syscall fuzz (one CPU; two with a network device; a display and a GPU)
+        if: always()
+        run: |
+          base=$(( 10#$(date -u +%j) * 1000 ))
+          failed=0
+          scripts/sys-fuzz.sh out-aot/cslinux $base 20 50000 || failed=1
+          scripts/sys-fuzz.sh out-aot/cslinux $((base + 100)) 15 50000 --cpus 2 --allow 192.0.2.1 || failed=1
+          scripts/sys-fuzz.sh out-aot/cslinux $((base + 200)) 10 50000 --display --gpu || failed=1
+          exit $failed
 
   # The .NET SDK image on four guest CPUs: dotnet new console, three full rebuilds and a run
   # (scripts/compat-dotnet.sh). MSBuild, the compiler server and many JIT-compiled processes on

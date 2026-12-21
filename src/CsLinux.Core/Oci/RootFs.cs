@@ -155,8 +155,9 @@ internal sealed class RootFsTree : IDisposable
                 break;
             case TarEntryType.CharacterDevice or TarEntryType.BlockDevice:
                 uint kind = header.EntryType == TarEntryType.BlockDevice ? Erofs.ModeBlock : Erofs.ModeCharacter;
-                var dev = (PosixTarEntry)header;
-                n = Meta(new ErofsNode { Major = (uint)dev.DeviceMajor, Minor = (uint)dev.DeviceMinor }, kind);
+                // A V7 header has no device numbers (an archive can say a V7 entry is a device): 0, 0.
+                var (major, minor) = header is PosixTarEntry dev ? (dev.DeviceMajor, dev.DeviceMinor) : (0, 0);
+                n = Meta(new ErofsNode { Major = (uint)major, Minor = (uint)minor }, kind);
                 break;
             case TarEntryType.Fifo:
                 n = Meta(new ErofsNode(), Erofs.ModeFifo);

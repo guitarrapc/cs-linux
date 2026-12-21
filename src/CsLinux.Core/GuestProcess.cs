@@ -115,7 +115,8 @@ public sealed class GuestProcess : IAsyncDisposable
             if ((features & FeaturePipes) == 0 || (features & FeatureUser) == 0)
                 throw new GuestSessionException("the guest's session service cannot run programs on pipes as a given user");
             var p = new GuestProcess(conn, BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(6)));
-            new Thread(p.Receive) { IsBackground = true, Name = "guest-session" }.Start();
+            // The frames are read without a thread of their own: a waiting read holds none.
+            _ = p.ReceiveAsync();
             return p;
         }
         catch
@@ -183,19 +184,6 @@ public sealed class GuestProcess : IAsyncDisposable
         lock (_writeLock) WriteFrame(_conn, type, payload);
     }
 
-    /// <summary>Reads one frame; null at a clean end of the connection.</summary>
-    private static (byte Type, byte[] Payload)? ReadFrame(Stream s)
-    {
-        Span<byte> head = stackalloc byte[FrameHeaderSize];
-        int got = s.ReadAtLeast(head, FrameHeaderSize, throwOnEndOfStream: false);
-        if (got == 0) return null;
-        if (got < FrameHeaderSize) throw new GuestSessionException("the connection ended inside a frame");
-        var payload = new byte[BinaryPrimitives.ReadUInt16LittleEndian(head[2..])];
-        if (s.ReadAtLeast(payload, payload.Length, throwOnEndOfStream: false) < payload.Length)
-            throw new GuestSessionException("the connection ended inside a frame");
-        return Checked(head[0], head[1], payload);
-    }
-
     /// <summary>Reads one frame without holding a thread; null at a clean end of the connection.</summary>
     [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
     private static async Task<ReadFrameResult?> ReadFrameAsync(Stream s)
@@ -221,18 +209,19 @@ public sealed class GuestProcess : IAsyncDisposable
         return (type, payload);
     }
 
-    private void Receive()
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder))]
+    private async Task ReceiveAsync()
     {
         Exception? error = null;
         try
         {
             while (true)
             {
-                var frame = ReadFrame(_conn) ?? throw new GuestSessionException("the connection ended before the program's exit status");
+                var frame = await ReadFrameAsync(_conn).ConfigureAwait(false) ?? throw new GuestSessionException("the connection ended before the program's exit status");
                 switch (frame.Type)
                 {
-                    case FrameData: _stdout.Append(frame.Payload); break;
-                    case FrameStderr: _stderr.Append(frame.Payload); break;
+                    case FrameData: await _stdout.AppendAsync(frame.Payload).ConfigureAwait(false); break;
+                    case FrameStderr: await _stderr.AppendAsync(frame.Payload).ConfigureAwait(false); break;
                     case FrameError: throw new GuestSessionException(Encoding.UTF8.GetString(frame.Payload));
                     case FrameExit:
                         if (frame.Payload.Length < 2) throw new GuestSessionException("the guest's EXIT frame is short");
@@ -335,18 +324,51 @@ public sealed class GuestProcess : IAsyncDisposable
         /// <summary>Wakes async readers, as Monitor.PulseAll wakes the others.</summary>
         private AsyncSignal _changed;
 
-        public void Append(byte[] data)
+        /// <summary>Wakes the frame reader waiting for room (<see cref="AppendAsync"/>).</summary>
+        private AsyncSignal _drained;
+
+        /// <summary>Buffers a chunk; waits, without holding a thread, while the stream is full.</summary>
+        public ValueTask AppendAsync(byte[] data)
         {
-            if (data.Length == 0) return;
+            if (data.Length == 0) return default;
             lock (_lock)
             {
-                while (_bytes >= Capacity && !_done) Monitor.Wait(_lock);
-                if (_done) return;
-                _chunks.Enqueue(data);
-                _bytes += data.Length;
-                Monitor.PulseAll(_lock);
-                _changed.Set();
+                if (_bytes < Capacity || _done)
+                {
+                    Add(data);
+                    return default;
+                }
             }
+            return AppendLaterAsync(data);
+        }
+
+        [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreValueTaskBuilder))]
+        private async ValueTask AppendLaterAsync(byte[] data)
+        {
+            while (true)
+            {
+                Task drained;
+                lock (_lock)
+                {
+                    if (_bytes < Capacity || _done)
+                    {
+                        Add(data);
+                        return;
+                    }
+                    drained = _drained.Next();
+                }
+                await drained.ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>The lock is held.</summary>
+        private void Add(byte[] data)
+        {
+            if (_done) return;
+            _chunks.Enqueue(data);
+            _bytes += data.Length;
+            Monitor.PulseAll(_lock);
+            _changed.Set();
         }
 
         /// <summary>Ends the stream: what is buffered stays readable, then readers get the error or the end.</summary>
@@ -359,6 +381,7 @@ public sealed class GuestProcess : IAsyncDisposable
                 _error = error;
                 Monitor.PulseAll(_lock);
                 _changed.Set();
+                _drained.Set();
             }
         }
 
@@ -415,6 +438,7 @@ public sealed class GuestProcess : IAsyncDisposable
             }
             _bytes -= n;
             Monitor.PulseAll(_lock);
+            _drained.Set();
             return true;
         }
 

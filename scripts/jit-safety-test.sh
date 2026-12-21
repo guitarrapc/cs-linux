@@ -89,7 +89,7 @@ grep -E "^bbjit: shadow runs" "$work/err"
 grep -q "divergences 0" "$work/err" || { grep "DIVERGENCE" "$work/err" | head; fail "shell: false divergence"; }
 grep -qE "shadow runs [1-9]" "$work/err" || fail "shell: no shadow run"
 
-# 6b. Pages taken back on at an address space's return (CSLINUX_BBJIT_RESTORE=1, off by default):
+# 6b. Pages taken back on at an address space's return (CSLINUX_BBJIT_RESTORE, on by default):
 # processes that map their own code at one address, shadow-run at every region, with none wrong.
 CSLINUX_BBJIT_RESTORE=1 CSLINUX_BBJIT_VERIFY=regions CSLINUX_BBJIT_TRACE=1 run -c /g/spaces >"$work/out" 2>"$work/err"
 grep -E "^bbjit: shadow runs" "$work/err"
