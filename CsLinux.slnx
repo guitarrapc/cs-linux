@@ -7,6 +7,7 @@
     <Project Path="bench/CsLinux.Bench/CsLinux.Bench.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/CsLinux.Fuzz/CsLinux.Fuzz.csproj" />
     <Project Path="tests/CsLinux.Tests/CsLinux.Tests.csproj" />
   </Folder>
 </Solution>

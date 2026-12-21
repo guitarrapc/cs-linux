@@ -34,7 +34,7 @@ internal sealed class VsockHost(Action<byte[]> deliver)
     /// <summary>Bytes of a connection the host buffers for its reader: the credit the guest is given.</summary>
     internal const int ReceiveWindow = 256 << 10;
     private const int DefaultMaxPayload = 4096, MaxPayloadLimit = 64 << 10;
-    private const uint FirstHostPort = 49152;
+    internal const uint FirstHostPort = 49152;
     /// <summary>How long the guest gets to answer a full shutdown with a reset (Linux's VSOCK_CLOSE_TIMEOUT).</summary>
     internal static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(8);
 

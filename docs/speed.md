@@ -378,7 +378,8 @@ it keeps a record that reproduces the disagreement without the workload:
   skips to the earliest timeout. An SMP recording replays the same under
   the JIT mode it was recorded with. Native code takes no kernel steps,
   so `--jit=none` passes the baton at other points.
-- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`).
+- **Fuzzing** (`scripts/jit-fuzz.sh`, `tests/CsLinux.Tests/Guest/fuzz.c`; the
+  host's readers and the guest's syscalls are fuzzed too: [fuzzing.md](fuzzing.md)).
   A guest program writes 1-12 random instructions (integer data
   processing and flags, AdvSIMD and FP of any encoding, loads, stores and
   LSE atomics on a buffer) and a RET into an executable page, and runs
