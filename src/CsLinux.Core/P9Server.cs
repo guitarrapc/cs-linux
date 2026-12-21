@@ -108,6 +108,9 @@ internal sealed class P9Server
         }
     }
 
+    /// <summary>Told of an exception a request ended with that no file system error explains (a bug the guest only sees as EIO), for the fuzzer.</summary>
+    internal static Action<Exception>? Unexpected;
+
     /// <summary>
     /// Answers one guest connection until it ends. Requests are answered one at a time, in the
     /// order they arrive. reset ends the connection at once.
@@ -158,6 +161,7 @@ internal sealed class P9Server
                 catch (Exception e)
                 {
                     err = P9Errors.Of(e);
+                    if (err == P9Errno.EIO && e is not IOException) Unexpected?.Invoke(e);
                 }
                 if (err != P9Errno.None)
                 {

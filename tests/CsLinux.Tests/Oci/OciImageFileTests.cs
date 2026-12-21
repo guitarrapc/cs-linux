@@ -59,6 +59,13 @@ public sealed class OciImageFileTests : OciTestBase
         foreach (var (name, data) in new[] { ("empty", Array.Empty<byte>()), ("no image", Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("not an image ", 100)))), ("file system only", file[..(int)image.Size]) })
             Assert.True(Record.Exception(() => OciImage.Read(new MemoryStream(data))) is not null, $"{name}: Read succeeded");
         Assert.Throws<ImageConversionException>(() => OciImage.Read(new MemoryStream(other)));
+        // A configuration that is no JSON, or of another shape: an InvalidDataException, not a
+        // JsonException (found by tests/CsLinux.Fuzz).
+        foreach (var config in new[] { "{\"Cmd\":"u8.ToArray(), "{\"Cmd\":7}"u8.ToArray() })
+        {
+            var broken = file[..(at + 8)].Concat(BitConverter.GetBytes((ulong)config.Length)).Concat(config).ToArray();
+            Assert.Throws<InvalidDataException>(() => OciImage.Read(new MemoryStream(broken)));
+        }
     }
 
     /// <summary>A stream with room for so many bytes, which fails once they are taken.</summary>

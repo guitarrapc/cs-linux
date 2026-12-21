@@ -135,6 +135,30 @@ public sealed class RootFsTests : IDisposable
 
     // An entry for the root itself gives the root the entry's owner and mode; one that is not a
     // directory leaves the root as it is.
+    // A V7 header whose type says a device: V7 has no device numbers, so the device is 0, 0, as
+    // Go's archive/tar reads it (it ended the conversion with an InvalidCastException; found by
+    // tests/CsLinux.Fuzz).
+    [Fact]
+    public void V7DeviceEntryIsADeviceWithoutNumbers()
+    {
+        var buf = new MemoryStream();
+        using (var w = new TarWriter(buf, TarEntryFormat.V7, leaveOpen: true))
+            w.WriteEntry(new V7TarEntry(TarEntryType.V7RegularFile, "dev/null") { Mode = (UnixFileMode)0x1B6, DataStream = new MemoryStream() });
+        var tar = buf.ToArray();
+        // The type flag at 156, then the header's checksum again (8 bytes at 148, as spaces while summed).
+        tar[156] = (byte)'3';
+        tar.AsSpan(148, 8).Fill((byte)' ');
+        int sum = 0;
+        for (int i = 0; i < 512; i++) sum += tar[i];
+        System.Text.Encoding.ASCII.GetBytes(Convert.ToString(sum, 8).PadLeft(6, '0') + "\0 ").CopyTo(tar, 148);
+        var tree = NewTree();
+        tree.Apply(new MemoryStream(tar));
+        var n = Node(tree, "dev/null");
+        Assert.NotNull(n);
+        Assert.Equal(Erofs.ModeCharacter, n!.Mode & Erofs.ModeType);
+        Assert.Equal((0u, 0u), (n.Major, n.Minor));
+    }
+
     [Fact]
     public void RootEntryGivesTheRootItsMetadata()
     {
