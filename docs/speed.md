@@ -184,12 +184,11 @@ rounds: this host's slow memory phases, described below.)
   instead of 26.2 s.
   A switch of address space (`kw_set_pgd`) makes every page's translations wait for a check
   before they run again: a walk of the page tables and a compare of the lines they were made
-  from. With `CSLINUX_BBJIT_RESTORE=1` (off by default while it is checked on more workloads)
-  and one guest CPU, back in an address space, the pages it checked in its last turns are
+  from. With one guest CPU, back in an address space, the pages it checked in its last turns are
   walked at once instead, and those that map what they did, with no flush of that virtual page
   since in any address space, run again with only their first and last lines compared: a page still mapped
   where it was is not freed, and its code changes only by stores that translated code catches or
-  an IC IVAU reports (CTR_EL0.DIC is 0). A pipe
+  an IC IVAU reports (CTR_EL0.DIC is 0). `CSLINUX_BBJIT_RESTORE=0` turns this off. A pipe
   ping-pong between two processes over 1,500 code pages went from 2.3-3.9 to 0.6-0.9 s; SDK
   console new + build + run with the MSBuild server alive from 130 to 105-112 s on a cloud x64
   box.
