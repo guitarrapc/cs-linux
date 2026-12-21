@@ -522,14 +522,15 @@ internal sealed unsafe partial class BlockCpu
         if ((va & (ulong)(bytes - 1)) != 0) return 0;
         if (i.Load)
         {
-            // Only where the write TLB already has the page: the store that follows must find it
-            // writable here too, or kwemu (whose own monitor this does not set) would fail it
-            // without ever taking the fault that makes the page writable, and the guest's retry
-            // would come back here for good. kwemu runs the load otherwise, and then the store.
+            // Only where the page is writable here (the write TLB has it, or gets it now): the
+            // store that follows must find it writable here too, or kwemu (whose own monitor this
+            // does not set) would fail it without ever taking the fault that makes the page
+            // writable, and the guest's retry would come back here for good. kwemu runs the load
+            // otherwise (a page not writable yet: it raises the fault), and then the store.
             ulong vpn = va >> 12;
             ulong* e = (ulong*)(_s + L.Tlb + (int)(vpn & (L.TlbSets - 1)) * L.TlbEntry + 16);
-            if (e[0] != vpn) return 0;
-            byte* p = (byte*)(e[1] + (va & 0xfff));
+            byte* p = e[0] == vpn ? (byte*)(e[1] + (va & 0xfff)) : (byte*)Fill(va, bytes, true);
+            if (p == null) return 0;
             ulong v = i.Size switch
             {
                 0 => Volatile.Read(ref *p),

@@ -371,6 +371,7 @@ internal sealed unsafe partial class BlockCpu
             _slotLin = new ulong[1 << SlotBits];
             _slotChecked = new ulong[1 << SlotBits];
             Array.Fill(_slotLin, InvalidTag);
+            _hits = new PageHit[Hits];
         }
         _warmup = s_warmup >= 0 ? s_warmup : Math.Max(0, machine.Config.JitWarmup);
         _shared = shared;

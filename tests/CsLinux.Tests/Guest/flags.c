@@ -1,6 +1,6 @@
 // Every flag-setting integer instruction (ADDS/SUBS/CMN/CMP/TST/ANDS/BICS/ADCS/SBCS/NEGS/CCMP/CCMN,
 // 32 and 64 bits, immediate, shifted and extended forms) followed by every reader of the flags
-// (CSEL, CSINC, CSINV, CSNEG, B.cond, MRS NZCV) under all 16 conditions, on operands with the
+// (CSEL, CSINC, CSINV, CSNEG, B.cond, also right after the setter, MRS NZCV) under all 16 conditions, on operands with the
 // edge values (0, -1, sign bits, syscall error codes ...), folded into one hash: the interpreter
 // and the block JIT must print the same. -DTRACE prints each value instead. Built (no libc) with:
 //   clang --target=aarch64-linux-gnu -O2 -ffreestanding -nostdlib -static -fno-stack-protector \
@@ -44,7 +44,8 @@ static u64 val(void){
   C1(S, "csneg %w0, wzr, %w1, " #c) \
   C1(S, "csneg %x0, %x2, %x1, " #c) \
   C1(S, "csinc %w0, wzr, wzr, " #c) \
-  C1(S, "mov %w0, #0\n b." #c " 1f\n mov %w0, #1\n1:")
+  C1(S, "mov %w0, #0\n b." #c " 1f\n mov %w0, #1\n1:") \
+  C1(S "\n b." #c " 1f", "mov %w0, #1\n b 2f\n1: mov %w0, #2\n2:")
 #define CONDS(S) READ(S, eq) READ(S, ne) READ(S, cs) READ(S, cc) READ(S, mi) READ(S, pl) READ(S, vs) READ(S, vc) \
   READ(S, hi) READ(S, ls) READ(S, ge) READ(S, lt) READ(S, gt) READ(S, le) READ(S, al) READ(S, nv) \
   C1(S, "mrs %0, nzcv")

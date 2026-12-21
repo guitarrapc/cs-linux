@@ -116,7 +116,6 @@ def main():
             continue
         out.append("    %s:" % seq)
         out.append("        f++;")
-        out.append("        if (--n == 0) goto Done;")
         out += dispatch("        ")
         if jumpy:
             out.append("    Jump_%s:" % k)
@@ -127,31 +126,37 @@ def main():
             out.append("                t = PcOf(f) + (ulong)f->Imm;")
             out.append("                goto Away;")
             out.append("            }")
-            out.append("            f = g;")
+            out.append("            n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;")
+            out.append("            f = g; *(FOp**)(s + L.LoopSeg) = g;")
             out.append("        }")
         if taken:
             out.append("    Taken_%s:" % k)
-            out.append("        if (--n == 0) goto Done;")
+            out.append("        if (n <= 0) goto Done;")
             out += dispatch("        ")
     out += [
         "    Seq:",
         "        f++;",
-        "        if (--n == 0) goto Done;",
         "        goto Again;",
         "    Away:",
-        "        n--;",
+        "        n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;",
         "    Next:",
-        "        f = Far(t);",
+        "        if (n <= 0)",
+        "        {",
+        "            _pc = t;",
+        "            return n;",
+        "        }",
+        "        f = Near(t);",
         "        if (f == null) return n;",
-        "        if (n == 0) return 0;",
+        "        *(FOp**)(s + L.LoopSeg) = f;",
         "        goto Again;",
         "    Refused:",
+        "        n -= Run(*(FOp**)(s + L.LoopSeg), f);",
         "        _pc = PcOf(f);",
         "        _refused = true;",
         "        return n;",
         "    Done:",
         "        _pc = PcOf(f);",
-        "        return 0;",
+        "        return n;",
         "    }",
         "}",
         "",

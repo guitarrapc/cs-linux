@@ -87,6 +87,11 @@ internal static class StateLayout
     /// <summary>x64: the host rsp of the native entry's bottom frame, and how far below it calls may push.</summary>
     public const int HostSp = A64Stale + 8;
     public const int HostLimit = HostSp + 8;
+    /// <summary>The interpreter's zero register (zero; nothing writes it) and the word its forms write the zero register's results to (<see cref="BlockCpu.ZeroReg"/>).</summary>
+    public const int LoopZero = HostLimit + 8;
+    public const int LoopSink = LoopZero + 8;
+    /// <summary>The interpreter's form its run of instructions not counted yet starts at.</summary>
+    public const int LoopSeg = LoopSink + 8;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed

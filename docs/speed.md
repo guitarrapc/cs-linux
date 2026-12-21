@@ -44,14 +44,26 @@ forms (the page has no write entry in the TLB) unmake the forms they write
 over, an IC IVAU those of its page, and after a TLB flush a page's forms are
 compared with its words before they run again.
 
-Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22, whole command (Dec 21):
+What each instruction costs in the loop is kept small: instructions are
+counted at the branches that end a run of them, not one by one (the loop may
+run past its budget by a page's worth, which is spent, as the block JIT's
+native code may); the zero register is a word of the state that reads as zero
+and another that takes what is written to it, so no form tests for it; an
+access's TLB entry is tagged with the page of its last byte, so a hit is also
+in one page; a compare or test (`SUBS`, `ANDS` of an immediate) runs the
+`B.cond` after it in the same step, from the flags it just made; and a branch
+to another page looks the page up in a small table of the pages it went to
+before.
+
+Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22, whole command, best of
+three (Dec 21):
 
 | | kwemu (`--jit=none`) | decoded forms | go-linux |
 | --- | --- | --- | --- |
-| shell loop, 100,000 iterations | 11.4 s | 9.3 s | 12.9 s |
-| `dd 32M \| sha256sum` | 4.2 s | 3.4 s | 5.8 s |
-| `seq 1000000 \| gzip \| gunzip` | 17.1 s | 13.0 s | 22.0 s |
-| node: 300k objects to JSON and back | 11.4 s | 9.9 s | 17.0 s |
+| shell loop, 100,000 iterations | 11.6 s | 8.2 s | 13.1 s |
+| `dd 32M \| sha256sum` | 4.2 s | 2.4 s | 6.0 s |
+| `seq 1000000 \| gzip \| gunzip` | 17.6 s | 9.8 s | 22.7 s |
+| node: 300k objects to JSON and back | 11.2 s | 9.0 s | 14.4 s |
 
 The NativeAOT binary is compiled with a profile of the CLI running shell
 commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
