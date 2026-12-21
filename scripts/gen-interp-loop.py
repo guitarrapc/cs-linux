@@ -20,6 +20,20 @@ OUT = os.path.join(ROOT, "src/CsLinux.Core/Jit/Block/BlockCpu.Loop.g.cs")
 SWITCH_HEAD = "        Again:\n            switch (f->K)\n            {\n"
 SEQ_TAIL = "            // On to the next instruction"
 NO_OWN = {"Slow", "Default", "End"}
+# The form most often after a kind, where that is the same across workloads: tested before the
+# switch, so that its handler is reached by a direct jump. Chosen from what follows each kind in
+# shell, sha256sum, gzip, find/sort and node runs (Dec 21): a successor that comes next at least
+# 40% of the time on average in at least four of them (60% in three), which are the compilers'
+# idioms (prologues, epilogues and returns, ADRP and its load, string loops, CCMP chains).
+SUCC = {
+    "LdpX": ["LdpX"],
+    "LdpXPost": ["Br"],
+    "StpXPre": ["AddI"],
+    "Adrp": ["LdX"],
+    "SubsI32": ["Ccmp"],
+    "Ccmp": ["BCond"],
+    "LdBPost": ["Cbnz32"],
+}
 
 
 def cases_of(body):
@@ -116,6 +130,8 @@ def main():
             continue
         out.append("    %s:" % seq)
         out.append("        f++;")
+        for nxt in SUCC.get(k, []):
+            out.append("        if (f->K == K.%s) goto H_%s;" % (nxt, nxt))
         out += dispatch("        ")
         if jumpy:
             out.append("    Jump_%s:" % k)

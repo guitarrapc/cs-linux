@@ -92,7 +92,15 @@ internal sealed unsafe partial class BlockCpu
             // an immediate) that runs the B.cond after it too (BlockCpu.Loop.cs, Fuse).
             SubsIBc = 135, SubsI32Bc = 136, SubsRBc = 137, SubsR32Bc = 138, AndsIBc = 139, AndsI32Bc = 140,
             // Stores of one Q register and of a pair of them (Imm as VSt's, VStp's).
-            VStQ = 141, VStpQ = 142;
+            VStQ = 141, VStpQ = 142,
+            // Made by the loop alone (BlockCpu.Loop.cs, LoopOnly) for instructions with no form
+            // here: RBIT, REV, CLZ; BFM (BFI, BFXIL), C the rotation and Imm the bits it moves;
+            // MRS of FPCR; FMOV to and from Dd, Sd and Vd.D[1] (B or A the V register); MOVI (set,
+            // Imm the 64 bits, C whether the upper half too); DUP from a general register (C the
+            // element's bytes, plus 16 for a whole Q register).
+            Rbit = 143, Rbit32 = 144, Rev = 145, Rev32 = 146, Clz = 147, Clz32 = 148, Bfm = 149, Bfm32 = 150,
+            MrsFpcr = 151, FmovFromD = 152, FmovFromS = 153, FmovFromHi = 154, FmovToD = 155, FmovToS = 156,
+            FmovToHi = 157, VMovI = 158, VDup = 159;
     }
 
     /// <summary>The form of word w, from its decoding (which says what is a valid instruction).</summary>
