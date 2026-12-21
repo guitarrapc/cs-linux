@@ -620,8 +620,9 @@ internal sealed partial class NativeEmitter
     /// They are only reached from blocks before them (<see cref="BudgetChecks"/>), so the longest
     /// way is found backwards. A slice may end sooner than its instructions say, never later than
     /// a region's instructions after. On x64 the budget is in memory: a subtraction at every block
-    /// was 4% of the host instructions run (node's start). Deterministic runs and
-    /// CSLINUX_BBJIT_BUDGET=all check and charge every block's own instructions.
+    /// was 4% of the host instructions run (node's start). Deterministic runs, shadow runs
+    /// (CSLINUX_BBJIT_VERIFY) and CSLINUX_BBJIT_BUDGET=all check and charge every block's own
+    /// instructions.
     /// </summary>
     internal static void BudgetCharges((ulong Pc, Insn[] Code)[] blocks, ReadOnlySpan<bool> check, Span<int> charges)
     {
@@ -654,7 +655,7 @@ internal sealed partial class NativeEmitter
         if (j >= 0 && j <= from) check[j] = true;
     }
 
-    private static bool s_budgetAll => BlockCpu.s_deterministic || s_budgetEnv;
+    private static bool s_budgetAll => BlockCpu.ExactBudget || s_budgetEnv;
     private static readonly bool s_budgetEnv = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_BUDGET") == "all";
 
     /// <summary>
