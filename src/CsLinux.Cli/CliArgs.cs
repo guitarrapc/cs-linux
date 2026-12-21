@@ -101,4 +101,27 @@ internal static class CliArgs
         if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <from>:<to>, got '{v}'");
         return (v[..i], v[(i + 1)..]);
     }
+
+    /// <summary>A hint when apk or apt would fail: the base system has neither, and without --allow the
+    /// guest has no network. Only for the console, an interactive shell (such as an image's own
+    /// bash: <c>--image debian -t</c>) and commands that use them.</summary>
+    internal static string? Hint(bool baseSystem, bool network, string[]? program)
+    {
+        bool console = program == null || IsInteractiveShell(program);
+        bool packages = program != null && System.Text.RegularExpressions.Regex.IsMatch(string.Join(' ', program), @"\b(apk|apt|apt-get)\b");
+        if (!console && !packages) return null;
+        if (baseSystem && console) return "the base system is BusyBox, with no package manager: --distro alpine (apk) or --distro debian (apt) boots one, --allow '*' gives it the network";
+        if (baseSystem) return "the base system has no apk or apt: add --distro alpine or --distro debian (and --allow '*' for the network)";
+        if (!network) return "the guest has no network, so apk and apt can't download: add --allow '*' (or --allow <host> for each mirror)";
+        return null;
+    }
+
+    /// <summary>A shell started without a command to run (sh, bash, /bin/bash -l, ...), which a person types into.</summary>
+    internal static bool IsInteractiveShell(string[] program)
+    {
+        if (program.Length == 0) return false;
+        string name = program[0][(program[0].LastIndexOf('/') + 1)..];
+        if (name is not ("sh" or "bash" or "ash" or "dash" or "zsh" or "fish" or "ksh" or "mksh")) return false;
+        return !program.Skip(1).Any(a => a == "-c" || (a.Length > 1 && a[0] == '-' && a[1] != '-' && a.Contains('c')) || !a.StartsWith('-'));
+    }
 }

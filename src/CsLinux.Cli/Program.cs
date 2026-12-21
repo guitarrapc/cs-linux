@@ -339,7 +339,7 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
 }
 
 // Where a package manager would not work, say why once (on stderr, before the machine starts).
-string? hint = Hint(config.Image is null, allow.Count > 0, program);
+string? hint = CliArgs.Hint(config.Image is null, allow.Count > 0, program);
 if (hint != null) Console.Error.WriteLine("cslinux: " + hint);
 
 // The console's shell on the base system: exit and Ctrl-D stop the machine instead of respawning it
@@ -793,19 +793,6 @@ static string DistroPath(string value)
     if (File.Exists(value) || !Distros.IsName(value)) return value;
     return Distros.FetchAsync(value, (file, size) => Console.Error.WriteLine($"cslinux: downloading {file} ({size / 1048576.0:F0} MB) from unkernel {Distros.Release}"))
         .GetAwaiter().GetResult();
-}
-
-// A hint when apk or apt would fail: the base system has neither, and without --allow the
-// guest has no network. Only for the console and for commands that use them.
-static string? Hint(bool baseSystem, bool network, string[]? program)
-{
-    bool console = program == null;
-    bool packages = program != null && System.Text.RegularExpressions.Regex.IsMatch(string.Join(' ', program), @"\b(apk|apt|apt-get)\b");
-    if (!console && !packages) return null;
-    if (baseSystem && console) return "the base system is BusyBox, with no package manager: --distro alpine (apk) or --distro debian (apt) boots one, --allow '*' gives it the network";
-    if (baseSystem) return "the base system has no apk or apt: add --distro alpine or --distro debian (and --allow '*' for the network)";
-    if (!network) return "the guest has no network, so apk and apt can't download: add --allow '*' (or --allow <host> for each mirror)";
-    return null;
 }
 
 static CsLinux.Oci.OciImage OpenImage(string path)
