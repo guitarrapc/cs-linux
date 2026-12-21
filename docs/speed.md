@@ -270,6 +270,41 @@ rounds: this host's slow memory phases, described below.)
   (it waits for 100 ms without a new method), so the CLI and the bench
   set `System.Runtime.TieredCompilation.CallCountingDelayMs` to 0.
 
+### Where the block JIT's time goes (x64)
+
+Measured on SDK console `dotnet new` + `dotnet build` (no MSBuild server), x64, NativeAOT.
+This records what was tried, so it is not tried again.
+
+- The guest's thread is busy for the whole run. About 74% of its time is translated code,
+  about 14% the dispatcher and first tier (`Lookup` 3%, waiting blocks on the first tier 2%,
+  the rest under 1% each), and 6% host kernel (mostly waking translation workers).
+- Translated code ran 101G host instructions, 32.5 for each block run. By kind:
+
+  | Kind | Share of host instructions |
+  |---|---|
+  | TLB look-ups (9 instructions each) | 29% |
+  | Guest registers kept in the state | 11% |
+  | The stack page | 6% |
+  | Budget | 5% |
+  | Register moves | 5% |
+  | Flags | 4% |
+
+  The TLB sequence is close to the shortest one that keeps the Spectre rule above: page
+  base plus the page offset, never the guest address plus something.
+- With hardware counters (Ryzen 9 7950X3D under WSL2, 25.6 s), translated code ran at about
+  1.1 instructions a cycle. Per 1,000 instructions it had 5.4 branch misses, 3.1 L1i misses
+  and 10.6 L1d misses. Each kind costs an estimated 2-10% of the guest's thread, so no single
+  stall dominates. The translation workers took 67% of the process's cycles, on other CPUs.
+- Measured and dropped, each within noise or below 1%:
+  - code on 2 MiB pages (iTLB);
+  - lending host registers outside tight loops (the exits' stores and loads eat the gain);
+  - flag liveness across a region (2.4% of flag stores are dead);
+  - a TLB of 8k or 16k sets (6% and 11% fewer misses);
+  - negative jump-cache entries for code not translated yet;
+  - waking idle workers less often;
+  - one translation worker instead of three (same time, about 12% less CPU on 4 CPUs, but
+    slower for runs of short commands).
+
 ## Security and the block JIT
 
 Both JITs are off by default because they bear on security: they run
