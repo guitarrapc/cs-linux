@@ -74,6 +74,8 @@ internal sealed unsafe class Kvm : Hypervisor
         return new Kvm(fd, runSize);
     }
 
+    private const ulong Huge = 2 << 20;
+
     public override string Name => "kvm";
     public override ulong PageSize => _pageSize;
     public override bool LeavesByHvc => false;
@@ -86,7 +88,7 @@ internal sealed unsafe class Kvm : Hypervisor
         AdviseHuge(mem, size);
         try
         {
-            Map(mem, 0, size);
+            Map(mem, MemoryIpa(mem), size);
         }
         catch
         {
@@ -95,6 +97,13 @@ internal sealed unsafe class Kvm : Hypervisor
             throw;
         }
     }
+
+    /// <summary>
+    /// The host address's offset in its 2 MiB block. KVM maps a 2 MiB stage-2 block only where the
+    /// host address and the IPA agree mod 2 MiB, and the guest's memory is rarely 2 MiB aligned
+    /// (it is one mapping among the process's). Page aligned, as the mapping is.
+    /// </summary>
+    public override ulong MemoryIpa(byte* mem) => (ulong)mem & (Huge - 1);
 
     public override void DestroyVm(ulong size)
     {
@@ -110,16 +119,14 @@ internal sealed unsafe class Kvm : Hypervisor
     /// with 2 MiB blocks at stage 2 where the host's THP mode is "madvise" (Ubuntu's default). On a
     /// nested KVM (a Linux VM on an M4 Mac) this halved `dotnet new console`: the guest's 4 KiB pages
     /// over 4 KiB stage-2 pages miss the TLB far more. Only the 2 MiB-aligned part of the range can
-    /// have them; a range the trim maps again gets ordinary pages. A host without THP ignores it.
+    /// have them (<see cref="MemoryIpa"/> gives the IPA the same offset in its block); a range the trim maps again gets ordinary pages. A host without THP ignores it.
     /// </summary>
     private static void AdviseHuge(byte* p, ulong size)
     {
-        const ulong Huge = 2 << 20;
         ulong start = ((ulong)p + Huge - 1) & ~(Huge - 1), end = ((ulong)p + size) & ~(Huge - 1);
         if (end > start) madvise((void*)start, (nuint)(end - start), MADV_HUGEPAGE);
-        // KVM maps a 2 MiB block only where the host address and the IPA (0 here) agree mod 2 MiB.
         if (Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE") is not (null or "" or "0"))
-            Console.Error.WriteLine($"kvm: guest memory at {(ulong)p:x} ({((ulong)p % Huge == 0 ? "2 MiB aligned" : "not 2 MiB aligned: no huge stage-2 blocks")}), MADV_HUGEPAGE on {(end > start ? end - start : 0) >> 20} MiB");
+            Console.Error.WriteLine($"kvm: guest memory at {(ulong)p:x}, IPA {(ulong)p & (Huge - 1):x}, MADV_HUGEPAGE on {(end > start ? end - start : 0) >> 20} MiB");
     }
 
     [StructLayout(LayoutKind.Sequential)]

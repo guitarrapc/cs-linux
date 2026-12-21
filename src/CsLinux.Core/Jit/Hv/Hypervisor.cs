@@ -5,7 +5,7 @@ namespace CsLinux.Jit.Hv;
 /// <summary>
 /// The host's hypervisor, as <see cref="HvCpu"/> uses it: Hypervisor.framework on macOS on Apple
 /// silicon (<see cref="Hvf"/>), KVM on Linux on arm64 (<see cref="Kvm"/>). One virtual machine in the
-/// process, with the guest's memory at IPA 0 and a region of each CPU's; a virtual processor per CPU.
+/// process, with the guest's memory at a low IPA and a region of each CPU's; a virtual processor per CPU.
 /// </summary>
 internal abstract unsafe class Hypervisor
 {
@@ -22,10 +22,16 @@ internal abstract unsafe class Hypervisor
     /// </summary>
     public abstract bool LeavesByHvc { get; }
 
-    /// <summary>Makes the virtual machine, with the guest's memory [mem, mem + size) at IPA 0.</summary>
+    /// <summary>
+    /// The IPA the guest's memory at mem goes at: 0, or (KVM) below 2 MiB, so that the host address
+    /// and the IPA agree mod 2 MiB and huge pages behind the memory become 2 MiB stage-2 blocks.
+    /// </summary>
+    public virtual ulong MemoryIpa(byte* mem) => 0;
+
+    /// <summary>Makes the virtual machine, with the guest's memory [mem, mem + size) at <see cref="MemoryIpa"/>.</summary>
     public abstract void CreateVm(byte* mem, ulong size);
 
-    /// <summary>Gives back the virtual machine (its memory at IPA 0 is size bytes).</summary>
+    /// <summary>Gives back the virtual machine (its memory is size bytes).</summary>
     public abstract void DestroyVm(ulong size);
 
     /// <summary>Maps host memory [p, p + size) at ipa (size a multiple of <see cref="PageSize"/>).</summary>

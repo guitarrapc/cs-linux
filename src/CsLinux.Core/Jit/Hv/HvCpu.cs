@@ -13,7 +13,7 @@ namespace CsLinux.Jit.Hv;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The guest's memory (the kernel's linear memory) is the machine's at IPA 0, mapped once with no
+/// The guest's memory (the kernel's linear memory) is the machine's at IPA 0 (KVM: below 2 MiB, see Hypervisor.MemoryIpa), mapped once with no
 /// copy. A region of the host's at <see cref="HvIpa"/> holds a stub that runs at EL1
 /// (<see cref="HvStub"/>), its control page, and stage-1 tables for EL0 made from the guest's own
 /// as its accesses fault (kwemu's Sv48-like format to Arm's, 4 KiB pages): a TLB with fills,
@@ -46,7 +46,7 @@ internal sealed unsafe class HvCpu
     /// <summary>The longest slice in the machine, in nanoseconds.</summary>
     private const ulong MaxSlice = 2_000_000;
 
-    // The machine's addresses: the guest's memory at IPA 0, the stub's region at HvIpa (1 GiB
+    // The machine's addresses: the guest's memory at IPA _gpa (0 or below 2 MiB), the stub's region at HvIpa (1 GiB
     // aligned: EL1 maps it with a block). EL1 reaches both at KBase + IPA through TTBR1.
     private const ulong HvIpa = 1UL << 34, KBase = 0xffff_0000_0000_0000;
     // The region: the stub (vectors and code), the control page, EL1's two tables, then the pool of
@@ -125,6 +125,8 @@ internal sealed unsafe class HvCpu
     private readonly bool _smp;
     /// <summary>This CPU's region (its IPA) and EL1's address of it.</summary>
     private readonly ulong _ipa, _kv;
+    // The guest's memory's IPA (Hypervisor.MemoryIpa): guest physical address x is IPA _gpa + x.
+    private readonly ulong _gpa;
     private readonly byte* _base;
     private readonly ulong _size;
     private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
@@ -218,8 +220,9 @@ internal sealed unsafe class HvCpu
         _kv = KBase + _ipa;
         _base = machine.Memory.Base;
         _size = machine.Memory.Size;
+        _gpa = hyp.MemoryIpa(_base);
         (_run, _setPgd, _flushAll, _flushRange) = (run, setPgd, flushAll, flushRange);
-        if (_size > HvIpa) throw new InvalidOperationException($"{hyp.Name}: the guest's memory ({_size >> 20} MiB) is larger than {HvIpa >> 30} GiB");
+        if (_gpa + _size > HvIpa) throw new InvalidOperationException($"{hyp.Name}: the guest's memory ({_size >> 20} MiB) is larger than {HvIpa >> 30} GiB");
         ulong page = Math.Max(hyp.PageSize, 1 << 14);
         _hvSize = (HvSize + page - 1) / page * page;
         _hv = (byte*)NativeMemory.AlignedAlloc((nuint)_hvSize, (nuint)page);
@@ -231,7 +234,7 @@ internal sealed unsafe class HvCpu
         ulong* l0 = (ulong*)(_hv + El1L0Off), l1 = (ulong*)(_hv + El1L1Off);
         l0[0] = _ipa + El1L1Off | 3;
         const ulong Block = 1 | 3UL << 8 | 1UL << 10 | 1UL << 54; // block, inner shareable, AF, UXN
-        for (ulong g = 0; g < (_size + (1UL << 30) - 1) >> 30; g++) l1[g] = g << 30 | Block | 1UL << 53;
+        for (ulong g = 0; g < (_gpa + _size + (1UL << 30) - 1) >> 30; g++) l1[g] = g << 30 | Block | 1UL << 53;
         l1[_ipa >> 30] = _ipa | Block;
 
         lock (s_vmLock)
@@ -394,7 +397,7 @@ internal sealed unsafe class HvCpu
         ulong page = (ulong)Environment.SystemPageSize;
         ulong start = (addr + page - 1) / page * page, end = Math.Min(addr + length, _size) / page * page;
         if (end <= start) return;
-        _hyp.Remapped(_base + start, start, end - start);
+        _hyp.Remapped(_base + start, _gpa + start, end - start);
     }
 
     // ---- the kernel's hooks ---------------------------------------------------------
@@ -465,7 +468,7 @@ internal sealed unsafe class HvCpu
         // A budget too small for a slice (a single step) is kwemu's, exact.
         if (left < ExactBudget) return (uint)Kwemu(cpu, regs);
         _runs++;
-        Ctl(CtlRegs) = KBase + regs;
+        Ctl(CtlRegs) = KBase + _gpa + regs;
         TakeSpace(cpu);
         if (_pendingVa != ulong.MaxValue)
         {
@@ -738,7 +741,7 @@ internal sealed unsafe class HvCpu
         // AP[2:1]: 01 EL0 read/write, 11 EL0 read-only, 00 EL0 none (execute-only).
         ulong ap = !read ? 0UL : write ? 1UL : 3UL;
         // nG: the entry is the current ASID's.
-        return lin | 3 | ap << 6 | 3UL << 8 | 1UL << 10 | 1UL << 11 | 1UL << 53 | (exec ? 0 : 1UL << 54);
+        return _gpa + lin | 3 | ap << 6 | 3UL << 8 | 1UL << 10 | 1UL << 11 | 1UL << 53 | (exec ? 0 : 1UL << 54);
     }
 
     private static bool Allows(ulong pte, int access)
