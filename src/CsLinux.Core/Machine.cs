@@ -173,7 +173,7 @@ public sealed unsafe partial class Machine : IDisposable
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
         }
-        else if (_config.Jit == GuestJit.None && _hvf == null && !_smpHvf && !smp && !_config.Deterministic && s_decodedInterpreter)
+        else if (_config.Jit == GuestJit.None && _hv == null && !_smpHv && !smp && !_config.Deterministic && s_decodedInterpreter)
         {
             // CSLINUX_INTERP=decoded (opt-in): cslinux's interpreter of decoded forms instead of
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
