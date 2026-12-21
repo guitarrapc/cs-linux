@@ -271,6 +271,7 @@ internal sealed unsafe partial class BlockCpu
     {
         long imm = f->Imm >> 8;
         int sz = (int)(f->Imm & 0xff);
+        byte k0 = f->K;
         switch (f->K)
         {
             case K.Ld:
@@ -340,7 +341,8 @@ internal sealed unsafe partial class BlockCpu
             }
             default: return;
         }
-        if (f->K >= K.LdX) f->Imm = imm;
+        // A load or store of one size: Imm the offset alone.
+        if (f->K != k0) f->Imm = imm;
     }
 
     /// <summary>

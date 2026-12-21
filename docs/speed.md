@@ -54,7 +54,10 @@ in one page, and a miss looks in the TLB's second way before it calls out; a
 compare or test (`SUBS`, `ANDS` of an immediate) runs the `B.cond` after it in
 the same step, from the flags it just made; a form whose next one is nearly
 always of one kind (a load pair after a load pair, `BR` after the epilogue's
-`LDP`, `B.cond` after `CCMP`) tests for that kind and jumps straight to it; a
+`LDP`, `B.cond` after `CCMP`) tests for that kind and jumps straight to it; each form's own jump to the next
+has a table of the most frequent forms alone (the forms are numbered by how often
+they run, so that table is small enough to stay in the cache), the rest going by
+the loop's full one; a
 branch to another page goes to the form it went to last time while no TLB flush
 or new page in a slot came since (else it looks the page up in a small table of
 the pages it went to before); and instructions the shared first tier has no form for but which

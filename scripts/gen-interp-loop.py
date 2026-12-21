@@ -85,11 +85,22 @@ def main():
     cases = cases_of(body)
     names = [("H_" + ("Default" if c[0][0] == "default" else c[0][0][2:]), c) for c in cases]
 
-    def dispatch(ind):
+    # The forms' numbers (BlockCpu.Fast.cs, class K): each form's own jump takes the frequent
+    # ones (below K.LoopHot) alone, a small table; the others go by the full one at Again.
+    fast = open(os.path.join(ROOT, "src/CsLinux.Core/Jit/Block/BlockCpu.Fast.cs")).read()
+    kblock = re.sub(r"//[^\n]*", "", fast[fast.index("internal static class K"):])
+    kblock = kblock[:kblock.index(";", kblock.index("public const byte Slow"))]
+    number = {n: int(v) for n, v in re.findall(r"(\w+)\s*=\s*(\d+)", kblock)}
+    hot = number["LoopHot"]
+
+    def dispatch(ind, full=False):
         lines = ["switch (f->K)", "{"]
         for name, (labels, _) in names:
             for lab in labels:
-                lines.append("    %s: goto %s;" % ("default" if lab == "default" else "case " + lab, name))
+                if lab == "default":
+                    lines.append("    default: goto %s;" % (name if full else "Again"))
+                elif full or number[lab[2:]] < hot:
+                    lines.append("    case %s: goto %s;" % (lab, name))
         lines.append("}")
         return [ind + l for l in lines]
 
@@ -108,7 +119,7 @@ def main():
     out.append("    /// <summary><see cref=\"LoopSource\"/>, each form ending in a jump by the next form of its own.</summary>")
     out.append(prologue.replace("private long LoopSource(", "private long Loop(").rstrip("\n"))
     out.append("        Again:")
-    out += dispatch("        ")
+    out += dispatch("        ", full=True)
     for name, (labels, lines) in names:
         k = name[2:]
         own = k not in NO_OWN
