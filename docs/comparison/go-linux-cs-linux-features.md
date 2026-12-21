@@ -6,11 +6,12 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 
 | Feature | go-linux | cs-linux | Notes |
 | --- | --- | --- | --- |
-| Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | unkernel v0.3.0-261207-8a09fc1 (go-linux) and v0.3.0-261211-8c60aa6 (cs-linux, since LinuxWasm2Cs 0.11.0) |
+| Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | unkernel v0.3.0-261207-8a09fc1's release kernel (go-linux); cs-linux: v0.3.0-261211-8c60aa6's kernel built from source as wasm64 by linuxwasm2cs (since LinuxWasm2Cs 0.20.0, #271) |
 | Default system | BusyBox initramfs | BusyBox initramfs | |
 | Memory size | ✅ `Limits.MemoryBytes` (256 MiB by default; up to 64 GiB with linuxwasm2go v0.3.0's wasm64 kernel, branch feat/wasm64-kernel) | ✅ `MachineConfig.MemoryBytes` (256 MiB by default, up to 64 GiB: LinuxWasm2Cs 0.20.0's wasm64 kernel) | |
 | Several guest CPUs | ― one CPU | ✅ `MachineConfig.Cpus` / `--cpus` (up to 16): unkernel's SMP kernel, an instance per CPU; `--jit=block` translates on every CPU, the CPUs sharing one code arena | |
 | Giving freed guest memory back | ― | ✅ `TrimMemoryAsync`, `MachineConfig.TrimInterval` / `--trim` (the pages free at a park point are discarded) | |
+| Starting from a boot template | ― (each `linux.New` boots; snapshots are the app's) | ✅ by default in the library and the CLI (#244): the first machine of a kind boots and is saved once its base system is up, later ones resume it copy-on-write (#247). `new Machine()` to the first `ExecAsync` result about 13 ms with NativeAOT (80 ms when it boots; go-linux 68 ms); `CSLINUX_TEMPLATE=0` boots each time | |
 | Kernel command line | ✅ (CLI `console -append`) | ✅ `Cmdline` / `--cmdline` | |
 | Replacing the initramfs | ― | ✅ `Initrd` / `--initrd` | |
 | Interactive console | ✅ `golinux console` | ✅ `cslinux` (raw terminal; Ctrl-] stops it) | |
@@ -81,7 +82,7 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 
 | Example | go-linux | cs-linux |
 | --- | --- | --- |
-| Apps a model writes, served serverless | ✅ `examples/serverless-container-runtime` (`#20`): a chat where a coding model (go-llama) writes Next.js apps, each in a machine of its own that is restored from a snapshot per request, closed when idle, and snapshotted before every unsafe request is answered | ― no counterpart. `samples/` has a C#/Go playground and an ASP.NET Core app with Valkey and PostgreSQL |
+| Apps a model writes, served serverless | ✅ `examples/serverless-container-runtime` (`#20`): a chat where a coding model (go-llama) writes Next.js apps, each in a machine of its own that is restored from a snapshot per request, closed when idle, and snapshotted before every unsafe request is answered | ― no counterpart of the model-written apps. `samples/LambdaWebFunction` (#249) serves an OCI image (Apache httpd) from AWS Lambda Web Functions, one machine per function process; `samples/` also has a C#/Go playground and an ASP.NET Core app with Valkey and PostgreSQL |
 
 ## Platforms and tests
 
@@ -89,4 +90,4 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 | --- | --- | --- |
 | Supported in full | Linux, macOS (amd64, arm64) | Linux x64 and arm64, Windows x64 and arm64, macOS arm64 (block JIT in machine code on each; see [compatibility.md](../compatibility.md#hosts)) |
 | Supported in part | Windows (no guard pages, no JIT) | macOS x64 (the block JIT interprets under NativeAOT); Windows host directories have no Linux permissions |
-| Tests | unit tests per package, benchmarks, CI on 3 OSes, coverage of 90% or more | `dotnet test` on Linux x64; NativeAOT with `--jit=block` on Linux arm64, Windows x64 and arm64; smoke tests of all 6 release binaries (`scripts/smoke-test.sh`); daily guest compat runs (CPython, Node.js, Rust, the .NET SDK in Debian, x64 and arm64) and weekly dotnet/runtime builds |
+| Tests | unit tests per package, benchmarks, CI on 3 OSes, coverage of 90% or more | `dotnet test` on Linux x64, with go-linux's tests ported package by package (#243, #254, #255); NativeAOT with `--jit=block` on Linux arm64, Windows x64 and arm64; the Lambda sample on x64 and arm64; smoke tests of all 6 release binaries (`scripts/smoke-test.sh`); a performance regression check against the base on PRs and nightly (JIT and NativeAOT, linux-x64 and arm64, Lambda cold start; #282); daily guest compat runs (CPython, Node.js, Rust, the .NET SDK in Debian, x64 and arm64) and weekly dotnet/runtime builds with its library tests (x64 and arm64, #256, #269) |
