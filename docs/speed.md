@@ -55,8 +55,9 @@ compare or test (`SUBS`, `ANDS` of an immediate) runs the `B.cond` after it in
 the same step, from the flags it just made; a form whose next one is nearly
 always of one kind (a load pair after a load pair, `BR` after the epilogue's
 `LDP`, `B.cond` after `CCMP`) tests for that kind and jumps straight to it; a
-branch to another page looks the page up in a small table of the pages it went
-to before; and instructions the shared first tier has no form for but which
+branch to another page goes to the form it went to last time while no TLB flush
+or new page in a slot came since (else it looks the page up in a small table of
+the pages it went to before); and instructions the shared first tier has no form for but which
 are frequent in compiled code (`FMOV` between general and FP registers,
 `MRS FPCR`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`) have forms of
 the loop's own instead of a step through the generic decoder.

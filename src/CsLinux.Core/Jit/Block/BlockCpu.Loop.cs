@@ -143,6 +143,7 @@ internal sealed unsafe partial class BlockCpu
             // Zeros: forms not made yet. The page's write entries go: its stores come by Fill.
             NativeMemory.Clear(fpage, OpsBytes);
             fpage[1024] = new FOp { K = K.End };
+            if (_slotLin[slot] != InvalidTag) _hitGen++;
             _slotLin[slot] = lin;
             _slotChecked![slot] = _opsFlushes;
             Protect(lin);
@@ -439,6 +440,42 @@ internal sealed unsafe partial class BlockCpu
 
     /// <summary>The bias of the page <see cref="Far"/> went to.</summary>
     private nint _bias;
+
+    /// <summary>Where the branch of a form went to in another page last time: its form there and that page's bias, while <see cref="_hitGen"/> is the same.</summary>
+    private struct Link
+    {
+        public FOp* Ops;
+        public ulong Pc, Gen;
+        public nint Bias;
+    }
+
+    /// <summary>The forms' <see cref="Link"/>s, one for each form of each slot (32 bytes for each 16 of the slots).</summary>
+    private readonly Link* _links;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Link* LinkOf(FOp* f) => (Link*)((byte*)_links + (((byte*)f - (byte*)_slots) << 1));
+
+    /// <summary>
+    /// Bumped at each flush of the TLB (with <see cref="_opsFlushes"/>) and where a slot is given
+    /// another page: the forms' <see cref="Link"/>s hold while it is the same.
+    /// </summary>
+    private ulong _hitGen = 1;
+
+    /// <summary>The form at t in another page, for the branch at f: where it went last time (its <see cref="Link"/>), else <see cref="Near"/>. Out of the loop, which it leaves as it is.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private FOp* Hop(FOp* f, ulong t)
+    {
+        Link* l = LinkOf(f);
+        if (l->Pc == t && l->Gen == _hitGen)
+        {
+            _pageVa = t & ~0xfffUL;
+            _bias = l->Bias;
+            return l->Ops;
+        }
+        FOp* g = Near(t);
+        if (g != null) *l = new Link { Ops = g, Pc = t, Gen = _hitGen, Bias = _bias };
+        return g;
+    }
 
     /// <summary>A page the loop went to, for going there again without the look-ups of <see cref="Far"/>: true while its flushes and slot are the same.</summary>
     private struct PageHit
@@ -1142,6 +1179,15 @@ internal sealed unsafe partial class BlockCpu
             }
         Away:
             n -= Run(*(FOp**)(s + L.LoopSeg), f) + 1;
+            if (n <= 0)
+            {
+                _pc = t;
+                return n;
+            }
+            f = Hop(f, t);
+            if (f == null) return n;
+            *(FOp**)(s + L.LoopSeg) = f;
+            continue;
         Next:
             if (n <= 0)
             {
