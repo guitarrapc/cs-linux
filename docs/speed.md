@@ -64,6 +64,11 @@ the pages it went to before); and instructions the shared first tier has no form
 are frequent in compiled code (`FMOV` between general and FP registers,
 `MRS FPCR`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`) have forms of
 the loop's own instead of a step through the generic decoder.
+Register operands are specialized by their shift too: `AND`, `ORR` and `EOR` of
+a register shifted by `LSL`, `LSR`, `ASR` or `ROR`, `ADD` and `SUB` of one
+shifted left, and `ROR` of an immediate each have a form of their own with the
+amount alone, rather than a form that picks the shift's type every time it runs
+(hash functions' `EOR` of a rotated register: `sha256sum` 18% faster).
 
 Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22 (node:22-alpine for node),
 whole command, best of three (node: of two) (Dec 21):
