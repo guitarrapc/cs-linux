@@ -14,7 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- The translated kernel, with the Wasm2Cs.Runtime it runs on (guitarrapc/linuxwasm2cs). -->
-    <PackageReference Include="LinuxWasm2Cs" Version="0.20.0" />
+    <PackageReference Include="LinuxWasm2Cs" Version="0.21.1" />
   </ItemGroup>
   <!--
     With ReadyToRunDir (the release workflow sets it after it publishes this project with
