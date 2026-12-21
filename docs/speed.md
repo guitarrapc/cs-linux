@@ -68,7 +68,10 @@ Register operands are specialized by their shift too: `AND`, `ORR` and `EOR` of
 a register shifted by `LSL`, `LSR`, `ASR` or `ROR`, `ADD` and `SUB` of one
 shifted left, and `ROR` of an immediate each have a form of their own with the
 amount alone, rather than a form that picks the shift's type every time it runs
-(hash functions' `EOR` of a rotated register: `sha256sum` 18% faster).
+(hash functions' `EOR` of a rotated register: `sha256sum` 18% faster). So are
+loads and stores at a register's offset: one form for each size and for each
+extension of the offset (`LSL`, `UXTW`, `SXTW`), with the shift alone (`gzip`
+9% faster).
 
 Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22 (node:22-alpine for node),
 whole command, best of three (node: of two) (Dec 21):
