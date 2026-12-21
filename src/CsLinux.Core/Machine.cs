@@ -173,8 +173,16 @@ public sealed unsafe partial class Machine : IDisposable
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
         }
+        else if (_config.Jit == GuestJit.None && _hvf == null && !_smpHvf && !smp && !_config.Deterministic && s_decodedInterpreter)
+        {
+            // CSLINUX_INTERP=decoded (opt-in): cslinux's interpreter of decoded forms instead of
+            // kwemu's (which still runs every instruction it has no form for). One CPU only.
+            _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
+        }
         if (snapshot != null) ApplySnapshot(snapshot);
     }
+
+    private static readonly bool s_decodedInterpreter = Environment.GetEnvironmentVariable("CSLINUX_INTERP") == "decoded";
 
     /// <summary>The most CPUs a machine has (the SMP kernel's NR_CPUS).</summary>
     public const int MaxCpus = 16;

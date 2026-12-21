@@ -26,6 +26,33 @@ interpreter with `--cpus 2` ran 2-4x slower than with one CPU (x64, loop
 one; with it 10.9 s). Under `dotnet run` set
 `DOTNET_JitMaxLocalsToTrack=16384` for the same.
 
+### The decoded-form interpreter (opt-in)
+
+`CSLINUX_INTERP=decoded` with `--jit=none` (one CPU, not `--deterministic`)
+runs the guest's code on cslinux's own interpreter instead of kwemu's: the
+block JIT's first-tier forms (16 bytes an instruction, decoded the first time
+it runs) in pages of 1,024, run by one loop that goes from form to form and
+page to page without going back to the kernel's `kw_run`, each form ending in
+a jump of its own by the next form's kind (`BlockCpu.Loop.cs`; the loop is
+made by `scripts/gen-interp-loop.py`, `CSLINUX_INTERP_THREADED=0` runs the
+plain switch to compare). No code is made, so it runs where the block JIT
+cannot. It takes over kw_run, kw_set_pgd and the TLB flushes, as the block JIT
+does; the kernel is unchanged, and kwemu runs every instruction it has no form
+for (FP and SIMD arithmetic, system instructions, faults) and stays the
+default. A form is not compared with its word again: stores into a page with
+forms (the page has no write entry in the TLB) unmake the forms they write
+over, an IC IVAU those of its page, and after a TLB flush a page's forms are
+compared with its words before they run again.
+
+Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22, whole command (Dec 21):
+
+| | kwemu (`--jit=none`) | decoded forms | go-linux |
+| --- | --- | --- | --- |
+| shell loop, 100,000 iterations | 11.4 s | 9.3 s | 12.9 s |
+| `dd 32M \| sha256sum` | 4.2 s | 3.4 s | 5.8 s |
+| `seq 1000000 \| gzip \| gunzip` | 17.1 s | 13.0 s | 22.0 s |
+| node: 300k objects to JSON and back | 11.4 s | 9.9 s | 17.0 s |
+
 The NativeAOT binary is compiled with a profile of the CLI running shell
 commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
 process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`

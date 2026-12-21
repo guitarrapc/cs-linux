@@ -361,9 +361,17 @@ internal sealed unsafe partial class BlockCpu
 
     private const ulong Dead = ulong.MaxValue;
 
-    private BlockCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange, SharedCode? shared)
+    private BlockCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange, SharedCode? shared, bool interp = false)
     {
         _machine = machine;
+        _interp = interp;
+        if (interp)
+        {
+            _slots = NewSlots();
+            _slotLin = new ulong[1 << SlotBits];
+            _slotChecked = new ulong[1 << SlotBits];
+            Array.Fill(_slotLin, InvalidTag);
+        }
         _warmup = s_warmup >= 0 ? s_warmup : Math.Max(0, machine.Config.JitWarmup);
         _shared = shared;
         _base = machine.Memory.Base;
@@ -383,7 +391,7 @@ internal sealed unsafe partial class BlockCpu
         // page) costs a TLB shootdown on every CPU the process ran on.
         Array.Fill(_jump, new JumpEntry { Tag = InvalidTag });
         for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
-        if (NativeCode.Supported)
+        if (NativeCode.Supported && !interp)
         {
             bool one = shared != null && s_sharedArena;
             if (one) (_nc, _arenaSeen) = shared!.Arena(s_makeShared);
@@ -421,10 +429,13 @@ internal sealed unsafe partial class BlockCpu
     /// code changes (an SMP machine has one CPU per instance, each with its own translations); also
     /// makes the code order its memory accesses for other CPUs (barriers, LDAR/STLR).
     /// </summary>
-    public static BlockCpu? Install(Machine machine, Table table, int runSlot, SharedCode? shared)
+    public static BlockCpu? Install(Machine machine, Table table, int runSlot, SharedCode? shared) =>
+        Install(machine, table, runSlot, shared, interp: false);
+
+    private static BlockCpu? Install(Machine machine, Table table, int runSlot, SharedCode? shared, bool interp)
     {
         // Under NativeAOT only the native code path runs: blocks it refuses stay with the guest CPU.
-        if (!RuntimeFeature.IsDynamicCodeSupported && !NativeCode.Supported) return null;
+        if (!interp && !RuntimeFeature.IsDynamicCodeSupported && !NativeCode.Supported) return null;
         // The IL back end has no barriers: other CPUs need native code.
         if (shared != null && !NativeCode.Supported) return null;
         uint KwRunSlot = (uint)runSlot, KwSetPgdSlot = KwRunSlot + 1, KwFlushTlbAllSlot = KwRunSlot + 2, KwFlushTlbRangeSlot = KwRunSlot + 3;
@@ -441,7 +452,7 @@ internal sealed unsafe partial class BlockCpu
         BlockCpu cpu;
         try
         {
-            cpu = new BlockCpu(machine, run, setPgd, flushAll, flushRange, shared);
+            cpu = new BlockCpu(machine, run, setPgd, flushAll, flushRange, shared, interp);
         }
         catch (InvalidOperationException e) when (e.Message.StartsWith("bbjit:", StringComparison.Ordinal))
         {
@@ -450,16 +461,23 @@ internal sealed unsafe partial class BlockCpu
             Console.Error.WriteLine($"cslinux: no block JIT, the guest CPU interprets ({e.Message})");
             return null;
         }
-        table.Set(KwRunSlot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "bbjit.kw_run"));
+        table.Set(KwRunSlot, interp
+            ? new FuncRef((nint)(delegate*<object, long, long, int>)&RunInterpEntry, cpu, run.TypeId, "interp.kw_run")
+            : new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "bbjit.kw_run"));
         table.Set(KwSetPgdSlot, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "bbjit.kw_set_pgd"));
         table.Set(KwFlushTlbAllSlot, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "bbjit.kw_flush_tlb_all"));
         table.Set(KwFlushTlbRangeSlot, new FuncRef((nint)(delegate*<object, long, long, long, void>)&FlushRangeEntry, cpu, flushRange.TypeId, "bbjit.kw_flush_tlb_range"));
         return cpu;
     }
 
+    private bool _freed;
+
     /// <summary>Gives back the state's memory; the CPU must not run again.</summary>
     public void Free()
     {
+        // A machine may be disposed of more than once.
+        if (_freed) return;
+        _freed = true;
         NativeEmitter.WriteCounts();
         if (s_trace)
             foreach (var (pc, n) in _coldHist.OrderByDescending(p => p.Value).Take(40))
@@ -492,6 +510,7 @@ internal sealed unsafe partial class BlockCpu
         }
         foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
         _cellChunks.Clear();
+        if (_slots != null) NativeMemory.AlignedFree(_slots);
     }
 
     public GuestJitStats Stats(bool enabled) => new(
@@ -926,6 +945,8 @@ internal sealed unsafe partial class BlockCpu
             return 0;
         }
         if (_snaps != null && !Snapshot(va, lin, write)) return 0;
+        // A store into a page with forms of the interpreter: they are unmade, and the page gets no write entry.
+        if (write && _interp && StoreOps(lin, va, bytes)) return (nint)(_base + lin + (va & 0xfff));
         SetTlb(vpn, (ulong)_base + lin, write);
         return (nint)(_base + lin + (va & 0xfff));
     }
@@ -1072,6 +1093,7 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Follows kw_set_pgd and kw_flush_tlb_all.</summary>
     private void FlushAll(long pgd = -1)
     {
+        _opsFlushes++;
         ClearFilled();
         Unlink("all");
         _flushes++;
@@ -1170,6 +1192,7 @@ internal sealed unsafe partial class BlockCpu
     private void FlushRange(ulong start, ulong end)
     {
         if (end <= start) return;
+        _opsFlushes++;
         _pgdGens.Clear();
         ulong first = start >> 12, last = (end - 1) >> 12;
         if (last - first >= L.TlbSets)
@@ -2720,7 +2743,7 @@ internal sealed unsafe partial class BlockCpu
     /// </summary>
     private void InvalidateStoreTarget(ulong cpu)
     {
-        if (_pages.Count == 0 && _shared == null || !FetchPage(cpu, _pc, out ulong lin) || (_pc & 3) != 0) return;
+        if (_pages.Count == 0 && _shared == null && !_interp || !FetchPage(cpu, _pc, out ulong lin) || (_pc & 3) != 0) return;
         uint w = Le32(lin + (_pc & 0xfff));
         if (A64.IsIcIvau(w))
         {
@@ -2729,6 +2752,7 @@ internal sealed unsafe partial class BlockCpu
             if (Walk(cpu, X[g], AccRead, out ulong page) || Walk(cpu, X[g], AccExec, out page))
             {
                 _shared?.Publish(page, this);
+                if (_interp) DropOps(page);
                 if (_pages.ContainsKey(page)) DropPage(page);
                 ForgetUntranslated(X[g] >> 12, page);
             }
@@ -2737,7 +2761,11 @@ internal sealed unsafe partial class BlockCpu
         if (!StoreRange(w, out ulong lo, out ulong hi)) return;
         for (ulong va = lo & ~0xfffUL; va < hi; va += PageSize)
         {
-            if (Walk(cpu, va, AccWrite, out ulong page) && _pages.ContainsKey(page)) DropPage(page);
+            if (Walk(cpu, va, AccWrite, out ulong page))
+            {
+                if (_interp) StoreOps(page, Math.Max(va, lo), (int)(Math.Min(va + PageSize, hi) - Math.Max(va, lo)));
+                if (_pages.ContainsKey(page)) DropPage(page);
+            }
             if (va + PageSize < va) break;
         }
     }
