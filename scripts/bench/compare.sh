@@ -9,7 +9,8 @@
 #
 # Columns, where the tool is given:
 #   cs-linux interpreter / JIT     --jit=none / --jit=block
-#   cs-linux hypervisor            --hypervisor, with CSLINUX_HV=1 (macOS on Apple silicon)
+#   cs-linux hypervisor            --hypervisor, with CSLINUX_HV=1 (macOS on Apple silicon, or
+#                                  Linux arm64 with a writable /dev/kvm)
 #   go-linux interpreter / JIT     its CLI / its BasicBlockJIT, with GOLINUX_JIT=1: its CLI
 #                                  has no JIT flag, so GOLINUX must be built with
 #                                  scripts/bench/golinux-jit.patch (reads GOLINUX_JIT=block);

@@ -52,9 +52,9 @@ const string Usage = """
                               (else the guest CPU interprets); region (also plain --jit) compiles
                               hot regions through the guest CPU's JIT to .NET code; none: the
                               guest CPU interprets everything
-          --hypervisor        run the guest's code unchanged in a virtual machine (macOS on Apple
-                              silicon, up to 15 CPUs; the executable needs the hypervisor
-                              entitlement);
+          --hypervisor        run the guest's code unchanged in a virtual machine (up to 15 CPUs):
+                              macOS on Apple silicon (the executable needs the hypervisor
+                              entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
                               where there is none, the guest's code runs by --jit
           --deterministic     run on virtual time with seeded randomness, one CPU at a time, so a
                               run repeats exactly (for reproducing failures)

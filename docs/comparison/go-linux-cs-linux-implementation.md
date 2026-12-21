@@ -52,5 +52,5 @@ Both run the guest's arm64 code with kwemu, the kernel's built-in interpreter, u
 | Linking | link slots, undone through a ring on flushes | slots checked against a per-page generation (no unlinking) |
 | Safety | the machine code is verified before it runs | the same (an x64 and an arm64 verifier); W^X arena |
 | Default | off (library option only) | CLI: `--jit=block`; library: off |
-| Hypervisor | ― | `--hypervisor` (Apple silicon only, up to 15 CPUs, #219): guest user code runs unchanged in a Hypervisor.framework vCPU, the kernel stays in wasm |
+| Hypervisor | ― | `--hypervisor` (arm64 hosts, up to 15 CPUs, #219): guest user code runs unchanged in a Hypervisor.framework (macOS) or KVM (Linux, `/dev/kvm` ioctls, no in-kernel interrupt controller) vCPU, one code path above both; the kernel stays in wasm |
 | Snapshots | JIT code not saved | the same |

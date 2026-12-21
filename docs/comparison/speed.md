@@ -21,7 +21,7 @@ Engines, one column each:
 
 | | interpreter | JIT | hypervisor |
 | --- | --- | --- | --- |
-| cs-linux | `--jit=none` (kwemu) | `--jit=block` (the CLI's default) | `--hypervisor`, macOS on Apple silicon only |
+| cs-linux | `--jit=none` (kwemu) | `--jit=block` (the CLI's default) | `--hypervisor`: Hypervisor.framework on macOS, KVM on Linux arm64 (no `/dev/kvm` on GitHub's runners) |
 | go-linux | its CLI (kwemu) | BasicBlockJIT, `GOLINUX_JIT=block` with the patch; arm64 only | none |
 | Rulidot | `RULIDOT_CPU_BACKEND=none` | its default engine | `RULIDOT_HYPERVISOR=required` (KVM on the x64 runner) |
 | kakuji | `kakuji run` (its only engine) | none | none |

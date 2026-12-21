@@ -20,7 +20,7 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 | Environment, working directory, user | ✅ `Process`, also per command | ✅ `GuestCommand`'s `Env` / `Dir` / `User`; CLI `-e` / `-w` / `-u` | |
 | Sending signals | ✅ | ✅ `GuestProcess.Signal` | |
 | Deterministic runs, record and replay | ― | ✅ `MachineConfig.Deterministic`, `DeterministicRecord`, `DeterministicReplay`; CLI `--deterministic`, `--record <file>`, `--replay <file>`: virtual time, seeded randomness, host events (network frames, console and display input) only at the guest's idles, one CPU at a time; a recording replays instruction for instruction, on several CPUs too | |
-| Guest user code in the host's hypervisor | ― (no hypervisor by design) | ✅ opt-in `MachineConfig.Hypervisor` / `--hypervisor` on Apple silicon: the guest's user code runs unchanged at EL0 of a Hypervisor.framework vCPU, the kernel stays in wasm (up to 15 CPUs; needs the hypervisor entitlement, which the release's osx-arm64 binary has) | |
+| Guest user code in the host's hypervisor | ― (no hypervisor by design) | ✅ opt-in `MachineConfig.Hypervisor` / `--hypervisor` on arm64 hosts: the guest's user code runs unchanged at EL0 of a Hypervisor.framework (macOS) or KVM (Linux, `/dev/kvm`) vCPU, the kernel stays in wasm (up to 15 CPUs; on macOS it needs the hypervisor entitlement, which the release's osx-arm64 binary has) | |
 
 ## Files and disks
 

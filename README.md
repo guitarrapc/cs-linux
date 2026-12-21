@@ -22,9 +22,9 @@ interprets the rest itself; kwemu, the kernel's emulated processor,
 still runs a command's first 30 million instructions and each
 instruction the JIT does not take), and that JIT works on x64 hosts
 too, where go-linux's JITs are for arm64 hosts only. A machine can have
-up to 16 CPUs (go-linux: one), and on Apple silicon `--hypervisor`
-runs the guest's programs unchanged in a Hypervisor.framework virtual
-machine (opt-in). The library's default, like go-linux's, is kwemu with
+up to 16 CPUs (go-linux: one), and on arm64 hosts `--hypervisor`
+runs the guest's programs unchanged in a Hypervisor.framework (macOS) or
+KVM (Linux) virtual machine (opt-in). The library's default, like go-linux's, is kwemu with
 no JIT.
 
 ## Features
@@ -53,9 +53,10 @@ no JIT.
   through WebAssembly and IL (3.0 and 8.1 times). The block JIT proves
   each piece of code it makes on its machine code, to keep its memory
   accesses in the guest's memory and its branches in its code, before it
-  runs; the `cslinux` command uses it by default. On Apple silicon,
+  runs; the `cslinux` command uses it by default. On arm64 hosts,
   `MachineConfig.Hypervisor` (`--hypervisor`, opt-in) runs the guest's
-  programs unchanged in a Hypervisor.framework virtual machine instead.
+  programs unchanged in a Hypervisor.framework (macOS) or KVM (Linux)
+  virtual machine instead.
 
 - **Docker compatible.** OCI images from any registry or from `docker
   save`, a docker-like API in C#, a `cslinux run` command, and the
@@ -79,7 +80,7 @@ no JIT.
 | Host systems | Linux, macOS and Windows on x64 and arm64 (see Requirements) | Linux (macOS and Windows through a Linux VM) | Linux | Linux |
 | Kernel of the workload | its own Linux, in the process | the host's | gVisor's own, a reimplementation of Linux's system calls in user space | its own Linux, in a VM |
 | Isolation | a machine of its own; nothing of the host but what the `MachineConfig` grants | namespaces, cgroups, seccomp | system calls answered by a user-space kernel | hardware virtualization |
-| Workload's processor | emulated arm64, on any host's processor (a JIT on x64 and arm64 hosts: opt-in in the library, the default of `cslinux`; on Apple silicon, opt-in, the hypervisor) | native | native | native |
+| Workload's processor | emulated arm64, on any host's processor (a JIT on x64 and arm64 hosts: opt-in in the library, the default of `cslinux`; on arm64 macOS and Linux, opt-in, the hypervisor) | native | native | native |
 | Images | OCI, linux/arm64 | OCI | OCI | a root file system image |
 | One self-contained binary | yes (NativeAOT), with the image as one file beside it | no | no | no |
 
@@ -292,7 +293,7 @@ itself. Each property gives it one thing:
 | `MemoryBytes` | the guest's memory (256 MiB by default) |
 | `ExecTimeout`, `MaxExecOutputBytes` | a time limit and an output limit for `ExecAsync` |
 | `Jit` | how the guest's code runs: `GuestJit.None` (the default, interpreted), `GuestJit.Region` or `GuestJit.BasicBlock` |
-| `Hypervisor` | the guest's programs run unchanged in a Hypervisor.framework virtual machine, on macOS on Apple silicon (up to 15 CPUs; the executable needs the hypervisor entitlement); elsewhere `Jit` runs them |
+| `Hypervisor` | the guest's programs run unchanged in a virtual machine of the host's hypervisor, Hypervisor.framework on macOS on Apple silicon (the executable needs the hypervisor entitlement) or KVM on Linux on arm64 (access to `/dev/kvm`), up to 15 CPUs; elsewhere `Jit` runs them |
 | `Cpus`, `TrimInterval` | several guest CPUs (the SMP kernel), and giving the memory of the guest's free pages back to the host ([docs/cpus-and-memory.md](docs/cpus-and-memory.md)) |
 | `Display` | a display (`/dev/fb0`) of that size and evdev input devices; `Machine.Display` reads its frames and sends keys and pointer events, and `Viewer.DisplayViewer` shows it in a web browser |
 | `Gpu` | a virtio-gpu (KMS) on the display: a KMS client's scanout is shown instead of the framebuffer while it has one; with `Gl` it has virgl 3D, rendered and presented by one viewer page (unkernel's GpuRenderer) |
