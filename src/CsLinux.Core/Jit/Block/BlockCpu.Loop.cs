@@ -259,6 +259,7 @@ internal sealed unsafe partial class BlockCpu
         Set(RoleBSrc, K.Br, K.Blr);
         Set(DB, K.UbfxM, K.LdXPost, K.LdWPost, K.LdBPost, K.SubsIBc, K.SubsI32Bc, K.AndsIBc, K.AndsI32Bc);
         Set(DBC, K.SubsRBc, K.SubsR32Bc);
+        Set(DBC, K.AndRLsl, K.AndRLsl32, K.AndRLsr, K.AndRLsr32, K.AndRAsr, K.AndRAsr32, K.AndRRor, K.AndRRor32, K.OrrRLsl, K.OrrRLsl32, K.OrrRLsr, K.OrrRLsr32, K.OrrRAsr, K.OrrRAsr32, K.OrrRRor, K.OrrRRor32, K.EorRLsl, K.EorRLsl32, K.EorRLsr, K.EorRLsr32, K.EorRAsr, K.EorRAsr32, K.EorRRor, K.EorRRor32, K.AddRLsl, K.AddRLsl32, K.SubRLsl, K.SubRLsl32, K.RorI, K.RorI32);
         Set(DBC, K.LslV, K.LslV32, K.LsrV, K.LsrV32, K.AsrV, K.AsrV32);
         Set(DB, K.Ld, K.LdPre, K.LdPost, K.LdX, K.LdW, K.LdH, K.LdB, K.LdSW, K.LdSH, K.LdSB, K.LdSH32, K.LdSB32);
         Set(RoleASrc | RoleBSrc, K.St, K.StPre, K.StPost, K.StX, K.StW, K.StH, K.StB);
@@ -266,6 +267,11 @@ internal sealed unsafe partial class BlockCpu
         Set(DB | RoleCDst, K.Ldp, K.LdpPre, K.LdpPost, K.LdpX, K.LdpXPost);
         return r;
     }
+
+    /// <summary>The logical register forms by the shift's type (LSL, LSR, ASR, ROR).</summary>
+    private static readonly byte[] s_andR = [K.AndRLsl, K.AndRLsr, K.AndRAsr, K.AndRRor], s_andR32 = [K.AndRLsl32, K.AndRLsr32, K.AndRAsr32, K.AndRRor32],
+        s_orrR = [K.OrrRLsl, K.OrrRLsr, K.OrrRAsr, K.OrrRRor], s_orrR32 = [K.OrrRLsl32, K.OrrRLsr32, K.OrrRAsr32, K.OrrRRor32],
+        s_eorR = [K.EorRLsl, K.EorRLsr, K.EorRAsr, K.EorRRor], s_eorR32 = [K.EorRLsl32, K.EorRLsr32, K.EorRAsr32, K.EorRRor32];
 
     private static void SpecializeKind(FOp* f)
     {
@@ -298,6 +304,27 @@ internal sealed unsafe partial class BlockCpu
             case K.SubR32 when f->Imm == 0: f->K = K.SubR320; return;
             case K.SubsR when f->Imm == 0: f->K = K.SubsR0; return;
             case K.SubsR32 when f->Imm == 0: f->K = K.SubsR320; return;
+            case K.AndR or K.AndR32 or K.OrrR or K.OrrR32 or K.EorR or K.EorR32 when (f->Imm >> 16 & 1) == 0:
+            {
+                // Not inverted: a form of the shift's type, Imm its amount.
+                int type = (int)(f->Imm >> 8) & 3;
+                f->K = f->K switch
+                {
+                    K.AndR => s_andR[type], K.AndR32 => s_andR32[type], K.OrrR => s_orrR[type],
+                    K.OrrR32 => s_orrR32[type], K.EorR => s_eorR[type], _ => s_eorR32[type],
+                };
+                f->Imm &= 63;
+                return;
+            }
+            case K.AddR when ((f->Imm >> 8) & 3) == 0: f->K = K.AddRLsl; f->Imm &= 63; return;
+            case K.AddR32 when ((f->Imm >> 8) & 3) == 0: f->K = K.AddRLsl32; f->Imm &= 63; return;
+            case K.SubR when ((f->Imm >> 8) & 3) == 0: f->K = K.SubRLsl; f->Imm &= 63; return;
+            case K.SubR32 when ((f->Imm >> 8) & 3) == 0: f->K = K.SubRLsl32; f->Imm &= 63; return;
+            case K.Extr when f->B == f->C:
+                // ROR (immediate): EXTR of one register.
+                f->K = (f->Imm >> 8) != 0 ? K.RorI : K.RorI32;
+                f->Imm &= 63;
+                return;
             case K.BCond:
             {
                 // Its conditions' NZCV mask in A (low byte) and B, for a compare that runs it (Fuse).
@@ -1091,6 +1118,36 @@ internal sealed unsafe partial class BlockCpu
                 case K.SubR320: x[f->A] = (uint)(x[f->B] - x[f->C]); break;
                 case K.SubsR0: { ulong a = x[f->B], b = x[f->C]; SetF(s, 1, a, b); x[f->A] = a - b; break; }
                 case K.SubsR320: { ulong a = x[f->B], b = (uint)x[f->C]; SetF(s, 2, a, b); x[f->A] = (uint)(a - b); break; }
+                case K.AndRLsl: x[f->A] = x[f->B] & (x[f->C] << (int)f->Imm); break;
+                case K.AndRLsl32: x[f->A] = (uint)(x[f->B] & ((uint)x[f->C] << (int)f->Imm)); break;
+                case K.AndRLsr: x[f->A] = x[f->B] & (x[f->C] >> (int)f->Imm); break;
+                case K.AndRLsr32: x[f->A] = (uint)(x[f->B] & ((uint)x[f->C] >> (int)f->Imm)); break;
+                case K.AndRAsr: x[f->A] = x[f->B] & ((ulong)((long)x[f->C] >> (int)f->Imm)); break;
+                case K.AndRAsr32: x[f->A] = (uint)(x[f->B] & ((uint)((int)x[f->C] >> (int)f->Imm))); break;
+                case K.AndRRor: x[f->A] = x[f->B] & (System.Numerics.BitOperations.RotateRight(x[f->C], (int)f->Imm)); break;
+                case K.AndRRor32: x[f->A] = (uint)(x[f->B] & (System.Numerics.BitOperations.RotateRight((uint)x[f->C], (int)f->Imm))); break;
+                case K.OrrRLsl: x[f->A] = x[f->B] | (x[f->C] << (int)f->Imm); break;
+                case K.OrrRLsl32: x[f->A] = (uint)(x[f->B] | ((uint)x[f->C] << (int)f->Imm)); break;
+                case K.OrrRLsr: x[f->A] = x[f->B] | (x[f->C] >> (int)f->Imm); break;
+                case K.OrrRLsr32: x[f->A] = (uint)(x[f->B] | ((uint)x[f->C] >> (int)f->Imm)); break;
+                case K.OrrRAsr: x[f->A] = x[f->B] | ((ulong)((long)x[f->C] >> (int)f->Imm)); break;
+                case K.OrrRAsr32: x[f->A] = (uint)(x[f->B] | ((uint)((int)x[f->C] >> (int)f->Imm))); break;
+                case K.OrrRRor: x[f->A] = x[f->B] | (System.Numerics.BitOperations.RotateRight(x[f->C], (int)f->Imm)); break;
+                case K.OrrRRor32: x[f->A] = (uint)(x[f->B] | (System.Numerics.BitOperations.RotateRight((uint)x[f->C], (int)f->Imm))); break;
+                case K.EorRLsl: x[f->A] = x[f->B] ^ (x[f->C] << (int)f->Imm); break;
+                case K.EorRLsl32: x[f->A] = (uint)(x[f->B] ^ ((uint)x[f->C] << (int)f->Imm)); break;
+                case K.EorRLsr: x[f->A] = x[f->B] ^ (x[f->C] >> (int)f->Imm); break;
+                case K.EorRLsr32: x[f->A] = (uint)(x[f->B] ^ ((uint)x[f->C] >> (int)f->Imm)); break;
+                case K.EorRAsr: x[f->A] = x[f->B] ^ ((ulong)((long)x[f->C] >> (int)f->Imm)); break;
+                case K.EorRAsr32: x[f->A] = (uint)(x[f->B] ^ ((uint)((int)x[f->C] >> (int)f->Imm))); break;
+                case K.EorRRor: x[f->A] = x[f->B] ^ (System.Numerics.BitOperations.RotateRight(x[f->C], (int)f->Imm)); break;
+                case K.EorRRor32: x[f->A] = (uint)(x[f->B] ^ (System.Numerics.BitOperations.RotateRight((uint)x[f->C], (int)f->Imm))); break;
+                case K.AddRLsl: x[f->A] = x[f->B] + (x[f->C] << (int)f->Imm); break;
+                case K.AddRLsl32: x[f->A] = (uint)(x[f->B] + (x[f->C] << (int)f->Imm)); break;
+                case K.SubRLsl: x[f->A] = x[f->B] - (x[f->C] << (int)f->Imm); break;
+                case K.SubRLsl32: x[f->A] = (uint)(x[f->B] - (x[f->C] << (int)f->Imm)); break;
+                case K.RorI: x[f->A] = System.Numerics.BitOperations.RotateRight(x[f->C], (int)f->Imm); break;
+                case K.RorI32: x[f->A] = System.Numerics.BitOperations.RotateRight((uint)x[f->C], (int)f->Imm); break;
                 case K.LdRX: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; break; }
                 case K.LdRW: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; break; }
                 case K.LdRB: { ulong va = x[f->B] + x[f->C]; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 0) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = *p; break; }
