@@ -1,2 +1,2 @@
-LinuxWasm2Cs 0.18.0
+LinuxWasm2Cs 0.21.1
 .NET runtime 11.0.1
