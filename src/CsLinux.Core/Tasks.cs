@@ -28,10 +28,22 @@ internal sealed class Tasks(Machine machine, int cpu = 0)
     /// <summary>Threads kept waiting for new tasks; more than this many idle ones exit.</summary>
     private const int MaxIdle = 8;
 
+    /// <summary>
+    /// How long a thread waits in the pool for a new task before it exits, while more than
+    /// <see cref="MinIdle"/> wait (CSLINUX_TASK_IDLE_MS): a burst of forks reuses the threads of
+    /// the last one, and a guest that has gone quiet keeps one host thread per task it has.
+    /// </summary>
+    private static readonly int s_idleExitMs =
+        int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_TASK_IDLE_MS"), out int ms) && ms > 0 ? ms : 2000;
+
+    /// <summary>Idle threads that never time out: the next fork takes one without starting a thread.</summary>
+    private const int MinIdle = 1;
+
     private readonly object _lock = new();
     private readonly Dictionary<long, KStack> _parked = [];
     private readonly List<Thread> _threads = [];
-    private readonly Stack<KStack> _idle = [];
+    /// <summary>Idle threads, the most recently used last (taken first); the first wait longest.</summary>
+    private readonly List<KStack> _idle = [];
     private KStack? _current;
     private long _from;
     private int _count;
@@ -117,9 +129,16 @@ internal sealed class Tasks(Machine machine, int cpu = 0)
             {
                 if (_closed || machine.Exited || _idle.Count >= MaxIdle) return;
                 s.Dropped = false;
-                _idle.Push(s);
+                _idle.Add(s);
             }
-            s.Wake.Wait();
+            while (!s.Wake.Wait(s_idleExitMs))
+            {
+                lock (_lock)
+                {
+                    // Not in the pool: taken (or dropped) since the wait timed out, and woken.
+                    if (_idle.Count > MinIdle && _idle.Remove(s)) return;
+                }
+            }
             Unpin(s);
             if (machine.Exited || s.Entry == null) return;
         }
@@ -128,8 +147,16 @@ internal sealed class Tasks(Machine machine, int cpu = 0)
     /// <summary>A thread for a new task: an idle one if any (true), else a new one to start.</summary>
     private bool Take(Action entry, out KStack s)
     {
-        bool pooled = _idle.TryPop(out s!);
-        if (!pooled) s = NewStack();
+        bool pooled = _idle.Count > 0;
+        if (pooled)
+        {
+            s = _idle[^1];
+            _idle.RemoveAt(_idle.Count - 1);
+        }
+        else
+        {
+            s = NewStack();
+        }
         s.Entry = entry;
         if (_idle.Count == 0 && !_spareStarting && !_closed)
         {

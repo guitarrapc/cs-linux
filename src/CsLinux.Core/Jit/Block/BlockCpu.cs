@@ -2402,7 +2402,7 @@ internal sealed unsafe partial class BlockCpu
     private readonly SemaphoreSlim _nsignal = new(0);
     /// <summary>Held (shared) while a worker makes code, and (alone) by <see cref="Reset"/>.</summary>
     private readonly ReaderWriterLockSlim _nlock = new();
-    private Thread[]? _nworkers;
+    private readonly List<Thread> _nthreads = [];
     private volatile bool _nstop;
     /// <summary>Workers about to wait or waiting: only then does a new block signal one.</summary>
     private int _nidle;
@@ -2426,19 +2426,65 @@ internal sealed unsafe partial class BlockCpu
     private void NativeEnqueue(Block b, bool hot = false)
     {
         (hot ? _nhot : _nqueue).Enqueue(b);
-        if (_nworkers == null)
+        if (_nmax == 0)
         {
-            _nworkers = new Thread[NativeWorkers];
-            for (int i = 0; i < _nworkers.Length; i++)
-            {
-                _nworkers[i] = new Thread(NativeWork) { IsBackground = true, Name = "bbjit native" };
-                _nworkers[i].Start();
-            }
+            _nmax = NativeWorkers;
+            _npoll = PollTicks;
         }
         // A release on every block contends with the workers for the semaphore's lock: only for
         // an idle one. The enqueue above is interlocked, so this read comes after it (a worker's
         // side is the increment below and its second look at the queue).
         if (Volatile.Read(ref _npolling) == 0 && Volatile.Read(ref _nidle) > 0) _nsignal.Release();
+        // No worker free to take it: start the missing ones (blocks come in bursts; a worker that
+        // has had nothing to do for a while exits, NativeWork). Read after the enqueue, as a
+        // leaving worker's count.
+        else if (Volatile.Read(ref _npolling) == 0)
+        {
+            Volatile.Write(ref _nbusyAt, Environment.TickCount64);
+            // All at the first block (a guest's first code comes in a burst); later one at a time,
+            // for code that comes after the workers left.
+            int live = Volatile.Read(ref _nlive), want = _nstarted ? live + 1 : _nmax;
+            if (live < _nmax && Interlocked.CompareExchange(ref _nlive, want, live) == live)
+            {
+                _nstarted = true;
+                for (int i = live; i < want; i++) StartNativeWorker();
+            }
+        }
+    }
+
+    /// <summary>Workers running or starting (<see cref="NativeWorkers"/> at most, one more briefly).</summary>
+    private int _nlive;
+    /// <summary>NativeWorkers and PollTicks, read at the first block.</summary>
+    private int _nmax;
+    private long _npoll;
+    private bool _nstarted;
+
+    /// <summary>
+    /// How long the workers wait with less to do than they are before one exits
+    /// (CSLINUX_BBJIT_IDLE_MS, 2 s): all but one go once no block has found every worker busy for
+    /// that long, the last once no block came at all. A guest that runs code it has translated
+    /// keeps no threads for translating.
+    /// </summary>
+    private static readonly long s_nidleMs =
+        int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_IDLE_MS"), out int ms) && ms > 0 ? ms : 2000;
+
+    /// <summary>When (Environment.TickCount64) a block last found no worker free, and a worker last took one.</summary>
+    private long _nbusyAt, _ntookAt;
+
+    private void StartNativeWorker()
+    {
+        var t = new Thread(NativeWork) { IsBackground = true, Name = "bbjit native" };
+        lock (_nthreads)
+        {
+            if (_nstop)
+            {
+                Interlocked.Decrement(ref _nlive);
+                return;
+            }
+            _nthreads.RemoveAll(w => (w.ThreadState & System.Threading.ThreadState.Stopped) != 0);
+            _nthreads.Add(t);
+            t.Start();
+        }
     }
 
     /// <summary>
@@ -2481,7 +2527,7 @@ internal sealed unsafe partial class BlockCpu
 
     private void NativeWork()
     {
-        long poll = PollTicks;
+        long poll = _npoll;
         while (true)
         {
             if (_nqueue.IsEmpty && _nhot.IsEmpty && !Poll(poll))
@@ -2491,10 +2537,21 @@ internal sealed unsafe partial class BlockCpu
                 // timeout only bounds the cost of a missed signal, which the protocol rules out.
                 if (_nqueue.IsEmpty && _nhot.IsEmpty) _nsignal.Wait(100);
                 Interlocked.Decrement(ref _nidle);
+                if (_nstop) return;
+                // Nothing came (a signal can be left from a block another worker took).
+                if (_nqueue.IsEmpty && _nhot.IsEmpty && Quiet())
+                {
+                    // Leave; a block queued after this count was seen starts another
+                    // (NativeEnqueue), and one queued before it is seen here.
+                    Interlocked.Decrement(ref _nlive);
+                    if (_nqueue.IsEmpty && _nhot.IsEmpty) return;
+                    Interlocked.Increment(ref _nlive);
+                }
             }
             if (_nstop) return;
             while (_nhot.TryDequeue(out var b) || _nqueue.TryDequeue(out b))
             {
+                Volatile.Write(ref _ntookAt, Environment.TickCount64);
                 if (_nstop) return;
                 if (b.Gen == Dead || _machine.Exited || Interlocked.Exchange(ref b.Claimed, 1) != 0) continue;
                 bool made, live;
@@ -2518,13 +2575,26 @@ internal sealed unsafe partial class BlockCpu
         }
     }
 
+    /// <summary>Whether a worker waiting with nothing to do is one too many (<see cref="s_nidleMs"/>).</summary>
+    private bool Quiet()
+    {
+        long now = Environment.TickCount64;
+        return now - Volatile.Read(ref _nbusyAt) > s_nidleMs
+            && (Volatile.Read(ref _nlive) > 1 || now - Volatile.Read(ref _ntookAt) > s_nidleMs);
+    }
+
     /// <summary>Stops the native worker (before the arena goes).</summary>
     private void StopNative()
     {
-        if (_nworkers == null) return;
-        _nstop = true;
-        _nsignal.Release(_nworkers.Length);
-        foreach (var t in _nworkers) t.Join();
+        Thread[] threads;
+        lock (_nthreads)
+        {
+            _nstop = true;
+            threads = [.. _nthreads];
+        }
+        if (threads.Length == 0) return;
+        _nsignal.Release(threads.Length);
+        foreach (var t in threads) t.Join();
     }
 
     /// <summary>Threads of the pool that compile at once.</summary>
