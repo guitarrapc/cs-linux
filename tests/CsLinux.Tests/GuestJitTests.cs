@@ -103,6 +103,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [InlineData("simd2", "229b4e7d94307c97\n")]
     [InlineData("flags", "a5e5697c693a8756\n")]
     [InlineData("tbi", "tbi ok 6000\n")]
+    [InlineData("tbidata", "tbidata ok 12808\n")]
     [InlineData("fjcvtzs", "80898e86cb7e8627\n")]
     [InlineData("group", "fb7bba389a4979e6\n")]
     [InlineData("excl", "e368035954c2cb91\n")]
