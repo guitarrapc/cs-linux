@@ -39,9 +39,9 @@ takes over kw_run and the TLB flushes, as the block JIT does; kwemu runs what
 the host's CPU cannot run in such a process.
 
 What takes long in the guest's own code gains the most, and starting many small
-processes loses. A GitHub arm64 runner (Neoverse N2), December 2026, medians of
-three runs (Docker: two); the shell loop has 1,000,000 rounds, the processes are
-`/bin/true`:
+processes the least. A GitHub arm64 runner (Neoverse N2), December 2026, with
+everything in processes (see below), medians of three runs (Docker: two); the
+shell loop has 1,000,000 rounds, the processes are `/bin/true`:
 
 | | block JIT | `CSLINUX_DIRECT=1` | Docker |
 |---|---|---|---|
@@ -54,7 +54,8 @@ With `--cpus` each guest CPU has processes of its own for the address spaces it
 runs, all with the same memory. Each side of a hand-over between cslinux and
 such a process spins a little for the other before it sleeps, unless as many
 guest CPUs are at work as the host has cores. Another runner (Neoverse V3, four
-cores), means of two or three runs; the lower rows are four such commands at a time:
+cores), means of two or three runs, also
+with everything in processes; the lower rows are four such commands at a time:
 
 | | block JIT, 1 CPU | 4 CPUs | `CSLINUX_DIRECT=1`, 1 CPU | 4 CPUs | Docker |
 |---|---|---|---|---|---|
@@ -63,13 +64,21 @@ cores), means of two or three runs; the lower rows are four such commands at a t
 | 4 x `gzip`, `gunzip` (32 MiB) | 15.6 s | 4.3 s | 7.8 s | 5.1 s | 1.4 s |
 | 4 x 500 processes | 0.50 s | 0.35 s | 2.1 s | 2.0 s | 0.16 s |
 
-With one CPU and the block JIT on, a new address space runs on the JIT first and
-goes to a process after 2 ms of running: most small programs are over by then,
-and a process costs its start and a hand-over for each page touched first. On the
-N2, 1,000 processes took 1.7 s without this, 1.3 s with it and 0.6 s on the JIT
-alone (the shell that starts them runs in a process); `dotnet build` and long
-runs took the same. With several CPUs all runs in processes: a CPU's JIT would
-not be told of code that another CPU's process changes.
+With one CPU and the block JIT on, a new address space runs on the JIT first
+and goes to a process, for good, once its time there is used up. It starts with
+2 ms, and each event that ends a run adds what the hand-over would have cost a
+process (4 us for a system call, 40 us for a page fault), up to 10 ms. So small
+programs end on the JIT, and a shell that mostly starts others stays there, as
+each fork makes it fault on its pages again. On the V3:
+
+| | block JIT | all in processes after 2 ms | as above |
+|---|---|---|---|
+| 1,000 processes | 0.24 s | 0.64 s | 0.26 s |
+| 4 x 500 processes | 0.50 s | 1.06 s | 0.53 s |
+| `head`, `cat`, `wc` (128 MiB) | 3.3 s | 2.2 s | 2.2 s |
+
+With several CPUs all runs in processes: a CPU's JIT would not be told of code
+that another CPU's process changes.
 
 Work that is only computing gains fully from the CPUs (four shell loops at a
 time, on the N2: 6.6 s with one, 1.8 s with four). Work that is mostly system

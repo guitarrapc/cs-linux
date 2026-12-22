@@ -68,6 +68,16 @@ public class DirectCpuTests
         var (runs, moved) = m.Direct!.JitUse;
         Assert.True(runs > 1000, $"{runs} runs on the JIT");
         Assert.True(moved < 50, $"{moved} address spaces moved");
+        // Nor does a shell that mostly starts programs, however long it runs. The first ones may: their time is
+        // that of cslinux's own code being compiled and theirs translated.
+        int stayed = 0;
+        for (int i = 0; i < 60 && stayed < 5; i++)
+        {
+            moved = m.Direct.JitUse.Moved;
+            await m.ExecAsync(new GuestCommand("sh", "-c", "i=0; while [ $i -lt 100 ]; do /bin/true; i=$((i+1)); done"), cts.Token);
+            stayed = m.Direct.JitUse.Moved == moved ? stayed + 1 : 0;
+        }
+        Assert.Equal(5, stayed);
         // Rewrites its own code, on the JIT and then in a process.
         Assert.Equal(string.Concat(Enumerable.Repeat("3e25cf3b340a2260\n", 3)), (await m.ExecAsync(new GuestCommand("sh", "-c", "/g/smc; /g/smc; /g/smc"), cts.Token)).Stdout);
         await m.ExecAsync(new GuestCommand("sh", "-c", "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"), cts.Token);
