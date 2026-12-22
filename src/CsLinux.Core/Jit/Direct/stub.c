@@ -32,7 +32,6 @@ typedef unsigned char u8;
 
 enum { NR_dup3 = 24, NR_close = 57, NR_pwrite = 68, NR_exit_group = 94, NR_futex = 98, NR_sigaltstack = 132, NR_sigaction = 134, NR_sigreturn = 139,
        NR_prctl = 167, NR_munmap = 215, NR_clone = 220, NR_mmap = 222, NR_mprotect = 226, NR_close_range = 436 };
-#define POPULATE 0x8000
 // The files' numbers here.
 #define RAM_FD 100
 #define ATTEST_FD 101
@@ -55,7 +54,7 @@ struct mail {
 #define M ((struct mail *)MAIL)
 // Read-only here: only DirectCpu writes it. The number is even while the guest may run, odd while it
 // is stopped, and the attest word gets the even one when it stops.
-struct list { u32 number, pad; u64 n; u32 again, flags, spin, attest, host_waits, pad2[7]; struct op ops[]; };
+struct list { u32 number, pad; u64 n; u32 again, pad1, spin, attest, host_waits, pad2[7]; struct op ops[]; };
 #define L ((const struct list *)(MAIL + OPS))
 
 static inline long sys(long n, long a, long b, long c, long d, long e, long f) {
@@ -92,7 +91,7 @@ asm(".text\n"
     "10: ldr x9, [x16, #8]\n cmp x13, x9\n b.hs 20f\n"
     " add x14, x16, x13, lsl #5\n add x14, x14, #64\n mov x15, #0\n"
     " ldp x0, x5, [x14]\n ldp x1, x2, [x14, #16]\n cbz x1, 12f\n cbz x2, 11f\n"
-    " ldr w3, [x16, #20]\n mov x4, #100\n mov x8, #222\n svc #0\nat_map:\n"
+    " mov x3, #0x11\n mov x4, #100\n mov x8, #222\n svc #0\nat_map:\n"
     " tbnz x0, #63, 30f\n"
     // The registers are what the kernel was given, wherever its caller came from.
     " list x16\n sub x17, x16, #0x1000\n ldr x9, [x16, #8]\n cmp x13, x9\n b.hs 40f\n"
@@ -170,7 +169,7 @@ static void rules(struct prog *p, u32 attest) {
   s = at(p, at_wake, NR_futex); want64(p, 0, ATTEST + attest); want64(p, 1, 1); end(p, s);
   s = at(p, at_wait1, NR_futex); want64(p, 0, MAIL + OPS); want64(p, 1, 0); end(p, s);
   s = at(p, at_wait2, NR_futex); want64(p, 0, MAIL + OPS); want64(p, 1, 0); end(p, s);
-  s = at(p, at_map, NR_mmap); range(p); load(p, ARG(3)); p->f[p->n++] = (struct filter){ 0x15, 2, 0, 0x11 }; want(p, 0x11 | POPULATE); load(p, ARG(4)); want(p, RAM_FD); end(p, s);
+  s = at(p, at_map, NR_mmap); range(p); want64(p, 3, 0x11 /* MAP_SHARED | MAP_FIXED */); load(p, ARG(4)); want(p, RAM_FD); end(p, s);
   s = at(p, at_unmap, NR_munmap);
   // Everything below the program, everything above it, or a range that cannot reach it.
   load(p, ARG(1) + 4);

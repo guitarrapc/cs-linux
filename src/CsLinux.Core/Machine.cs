@@ -193,6 +193,7 @@ public sealed unsafe partial class Machine : IDisposable
             _vsock?.Close();
             _smp?.Interrupt();
             _kernel?.Interrupt();
+            _direct?.Free();
             _memory?.Dispose();
             foreach (var d in _disks) { try { d.Stream.Dispose(); } catch { } }
             foreach (var (_, disk) in _volumes) { try { disk.Stream.Dispose(); } catch { } }
@@ -236,6 +237,9 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
     public bool RunsInHypervisor => _hv != null || _smpHv;
+
+    /// <summary>What runs the guest's code in host processes (CSLINUX_DIRECT=1), or null.</summary>
+    internal CsLinux.Jit.Direct.DirectCpu? Direct => _direct;
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;

@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [attack, perf]
+        what: [sdk, tune]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        direct: ["1", "2", "3"]
+        direct: ["1"]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -64,6 +64,4 @@ jobs:
           dotnet-version: "11.0.x"
       - run: dotnet build tests/CsLinux.Tests -c Release -v q 2>&1 | tail -n 2
       - run: |
-          for i in $(seq 6); do
-            CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DistroImage|FullyQualifiedName~ADisposedMachine|FullyQualifiedName~ProcessRefusesMisuse" 2>&1 | grep -E "^  Failed|^Passed|^Failed|Message" -A1 | cut -c1-300
-          done
+          CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --logger "console;verbosity=normal" --filter "FullyQualifiedName~DirectCpu|FullyQualifiedName~BasicBlocksRunGuestPrograms|FullyQualifiedName~MachineExec|FullyQualifiedName~FileSystemTests|FullyQualifiedName~SnapshotRestore|FullyQualifiedName~TrimTests" 2>&1 | grep -v "warn" | tail -n 90 | cut -c1-500

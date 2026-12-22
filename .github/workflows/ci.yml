@@ -225,3 +225,6 @@ jobs:
         run: scripts/jit-fuzz.sh out-aot/cslinux 1 4 3000
       - name: Test (JIT)
         run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64"
+      - name: Test (guest code in host processes, CSLINUX_DIRECT=1)
+        # What a guest process can reach (DirectCpuTests), and guest programs and the machine's own work on it.
+        run: CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DirectCpu|FullyQualifiedName~BasicBlocksRunGuestPrograms|FullyQualifiedName~MachineExec|FullyQualifiedName~FileSystemTests|FullyQualifiedName~SnapshotRestore|FullyQualifiedName~TrimTests"
