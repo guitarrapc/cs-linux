@@ -54,7 +54,8 @@ What the block JIT runs as machine code, and what it leaves to kwemu:
 
 | | |
 | --- | --- |
-| Kernel | unkernel's Linux release kernel (the version is in [docs/comparison](comparison/README.md)), one CPU, or the SMP kernel with `--cpus 2`-`16` |
+| Kernel | unkernel's Linux release kernel (the version is in [docs/comparison](comparison/README.md)), one CPU, or the SMP kernel with `--cpus 2`-`16`, which also has the options Android needs (Binder, DMA-BUF heaps, BPF system calls, IPv6, uinput and others) |
+| Addresses | 48 bits; the top byte of a data address is ignored (TBI), and system calls take tagged pointers after `prctl(PR_SET_TAGGED_ADDR_CTRL)`; no MTE |
 | Processor | AArch64. The guest sees `asimd asimddp aes sha1 sha2 sha512 crc32 atomics jscvt` (no SVE, no `rdm`) |
 | Memory | up to 64 GiB (`-m`; the wasm64 kernel, LinuxWasm2Cs 0.20.0 on: 4 GiB before); no swap (`swapon` answers ENOSYS) |
 | Images | OCI images for linux/arm64 (`--image`, `cslinux run`, `pull`, `load`), unkernel's Debian and Alpine (`--distro`); linux/amd64 images do not run |
@@ -72,6 +73,7 @@ schedule; the rest were run by hand and are dated.
 | apt install from deb.debian.org | ✅ | CI (compat, x64 and arm64, `--cpus` 1 and 2) |
 | CPython 3.13 test suite (45 modules; 35 thread/process/socket/asyncio modules with `--cpus 2`) | ✅ but `test_socket`'s UDP-Lite tests (no UDP-Lite in the kernel) | CI (compat) |
 | zlib build and `make test`, Lua 5.5 build and its full test suite | ✅ | CI (compat) |
+| Android 14 (redroid, an AOSP container image; `--as-init --cpus 4`) | 🟡 boots to its home screen, adb and touch work; slow, much unchecked ([android.md](android.md)) | by hand, Dec 22, 2026 |
 | Node.js 20 (V8's JIT, which rewrites its code as it runs) | ✅ | CI (compat) |
 | Rust: `cargo new`, `build --release` with crates.io dependencies, `run` | ✅ | CI (compat, timed) |
 | .NET SDK 11: `dotnet new console`, three `build --no-incremental`, `run` (zip round trips) | ✅ | CI (compat, x64 and arm64, `--cpus 4`) |

@@ -67,7 +67,7 @@ jobs:
           scripts/gen-interp-loop.py --check
           out=$(head -c 1000000 /dev/zero | CSLINUX_INTERP=decoded alone/cslinux --jit=none --timeout 120 -- sha256sum)
           [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ] || { echo "::error::CSLINUX_INTERP=decoded: $out"; exit 1; }
-          for p in atomics excl flags simd simd2 spaces tbi group fjcvtzs smc; do
+          for p in atomics excl flags simd simd2 spaces tbi tbidata group fjcvtzs smc; do
             a=$(CSLINUX_INTERP=decoded alone/cslinux --jit=none --timeout 300 -v "$PWD/tests/CsLinux.Tests/Guest:/g:ro" -c "/g/$p" 2>&1)
             b=$(alone/cslinux --jit=none --timeout 300 -v "$PWD/tests/CsLinux.Tests/Guest:/g:ro" -c "/g/$p" 2>&1)
             [ "$a" = "$b" ] || { echo "::error::Guest/$p under CSLINUX_INTERP=decoded differs from kwemu"; diff <(echo "$b") <(echo "$a") | head -20; exit 1; }

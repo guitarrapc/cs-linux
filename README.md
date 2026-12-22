@@ -247,7 +247,8 @@ The machine has no network unless `--allow` names what it may reach,
 and a published port is on 127.0.0.1 unless the flag names another
 address. With `--display` the guest gets a screen, input, sound, a GPU
 and video decoding, shown by a web page cslinux serves: Wayland and X
-apps and browsers run there ([docs/display.md](docs/display.md)).
+apps and browsers run there ([docs/display.md](docs/display.md)), and
+so does Android from a container image ([docs/android.md](docs/android.md)).
 
 ### With the docker command
 
