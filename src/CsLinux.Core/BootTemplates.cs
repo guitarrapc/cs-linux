@@ -15,7 +15,7 @@ namespace CsLinux;
 internal static class BootTemplates
 {
     /// <summary>Changes when what a template holds or how it is named changes, so older files are not read.</summary>
-    private const int Format = 2;
+    internal const int Format = 3;
     /// <summary>The template files a directory keeps; the ones used longest ago go first.</summary>
     private const int MaxFiles = 8;
     /// <summary>Templates kept in this process.</summary>
@@ -251,6 +251,7 @@ internal static class BootTemplates
         w.Write(s.Vsock.Ready);
         w.Write(s.Vsock.GuestCid);
         w.Write(s.Vsock.MaxPacket);
+        w.Write(s.Vsock.NextPort);
         w.Write(s.Network);
         w.Write(s.Image is not null);
         if (s.Image is { } image)
@@ -346,7 +347,7 @@ internal static class BootTemplates
         string kernel = r.ReadString();
         int cpus = r.ReadInt32();
         ulong memory = r.ReadUInt64(), monotonic = r.ReadUInt64();
-        var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32());
+        var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32(), r.ReadUInt32());
         bool network = r.ReadBoolean();
         var image = r.ReadBoolean() ? new MachineSnapshot.ImageIdentity(r.ReadInt64(), r.ReadString()) : null;
         bool guestEnd = r.ReadBoolean();

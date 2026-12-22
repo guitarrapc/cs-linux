@@ -136,7 +136,7 @@ public sealed class BootTemplateTests : IDisposable
         using (var w = new BinaryWriter(File.Create(file)))
         {
             w.Write("cs-linux template\n"u8);
-            w.Write(2);
+            w.Write(BootTemplates.Format);
             w.Write([0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
         }
         using var f = File.OpenRead(file);

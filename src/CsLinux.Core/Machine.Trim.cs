@@ -85,6 +85,7 @@ public sealed partial class Machine
             discarded += (long)_memory.Discard(first * page, count * page);
             // On macOS the discard maps fresh pages there: the virtual machine's mapping follows.
             (_hv ?? _smp?.AnyHv)?.Remapped(first * page, count * page);
+            _direct?.Discarded(first * page, count * page);
             count = 0;
         }
         for (ulong p = 0; p < bits; p++)

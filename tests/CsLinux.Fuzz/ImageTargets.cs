@@ -20,7 +20,7 @@ internal sealed class SnapshotTarget : ITarget
             new(8192, Enumerable.Range(0, 8192).Select(i => (byte)i).ToArray()),
             new(memory - 4096, new byte[4096]),
         };
-        return new MachineSnapshot(MachineSnapshot.KernelDigestFor(cpus), memory, pages, 123456789, new(true, 3, 65536 + 44), true,
+        return new MachineSnapshot(MachineSnapshot.KernelDigestFor(cpus), memory, pages, 123456789, new(true, 3, 65536 + 44, 49153), true,
             new MachineSnapshot.ImageIdentity(1 << 20, new string('a', 64)), ["/mnt/host"], ["/run/cslinux/prog"], true, cpus,
             balloon ? new MachineSnapshot.BalloonState(new Virtio.VirtioDeviceState(2, 15, 1UL << 32, [new Virtio.VirtqState(0, 64, 0x10000, 0x10400, 0x10600, 7)]), 0) : null);
     }
