@@ -1,0 +1,21 @@
+name: direct-proto
+# Experiment, not for merging: what running guest user code unmodified in a process costs on arm64 Linux.
+on:
+  push:
+    branches: [claude/project-thread-ls3wee]
+    paths: [tools/direct-proto/**, .github/workflows/direct-proto.yml]
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          uname -a; lscpu | grep -E "Model name|^CPU\(s\)|L1i|L2"; cat /proc/sys/vm/max_map_count; getconf PAGE_SIZE
+          cd tools/direct-proto
+          gcc -O2 -fno-stack-protector -fno-builtin -fno-tree-loop-distribute-patterns -mno-outline-atomics -Wall -o direct direct.c
+          timeout 300 ./direct
