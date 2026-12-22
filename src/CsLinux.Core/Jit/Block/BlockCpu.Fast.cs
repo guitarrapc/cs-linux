@@ -123,9 +123,10 @@ internal sealed unsafe partial class BlockCpu
             StRWS = 204, StRH = 205, StRHU = 206, StRHS = 207, StRB = 208, StRBU = 209, StRBS = 210,
             // The loop's own (LoopOnly) too: LDAR, STLR, LDXR, STXR and LDR (literal) of X and W
             // (A the register, B the base, C a store's status register; Imm a literal's offset),
-            // MRS of TPIDR_EL0.
+            // MRS of TPIDR_EL0; SIMD loads of one or two Q or D registers (as VLd and VLdp).
             LdarX = 211, LdarW = 212, StlrX = 213, StlrW = 214, LdxrX = 215, LdxrW = 216, StxrX = 217, StxrW = 218,
-            LdLitX = 219, LdLitW = 220, MrsTpidr = 221;
+            LdLitX = 219, LdLitW = 220, MrsTpidr = 221,
+            VLdQ = 222, VLdpQ = 223, VLdD = 224, VLdpD = 225;
     }
 
     /// <summary>The form of word w, from its decoding (which says what is a valid instruction).</summary>

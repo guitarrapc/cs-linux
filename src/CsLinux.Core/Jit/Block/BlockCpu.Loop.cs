@@ -361,6 +361,8 @@ internal sealed unsafe partial class BlockCpu
             }
             case K.VSt when (f->Imm & 7) == 4: f->K = K.VStQ; return;
             case K.VStp when (f->Imm & 7) == 4: f->K = K.VStpQ; return;
+            case K.VLd when (f->Imm & 7) is 3 or 4: f->K = (f->Imm & 7) == 4 ? K.VLdQ : K.VLdD; return;
+            case K.VLdp when (f->Imm & 7) is 3 or 4: f->K = (f->Imm & 7) == 4 ? K.VLdpQ : K.VLdpD; return;
             case K.Ubfx:
                 f->K = K.UbfxM;
                 f->Imm = f->Imm >= 64 ? -1 : (long)((1UL << (int)f->Imm) - 1);
@@ -1117,6 +1119,49 @@ internal sealed unsafe partial class BlockCpu
                     Unsafe.WriteUnaligned(p + 8, q[1]);
                     Unsafe.WriteUnaligned(p + 16, q2[0]);
                     Unsafe.WriteUnaligned(p + 24, q2[1]);
+                    if (mode == 1) x[f->B] = va;
+                    else if (mode == 2) x[f->B] = va + (ulong)imm;
+                    break;
+                }
+                case K.VLdQ:
+                case K.VLdD:
+                {
+                    // As the generic VLd: the other half of a D load's register is zeroed.
+                    long m = f->Imm, imm = m >> 8;
+                    int mode = (int)(m >> 4 & 3);
+                    bool q = f->K == K.VLdQ;
+                    ulong b = x[f->B], va = mode == 2 ? b : b + (ulong)imm, end = va + (q ? 15UL : 7UL);
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == end >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if (e[Way2] == end >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, q ? 16 : 8, false)) == null) goto Refused;
+                    ulong* r = (ulong*)(*(byte**)(s + L.VRegs) + 16 * f->A);
+                    ulong lo = Unsafe.ReadUnaligned<ulong>(p), hi = q ? Unsafe.ReadUnaligned<ulong>(p + 8) : 0;
+                    r[0] = lo;
+                    r[1] = hi;
+                    if (mode == 1) x[f->B] = va;
+                    else if (mode == 2) x[f->B] = va + (ulong)imm;
+                    break;
+                }
+                case K.VLdpQ:
+                case K.VLdpD:
+                {
+                    long m = f->Imm, imm = m >> 8;
+                    int mode = (int)(m >> 4 & 3), w = f->K == K.VLdpQ ? 16 : 8;
+                    ulong b = x[f->B], va = mode == 2 ? b : b + (ulong)imm, end = va + (ulong)(2 * w - 1);
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == end >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if (e[Way2] == end >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 2 * w, false)) == null) goto Refused;
+                    // Both read before either is written (A may equal C, which is unpredictable).
+                    ulong a0 = Unsafe.ReadUnaligned<ulong>(p), a1 = w == 16 ? Unsafe.ReadUnaligned<ulong>(p + 8) : 0;
+                    ulong c0 = Unsafe.ReadUnaligned<ulong>(p + w), c1 = w == 16 ? Unsafe.ReadUnaligned<ulong>(p + w + 8) : 0;
+                    byte* vr = *(byte**)(s + L.VRegs);
+                    ulong* ra = (ulong*)(vr + 16 * f->A), rc = (ulong*)(vr + 16 * f->C);
+                    ra[0] = a0; ra[1] = a1;
+                    rc[0] = c0; rc[1] = c1;
                     if (mode == 1) x[f->B] = va;
                     else if (mode == 2) x[f->B] = va + (ulong)imm;
                     break;
