@@ -276,7 +276,13 @@ public sealed unsafe partial class Machine : IDisposable
     public bool Exited => _done.IsCancellationRequested;
 
     /// <summary>Nanoseconds since the machine was made: the kernel's monotonic clock.</summary>
-    internal ulong MonotonicNs => _det != null ? _clockOffsetNs + _det.Now : _clockOffsetNs + (ulong)(_clock.ElapsedTicks * (1_000_000_000.0 / Stopwatch.Frequency));
+    // EXPERIMENT ONLY (kwtty drain investigation; do NOT merge): CSLINUX_CLOCK_SCALE
+    // scales how fast the guest monotonic clock advances relative to host wall time.
+    // <1 makes the guest see less time pass (more wall-time to deliver before kwtty's
+    // 50ms drain window expires); >1 the opposite. Baseline when unset or 1.0.
+    private static readonly double _clockScale =
+        double.TryParse(Environment.GetEnvironmentVariable("CSLINUX_CLOCK_SCALE"), out var s) && s > 0 ? s : 1.0;
+    internal ulong MonotonicNs => _det != null ? _clockOffsetNs + _det.Now : _clockOffsetNs + (ulong)(_clock.ElapsedTicks * (1_000_000_000.0 / Stopwatch.Frequency) * _clockScale);
 
     /// <summary>Virtual time and seeded randomness (<see cref="MachineConfig.Deterministic"/>); null for host time.</summary>
     internal DeterministicClock? Det => _det;
