@@ -16,7 +16,7 @@
     {
       "repository": "pithings/unkernel",
       "branch": "main",
-      "commit": "580e63d925668f3bd7c76a6a65b7dadba471d7f6",
+      "commit": "d0f920f51d53ddb9bcccfd9b89d6cdf4a4987b47",
       "kind": "kernel"
     }
   ],
