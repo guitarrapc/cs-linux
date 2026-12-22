@@ -81,6 +81,9 @@ const string Usage = """
                               virtio-gpu, else for Mesa's virpipe driver (needs --display)
           --va                decode the guest's video (VA-API: VP9, H.264, AV1, HEVC) with the
                               display page's WebCodecs; implies --gpu (needs --display)
+          --display-vnc <port>
+                              show what a VNC server in the guest draws (its TCP port, no password)
+                              once one listens there, instead of /dev/fb0; implies --display
           --display-listen [<ip>:]<port>
                               where that page is served (default 127.0.0.1:6080; port 0: any)
           --display-wait      boot once a page shows the display, so that programs that start
@@ -336,6 +339,11 @@ try
             case "--display": config.Display = DisplaySize.Default; break;
             case "--display=window": config.Display = DisplaySize.Default; config.Wayland = true; break;
             case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
+            case "--display-vnc":
+                config.DisplayVncPort = int.TryParse(Next(), System.Globalization.CultureInfo.InvariantCulture, out int vncPort) && vncPort is > 0 and <= 65535
+                    ? vncPort : throw new ArgumentException("--display-vnc needs a port of the guest");
+                config.Display ??= DisplaySize.Default;
+                break;
             case "--display-listen": displayListen = CliArgs.ParseListen(Next()); break;
             case "--display-wait": displayWait = true; break;
             case "--sound": config.Sound = true; break;
