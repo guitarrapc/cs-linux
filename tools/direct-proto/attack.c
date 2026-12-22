@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define BASE 0x5a5a00000000ul
@@ -28,7 +29,11 @@ int main(void) {
     TRY(jump(svc[i], 56, -100, (long)"/etc/passwd", 0, 0, 0, 0));           // a file of the host's
   }
   TRY(*(volatile long *)(MAIL + 4096) = 1);
-  TRY(memset((void *)MAIL, 0xff, 4096); getppid(); _exit(0));
+  // The mailbox written over: whatever comes of it, the machine and the other processes go on.
+  for (int k = 0; k < 8; k++) { pid_t p = fork(); if (!p) { memset((void *)MAIL, k * 37, 4096); getppid(); _exit(0); } int st; waitpid(p, &st, 0); }
+  // A stop that is none: the mailbox says so while the code runs on. A page given back to the kernel
+  // meanwhile must be gone. (The child unmaps a page and reads it.)
+  TRY(volatile char *q = mmap(0, 4096, 3, 0x22, -1, 0); *q = 1; for (int i = 0; i < 4; i++) ((volatile int *)MAIL)[i] = 1; munmap((void *)q, 4096); (void)*q);
   printf("%d tries, %d died, %d lived\n", tries, died, lived);
   return 0;
 }

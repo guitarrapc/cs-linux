@@ -83,6 +83,11 @@ public sealed class ReviewFixesTests
             GC.WaitForPendingFinalizers();
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
         }
+        // EXPERIMENT (not for merging): what holds it.
+        if (w.IsAlive && Environment.GetEnvironmentVariable("DUMP_TOOL") is { } tool)
+        {
+            using (var c = System.Diagnostics.Process.Start(tool, ["collect", "-p", Environment.ProcessId.ToString(), "-o", "/tmp/held.dmp", "--type", "Heap"])!) c.WaitForExit();
+        }
         Assert.False(w.IsAlive, "the disposed machine is still reachable from the live token's registration");
         GC.KeepAlive(longLived);
     }

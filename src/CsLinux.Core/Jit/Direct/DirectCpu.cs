@@ -34,9 +34,12 @@ internal sealed unsafe class DirectCpu
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128;
     private const int AccRead = 0, AccWrite = 1, AccExec = 2;
 
-    // struct mail (stub.c) and the layout of a mailbox.
-    private const int SlotSize = 65536, OpsOff = 4096, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32 - 1, Slots = 65;
-    private const int MailTurn = 0, MailHostWaits = 4, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailPopulate = 24, MailFailed = 28, MailAgain = 32, MailSpin = 36, MailTpidr = 40, MailPid = 48, MailError = 52;
+    // struct mail and struct list (stub.c) and the layout of a mailbox.
+    private const int SlotSize = 65536, ListOff = 4096, OpsOff = ListOff + 64, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32, Slots = 65;
+    private const int MailTurn = 0, MailSeen = 4, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailFailed = 24, MailPid = 28, MailError = 32, MailTpidr = 40;
+    private const int ListNumber = ListOff, ListCount = ListOff + 8, ListAgain = ListOff + 16, ListFlags = ListOff + 20, ListSpin = ListOff + 24, ListAttest = ListOff + 28, ListHostWaits = ListOff + 32;
+    /// <summary>The attest words: one of each slot, a cache line apart.</summary>
+    private const int AttestStride = 64, AttestSize = 8192;
     /// <summary>Where the stub has its mailbox, and the addresses it keeps for itself.</summary>
     private const ulong StubBase = 0x5a5a_0000_0000, StubMail = StubBase + 0x10_0000, StubEnd = StubBase + 0x20_0000;
     /// <summary>The addresses no guest page is mapped at (seccomp refuses it): the stub's 4 GiB and the 4 GiB before.</summary>
@@ -63,7 +66,9 @@ internal sealed unsafe class DirectCpu
     {
         public ulong Pgd;
         public int Slot, Pid;
-        public byte* Mail;
+        public byte* Mail, Attest;
+        /// <summary>The list's number: even while the guest runs, odd while it is stopped.</summary>
+        public int Number;
         public long Seq, LastUse;
         /// <summary>At most this many mappings are in the process.</summary>
         public int Maps;
@@ -81,11 +86,13 @@ internal sealed unsafe class DirectCpu
     private readonly byte* _base;
     private readonly ulong _size;
     private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
-    private readonly int _ram, _mailFd;
-    private readonly byte* _mail;
+    private readonly int _ram, _mailFd, _attestFd;
+    private readonly byte* _mail, _attest;
     private readonly Space?[] _spaces = new Space?[Slots];
     /// <summary>The process that was killed in a slot (<see cref="Kill"/>), until it is gone.</summary>
     private readonly int[] _dying = new int[Slots];
+    /// <summary>The last list number used in each slot.</summary>
+    private readonly int[] _numbers = new int[Slots];
     private readonly Starter _zygote;
     private Space? _cur;
     private long _seq, _useClock;
@@ -96,7 +103,7 @@ internal sealed unsafe class DirectCpu
 
     // Tuning, for the experiment.
     private static readonly int s_around = Env("CSLINUX_DIRECT_AROUND", 16), s_spinUs = Env("CSLINUX_DIRECT_SPIN_US", 20), s_stubSpin = Env("CSLINUX_DIRECT_STUB_SPIN", 5000), s_populate = Env("CSLINUX_DIRECT_POPULATE", 0);
-    private static readonly bool s_remap = Env("CSLINUX_DIRECT_REMAP", 1) != 0, s_fresh = Env("CSLINUX_DIRECT_FRESH", 1) != 0;
+    private static readonly bool s_remap = Env("CSLINUX_DIRECT_REMAP", 1) != 0, s_fresh = Env("CSLINUX_DIRECT_FRESH", 0) != 0;
     private static int Env(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : def;
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_DIRECT_TRACE") is not (null or "" or "0");
     private long _runs, _syscalls, _faults, _fills, _pages, _guestFaults, _prefills, _kwemuSteps, _slices, _spawns, _swaps, _reuses, _switches, _revalidations, _resets, _refaults, _violations, _sleeps, _kicks, _ops, _batches, _inGuest;
@@ -139,14 +146,16 @@ internal sealed unsafe class DirectCpu
         _base = machine.Memory.Base;
         _size = machine.Memory.Size;
         (_run, _setPgd, _flushAll, _flushRange) = (run, setPgd, flushAll, flushRange);
-        // Not close-on-exec: the zygote takes both.
+        // Not close-on-exec: the zygote takes them.
         _ram = memfd_create("cslinux-ram", 0);
         _mailFd = memfd_create("cslinux-mail", 0);
-        if (_ram < 0 || _mailFd < 0 || ftruncate(_ram, (nint)_size) != 0 || ftruncate(_mailFd, SlotSize * Slots) != 0) throw Failed("memfd");
+        _attestFd = memfd_create("cslinux-attest", 0);
+        if (_ram < 0 || _mailFd < 0 || _attestFd < 0 || ftruncate(_ram, (nint)_size) != 0 || ftruncate(_mailFd, SlotSize * Slots) != 0 || ftruncate(_attestFd, AttestSize) != 0) throw Failed("memfd");
         _mail = (byte*)mmap(null, SlotSize * Slots, PROT_READ | PROT_WRITE, MAP_SHARED, _mailFd, 0);
-        if (_mail == (byte*)-1) throw Failed("mmap");
+        _attest = (byte*)mmap(null, AttestSize, PROT_READ, MAP_SHARED, _attestFd, 0);
+        if (_mail == (byte*)-1 || _attest == (byte*)-1) throw Failed("mmap");
         // The zygote is killed when the thread that started it ends (PR_SET_PDEATHSIG): this one waits for it.
-        _zygote = new Starter(_ram, _mailFd);
+        _zygote = new Starter(_ram, _mailFd, _attestFd);
         new Thread(_zygote.Run, 1 << 20) { IsBackground = true, Name = "direct-zygote" }.Start();
         _zygote.Started.Wait();
         if (_zygote.Error is { } error) throw new InvalidOperationException($"cannot start the stub ({error.Message})", error);
@@ -156,7 +165,7 @@ internal sealed unsafe class DirectCpu
     private static InvalidOperationException Failed(string what) => new($"{what}: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
 
     /// <summary>Starts the zygote and waits for its end, on a thread that does not hold the machine.</summary>
-    private sealed class Starter(int ram, int mail)
+    private sealed class Starter(int ram, int mail, int attest)
     {
         public readonly ManualResetEventSlim Started = new();
         public Exception? Error;
@@ -173,7 +182,7 @@ internal sealed unsafe class DirectCpu
                 exe = memfd_create("cslinux-guest", 0);
                 fixed (byte* p = bytes)
                     if (exe < 0 || write(exe, p, (nuint)bytes.Length) != bytes.Length || fchmod(exe, 0x1ed) != 0) throw Failed("memfd");
-                Process = Process.Start(new ProcessStartInfo($"/proc/self/fd/{exe}", [ram.ToString(), mail.ToString()]) { UseShellExecute = false })!;
+                Process = Process.Start(new ProcessStartInfo($"/proc/self/fd/{exe}", [ram.ToString(), mail.ToString(), attest.ToString()]) { UseShellExecute = false })!;
             }
             catch (Exception e)
             {
@@ -234,7 +243,9 @@ internal sealed unsafe class DirectCpu
         foreach (var s in _spaces) if (s != null) kill(s.Pid, SIGKILL);
         try { _zygote.Process?.Kill(); } catch (InvalidOperationException) { }
         munmap(_mail, SlotSize * Slots);
+        munmap(_attest, AttestSize);
         close(_mailFd);
+        close(_attestFd);
         close(_ram);
     }
 
@@ -479,20 +490,16 @@ internal sealed unsafe class DirectCpu
             do
             {
                 int n = Math.Min(ops.Length - done, MaxOps);
-                ops.Slice(done, n).CopyTo(new Span<MapOp>(m + OpsOff + 32, MaxOps));
+                ops.Slice(done, n).CopyTo(new Span<MapOp>(m + OpsOff, MaxOps));
                 bool last = done == ops.Length;
                 done += n;
                 // The guest's code can have the last list's mappings made again (stub.c): after a list
                 // that also takes one back, an empty one comes last.
                 bool more = done < ops.Length || sp.Mixed && !last;
-                *(ulong*)(m + OpsOff) = (ulong)n;
-                *(int*)(m + MailPopulate) = s_populate;
-                *(int*)(m + MailAgain) = more ? 1 : 0;
-                *(int*)(m + MailFailed) = 0;
-                *(int*)(m + MailSpin) = s_stubSpin;
+                *(ulong*)(m + ListCount) = (ulong)n;
+                *(int*)(m + ListAgain) = more ? 1 : 0;
                 if (more) _batches++;
-                Resume(m);
-                if (!Wait(sp, more ? null : irq, more ? ulong.MaxValue : slice)) return false;
+                if (!Resume(sp) || !Wait(sp, irq, more ? MoreSlice : slice)) return false;
                 failed = *(int*)(m + MailFailed) != 0;
                 if (!more) break;
             } while (!failed);
@@ -505,20 +512,58 @@ internal sealed unsafe class DirectCpu
         }
     }
 
-    private static void Resume(byte* m)
-    {
-        Volatile.Write(ref *(int*)(m + MailTurn), 0);
-        Interlocked.MemoryBarrier();
-        if (Volatile.Read(ref *(int*)(m + MailStubWaits)) != 0) syscall(NR_futex, (nint)(m + MailTurn), FUTEX_WAKE, 1, 0, 0, 0);
-    }
+    /// <summary>The time a new process has to start: it is killed by a signal sent before it handles them.</summary>
+    private const ulong StartSlice = ulong.MaxValue;
 
-    private bool Wait(Space sp, int* irq, ulong slice)
+    /// <summary>The time for a list that another follows: it only makes and drops mappings.</summary>
+    private const ulong MoreSlice = 1_000_000_000;
+
+    /// <summary>Ends the stop of sp: its process does what the list says and the guest goes on. False when it does not answer.</summary>
+    private static bool Resume(Space sp)
     {
         byte* m = sp.Mail;
+        // The process must have seen that DirectCpu saw the stop before the number changes again.
+        for (long start = 0, i = 1; Volatile.Read(ref *(int*)(m + MailSeen)) != sp.Number; i++)
+        {
+            Thread.SpinWait(1);
+            if ((i & 1023) != 0) continue;
+            long now = Stopwatch.GetTimestamp();
+            if (start == 0) start = now;
+            else if (now - start > Stopwatch.Frequency) return false;
+            Thread.Yield();
+        }
+        SetNumber(sp);
+        return true;
+    }
+
+    /// <summary>The list's next number, and the process woken if it waits for that.</summary>
+    private static void SetNumber(Space sp)
+    {
+        byte* m = sp.Mail;
+        Volatile.Write(ref *(int*)(m + ListNumber), ++sp.Number);
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref *(int*)(m + MailStubWaits)) != 0) syscall(NR_futex, (nint)(m + ListNumber), FUTEX_WAKE, 1, 0, 0, 0);
+    }
+
+    /// <summary>
+    /// Waits for sp's process to stop (its attest word gets the list's number), and tells it that the
+    /// stop was seen. False when it is gone, or does not stop when it is told to.
+    /// </summary>
+    private bool Wait(Space sp, int* irq, ulong slice)
+    {
+        if (!WaitStop(sp, irq, slice)) return false;
+        SetNumber(sp);
+        return true;
+    }
+
+    private bool WaitStop(Space sp, int* irq, ulong slice)
+    {
+        byte* m = sp.Mail;
+        ref int attest = ref *(int*)sp.Attest;
         long start = Stopwatch.GetTimestamp(), spin = start + s_spinUs * Stopwatch.Frequency / 1_000_000;
         for (int i = 1; ; i++)
         {
-            if (Volatile.Read(ref *(int*)(m + MailTurn)) != 0) return true;
+            if (Volatile.Read(ref attest) == sp.Number) return true;
             Thread.SpinWait(1);
             if ((i & 15) == 0 && Stopwatch.GetTimestamp() >= spin) break;
         }
@@ -526,26 +571,25 @@ internal sealed unsafe class DirectCpu
         // 50 us at a time, to see an interrupt and the slice's end.
         var ts = new Timespec { Nsec = 50_000 };
         bool dead = false;
-        for (long looked = start; ;)
+        long kicked = 0;
+        while (true)
         {
-            Volatile.Write(ref *(int*)(m + MailHostWaits), 1);
+            Volatile.Write(ref *(int*)(m + ListHostWaits), 1);
             Interlocked.MemoryBarrier();
-            if (Volatile.Read(ref *(int*)(m + MailTurn)) == 0) syscall(NR_futex, (nint)(m + MailTurn), FUTEX_WAIT, 0, (nint)(&ts), 0, 0);
-            if (Volatile.Read(ref *(int*)(m + MailTurn)) != 0) break;
+            int seen = Volatile.Read(ref attest);
+            if (seen != sp.Number) syscall(NR_futex, (nint)sp.Attest, FUTEX_WAIT, seen, (nint)(&ts), 0, 0);
+            if (Volatile.Read(ref attest) == sp.Number) break;
             if (dead) return false;
             long now = Stopwatch.GetTimestamp();
-            if (irq != null && (Volatile.Read(ref *irq) != 0 || (ulong)Stopwatch.GetElapsedTime(start, now).Ticks * 100 >= slice))
+            if (Volatile.Read(ref *irq) != 0 || (ulong)Stopwatch.GetElapsedTime(start, now).Ticks * 100 >= slice)
             {
                 _kicks++;
-                dead = kill(sp.Pid, SIGURG) != 0;
+                if (kicked == 0) kicked = now;
+                dead = kill(sp.Pid, SIGURG) != 0 || now - kicked > 5 * Stopwatch.Frequency;
             }
-            else if (now - looked > Stopwatch.Frequency)
-            {
-                looked = now;
-                dead = kill(sp.Pid, 0) != 0;
-            }
+            else if (slice == StartSlice) dead = kill(sp.Pid, 0) != 0;
         }
-        *(int*)(m + MailHostWaits) = 0;
+        *(int*)(m + ListHostWaits) = 0;
         return true;
     }
 
@@ -616,9 +660,16 @@ internal sealed unsafe class DirectCpu
             if (_spaces[i] != null) continue;
             if (_dying[i] != 0 && kill(_dying[i], 0) == 0) continue;
             _dying[i] = 0;
-            new Span<byte>(_mail + i * (long)SlotSize, OpsOff).Clear();
+            byte* m = _mail + i * (long)SlotSize;
+            new Span<byte>(m, OpsOff).Clear();
+            // Never a number the slot's last process may have attested.
+            *(int*)(m + ListNumber) = _numbers[i] = (_numbers[i] | 1) + 1;
+            *(int*)(m + ListAttest) = i * AttestStride;
+            *(int*)(m + ListSpin) = s_stubSpin;
+            *(int*)(m + ListFlags) = 0x11 /* MAP_SHARED | MAP_FIXED */ | (s_populate != 0 ? 0x8000 /* MAP_POPULATE */ : 0);
             *(int*)(_mail + MailSig) = i;
-            Resume(_mail);
+            Volatile.Write(ref *(int*)(_mail + MailTurn), 0);
+            syscall(NR_futex, (nint)(_mail + MailTurn), FUTEX_WAKE, 1, 0, 0, 0);
             _ahead = i;
             return true;
         }
@@ -636,9 +687,12 @@ internal sealed unsafe class DirectCpu
         if (!WaitTurn(_mail)) throw new InvalidOperationException("direct: the stub does not answer");
         int pid = *(int*)(_mail + MailPid);
         if (pid == 0) throw new InvalidOperationException($"direct: cannot start a process for the guest: {Marshal.GetPInvokeErrorMessage(*(int*)(_mail + MailError))}");
-        if (!WaitTurn(m) || *(int*)(m + MailSig) != SIGILL)
+        var sp = new Space { Pgd = pgd, Slot = slot, Pid = pid, Mail = m, Attest = _attest + slot * AttestStride, Number = _numbers[slot], Seq = _seq };
+        int none = 0;
+        if (!Wait(sp, &none, StartSlice) || *(int*)(m + MailSig) != SIGILL)
             throw new InvalidOperationException("direct: a process for the guest did not start (Linux 6.12 or later and seccomp are needed)");
-        var sp = _spaces[slot] = new Space { Pgd = pgd, Slot = slot, Pid = pid, Mail = m, Seq = _seq };
+        if (s_trace && _spawns == 1) Console.Error.WriteLine($"direct: files of a guest process: {string.Join(", ", Directory.GetFiles($"/proc/{pid}/fd").Select(f => Path.GetFileName(f) + " " + new FileInfo(f).LinkTarget))}");
+        _spaces[slot] = sp;
         if (s_fresh) Ask();
         return sp;
     }
@@ -649,6 +703,7 @@ internal sealed unsafe class DirectCpu
         kill(sp.Pid, SIGKILL);
         // The slot is free once the process is gone: until then it may write its mailbox.
         _spaces[sp.Slot] = null;
+        _numbers[sp.Slot] = sp.Number;
         _dying[sp.Slot] = sp.Pid;
         if (_cur == sp) _cur = null;
         _pendingVa = ulong.MaxValue;
