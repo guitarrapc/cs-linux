@@ -157,6 +157,12 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: "11.0.x"
+      - name: Test
+        # The full suite on Windows (x64). The file-system behaviour it exercises (hard links,
+        # file sharing, line endings) is the host OS's, the same on both Windows arches, so it is
+        # not repeated on the arm64 leg, which keeps the native-code smoke below.
+        if: matrix.rid == 'win-x64'
+        run: dotnet test tests/CsLinux.Tests -c Release
       - name: Publish (NativeAOT)
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
       - name: --jit=block runs native code

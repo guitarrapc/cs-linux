@@ -22,7 +22,9 @@ public sealed class ErofsTests : IDisposable
     private (ErofsBuilder Builder, string Path) NewBuilder()
     {
         string path = Path.Combine(_dir, $"image-{_open.Count}.erofs");
-        var file = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite);
+        // Share read/write/delete so the test can reopen the image to pad or read it while the
+        // builder's handle is still open (Windows denies this with the default share).
+        var file = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         _open.Add(file);
         var b = new ErofsBuilder(file);
         _open.Add(b);
