@@ -20,6 +20,7 @@ internal static class Targets
         new P9Target(),
         new VirtqueueTarget(),
         new WireTarget(),
+        new EngineTarget(),
         new RestoreTarget(),
     ];
 

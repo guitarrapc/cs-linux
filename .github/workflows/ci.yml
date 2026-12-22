@@ -85,6 +85,12 @@ jobs:
       - name: Test (decoded-form interpreter)
         # The machines the tests boot (GuestJit.None) on CSLINUX_INTERP=decoded instead of kwemu.
         run: CSLINUX_INTERP=decoded dotnet test tests/CsLinux.Tests -c Release --no-build
+      - name: Smoke test and test with the engine in a process of its own (CSLINUX_SANDBOX=process)
+        # docs/sandbox.md. Left out: the devices it refuses, and the tests that look into the engine
+        # from this process.
+        run: |
+          CSLINUX_SANDBOX=process scripts/smoke-test.sh alone/cslinux
+          CSLINUX_SANDBOX=process dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName!~DisplayTests&FullyQualifiedName!~GuestVncTests&FullyQualifiedName!~ShmTests&FullyQualifiedName!~GuestJitTests.BasicBlocksRefuseAKernelWithoutItsSlots&FullyQualifiedName!~GuestJitTests.TheJitPrintsWhatTheInterpreterPrints&FullyQualifiedName!~GuestJitTests.BasicBlocksPrintWhatTheInterpreterPrints&FullyQualifiedName!~MachinesRestoredFromOneSnapshotShareItsMemory"
       - name: Fuzz the host's readers (10 s a target; compat.yml runs 3 minutes a target daily)
         # tests/CsLinux.Fuzz: image files, snapshot files and what the guest sends the host, mutated
         # from seeds; a failing input is printed (base64) with how to replay it.
@@ -249,8 +255,10 @@ jobs:
         # tests/CsLinux.Tests/Guest/fuzz.c: random instruction sequences, translated against kwemu; a
         # failure prints the case and how to rerun it. About 10 s.
         run: scripts/jit-fuzz.sh out-aot/cslinux 1 4 3000
-      - name: Test (JIT)
-        run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests"
+      - name: Test (JIT, and the engine in a process of its own)
+        run: |
+          dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests"
+          CSLINUX_SANDBOX=process scripts/smoke-test.sh out-aot/cslinux
       - name: Test (guest code in host processes, CSLINUX_DIRECT=1)
         # What a guest process can reach (DirectCpuTests), and guest programs and the machine's own work on it
         # (all but the sharing of a snapshot's pages, which this way of running does not have).

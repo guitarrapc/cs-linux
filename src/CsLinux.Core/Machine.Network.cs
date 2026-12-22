@@ -464,6 +464,9 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
             {
                 var outside = client.GetStream();
                 using var end = _stop.Token.Register(() => client.Close());
+                // Known to a drain before the first byte can arrive, not once the copy has been running.
+                var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _downs[sent.Task] = 0;
                 var up = Task.Run(async () =>
                 {
                     try
@@ -486,15 +489,18 @@ public sealed class PublishedPort : IAsyncDisposable, IDisposable
                     {
                         client.Close();
                     }
+                    finally
+                    {
+                        sent.TrySetResult();
+                    }
                 });
-                _downs[down] = 0;
                 try
                 {
                     await Task.WhenAll(up, down).ConfigureAwait(false);
                 }
                 finally
                 {
-                    _downs.TryRemove(down, out _);
+                    _downs.TryRemove(sent.Task, out _);
                 }
             }
         }

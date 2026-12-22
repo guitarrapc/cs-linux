@@ -47,6 +47,11 @@ public sealed partial class Machine
 
     private void ReleaseFrames(List<byte[]> frames)
     {
+        if (_engine != null)
+        {
+            _engine.SendFrames(frames);
+            return;
+        }
         bool wasEmpty;
         lock (_netToGuest)
         {
