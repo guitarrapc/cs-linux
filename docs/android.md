@@ -47,15 +47,17 @@ cslinux run --as-init --cpus 4 -m 6144 -p 5555:5555 \
 ```
 
 Open <http://127.0.0.1:6080/>, which `--display-wait` waits for, and keep the
-page open: Android draws on its GPU for as long as it runs.
+page open: Android draws on its GPU, so closing or reloading it stops the
+picture until Android is started again.
 
-The image's touch device can come up with owners that keep Android from opening
-it (its input daemon sets them before the device's file is there). If touches do
-nothing, give it to Android again:
+Taps and typing on the page reach Android through a device its input daemon
+makes. That device can come up in the wrong place or with owners that keep
+Android from opening it, since the daemon does not wait for its file. If taps
+do nothing, give it to Android again:
 
 ```sh
 adb root && adb connect 127.0.0.1:5555
-adb shell 'cd /dev; mv input/event3 e; chown root:input e; chmod 660 e; ln e input/event3'
+adb shell 'cd /dev; mv input/event3 e || mv event3 e; chown root:input e; chmod 660 e; ln e input/event3'
 ```
 
 ## What to expect
