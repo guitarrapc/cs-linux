@@ -17,8 +17,6 @@ public sealed unsafe class JitTranslationsVerifyTests(ITestOutputHelper output) 
 {
     // Calls out of the code are only checked, never made: any addresses do.
     private readonly NativeCode _code = new(0x7100_0000, 0x7200_0000);
-    // The same code for the KVM machine's guest region (guest memory at StateLayout.VmBase plus the address).
-    private readonly NativeCode _region = new(0x7100_0000, 0x7200_0000) { GuestRegion = true };
     private readonly ulong* _jump = Jump();
 
     private static ulong* Jump() => (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << L.JumpBits), 64);
@@ -26,7 +24,6 @@ public sealed unsafe class JitTranslationsVerifyTests(ITestOutputHelper output) 
     private void Setup()
     {
         if (_code.StaleStub == 0) _code.AddStaleStub((long)_jump);
-        if (_region.StaleStub == 0) _region.AddStaleStub((long)_jump);
     }
 
     public void Dispose() => NativeMemory.AlignedFree(_jump);
@@ -47,7 +44,6 @@ public sealed unsafe class JitTranslationsVerifyTests(ITestOutputHelper output) 
         {
             tally.X64++;
             if (NativeEmitter.Check(_code, (long)_jump, blocks) is { } why) return "x64: " + why;
-            if (NativeEmitter.Check(_region, (long)_jump, blocks) is { } whyRegion) return "x64 guest region: " + whyRegion;
         }
         if (Arm64Emitter.Handles(blocks, out _))
         {

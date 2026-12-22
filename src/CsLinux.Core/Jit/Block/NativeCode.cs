@@ -178,10 +178,7 @@ internal sealed unsafe class NativeCode : IDisposable
         else
         {
             // MFD_EXEC where the kernel knows it (vm.memfd_noexec may make memfds non-executable by default).
-            // EXPERIMENT (not for merge): CSLINUX_EXP_HUGECODE=1 shmem THP (madvise, 2 MiB aligned
-            // views; needs shmem_enabled advise), =2 MFD_HUGETLB (needs nr_hugepages).
-            int fd = s_hugeCode == 2 ? MemfdCreate("cslinux-bbjit", MfdCloexec | MfdHugetlb) : -1;
-            if (fd < 0) fd = MemfdCreate("cslinux-bbjit", MfdCloexec | MfdExec);
+            int fd = MemfdCreate("cslinux-bbjit", MfdCloexec | MfdExec);
             if (fd < 0) fd = MemfdCreate("cslinux-bbjit", MfdCloexec);
             if (fd < 0) throw new InvalidOperationException($"bbjit: memfd_create failed ({Marshal.GetLastPInvokeError()})");
             try
@@ -980,67 +977,8 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Bytes of the arena in use (the stubs and the code).</summary>
     public int Used => IsArm64 ? _stubsEnd + _a64Bytes : _used + (_coldUsed - ColdStart);
 
-    /// <summary>
-    /// Code for the KVM machine's guest region (<see cref="NativeEmitter"/> reaches guest memory at
-    /// <see cref="StateLayout.VmBase"/> plus the guest address, not through the TLB).
-    /// </summary>
-    public bool GuestRegion { get; init; }
-
-    private readonly object _exitLock = new();
-    private long[] _exitFrom = [], _exitTo = [];
-    private int _exits;
-
-    /// <summary>
-    /// Where a fault in the guest region at each code address goes (<see cref="NativeEmitter"/>'s
-    /// accesses, from the code after each on): its instruction's exit, so that kwemu runs it; past the
-    /// region's hot code, nowhere (0).
-    /// </summary>
-    public void AddRegionExits(X64 code, nint at, nint cold, List<(int From, int Exit)> exits)
-    {
-        int hot = code.Split < 0 ? code.Length : code.Split;
-        lock (_exitLock)
-        {
-            foreach (var (from, exit) in exits)
-                if (from < hot) PutExit(at + from, code.RunAt(code.Offset(exit), at, cold));
-            PutExit(at + hot, 0);
-        }
-    }
-
-    private void PutExit(long from, long to)
-    {
-        if (_exits == _exitFrom.Length)
-        {
-            Array.Resize(ref _exitFrom, Math.Max(1024, 2 * _exits));
-            Array.Resize(ref _exitTo, _exitFrom.Length);
-        }
-        int i = _exits;
-        // Mostly in order (the arena grows); workers that add at once may swap two.
-        if (i > 0 && _exitFrom[i - 1] > from)
-        {
-            i = Array.BinarySearch(_exitFrom, 0, _exits, from);
-            if (i < 0) i = ~i;
-            Array.Copy(_exitFrom, i, _exitFrom, i + 1, _exits - i);
-            Array.Copy(_exitTo, i, _exitTo, i + 1, _exits - i);
-        }
-        _exitFrom[i] = from;
-        _exitTo[i] = to;
-        _exits++;
-    }
-
-    /// <summary>Where a fault in the guest region at rip goes (<see cref="AddRegionExits"/>): 0 if nowhere.</summary>
-    public long RegionExit(long rip)
-    {
-        lock (_exitLock)
-        {
-            int i = Array.BinarySearch(_exitFrom, 0, _exits, rip);
-            if (i < 0) i = ~i - 1;
-            return i < 0 ? 0 : _exitTo[i];
-        }
-    }
-
     public void Clear()
     {
-        lock (_exitLock) _exits = 0;
         lock (_sites) _sites.Clear();
         _siteNext = 0;
         (_used, _slotsUsed, _coldUsed, _window, _a64Bytes) = (_stubsEnd, 0, ColdStart, -1, 0);
@@ -1326,25 +1264,15 @@ internal sealed unsafe class NativeCode : IDisposable
     private static extern int Munmap(nint addr, nuint length);
 
     /// <summary>Linux: the guard pages (no access) on each side of each view of the arena.</summary>
-    private static nuint GuardSize => s_hugeCode != 0 ? 2u << 20 : 64u << 10;
-    private static readonly int s_hugeCode = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_EXP_HUGECODE"), out int h) ? h : 0;
-    private const uint MfdHugetlb = 4;
-
-    [DllImport("libc", EntryPoint = "madvise")]
-    private static extern int Madvise(nint addr, nuint length, int advice);
+    private const nuint GuardSize = 64 << 10;
 
     /// <summary>Linux: a view of the memfd's ArenaSize bytes, with <see cref="GuardSize"/> bytes of no access on each side; -1 if refused.</summary>
     private static nint MapGuarded(int prot, int fd)
     {
-        nuint extra = s_hugeCode != 0 ? 2u << 20 : 0;
-        nint r = Mmap(0, ArenaSize + 2 * GuardSize + extra, 0, MapPrivate | LinuxMapAnon | LinuxMapNoReserve, -1, 0);
+        nint r = Mmap(0, ArenaSize + 2 * GuardSize, 0, MapPrivate | LinuxMapAnon | LinuxMapNoReserve, -1, 0);
         if (r == -1) return -1;
-        nint at = r + (nint)GuardSize;
-        if (extra != 0) at = (nint)(((ulong)at + (extra - 1)) & ~(ulong)(extra - 1));
-        nint v = Mmap(at, ArenaSize, prot, MapShared | LinuxMapFixed, fd, 0);
-        if (v == -1) { Munmap(r, ArenaSize + 2 * GuardSize + extra); return -1; }
-        if (s_hugeCode == 1) Madvise(v, ArenaSize, 14);
-        if (s_hugeCode != 0) Console.Error.WriteLine($"bbjit: huge code {s_hugeCode} view {v:x} fd {fd}");
+        nint v = Mmap(r + (nint)GuardSize, ArenaSize, prot, MapShared | LinuxMapFixed, fd, 0);
+        if (v == -1) Munmap(r, ArenaSize + 2 * GuardSize);
         return v;
     }
 

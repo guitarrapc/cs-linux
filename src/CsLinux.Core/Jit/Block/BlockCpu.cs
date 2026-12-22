@@ -405,19 +405,6 @@ internal sealed unsafe partial class BlockCpu
         {
             bool one = shared != null && s_sharedArena;
             if (one) (_nc, _arenaSeen) = shared!.Arena(s_makeShared);
-            else if (KvmMachine.Requested && OpenKvm() is { } kvm)
-            {
-                _kvm = kvm;
-                _nc = new NativeCode(kvm.CallAddress(0), kvm.CallAddress(1)) { GuestRegion = kvm.Region };
-                if (kvm.RegionWhy != null && Interlocked.Exchange(ref s_kvmTold, 1) == 0) Console.Error.WriteLine($"bbjit: {kvm.RegionWhy}");
-                if (kvm.Region)
-                {
-                    *(ulong*)(_s + L.VmBase) = KvmMachine.RegionBase;
-                    var nc = _nc;
-                    kvm.GuestFault = RegionFill;
-                    kvm.RegionExit = nc.RegionExit;
-                }
-            }
             else _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
             {
                 Smp = shared != null,
@@ -507,7 +494,7 @@ internal sealed unsafe partial class BlockCpu
                 Console.Error.WriteLine($"bbjit: cold {pc:x} {n} [{(_coldWords.TryGetValue(pc, out var w) ? $"{w.Item1:x8} {w.Item2:x8} {w.Item3:x8} {w.Item4:x8} {w.Item5:x8} {w.Item6:x8}" : "?")}]");
         if (s_trace && _nc != null && NativeCode.IsArm64) Console.Error.WriteLine($"bbjit: arm64 sites {_nc.SiteCount} linked {_nc.Links} far {_nc.FarLinks}");
         else if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: x64 {(BlockEmitter.s_count ? $"static exits {*(long*)(_s + L.Entries)} relinked {*(long*)(_s + L.Entries + 8)} dynamic {*(long*)(_s + L.Entries + 16)} missed {*(long*)(_s + L.Entries + 24)} tlb {*(long*)(_s + L.Entries + 48)} " : "")}sites {_nc.SiteCount} linked {_nc.Links} unaligned {_nc.UnalignedLinks} guards {_nc.UnalignedGuards}");
-        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms){(_kvm != null ? " " + _kvm.Stats : $" runs {_invokes} run {_invokeTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms")} exits next {_c.ExitNext} kwemu {_c.ExitKwemu} budget {_c.ExitBudget} cold {_c.ColdCalls}");
+        if (s_trace && _nc != null) Console.Error.WriteLine($"bbjit: {(NativeCode.IsArm64 ? "arm64" : "x64")} code {_nc.Used} bytes for {_c.GuestInsns} guest instructions translated ({(double)_nc.Used / Math.Max(1, _c.GuestInsns):F1} a guest instruction), {TimeSpan.FromTicks(_compileTicks).TotalMilliseconds:F0} ms to emit, {CodeCheck.Checked} regions checked ({CodeCheck.Refused} refused, {TimeSpan.FromTicks(CodeCheck.Ticks).TotalMilliseconds:F0} ms)");
         // What the process allocated and how long collections stopped every thread (the guest's too).
         if (s_trace) Console.Error.WriteLine($"bbjit: gc allocated {GC.GetTotalAllocatedBytes() >> 20} MB, collections {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}, paused {GC.GetTotalPauseDuration().TotalMilliseconds:F0} ms");
         if (s_trace)
@@ -987,71 +974,6 @@ internal sealed unsafe partial class BlockCpu
         return (nint)(_base + lin + (va & 0xfff));
     }
 
-    /// <summary>
-    /// A fault in the KVM machine's guest region (<see cref="KvmMachine.Region"/>): the host address of
-    /// the guest page as the TLB now has it (<see cref="Fill"/>), which the machine maps; 0 where the
-    /// TLB took no entry for it (kwemu runs the instruction then, as it would on a miss).
-    /// </summary>
-    private nint RegionFill(ulong va, bool write)
-    {
-        nint at = Fill(va, 1, write);
-        if (at == 0) return 0;
-        ulong vpn = va >> 12;
-        ulong* e = (ulong*)(_s + L.Tlb + (int)(vpn & (L.TlbSets - 1)) * L.TlbEntry + (write ? 16 : 0));
-        return e[0] == vpn && e[1] == ((ulong)at & ~0xfffUL) ? (nint)e[1] : 0;
-    }
-
-    /// <summary>
-    /// Whether the guest region may keep a page of a space that comes back (<see cref="KvmMachine.Switch"/>):
-    /// the host address of the page the guest's tables now give va for the access, 0 if none (or a
-    /// write to translated code). A write kept counts as a write entry (<see cref="Protect"/>).
-    /// </summary>
-    private nint RegionKeep(ulong va, bool write)
-    {
-        // The guest's leaf table of va's 2 MiB, walked once for all its pages (KvmMachine goes in order).
-        if (va >> 21 != _keepKey)
-        {
-            _keepKey = va >> 21;
-            _keepTable = LeafTable(_cpu, va);
-        }
-        if (_keepTable == ulong.MaxValue) return 0;
-        ulong physBase = Le64(_cpu + CpuPhysBase);
-        ulong a = physBase + _keepTable + (va >> 12 & 511) * 8;
-        if (a < physBase || a > _size - 8) return 0;
-        ulong pte = Le64(a);
-        if ((pte & PteV) == 0 || (pte & (PteR | PteW | PteX)) == 0) return 0;
-        ulong need = write ? PteW | PteU | PteA | PteD : PteR | PteU | PteA;
-        if ((pte & need) != need || (pte & (PteW | PteR)) == PteW) return 0;
-        ulong lin = physBase + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
-        if (((ulong)_base | lin) % PageSize != 0 || lin < physBase || lin > _size - PageSize) return 0;
-        if (write)
-        {
-            if (_pages.ContainsKey(lin)) return 0;
-            ulong n = lin / PageSize;
-            _wrote[n / 64] |= 1UL << (int)(n % 64);
-        }
-        return (nint)((ulong)_base + lin);
-    }
-
-    private ulong _keepKey = ulong.MaxValue, _keepTable;
-
-    /// <summary>The guest's leaf table (level 0) of va, as <see cref="Walk"/> reaches it; ulong.MaxValue if none.</summary>
-    private ulong LeafTable(ulong cpu, ulong va)
-    {
-        if (va >> 48 != 0) return ulong.MaxValue;
-        ulong physBase = Le64(cpu + CpuPhysBase), table = Le64(cpu + CpuPgd);
-        for (int level = 3; level > 0; level--)
-        {
-            ulong idx = va >> (12 + 9 * level) & 511;
-            ulong a = physBase + table + idx * 8;
-            if (a < physBase || a > _size - 8) return ulong.MaxValue;
-            ulong e = Le64(a);
-            if ((e & PteV) == 0 || (e & (PteR | PteW | PteX)) != 0) return ulong.MaxValue;
-            table = (e >> 10 & ((1UL << 44) - 1)) << 12;
-        }
-        return table;
-    }
-
     private void SetTlb(ulong vpn, ulong page, bool write)
     {
         int set = (int)(vpn & (L.TlbSets - 1)), h = write ? 16 : 0;
@@ -1203,13 +1125,6 @@ internal sealed unsafe partial class BlockCpu
         _opsFlushes++;
         _hitGen++;
         ClearFilled();
-        // The machine's guest region: a space's own tables, checked when it comes back; a flush of all empties this one's.
-        if (_kvm != null)
-        {
-            _keepKey = ulong.MaxValue;
-            if (pgd >= 0) _kvm.Switch(pgd, RegionKeep);
-            else _kvm.ZapAll();
-        }
         Unlink("all");
         _flushes++;
         if (s_restore && _shared == null)
@@ -1326,7 +1241,6 @@ internal sealed unsafe partial class BlockCpu
                 if (e[0] == vpn) (e[0], e[1]) = (InvalidTag, 0);
                 if (e[2] == vpn) (e[2], e[3]) = (InvalidTag, 0);
             }
-            _kvm?.Unmap(vpn);
             if (vpn == last) break;
         }
         // The blocks of a page whose mapping changed are checked again before they run (Lookup): one
@@ -1418,7 +1332,6 @@ internal sealed unsafe partial class BlockCpu
         bits &= ~(1UL << (int)(n % 64));
         DropStack();
         ulong host = (ulong)_base + lin;
-        _kvm?.Unwrite(host);
         foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
         {
             for (int i = 0; i < L.TlbSets; i++)
@@ -1498,21 +1411,13 @@ internal sealed unsafe partial class BlockCpu
     }
 
     /// <summary>Runs a ready block from the dispatcher: the guest pc to go on at (the reason in the state).</summary>
-    private long _invokeTicks, _invokes;
-
     private ulong Invoke(Block b)
     {
         if (b.Native != 0)
         {
             // The arm64 code keeps NZCV in the host's flags, from the state's (not lazy ones).
             if (NativeCode.IsArm64 && *(int*)(_s + L.FlagKind) != 0) BlockOps.LoadFlags((nint)_s);
-            if (_kvm != null) return _kvm.Run(_nc!.Entry, (nint)_s, b.Native);
-            if (!s_trace) return ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            ulong pc = ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
-            _invokeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
-            _invokes++;
-            return pc;
+            return ((delegate* unmanaged<nint, nint, ulong>)_nc!.Entry)((nint)_s, b.Native);
         }
         return JitCode.Direct ? ((delegate*<object, nint, ulong>)b.Fn)(b.Target!, (nint)_s) : b.Del!((nint)_s);
     }
@@ -1538,49 +1443,6 @@ internal sealed unsafe partial class BlockCpu
         _xjump[4 * i + 1] = (ulong)b.Native;
         _xjump[4 * i + 2] = (ulong)b.Cell;
         _xjump[4 * i] = b.Pc ^ _epoch;
-    }
-
-    /// <summary>The machine that runs this CPU's translated code (CSLINUX_BBJIT_KVM=1), if any.</summary>
-    private KvmMachine? _kvm;
-
-    /// <summary>The machine for this CPU's code (CSLINUX_BBJIT_KVM=1): one CPU, x64 only; null (and why, once) where there is none.</summary>
-    private KvmMachine? OpenKvm()
-    {
-        if (_shared != null || NativeCode.IsArm64)
-        {
-            if (Interlocked.Exchange(ref s_kvmTold, 1) == 0) Console.Error.WriteLine("bbjit: CSLINUX_BBJIT_KVM=1 runs one CPU on x64 only; translated code runs outside a machine");
-            return null;
-        }
-        var m = KvmMachine.Open(&MissManaged, &HelperManaged, out string why);
-        if (m == null && Interlocked.Exchange(ref s_kvmTold, 1) == 0) Console.Error.WriteLine($"bbjit: {why}; translated code runs outside a machine");
-        return m;
-    }
-
-    private static int s_kvmTold;
-
-    /// <summary>A TLB miss of native code run in a machine (<see cref="KvmMachine"/>), on this CPU's thread.</summary>
-    private static nint MissManaged(nint state, ulong va, int info)
-    {
-        try
-        {
-            return Miss(state, va, info);
-        }
-        catch
-        {
-            return 0;
-        }
-    }
-
-    private static int HelperManaged(nint state, uint w, int group)
-    {
-        try
-        {
-            return SimdFp.Exec(state, w, group);
-        }
-        catch
-        {
-            return 1;
-        }
     }
 
     /// <summary>A TLB miss of native code (<see cref="Miss"/>).</summary>

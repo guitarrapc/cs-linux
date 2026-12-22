@@ -60,16 +60,7 @@ internal sealed class X64Verifier
         LowByte,
         /// <summary>A link slot in this CPU's slots: A its byte offset in them.</summary>
         SlotPtr,
-        /// <summary>Where guest memory starts in the KVM machine (<see cref="StateLayout.VmBase"/>, <see cref="Region"/> code only).</summary>
-        GuestBase,
     }
-
-    /// <summary>
-    /// Code for the KVM machine's guest region (<see cref="KvmMachine"/>): guest memory is also
-    /// reached at <see cref="StateLayout.VmBase"/> plus an address of at most 48 bits, which the
-    /// machine's page tables map to guest pages only (the region holds nothing else).
-    /// </summary>
-    public bool Region { get; set; }
 
     private readonly struct V(K kind, long a = 0)
     {
@@ -772,11 +763,6 @@ internal sealed class X64Verifier
                     v = new V(K.VRegs);
                     return true;
                 }
-                if (off == L.VmBase && size == 8 && Region)
-                {
-                    v = new V(K.GuestBase);
-                    return true;
-                }
                 if (off is L.Nzcv or L.Tpidr or L.Budget or L.Reason or L.Epoch or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal or L.Gen or L.LinkGen or L.StackVa)
                     return true;
                 if (off >= L.Tlb) return Fail("TLB load without a set index");
@@ -886,13 +872,6 @@ internal sealed class X64Verifier
                 return true;
             }
             if (b.Kind == K.Page) return Fail("page plus more than an offset");
-            if (d.Scale == 1 && b.Kind == K.GuestBase && x.Kind is K.Bits or K.Const && (x.Kind == K.Bits ? x.A : BitLength((ulong)x.A)) <= 48)
-            {
-                // The guest region's start plus a guest address of at most 48 bits: in the region.
-                b = new V(K.Host, 1);
-                return true;
-            }
-            if (b.Kind == K.GuestBase) return Fail("guest region plus more than a guest address");
             if (b.Kind != K.State || x.Kind != K.Index || x.A > L.TlbBits || d.Scale != 1) return Fail("indexed access");
             tlb = true;
         }
@@ -1146,7 +1125,6 @@ internal sealed class X64Verifier
             case 0:
                 if (dst.Kind == K.Const && src.Kind == K.Const) r = new V(K.Const, dst.A + src.A);
                 else if (dst.Kind == K.Page && src.Kind == K.Bits && src.A <= 12) r = new V(K.Host, dst.A);
-                else if (dst.Kind == K.GuestBase && src.Kind == K.Bits && src.A <= 48) r = new V(K.Host, 1);
                 else if (dst.Kind == K.Const && dst.A == _jump && src.Kind == K.Index && src.A <= L.JumpBits
                     || src.Kind == K.Const && src.A == _jump && dst.Kind == K.Index && dst.A <= L.JumpBits) r = new V(K.JumpEntry);
                 break;
