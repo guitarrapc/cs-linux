@@ -64,6 +64,7 @@ public sealed class SmpTests
         Assert.Equal("200000 200000 0 0\n200000 200000 0 0\n", await ShAsync(m, "/g/smp; /g/smp"));
         Assert.Equal("4\n4\n4\n4\n", await ShAsync(m,
             "for i in 1 2 3 4; do (i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo 4) & done; wait"));
+        if (m.Direct != null) return; // CSLINUX_DIRECT=1: the processor runs it, nothing is translated.
         var stats = m.JitStats;
         Assert.True(stats.Enabled);
         Assert.True(stats.NativeInstructions > stats.InterpretedInstructions, $"{stats}");

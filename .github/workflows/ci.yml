@@ -165,6 +165,13 @@ jobs:
           dotnet-version: "11.0.x"
       - name: Publish (NativeAOT)
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
+      # The full test suite on Windows, x64 only: file-system and socket behaviour is an OS
+      # property, the same on both Windows architectures, and the win-arm64 runner is billed at
+      # a higher rate, so it keeps the smoke test below. Catches Windows-specific regressions
+      # that the Linux jobs cannot.
+      - name: Test (full suite)
+        if: matrix.rid == 'win-x64'
+        run: dotnet test tests/CsLinux.Tests -c Release
       - name: --jit=block runs native code
         run: |
           bin=out-aot/cslinux.exe
@@ -257,9 +264,9 @@ jobs:
         run: scripts/jit-fuzz.sh out-aot/cslinux 1 4 3000
       - name: Test (JIT, and the engine in a process of its own)
         run: |
-          dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests"
+          dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests|FullyQualifiedName~MessagePumpTests"
           CSLINUX_SANDBOX=process scripts/smoke-test.sh out-aot/cslinux
       - name: Test (guest code in host processes, CSLINUX_DIRECT=1)
         # What a guest process can reach (DirectCpuTests), and guest programs and the machine's own work on it
         # (all but the sharing of a snapshot's pages, which this way of running does not have).
-        run: CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DirectCpu|FullyQualifiedName~BasicBlocksRunGuestPrograms|FullyQualifiedName~MachineExec|FullyQualifiedName~FileSystemTests|FullyQualifiedName~SnapshotRestore&FullyQualifiedName!~ShareItsMemory|FullyQualifiedName~TrimTests"
+        run: CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DirectCpu|FullyQualifiedName~SmpTests|FullyQualifiedName~BasicBlocksRunGuestPrograms|FullyQualifiedName~MachineExec|FullyQualifiedName~FileSystemTests|FullyQualifiedName~SnapshotRestore&FullyQualifiedName!~ShareItsMemory|FullyQualifiedName~TrimTests"
