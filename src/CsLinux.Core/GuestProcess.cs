@@ -23,6 +23,16 @@ public sealed class GuestCommand
     /// </summary>
     public GuestTerminal? Terminal { get; init; }
 
+    /// <summary>
+    /// In a machine with an image, runs the program as process 1 of the image's root, as a docker
+    /// container's first program is: for a system's own init (systemd, Android's), which works
+    /// only so. The programs started after it run beside it, in the same PID namespace, and end
+    /// when it ends. As any process 1 it takes only the signals it has handlers for, and SIGKILL.
+    /// Only one program at a time can be it (another fails to start: exit code 126); without an
+    /// image it has no effect.
+    /// </summary>
+    public bool AsInit { get; init; }
+
     /// <summary>Where the program runs when the machine has an image: see <see cref="GuestScope"/>.</summary>
     internal GuestScope Scope { get; init; }
 }
