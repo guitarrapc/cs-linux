@@ -530,9 +530,9 @@ internal sealed unsafe partial class HostDirFs
         nint h = INVALID_HANDLE_VALUE;
         try
         {
-            // Open with the access the request needs: attributes always, and data write for a resize.
-            uint access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE | (attr.Size is not null ? FILE_GENERIC_WRITE : 0);
-            int st = NtOpenAt(dir, name, access, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT, FILE_ATTRIBUTE_NORMAL, out h);
+            // Open for attributes only; a directory opens too. A resize uses a separate data-write
+            // handle below, since a directory cannot be opened for data write.
+            int st = NtOpenAt(dir, name, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT, FILE_ATTRIBUTE_NORMAL, out h);
             if (st != STATUS_SUCCESS) throw WinErr(st);
             var (attrs, tag) = TagOf(h);
             if (IsReparse(attrs) && (tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT))
@@ -542,14 +542,21 @@ internal sealed unsafe partial class HostDirFs
                 return;
             }
             bool isDir = IsDir(attrs);
+            if (attr.Size is not null && isDir) throw P9Errno.EISDIR.Ex(); // no size to set on a directory
             bool modeFirst = attr.Mode is uint m && (m & 0x80) != 0 && (attr.Size is null || !isDir);
-            if (modeFirst) WinSetMode(h, attr.Mode!.Value);
+            if (modeFirst) WinSetMode(h, attr.Mode!.Value); // clears read-only before the write-open below
             if (attr.Size is ulong size)
             {
                 if (size > long.MaxValue) throw P9Errno.EFBIG.Ex();
-                long eof = (long)size;
-                st = NtSetInformationFile(h, out _, &eof, 8, FileEndOfFileInformation);
-                if (st != STATUS_SUCCESS) throw WinErr(st);
+                int wst = NtOpenAt(dir, name, FILE_GENERIC_WRITE | SYNCHRONIZE, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, FILE_ATTRIBUTE_NORMAL, out nint wh);
+                if (wst != STATUS_SUCCESS) throw WinErr(wst);
+                try
+                {
+                    long eof = (long)size;
+                    int s2 = NtSetInformationFile(wh, out _, &eof, 8, FileEndOfFileInformation);
+                    if (s2 != STATUS_SUCCESS) throw WinErr(s2);
+                }
+                finally { NtClose(wh); }
             }
             if (attr.Mode is uint mode && !modeFirst) WinSetMode(h, mode);
             if (attr.ATime is DateTime || attr.MTime is DateTime) WinSetTimes(h, attr.ATime, attr.MTime);
