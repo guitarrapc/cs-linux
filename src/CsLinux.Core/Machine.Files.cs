@@ -123,21 +123,30 @@ public sealed partial class Machine
         }, CancellationToken.None);
         // The program's output is read without holding threads while it runs. A destination that
         // fails to be written (a full disk, a broken network stream) must not wedge the transfer:
-        // the 256 KiB receive buffer would fill, the receive loop would stop, and the exit frame
-        // would never arrive, so Exited below would wait for the token alone and the real error be
-        // lost. Instead the program is hung up at once and its destination's error is the one
-        // reported, as go-linux's Cmd.copy does.
+        // if the output simply stopped being read, the 256 KiB receive buffer would fill, the
+        // receive loop would stall delivering the exit frame, and the wait on Exited below would
+        // wait for the token alone and lose the real error. So on a write failure the program is
+        // hung up at once and its output is drained to nowhere until it ends, so the exit frame
+        // still arrives; the destination's error is the one reported. This mirrors go-linux's
+        // Cmd.copy and Machine.Exec's over-budget handling.
+        var dst = stdout ?? Stream.Null;
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? outputFailed = null;
         var output = Task.Run(async () =>
         {
-            try
+            var buf = new byte[81920];
+            int n;
+            while ((n = await p.Stdout.ReadAsync(buf).ConfigureAwait(false)) > 0)
             {
-                await p.Stdout.CopyToAsync(stdout ?? Stream.Null).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                outputFailed = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
-                Kill(p);
+                if (outputFailed is not null) continue; // keep draining so the guest is not stuck
+                try
+                {
+                    await dst.WriteAsync(buf.AsMemory(0, n)).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    outputFailed = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+                    Kill(p);
+                }
             }
         }, CancellationToken.None);
         var error = new StreamReader(p.Stderr).ReadToEndAsync();

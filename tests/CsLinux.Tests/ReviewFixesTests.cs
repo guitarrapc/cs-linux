@@ -73,13 +73,17 @@ public sealed class ReviewFixesTests
     {
         using var longLived = new CancellationTokenSource();
         var w = MakeAndDrop(longLived.Token);
-        for (int i = 0; i < 8 && w.IsAlive; i++)
+        // Collection is observed, not timed: a full blocking collect each round, with a short wait
+        // for the machine's own background work to unwind, so the check does not race it under a
+        // loaded test run. With the registration disposed at shutdown the token roots it no longer.
+        for (int i = 0; i < 40 && w.IsAlive; i++)
         {
-            await Task.Delay(200);
-            GC.Collect();
+            await Task.Delay(100);
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
             GC.WaitForPendingFinalizers();
-            GC.Collect();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
         }
         Assert.False(w.IsAlive, "the disposed machine is still reachable from the live token's registration");
+        GC.KeepAlive(longLived);
     }
 }
