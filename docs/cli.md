@@ -138,6 +138,9 @@ whole Native AOT process.
 image's stop signal, and SIGKILL 10 s later. `cslinux pull IMAGE...`,
 `cslinux save -o FILE IMAGE`, `cslinux images` and `cslinux rmi IMAGE...`
 work on the image cache.
+`cslinux bundle -o FILE [options] IMAGE` makes one executable of cslinux
+and the image, which runs it with those options: see
+[Bundles](bundles.md).
 
 ### The cache, and images from Docker, Podman and Apple's container
 

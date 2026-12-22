@@ -555,6 +555,9 @@ public sealed class MachineConfig
     /// </summary>
     public string? BootTemplateDirectory { get; set; }
 
+    /// <summary>A bundle's own template, which a machine of its kind (<see cref="BootTemplates.Key"/>) starts from.</summary>
+    internal BundledTemplate? BundledTemplate { get; set; }
+
     /// <summary>
     /// How long <see cref="Machine.ExecAsync(GuestCommand, CancellationToken)"/> lets a program
     /// run before it kills it; null for no limit.
@@ -595,3 +598,6 @@ public enum ExitKind
 
 /// <summary>How a machine's run ended.</summary>
 public sealed record MachineExit(ExitKind Kind, int Code = 0, string? Message = null);
+
+/// <summary>A boot template carried by a bundle: the kind of machine it is of, and how to read it.</summary>
+internal sealed record BundledTemplate(string Key, Func<MachineSnapshot> Open);

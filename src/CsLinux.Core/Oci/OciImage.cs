@@ -182,6 +182,17 @@ public sealed partial class OciImage : MachineImage, IDisposable
     }
 
     /// <summary>
+    /// Opens a converted image that is a part of a file (a bundle's), read in place. The handle stays
+    /// the caller's, and must stay open while machines use the image.
+    /// </summary>
+    internal static OciImage Read(Microsoft.Win32.SafeHandles.SafeFileHandle file, long offset, long length)
+    {
+        int ReadAt(Span<byte> b, long at) => at >= length ? 0 : RandomAccess.Read(file, b[..(int)Math.Min(b.Length, length - at)], offset + at);
+        var (size, config) = ReadConverted(new ReadAtStream(ReadAt, length));
+        return new OciImage(null, ReadAt, size, config, null);
+    }
+
+    /// <summary>
     /// Opens an image of the cache: by a reference it was pulled by ("alpine", "ghcr.io/o/r:tag"),
     /// or by its id or a unique start of it.
     /// </summary>
