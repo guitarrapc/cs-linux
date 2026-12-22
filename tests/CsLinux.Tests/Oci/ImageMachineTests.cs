@@ -215,6 +215,16 @@ public sealed class ImageMachineTests : OciTestBase
         Assert.Equal(127, missing.ExitCode);
         var ends = await vm.ExecAsync(new GuestCommand("sh", "-c", "exit 3") { AsInit = true }, Deadline());
         Assert.Equal(3, ends.ExitCode);
+        // Its root is a mount namespace's own: what it mounts, the programs beside it see, and the root loses with it.
+        await using (var mounter = await vm.StartProcessAsync(new GuestCommand("sh", "-c", "set -e; b=/bin/busybox; $b mkdir /mnt; $b mount -t tmpfs none /mnt; $b cp $b /mnt/busybox; echo up; read end") { AsInit = true, User = "root" }, Deadline()))
+        {
+            Assert.Equal("up", await new StreamReader(mounter.Stdout).ReadLineAsync(Deadline()));
+            var seen = await vm.ExecAsync(new GuestCommand("/mnt/busybox", "sh", "-c", "/bin/busybox grep -c ' / / ' /proc/self/mountinfo; exec /mnt/busybox readlink /proc/self/exe") { User = "root" }, Deadline());
+            Assert.True(seen.Stdout == "1\n/mnt/busybox\n", seen.Stdout + seen.Stderr);
+            mounter.CloseStdin();
+            await mounter.Exited.WaitAsync(Deadline());
+        }
+        Assert.Equal("", await Sh(vm, "ls /mnt"));
         // On a terminal, as docker run -t gives one.
         var tty = await vm.ExecAsync(new GuestCommand("sh", "-c", "[ -t 0 ] && echo $$ > /tmp/tty") { AsInit = true, Terminal = new GuestTerminal() }, Deadline());
         Assert.Equal(0, tty.ExitCode);

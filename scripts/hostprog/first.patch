@@ -1,5 +1,5 @@
 diff --git a/internal/hostprog/guest/enter.go b/internal/hostprog/guest/enter.go
-index ebf612f..47000c8 100644
+index ebf612f..7d2417a 100644
 --- a/internal/hostprog/guest/enter.go
 +++ b/internal/hostprog/guest/enter.go
 @@ -43,7 +43,7 @@ const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
@@ -11,7 +11,19 @@ index ebf612f..47000c8 100644
  	stop := func(code int, text string) {
  		writeAll(2, []byte("go-linux: "+text+"\n")) //nolint:errcheck // the standard error is the last place to tell
  		os.Exit(code)
-@@ -124,8 +124,12 @@ func enter(args []string) {
+@@ -95,6 +95,11 @@ func enter(args []string) {
+ 	syscall.Umask(0o022)
+ 	env := environmentOf(environment, who.home)
+ 	file, errno := lookup(program[0], env)
++	if errno == syscall.ENOENT && strings.HasPrefix(program[0], "/") {
++		// It may be on a file system that is mounted only where process
++		// 1 of the root is (first.go): init knows.
++		file, errno = program[0], 0
++	}
+ 	if errno != 0 {
+ 		code := notFound
+ 		if errno != syscall.ENOENT {
+@@ -124,8 +129,12 @@ func enter(args []string) {
  	// long as all the rest of its work.
  	signals := make(chan os.Signal, 64)
  	signal.Notify(signals, passedOn...)
@@ -27,15 +39,16 @@ index ebf612f..47000c8 100644
  		stop(cannotExecute, "reach the image's first process: "+err.Error())
 diff --git a/internal/hostprog/guest/first.go b/internal/hostprog/guest/first.go
 new file mode 100644
-index 0000000..1828f73
+index 0000000..cf583b8
 --- /dev/null
 +++ b/internal/hostprog/guest/first.go
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,208 @@
 +//go:build linux && arm64
 +
 +package main
 +
 +import (
++	"io"
 +	"os"
 +	"runtime"
 +	"strconv"
@@ -52,27 +65,29 @@ index 0000000..1828f73
 +)
 +
 +const (
-+	sysPidfdOpen = 434
 +	sysSetns     = 268
++	sysPidfdOpen = 434
 +)
 +
 +// firstProcess is a program of the image that is process 1, as the first
 +// process of a docker container is: a system's own init (systemd,
 +// Android's) does its work only as process 1.
 +//
-+// The program gets a PID namespace of its own, inside init's, with its
-+// /proc in the root. From then on init starts every other program there
-+// too, so that all of them see each other; init itself stays outside and
-+// is seen by none. When the program ends, the kernel ends the others.
++// The program gets a PID and a mount namespace of its own, inside
++// init's, whose root is the image's (not a directory the program is
++// confined to: what it mounts, and the namespaces it makes, have the
++// paths they are to have). From then on init starts every other program
++// there too, so that all of them see each other; init itself stays
++// outside and is seen by none. When the program ends, the kernel ends
++// the others.
 +type firstProcess struct {
 +	pid int
-+	// own is a descriptor of init itself, the way back from the
-+	// program's namespace.
-+	own int
++	// ownPid and ownMount are init's own namespaces, the way back.
++	ownPid, ownMount int
 +}
 +
 +// startFirst starts a request's program as process 1, by way of a copy
-+// of this program (becomeFirst), which mounts the new namespace's /proc.
++// of this program (becomeFirst), which prepares the new namespaces.
 +func (l *initLoop) startFirst(r *request, files []int, file string, args, env []string, dir string, uid, gid uint32, groups []uint32, terminal bool) bool {
 +	refuse := func(errno syscall.Errno) bool {
 +		r.answer(initStarted, wire.Encoder(nil).U32(uint32(errno)))
@@ -81,16 +96,16 @@ index 0000000..1828f73
 +	if l.first.pid != 0 {
 +		return refuse(syscall.EBUSY)
 +	}
-+	// The namespace new processes get is a property of the thread, and
-+	// the programs after this one are started from this thread too.
-+	runtime.LockOSThread()
-+	if l.first.own == 0 {
-+		own, errno := call(sysPidfdOpen, num(os.Getpid()), num(0))
-+		if errno != 0 {
-+			return refuse(errno)
++	if l.first.ownPid == 0 {
++		if err := l.first.prepare(); err != nil {
++			return refuse(errnoOf(err))
 +		}
-+		syscall.CloseOnExec(int(own))
-+		l.first.own = int(own)
++	}
++	// The copy says over a pipe why it could not become the program; the
++	// pipe's end without a word is the program's start.
++	var said [2]int
++	if err := syscall.Pipe2(said[:], syscall.O_CLOEXEC); err != nil {
++		return refuse(errnoOf(err))
 +	}
 +	ids := make([]string, len(groups))
 +	for i, g := range groups {
@@ -102,60 +117,96 @@ index 0000000..1828f73
 +	pid, err := syscall.ForkExec(self, helper, &syscall.ProcAttr{
 +		Dir:   "/",
 +		Env:   env,
-+		Files: []uintptr{uintptr(files[0]), uintptr(files[1]), uintptr(files[2])},
++		Files: []uintptr{uintptr(files[0]), uintptr(files[1]), uintptr(files[2]), uintptr(said[1])},
 +		Sys: &syscall.SysProcAttr{
-+			Cloneflags: syscall.CLONE_NEWPID,
++			Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS,
 +			Setsid:     terminal,
 +			Setctty:    terminal,
 +			Ctty:       0,
 +		},
 +	})
++	syscall.Close(said[1]) //nolint:errcheck // the copy has its own
++	var why [4]byte
++	n := 0
++	if err == nil {
++		n, _ = io.ReadFull(descriptor(said[0]), why[:]) //nolint:errcheck // the end without a word is the good case
++	}
++	syscall.Close(said[0]) //nolint:errcheck // it has said all it says
 +	if err != nil {
 +		return refuse(errnoOf(err))
 +	}
++	if n == len(why) {
++		syscall.Wait4(pid, nil, 0, nil) //nolint:errcheck // its end is all there is to take
++		return refuse(syscall.Errno(uint32(why[0]) | uint32(why[1])<<8 | uint32(why[2])<<16 | uint32(why[3])<<24))
++	}
 +	l.first.pid = pid
 +	if fd, errno := call(sysPidfdOpen, num(pid), num(0)); errno == 0 {
-+		// A namespace that cannot be joined has ended with its program,
++		// Namespaces that cannot be joined have ended with their program,
 +		// whose end is taken in a moment.
-+		quick(sysSetns, num(int(fd)), num(syscall.CLONE_NEWPID)) //nolint:errcheck // see above
-+		syscall.Close(int(fd))                                   //nolint:errcheck // the thread has the namespace now
++		quick(sysSetns, num(int(fd)), num(syscall.CLONE_NEWPID|syscall.CLONE_NEWNS)) //nolint:errcheck // see above
++		syscall.Close(int(fd))                                                       //nolint:errcheck // the thread has the namespaces now
 +	}
 +	l.started(r, pid)
 +	return true
 +}
 +
++// prepare readies init's loop to go into the program's namespaces and
++// back.
++func (f *firstProcess) prepare() error {
++	// The namespaces new processes get are a property of the thread, and
++	// every program is started from this one. One that shares its root
++	// directory with other threads cannot change its mount namespace.
++	runtime.LockOSThread()
++	if err := syscall.Unshare(syscall.CLONE_FS); err != nil {
++		return err
++	}
++	pid, err := syscall.Open("/proc/self/ns/pid", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
++	if err != nil {
++		return err
++	}
++	mount, err := syscall.Open("/proc/self/ns/mnt", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
++	if err != nil {
++		syscall.Close(pid) //nolint:errcheck // given up
++		return err
++	}
++	f.ownPid, f.ownMount = pid, mount
++	return nil
++}
++
 +// ended takes note of a process's end: after process 1's, init starts
-+// programs in its own namespace again, whose /proc comes back.
-+func (f *firstProcess) ended(root string, pid int) {
++// programs in its own namespaces again.
++func (f *firstProcess) ended(pid int) {
 +	if pid != f.pid || f.pid == 0 {
 +		return
 +	}
 +	f.pid = 0
-+	quick(sysSetns, num(f.own), num(syscall.CLONE_NEWPID)) //nolint:errcheck // init's own namespace lasts as long as init
-+	syscall.Unmount(root+"/proc", syscall.MNT_DETACH)      //nolint:errcheck // the program may have ended before it mounted it
++	// Init's own namespaces last as long as init.
++	quick(sysSetns, num(f.ownPid), num(syscall.CLONE_NEWPID))  //nolint:errcheck // see above
++	quick(sysSetns, num(f.ownMount), num(syscall.CLONE_NEWNS)) //nolint:errcheck // see above
 +}
 +
-+// becomeFirst is process 1 of a new PID namespace until it runs the
-+// program that is to be it:
++// becomeFirst is process 1 of new PID and mount namespaces until it runs
++// the program that is to be it:
 +//
 +//	becomefirst ROOT UID GID GROUPS DIR FILE ARGS...
++//
++// Descriptor 3 takes the error number of what fails before.
 +func becomeFirst(args []string) {
-+	stop := func(what string, err error) {
-+		writeAll(2, []byte("go-linux: "+what+": "+err.Error()+"\n")) //nolint:errcheck // the standard error is the last place to tell
++	const report = 3
++	stop := func(err error) {
++		writeAll(report, wire.Encoder(nil).U32(uint32(errnoOf(err)))) //nolint:errcheck // init is the last place to tell
 +		os.Exit(cannotExecute)
 +	}
 +	if len(args) < 7 || os.Getpid() != 1 {
-+		stop("becomefirst", syscall.EINVAL)
++		stop(syscall.EINVAL)
 +	}
++	syscall.CloseOnExec(report)
 +	root, dir, file, argv := args[0], args[4], args[5], args[6:]
-+	if err := syscall.Mount("proc", root+"/proc", "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, ""); err != nil {
-+		stop("mount /proc", err)
-+	}
-+	if err := syscall.Chroot(root); err != nil {
-+		stop("enter the image's root", err)
++	if err := enterRoot(root); err != nil {
++		stop(err)
 +	}
 +	if err := syscall.Chdir(dir); err != nil {
-+		stop("the working directory "+dir, err)
++		stop(err)
 +	}
 +	uid, _ := strconv.Atoi(args[1]) //nolint:errcheck // init wrote a number
 +	gid, _ := strconv.Atoi(args[2]) //nolint:errcheck // as above
@@ -166,18 +217,42 @@ index 0000000..1828f73
 +		}
 +	}
 +	if err := syscall.Setgroups(groups); err != nil {
-+		stop("the user's groups", err)
++		stop(err)
 +	}
 +	if err := syscall.Setgid(gid); err != nil {
-+		stop("the user's group", err)
++		stop(err)
 +	}
 +	if err := syscall.Setuid(uid); err != nil {
-+		stop("the user", err)
++		stop(err)
 +	}
-+	stop(argv[0], syscall.Exec(file, argv, os.Environ()))
++	stop(syscall.Exec(file, argv, os.Environ()))
++}
++
++// enterRoot makes a directory with a file system of its own the root of
++// this process's mount namespace, with the /proc of its PID namespace.
++func enterRoot(root string) error {
++	// What is mounted here stays here, and the other way around.
++	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
++		return err
++	}
++	if err := syscall.Mount("proc", root+"/proc", "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, ""); err != nil {
++		return err
++	}
++	if err := syscall.Chdir(root); err != nil {
++		return err
++	}
++	// The old root goes on top of the new one, at the same place, and is
++	// taken away from there (pivot_root(2), NOTES).
++	if err := syscall.PivotRoot(".", "."); err != nil {
++		return err
++	}
++	if err := syscall.Unmount(".", syscall.MNT_DETACH); err != nil {
++		return err
++	}
++	return syscall.Chdir("/")
 +}
 diff --git a/internal/hostprog/guest/init.go b/internal/hostprog/guest/init.go
-index f2d6402..fd2d8af 100644
+index f2d6402..41115e6 100644
 --- a/internal/hostprog/guest/init.go
 +++ b/internal/hostprog/guest/init.go
 @@ -76,8 +76,9 @@ const (
@@ -212,17 +287,29 @@ index f2d6402..fd2d8af 100644
  	var groups []uint32
  	for rest := d.Rest(); len(rest) >= 4; rest = rest[4:] {
  		groups = append(groups, uint32(rest[0])|uint32(rest[1])<<8|uint32(rest[2])<<16|uint32(rest[3])<<24)
-@@ -309,6 +314,9 @@ func (l *initLoop) start(r *request) bool {
+@@ -309,12 +314,20 @@ func (l *initLoop) start(r *request) bool {
  		r.answer(initStarted, wire.Encoder(nil).U32(uint32(syscall.EINVAL)))
  		return false
  	}
 +	if flags&startFirst != 0 {
 +		return l.startFirst(r, files, file, args, env, dir, uid, gid, groups, terminal != 0)
 +	}
++	root := l.root
++	if l.first.pid != 0 {
++		// The root is that of the namespace this thread is in.
++		root = ""
++	}
  	pid, err := syscall.ForkExec(file, args, &syscall.ProcAttr{
  		Dir:   dir,
  		Env:   env,
-@@ -327,11 +335,16 @@ func (l *initLoop) start(r *request) bool {
+ 		Files: []uintptr{uintptr(files[0]), uintptr(files[1]), uintptr(files[2])},
+ 		Sys: &syscall.SysProcAttr{
+-			Chroot:     l.root,
++			Chroot:     root,
+ 			Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: groups},
+ 			// A terminal becomes the program's own, in a session of
+ 			// the program's: it gets the terminal's signals.
+@@ -327,11 +340,16 @@ func (l *initLoop) start(r *request) bool {
  		r.answer(initStarted, wire.Encoder(nil).U32(uint32(errnoOf(err))))
  		return false
  	}
@@ -240,7 +327,7 @@ index f2d6402..fd2d8af 100644
  	if watch, errno := call(sysPidfdOpen, num(pid), num(0)); errno == 0 {
  		r.watch = int(watch)
  		if l.watch(r.watch) != nil {
-@@ -340,7 +353,6 @@ func (l *initLoop) start(r *request) bool {
+@@ -340,7 +358,6 @@ func (l *initLoop) start(r *request) bool {
  		}
  	}
  	r.answer(initStarted, wire.Encoder(nil).U32(0))
@@ -248,11 +335,11 @@ index f2d6402..fd2d8af 100644
  }
  
  // reap takes the end of every process that has ended: of a program
-@@ -354,6 +366,7 @@ func (l *initLoop) reap() {
+@@ -354,6 +371,7 @@ func (l *initLoop) reap() {
  		if pid <= 0 || err != nil {
  			return
  		}
-+		l.first.ended(l.root, pid)
++		l.first.ended(pid)
  		r := l.byPid[pid]
  		if r == nil {
  			continue
