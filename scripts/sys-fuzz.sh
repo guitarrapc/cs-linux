@@ -32,7 +32,8 @@ for s in $(seq "$first" $((first + seeds - 1))); do
   out=$(timeout -k 10 900 "${cmd[@]}" 2>&1)
   code=$?
   took=$(( $(date +%s) - start ))
-  line=$(echo "$out" | grep "^SYSFUZZ " || true)
+  # Anywhere in a line: the fuzzer writes random bytes to its stdout too, which may end in no newline.
+  line=$(echo "$out" | grep -ao "SYSFUZZ seed=.*" | tail -1 || true)
   after=$(inventory)
   why=""
   if [ $code -eq 124 ] || [ $code -eq 137 ]; then why="the host hung (no end within 900s)"
