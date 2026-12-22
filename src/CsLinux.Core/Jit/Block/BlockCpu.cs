@@ -493,6 +493,26 @@ internal sealed unsafe partial class BlockCpu
         return cpu;
     }
 
+    // ---- with host processes that run the guest's code too (Jit/Direct) ------------------
+
+    /// <summary>The pages those may write, which are not translated (several CPUs only), or null.</summary>
+    public Direct.CodePages? CodePages { get; private set; }
+
+    /// <summary>Processes run the guest's code too: a run ends before an IC IVAU, with EvBudget and <see cref="Refused"/>.</summary>
+    public bool WithProcesses { get; private set; }
+
+    /// <summary>Has processes run the guest's code too; <paramref name="pages"/> with several CPUs.</summary>
+    public void ShareWithProcesses(Direct.CodePages? pages)
+    {
+        WithProcesses = true;
+        CodePages = pages;
+        // kwemu alone would run an IC IVAU among the first instructions without a word to anyone.
+        _warmup = 0;
+    }
+
+    /// <summary>The program met something that it has to go on in a process for; whoever asks clears it.</summary>
+    public bool Refused { get; set; }
+
     private bool _freed;
 
     /// <summary>Gives back the state's memory; the CPU must not run again.</summary>
@@ -909,6 +929,12 @@ internal sealed unsafe partial class BlockCpu
         _c.KwemuCalls++;
         if (s_fallbacks != null) CountFallbacks(cpu, m);
         StoreRegs(regs);
+        if (WithProcesses && (_pc & 3) == 0 && FetchPage(cpu, _pc, out ulong at) && A64.IsIcIvau(Le32(at + (_pc & 0xfff))))
+        {
+            Refused = true;
+            ev = Event(cpu, EvBudget, left);
+            return false;
+        }
         InvalidateStoreTarget(cpu);
         Put64(cpu + CpuBudget, m);
         ev = (uint)Kwemu(cpu, regs);
@@ -1609,6 +1635,12 @@ internal sealed unsafe partial class BlockCpu
             Reset();
             known = false;
         }
+        if (CodePages != null && !CodePages.Translate(lin >> 12))
+        {
+            // A host process may write this code unseen: kwemu and the first tier, which read it each time, run it here.
+            Refused = true;
+            return null;
+        }
         var code = Translate(pc, lin);
         if (s_trace2) Console.Error.WriteLine($"bbjit: translate {pc:x} lin {lin:x} n {code?.Length ?? 0}");
         var nb = new Block(pc, lin, code);
@@ -2179,7 +2211,11 @@ internal sealed unsafe partial class BlockCpu
             Reset();
             return;
         }
-        foreach (ulong lin in _sharedPages) DropPage(lin, publish: false);
+        foreach (ulong lin in _sharedPages)
+        {
+            if (lin == SharedCode.All) FlushAll();
+            else DropPage(lin, publish: false);
+        }
     }
 
     /// <summary>Forgets the translations of the code in page lin.</summary>

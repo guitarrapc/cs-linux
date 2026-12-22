@@ -175,6 +175,9 @@ internal sealed class SharedCode
     /// <summary>How many pages were named so far: a CPU that has seen fewer catches up.</summary>
     public long Seq => Volatile.Read(ref _seq);
 
+    /// <summary>For <see cref="Publish"/>: any page may have changed.</summary>
+    public const ulong All = ulong.MaxValue;
+
     /// <summary>Says that the code in linear page lin changed, on the CPU <paramref name="by"/>.</summary>
     public void Publish(ulong lin, object by)
     {
