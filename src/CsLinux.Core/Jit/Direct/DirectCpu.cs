@@ -1,0 +1,810 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Wasm2Cs.Runtime;
+
+namespace CsLinux.Jit.Direct;
+
+/// <summary>
+/// An experiment (CSLINUX_DIRECT=1): the guest CPU on an arm64 Linux host's own, without a
+/// hypervisor. The guest's EL0 code runs unchanged in host processes that have only the guest's
+/// pages mapped (stub.c), one for each guest address space. It takes kwemu's kw_run and TLB hooks in
+/// the kernel's function table, as <see cref="Hv.HvCpu"/> does.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The guest's memory is a memfd that this process and the stubs share. A stub's mappings are a TLB
+/// of the guest's page tables: made as accesses fault, dropped as the kernel flushes, and looked up
+/// again when the kernel comes back to an address space after a flush of another.
+/// </para>
+/// <para>
+/// A system call (SIGSYS, by seccomp) or a fault (SIGSEGV) stops the stub in its signal handler,
+/// whose frame holds the guest's registers. The frame is in the stub's mailbox, which this class
+/// has mapped too: it reads and writes the registers there, lists the mappings to make, and gives
+/// the turn back. As with <see cref="Hv.HvCpu"/>, a nanosecond counts as an instruction and what the
+/// processor refuses for another reason than the guest's page tables is kwemu's, one instruction at
+/// a time.
+/// </para>
+/// </remarks>
+internal sealed unsafe class DirectCpu
+{
+    private const ulong CpuPhysBase = 0, CpuPgd = 8, CpuIrq = 16, CpuBudget = 24, CpuICount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;
+    private const uint EvBudget = 0, EvSyscall = 1, EvFault = 2, EvInterrupt = 6;
+    private const ulong ExactBudget = 256, MinSlice = 1_000_000, MaxSlice = 2_000_000;
+    private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128;
+    private const int AccRead = 0, AccWrite = 1, AccExec = 2;
+
+    // struct mail (stub.c) and the layout of a mailbox.
+    private const int SlotSize = 65536, OpsOff = 4096, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32, Slots = 65;
+    private const int MailTurn = 0, MailHostWaits = 4, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailNops = 24, MailFailed = 28, MailAgain = 32, MailSpin = 36, MailTpidr = 40, MailPid = 48, MailError = 52;
+    /// <summary>Where the stub has its mailbox, and the addresses it keeps for itself.</summary>
+    private const ulong StubBase = 0x5a5a_0000_0000, StubMail = StubBase + 0x10_0000, StubEnd = StubBase + 0x20_0000;
+    private const int SIGILL = 4, SIGSEGV = 11, SIGKILL = 9, SIGURG = 23, SIGSYS = 31;
+
+    // The signal frame's ucontext on arm64: fault_address, x0-x30, sp, pc, pstate, then records.
+    private const int UcFault = 176, UcX = 184, UcSp = 432, UcPc = 440, UcPstate = 448, UcRecords = 464, UcEnd = UcRecords + 4096;
+    private const uint FpsimdMagic = 0x46508001, EsrMagic = 0x45535201;
+
+    // struct kw_regs.
+    private const int RegsSp = 248, RegsPc = 256, RegsNzcv = 264, RegsFpcr = 268, RegsFpsr = 272, RegsTpidr = 280, RegsV = 288;
+
+    /// <summary>The mappings a stub may have before all go (vm.max_map_count is 65,530 by default).</summary>
+    private const int MaxMaps = 60_000;
+
+    private struct MapOp
+    {
+        public ulong Va, Off, Len, Prot;
+    }
+
+    /// <summary>A guest address space (by its page table's pgd) and the process that runs it.</summary>
+    private sealed class Space
+    {
+        public ulong Pgd;
+        public int Slot, Pid;
+        public byte* Mail;
+        public long Seq, LastUse;
+        /// <summary>At most this many mappings are in the process.</summary>
+        public int Maps;
+        /// <summary>What it has mapped, by 2 MiB region: offset in the guest's memory | PROT_*, or 0.</summary>
+        public readonly Dictionary<ulong, ulong[]> Regions = [];
+        /// <summary>Mappings to make or drop before it runs again.</summary>
+        public readonly List<MapOp> Ops = [];
+    }
+
+    private readonly Machine _machine;
+    private readonly byte* _base;
+    private readonly ulong _size;
+    private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
+    private readonly int _ram, _mailFd;
+    private readonly byte* _mail;
+    private readonly Space?[] _spaces = new Space?[Slots];
+    private readonly ManualResetEventSlim _started = new();
+    private Exception? _startError;
+    private Process? _zygote;
+    private Space? _cur;
+    private long _seq, _useClock;
+    private ulong _lastFaultPc = ulong.MaxValue, _lastFaultPage;
+    private bool _guestFault, _freed;
+    private ulong _pendingVa = ulong.MaxValue, _pendingPgd;
+    private int _pendingAccess;
+
+    // Tuning, for the experiment.
+    private static readonly int s_around = Env("CSLINUX_DIRECT_AROUND", 16), s_spinUs = Env("CSLINUX_DIRECT_SPIN_US", 20), s_stubSpin = Env("CSLINUX_DIRECT_STUB_SPIN", 1000);
+    private static int Env(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : def;
+    private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_DIRECT_TRACE") is not (null or "" or "0");
+    private long _runs, _syscalls, _faults, _fills, _pages, _guestFaults, _prefills, _kwemuSteps, _slices, _spawns, _reuses, _switches, _revalidations, _resets, _refaults, _sleeps, _kicks, _ops, _batches, _inGuest;
+    private readonly Dictionary<uint, long> _steps = [];
+
+    public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
+
+    /// <summary>Takes the UP kernel's kw_run and TLB hooks, or says on stderr why it cannot and returns null.</summary>
+    public static DirectCpu? Install(Machine machine)
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64 || Environment.SystemPageSize != 4096)
+        {
+            Console.Error.WriteLine("cslinux: CSLINUX_DIRECT needs an arm64 Linux host with 4 KiB pages; the guest's code runs as without it");
+            return null;
+        }
+        var table = machine.Kernel.__indirect_function_table;
+        uint slot = (uint)Block.BlockCpu.KwRunSlot;
+        FuncRef Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : throw new InvalidOperationException($"the kernel's table has no {name} at slot {s}");
+        try
+        {
+            var cpu = new DirectCpu(machine, Slot(slot, "kw_run"), Slot(slot + 1, "kw_set_pgd"), Slot(slot + 2, "kw_flush_tlb_all"), Slot(slot + 3, "kw_flush_tlb_range"));
+            table.Set(slot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, cpu._run.TypeId, "direct.kw_run"));
+            table.Set(slot + 2, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, cpu._flushAll.TypeId, "direct.kw_flush_tlb_all"));
+            table.Set(slot + 3, new FuncRef((nint)(delegate*<object, long, long, long, void>)&FlushRangeEntry, cpu, cpu._flushRange.TypeId, "direct.kw_flush_tlb_range"));
+            return cpu;
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {e.Message}; the guest's code runs as without it");
+            return null;
+        }
+    }
+
+    private DirectCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange)
+    {
+        _machine = machine;
+        _base = machine.Memory.Base;
+        _size = machine.Memory.Size;
+        (_run, _setPgd, _flushAll, _flushRange) = (run, setPgd, flushAll, flushRange);
+        // Not close-on-exec: the zygote takes both.
+        _ram = memfd_create("cslinux-ram", 0);
+        _mailFd = memfd_create("cslinux-mail", 0);
+        if (_ram < 0 || _mailFd < 0 || ftruncate(_ram, (nint)_size) != 0 || ftruncate(_mailFd, SlotSize * Slots) != 0) throw Failed("memfd");
+        _mail = (byte*)mmap(null, SlotSize * Slots, PROT_READ | PROT_WRITE, MAP_SHARED, _mailFd, 0);
+        if (_mail == (byte*)-1) throw Failed("mmap");
+        // The zygote is killed when the thread that started it ends (PR_SET_PDEATHSIG): this one waits for it.
+        new Thread(Zygote, 1 << 20) { IsBackground = true, Name = "direct-zygote" }.Start();
+        _started.Wait();
+        if (_startError != null) throw new InvalidOperationException($"cannot start the stub ({_startError.Message})", _startError);
+        if (!WaitTurn(_mail)) throw new InvalidOperationException("the stub did not start");
+    }
+
+    private static InvalidOperationException Failed(string what) => new($"{what}: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+
+    private void Zygote()
+    {
+        int exe = -1;
+        try
+        {
+            using var elf = typeof(DirectCpu).Assembly.GetManifestResourceStream("CsLinux.direct-stub") ?? throw new InvalidOperationException("no stub in this build");
+            byte[] bytes = new byte[elf.Length];
+            elf.ReadExactly(bytes);
+            exe = memfd_create("cslinux-guest", 0);
+            fixed (byte* p = bytes)
+                if (exe < 0 || write(exe, p, (nuint)bytes.Length) != bytes.Length || fchmod(exe, 0x1ed) != 0) throw Failed("memfd");
+            _zygote = Process.Start(new ProcessStartInfo($"/proc/self/fd/{exe}", [_ram.ToString(), _mailFd.ToString()]) { UseShellExecute = false })!;
+        }
+        catch (Exception e)
+        {
+            _startError = e;
+        }
+        finally
+        {
+            if (exe >= 0) close(exe);
+            _started.Set();
+        }
+        _zygote?.WaitForExit();
+    }
+
+    /// <summary>
+    /// Puts the guest's memory in the memfd: called once, when the machine's memory has what it
+    /// starts with and before its kernel runs.
+    /// </summary>
+    public void TakeMemory()
+    {
+        const ulong Chunk = 65536;
+        byte* view = (byte*)mmap(null, (nuint)_size, PROT_READ | PROT_WRITE, MAP_SHARED, _ram, 0);
+        if (view == (byte*)-1) throw Failed("mmap");
+        for (ulong a = 0; a < _size; a += Chunk)
+        {
+            var from = new ReadOnlySpan<byte>(_base + a, (int)Math.Min(Chunk, _size - a));
+            if (from.ContainsAnyExcept((byte)0)) from.CopyTo(new Span<byte>(view + a, from.Length));
+        }
+        munmap(view, (nuint)_size);
+        if (mmap(_base, (nuint)_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, _ram, 0) != _base) throw Failed("mmap");
+        // MADV_DONTNEED does not zero a shared mapping: the runtime must write large zero fills.
+        SetFromImage(_machine.Memory, true);
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_FromImage")]
+    private static extern void SetFromImage(LinearMemory memory, bool value);
+
+    /// <summary>The guest's free pages [addr, addr + length) go back to the host: they read as zeros.</summary>
+    public void Discarded(ulong addr, ulong length)
+    {
+        ulong start = (addr + 4095) & ~4095UL, end = Math.Min(addr + length, _size) & ~4095UL;
+        if (end > start) fallocate(_ram, 1 | 2 /* FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE */, (nint)start, (nint)(end - start));
+    }
+
+    public void Free()
+    {
+        if (_freed) return;
+        _freed = true;
+        if (s_trace)
+        {
+            Console.Error.WriteLine($"direct: runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
+            foreach (var (insn, n) in _steps.OrderByDescending(s => s.Value).Take(8)) Console.Error.WriteLine($"direct:   {n} steps of {insn:x8}");
+        }
+        foreach (var s in _spaces) if (s != null) kill(s.Pid, SIGKILL);
+        try { _zygote?.Kill(); } catch (InvalidOperationException) { }
+        munmap(_mail, SlotSize * Slots);
+        close(_mailFd);
+        close(_ram);
+    }
+
+    // ---- the kernel's hooks ---------------------------------------------------------
+
+    private static int RunEntry(object self, long cpu, long regs) => (int)Unsafe.As<DirectCpu>(self).Run((ulong)cpu, (ulong)regs);
+
+    private static void FlushAllEntry(object self)
+    {
+        var c = Unsafe.As<DirectCpu>(self);
+        ((delegate*<object, void>)c._flushAll.Fn)(c._flushAll.Instance);
+        c._seq++;
+        c._lastFaultPc = ulong.MaxValue;
+    }
+
+    private static void FlushRangeEntry(object self, long cpu, long start, long end)
+    {
+        var c = Unsafe.As<DirectCpu>(self);
+        ((delegate*<object, long, long, long, void>)c._flushRange.Fn)(c._flushRange.Instance, cpu, start, end);
+        c.FlushRange((ulong)start, (ulong)end);
+    }
+
+    private uint Kwemu(ulong cpu, ulong regs) => (uint)((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+
+    // ---- memory ------------------------------------------------------------------
+
+    private ulong Le64(ulong a) => *(ulong*)(_base + a);
+    private void Put64(ulong a, ulong v) => *(ulong*)(_base + a) = v;
+    private void Put32(ulong a, uint v) => *(uint*)(_base + a) = v;
+
+    // ---- the run loop --------------------------------------------------------------
+
+    /// <summary>kw_run(cpu, regs): runs guest code from regs until an event, and returns its kind.</summary>
+    private uint Run(ulong cpu, ulong regs)
+    {
+        if (cpu > _size - 64 || regs > _size - (RegsV + 512) || (regs & 15) != 0)
+            throw new InvalidOperationException($"direct: struct kw_cpu at {cpu:x} or kw_regs at {regs:x} is outside the memory");
+        ulong left = Le64(cpu + CpuBudget);
+        if (left == 0) return Event(cpu, EvBudget, 0);
+        ulong irqAt = Le64(cpu + CpuIrq);
+        int zero = 0;
+        int* irq = irqAt == 0 || irqAt > _size - 4 || (irqAt & 3) != 0 ? &zero : (int*)(_base + irqAt);
+        if (Volatile.Read(ref *irq) != 0) return Event(cpu, EvInterrupt, left);
+        if (left < ExactBudget) return Kwemu(cpu, regs);
+        _runs++;
+        var sp = TakeSpace(cpu);
+        if (_pendingVa != ulong.MaxValue)
+        {
+            // The page the kernel mapped for the last fault it was given is mapped now, instead of after another fault.
+            ulong va = _pendingVa;
+            _pendingVa = ulong.MaxValue;
+            if (_pendingPgd == sp.Pgd && Walk(cpu, va, out ulong table, out ulong pte) && Allows(pte, _pendingAccess))
+            {
+                _prefills++;
+                Fill(cpu, sp, va, table, pte);
+            }
+        }
+        byte* g = _base + regs;
+        PutRegs(sp, g);
+        while (true)
+        {
+            if (_machine.Exited) throw StackDropped.Instance;
+            ulong slice = Math.Min(Math.Max(left, MinSlice), MaxSlice);
+            long t0 = Stopwatch.GetTimestamp();
+            Go(sp, irq, slice);
+            long took = Stopwatch.GetTimestamp() - t0;
+            _inGuest += took;
+            int sig = *(int*)(sp.Mail + MailSig);
+            byte* uc = Frame(sp);
+            // At least one instruction is left for the one that stopped it (see HvCpu).
+            ulong ns = (ulong)(took * (1_000_000_000.0 / Stopwatch.Frequency));
+            ulong ran = sig == SIGURG && slice >= left ? left : Math.Min(Math.Max(ns, 1), sig == SIGURG ? left : left - 1);
+            left -= ran;
+            Put64(cpu + CpuICount, Le64(cpu + CpuICount) + ran);
+            if (sig == SIGURG)
+            {
+                _slices++;
+                _lastFaultPc = ulong.MaxValue;
+                bool raised = Volatile.Read(ref *irq) != 0;
+                if (!raised && left != 0) continue;
+                TakeRegs(sp, g);
+                return raised && left != 0 ? Event(cpu, EvInterrupt, left) : Event(cpu, EvBudget, 0);
+            }
+            if (sig == SIGSYS)
+            {
+                // pc is past the SVC, as kwemu leaves it.
+                _syscalls++;
+                _lastFaultPc = ulong.MaxValue;
+                TakeRegs(sp, g);
+                return Event(cpu, EvSyscall, left);
+            }
+            ulong esr = 0, far = Block.A64.Untag(*(ulong*)(uc + UcFault)), pc = *(ulong*)(uc + UcPc);
+            uint ec = 0;
+            if (sig == SIGSEGV && Record(sp, uc, EsrMagic) is var e && e != null)
+            {
+                esr = *(ulong*)(e + 8);
+                ec = (uint)(esr >> 26) & 63;
+            }
+            if (ec is 0x20 or 0x24)
+            {
+                int access = ec == 0x20 ? AccExec : (esr & 1 << 6) != 0 && (esr & 1 << 8) == 0 ? AccWrite : AccRead;
+                if (Fault(cpu, sp, pc, far, access))
+                {
+                    if (Volatile.Read(ref *irq) == 0) continue;
+                    TakeRegs(sp, g);
+                    return Event(cpu, EvInterrupt, left);
+                }
+                if (_guestFault)
+                {
+                    _guestFaults++;
+                    _lastFaultPc = ulong.MaxValue;
+                    TakeRegs(sp, g);
+                    return FaultEvent(cpu, access, far, left);
+                }
+            }
+            // Everything else is kwemu's, one instruction: it gives the kernel the event.
+            TakeRegs(sp, g);
+            if (left == 0) return Event(cpu, EvBudget, 0);
+            _kwemuSteps++;
+            if (s_trace && Word(cpu, pc) is var insn) _steps[insn] = _steps.GetValueOrDefault(insn) + 1;
+            ulong steps = Math.Min((ulong)ExclusiveSteps(cpu, regs), left);
+            Put64(cpu + CpuBudget, steps);
+            uint ev = Kwemu(cpu, regs);
+            ulong retired = steps - Le64(cpu + CpuBudget);
+            left -= Math.Min(retired, left);
+            if (ev != EvBudget || retired != steps)
+            {
+                Put64(cpu + CpuBudget, left);
+                return ev;
+            }
+            if (Volatile.Read(ref *irq) != 0) return Event(cpu, EvInterrupt, left);
+            if (left == 0) return Event(cpu, EvBudget, 0);
+            PutRegs(sp, g);
+        }
+    }
+
+    private uint Event(ulong cpu, uint kind, ulong left)
+    {
+        Put64(cpu + CpuBudget, left);
+        Put32(cpu + CpuEvKind, kind);
+        Put32(cpu + CpuEvAccess, 0);
+        Put64(cpu + CpuEvAddr, 0);
+        Put64(cpu + CpuEvInsn, 0);
+        return kind;
+    }
+
+    private uint FaultEvent(ulong cpu, int access, ulong va, ulong left)
+    {
+        (_pendingVa, _pendingAccess, _pendingPgd) = (va, access, Le64(cpu + CpuPgd));
+        Put64(cpu + CpuBudget, left);
+        Put32(cpu + CpuEvKind, EvFault);
+        Put32(cpu + CpuEvAccess, (uint)access);
+        Put64(cpu + CpuEvAddr, va);
+        Put64(cpu + CpuEvInsn, 0);
+        return EvFault;
+    }
+
+    // ---- the stub's signal frame ------------------------------------------------------
+
+    /// <summary>The frame's ucontext in the mailbox. The guest can write its own mailbox: the address is checked.</summary>
+    private static byte* Frame(Space sp)
+    {
+        ulong off = *(ulong*)(sp.Mail + MailFrame) - StubMail;
+        if (off < AltStackOff || off > SlotSize - UcEnd || (off & 15) != 0) throw new InvalidOperationException($"direct: the stub's signal frame is at {off:x}");
+        return sp.Mail + off;
+    }
+
+    /// <summary>The record of the frame with this magic number, or null.</summary>
+    private static byte* Record(Space sp, byte* uc, uint magic)
+    {
+        byte* end = uc + UcEnd;
+        for (byte* p = uc + UcRecords; p <= end - 16;)
+        {
+            uint m = *(uint*)p, size = *(uint*)(p + 4);
+            if (m == 0 || size < 16 || (size & 15) != 0 || size > end - p) return null;
+            if (m == magic) return magic == FpsimdMagic && size < 528 ? null : p;
+            p += size;
+        }
+        return null;
+    }
+
+    private static byte* Fpsimd(Space sp, byte* uc)
+    {
+        byte* fp = Record(sp, uc, FpsimdMagic);
+        return fp != null ? fp : throw new InvalidOperationException("direct: the stub's signal frame has no FP registers");
+    }
+
+    /// <summary>The guest's registers, struct kw_regs to the frame.</summary>
+    private static void PutRegs(Space sp, byte* g)
+    {
+        byte* uc = Frame(sp), fp = Fpsimd(sp, uc);
+        Unsafe.CopyBlockUnaligned(uc + UcX, g, 32 * 8 + 8); // x0-x30, sp, pc
+        *(ulong*)(uc + UcPstate) = *(uint*)(g + RegsNzcv) & 0xf000_0000;
+        *(uint*)(fp + 8) = *(uint*)(g + RegsFpsr);
+        *(uint*)(fp + 12) = *(uint*)(g + RegsFpcr);
+        Unsafe.CopyBlockUnaligned(fp + 16, g + RegsV, 512);
+        *(ulong*)(sp.Mail + MailTpidr) = *(ulong*)(g + RegsTpidr);
+    }
+
+    private static void TakeRegs(Space sp, byte* g)
+    {
+        byte* uc = Frame(sp), fp = Fpsimd(sp, uc);
+        Unsafe.CopyBlockUnaligned(g, uc + UcX, 32 * 8 + 8);
+        *(uint*)(g + RegsNzcv) = (uint)*(ulong*)(uc + UcPstate) & 0xf000_0000;
+        *(uint*)(g + RegsFpsr) = *(uint*)(fp + 8);
+        *(uint*)(g + RegsFpcr) = *(uint*)(fp + 12);
+        Unsafe.CopyBlockUnaligned(g + RegsV, fp + 16, 512);
+        *(ulong*)(g + RegsTpidr) = *(ulong*)(sp.Mail + MailTpidr);
+    }
+
+    // ---- turns ------------------------------------------------------------------------
+
+    /// <summary>Makes sp's mappings and lets it run until it stops: by itself, for an interrupt, or at the slice's end.</summary>
+    private void Go(Space sp, int* irq, ulong slice)
+    {
+        byte* m = sp.Mail;
+        while (true)
+        {
+            var ops = CollectionsMarshal.AsSpan(sp.Ops);
+            _ops += ops.Length;
+            int done = 0;
+            bool failed = false;
+            do
+            {
+                int n = Math.Min(ops.Length - done, MaxOps);
+                ops.Slice(done, n).CopyTo(new Span<MapOp>(m + OpsOff, MaxOps));
+                done += n;
+                bool more = done < ops.Length;
+                *(int*)(m + MailNops) = n;
+                *(int*)(m + MailAgain) = more ? 1 : 0;
+                *(int*)(m + MailFailed) = 0;
+                *(int*)(m + MailSpin) = s_stubSpin;
+                if (more) _batches++;
+                Resume(m);
+                Wait(sp, more ? null : irq, more ? ulong.MaxValue : slice);
+                failed = *(int*)(m + MailFailed) != 0;
+            } while (!failed && done < ops.Length);
+            sp.Ops.Clear();
+            if (!failed) return;
+            int error = *(int*)(m + MailFailed);
+            if (error != 12 /* ENOMEM: too many mappings */) throw new InvalidOperationException($"direct: the stub cannot map the guest's memory: {Marshal.GetPInvokeErrorMessage(error)}");
+            Reset(sp);
+        }
+    }
+
+    private static void Resume(byte* m)
+    {
+        Volatile.Write(ref *(int*)(m + MailTurn), 0);
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref *(int*)(m + MailStubWaits)) != 0) syscall(NR_futex, (nint)(m + MailTurn), FUTEX_WAKE, 1, 0, 0, 0);
+    }
+
+    private void Wait(Space sp, int* irq, ulong slice)
+    {
+        byte* m = sp.Mail;
+        long start = Stopwatch.GetTimestamp(), spin = start + s_spinUs * Stopwatch.Frequency / 1_000_000;
+        for (int i = 1; ; i++)
+        {
+            if (Volatile.Read(ref *(int*)(m + MailTurn)) != 0) return;
+            Thread.SpinWait(1);
+            if ((i & 15) == 0 && Stopwatch.GetTimestamp() >= spin) break;
+        }
+        _sleeps++;
+        // 50 us at a time, to see an interrupt and the slice's end.
+        var ts = new Timespec { Nsec = 50_000 };
+        bool dead = false;
+        for (long looked = start; ;)
+        {
+            Volatile.Write(ref *(int*)(m + MailHostWaits), 1);
+            Interlocked.MemoryBarrier();
+            if (Volatile.Read(ref *(int*)(m + MailTurn)) == 0) syscall(NR_futex, (nint)(m + MailTurn), FUTEX_WAIT, 0, (nint)(&ts), 0, 0);
+            if (Volatile.Read(ref *(int*)(m + MailTurn)) != 0) break;
+            if (dead) throw new InvalidOperationException($"direct: the guest's process {sp.Pid} is gone");
+            long now = Stopwatch.GetTimestamp();
+            if (irq != null && (Volatile.Read(ref *irq) != 0 || (ulong)Stopwatch.GetElapsedTime(start, now).Ticks * 100 >= slice))
+            {
+                _kicks++;
+                dead = kill(sp.Pid, SIGURG) != 0;
+            }
+            else if (now - looked > Stopwatch.Frequency)
+            {
+                looked = now;
+                dead = kill(sp.Pid, 0) != 0;
+            }
+        }
+        *(int*)(m + MailHostWaits) = 0;
+    }
+
+    /// <summary>Waits for a mailbox's turn without a slice (the zygote's, a new stub's); false after 5 s.</summary>
+    private static bool WaitTurn(byte* m)
+    {
+        long end = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+        while (Volatile.Read(ref *(int*)(m + MailTurn)) == 0)
+        {
+            if (Stopwatch.GetTimestamp() > end) return false;
+            Thread.Sleep(0);
+        }
+        return true;
+    }
+
+    // ---- address spaces ------------------------------------------------------------------
+
+    /// <summary>The address space of cpu's page table, with a process that has nothing the guest's tables no longer say.</summary>
+    private Space TakeSpace(ulong cpu)
+    {
+        ulong pgd = Le64(cpu + CpuPgd);
+        var c = _cur;
+        if (c == null || c.Pgd != pgd)
+        {
+            _switches++;
+            _lastFaultPc = ulong.MaxValue;
+            c = null;
+            int free = 0, oldest = 0;
+            for (int i = 1; i < Slots; i++)
+            {
+                if (_spaces[i] is not { } s)
+                {
+                    if (free == 0) free = i;
+                    continue;
+                }
+                if (s.Pgd == pgd) c = s;
+                if (oldest == 0 || s.LastUse < _spaces[oldest]!.LastUse) oldest = i;
+            }
+            if (c == null && free != 0) c = _spaces[free] = Spawn(free, pgd);
+            else if (c == null)
+            {
+                _reuses++;
+                c = _spaces[oldest]!;
+                Reset(c);
+                c.Pgd = pgd;
+                c.Seq = _seq;
+            }
+            c.LastUse = ++_useClock;
+            _cur = c;
+        }
+        if (c.Seq != _seq) Revalidate(cpu, c);
+        return c;
+    }
+
+    private Space Spawn(int slot, ulong pgd)
+    {
+        _spawns++;
+        byte* m = _mail + slot * (long)SlotSize;
+        *(int*)(_mail + MailSig) = slot;
+        Resume(_mail);
+        if (!WaitTurn(_mail)) throw new InvalidOperationException("direct: the stub does not answer");
+        int pid = *(int*)(_mail + MailPid);
+        if (pid == 0) throw new InvalidOperationException($"direct: cannot start a process for the guest: {Marshal.GetPInvokeErrorMessage(*(int*)(_mail + MailError))}");
+        if (!WaitTurn(m) || *(int*)(m + MailSig) != SIGILL)
+            throw new InvalidOperationException("direct: a process for the guest did not start (Linux 6.12 or later and seccomp are needed)");
+        return new Space { Pgd = pgd, Slot = slot, Pid = pid, Mail = m, Seq = _seq };
+    }
+
+    /// <summary>Everything sp has mapped goes.</summary>
+    private void Reset(Space sp)
+    {
+        _resets++;
+        sp.Regions.Clear();
+        sp.Ops.Clear();
+        sp.Ops.Add(default); // a length of 0
+        sp.Maps = 0;
+        _lastFaultPc = ulong.MaxValue;
+    }
+
+    private void Revalidate(ulong cpu, Space sp)
+    {
+        _revalidations++;
+        ulong physBase = Le64(cpu + CpuPhysBase);
+        foreach (var (region, entries) in sp.Regions)
+        {
+            ulong t = GuestLeafTable(cpu, region);
+            ulong* pte = t != ulong.MaxValue && physBase + t <= _size - 4096 ? (ulong*)(_base + physBase + t) : null;
+            int kept = 0;
+            for (int k = 0; k < 512; k++)
+            {
+                ulong e = entries[k];
+                if (e == 0) continue;
+                if (pte != null && Leaf(physBase, pte[k]) == e) kept++;
+                else Drop(sp, entries, region, k);
+            }
+            if (kept == 0) sp.Regions.Remove(region);
+        }
+        sp.Seq = _seq;
+    }
+
+    private static void Drop(Space sp, ulong[] entries, ulong region, int k)
+    {
+        entries[k] = 0;
+        Add(sp, new MapOp { Va = region + (ulong)k * 4096, Len = 4096 });
+    }
+
+    /// <summary>Lists op for sp, as part of the last one where it goes on from it.</summary>
+    private static void Add(Space sp, MapOp op)
+    {
+        var ops = CollectionsMarshal.AsSpan(sp.Ops);
+        if (ops.Length != 0)
+        {
+            ref var last = ref ops[^1];
+            if (last.Len != 0 && last.Va + last.Len == op.Va && last.Prot == op.Prot && (op.Prot == 0 || last.Off + last.Len == op.Off))
+            {
+                last.Len += op.Len;
+                return;
+            }
+        }
+        sp.Ops.Add(op);
+        sp.Maps += op.Prot == 0 ? 1 : 2; // at most: it may split a mapping
+    }
+
+    private void FlushRange(ulong start, ulong end)
+    {
+        start &= ~0xfffUL;
+        if (end <= start) return;
+        long before = _seq++;
+        _lastFaultPc = ulong.MaxValue;
+        if (_cur is not { } sp) return;
+        if (sp.Seq == before) sp.Seq = _seq;
+        void Region(ulong region, ulong[] entries)
+        {
+            ulong lo = Math.Max(region, start), hi = Math.Min(region + (1UL << 21), end);
+            for (ulong va = lo; va < hi; va += 4096)
+                if (entries[va >> 12 & 511] != 0) Drop(sp, entries, region, (int)(va >> 12 & 511));
+        }
+        if ((end - start) >> 21 < (ulong)sp.Regions.Count)
+        {
+            for (ulong r = start & ~((1UL << 21) - 1); r < end; r += 1UL << 21)
+                if (sp.Regions.TryGetValue(r, out var entries)) Region(r, entries);
+        }
+        else foreach (var (r, entries) in sp.Regions) Region(r, entries);
+    }
+
+    // ---- faults ---------------------------------------------------------------------
+
+    /// <summary>
+    /// An access of the guest's its process has no mapping for: mapped if the guest's tables allow it, and
+    /// true returned to run it again; false with _guestFault when it is the guest kernel's, and
+    /// without when it is kwemu's.
+    /// </summary>
+    private bool Fault(ulong cpu, Space sp, ulong pc, ulong va, int access)
+    {
+        _faults++;
+        _guestFault = false;
+        if (pc == _lastFaultPc && va >> 12 == _lastFaultPage)
+        {
+            _refaults++;
+            return false;
+        }
+        if (va - StubBase < StubEnd - StubBase) return false; // the guest's page there cannot be mapped
+        if (!Walk(cpu, va, out ulong table, out ulong pte))
+        {
+            _guestFault = true;
+            return false;
+        }
+        if (!Allows(pte, access))
+        {
+            // The A and D bits are set, as a processor that manages them does (see HvCpu).
+            ulong ad = PteA | (access == AccWrite ? PteD : 0);
+            if ((pte & ad) == ad || !Allows(pte | ad, access))
+            {
+                _guestFault = true;
+                return false;
+            }
+            ulong* entry = (ulong*)(_base + Le64(cpu + CpuPhysBase) + table + (va >> 12 & 511) * 8);
+            if (Interlocked.CompareExchange(ref *entry, pte | ad, pte) != pte) return false;
+            pte |= ad;
+        }
+        _lastFaultPc = pc;
+        _lastFaultPage = va >> 12;
+        Fill(cpu, sp, va, table, pte);
+        return true;
+    }
+
+    /// <summary>Maps va's page (whose entry is pte) and those around it that the guest maps.</summary>
+    private void Fill(ulong cpu, Space sp, ulong va, ulong table, ulong pte)
+    {
+        _fills++;
+        if (sp.Maps > MaxMaps) Reset(sp);
+        ulong physBase = Le64(cpu + CpuPhysBase), region = va & ~((1UL << 21) - 1);
+        if (physBase + table > _size - 4096) return;
+        ref ulong[]? entries = ref CollectionsMarshal.GetValueRefOrAddDefault(sp.Regions, region, out _);
+        entries ??= new ulong[512];
+        ulong* ptes = (ulong*)(_base + physBase + table);
+        int at = (int)(va >> 12 & 511), around = Math.Clamp(s_around, 1, 512), first = at / around * around;
+        for (int k = first; k < Math.Min(first + around, 512); k++)
+        {
+            if (k != at && entries[k] != 0) continue;
+            ulong page = region + (ulong)k * 4096, d = Leaf(physBase, k == at ? pte : ptes[k]);
+            if (d == 0 || page - StubBase < StubEnd - StubBase) continue;
+            entries[k] = d;
+            _pages++;
+            Add(sp, new MapOp { Va = page, Off = d & ~0xfffUL, Len = 4096, Prot = d & 7 });
+        }
+    }
+
+    /// <summary>A page whose guest entry is pte as its process maps it (offset | PROT_*), or 0 when the guest does not map it for EL0.</summary>
+    private ulong Leaf(ulong physBase, ulong pte)
+    {
+        if ((pte & (PteV | PteU | PteA)) != (PteV | PteU | PteA)) return 0;
+        if ((pte & (PteR | PteW | PteX)) == 0 || (pte & (PteW | PteR)) == PteW) return 0;
+        ulong lin = physBase + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
+        if (lin < physBase || lin > _size - 4096 || (lin & 0xfff) != 0) return 0;
+        return lin | PROT_READ | ((pte & (PteW | PteD)) == (PteW | PteD) ? PROT_WRITE : 0u) | ((pte & PteX) != 0 ? 4u : 0u);
+    }
+
+    private static bool Allows(ulong pte, int access)
+    {
+        ulong need = access switch
+        {
+            AccRead => PteR | PteU | PteA,
+            AccWrite => PteW | PteU | PteA | PteD,
+            _ => PteX | PteU | PteA,
+        };
+        return (pte & need) == need && (pte & (PteW | PteR)) != PteW;
+    }
+
+    /// <summary>kwemu's page walk to va's last-level entry: its table (a guest physical address) and the entry.</summary>
+    private bool Walk(ulong cpu, ulong va, out ulong table, out ulong pte)
+    {
+        pte = table = 0;
+        if (va >> 48 != 0) return false;
+        ulong physBase = Le64(cpu + CpuPhysBase), t = GuestLeafTable(cpu, va);
+        if (t == ulong.MaxValue) return false;
+        ulong a = physBase + t + (va >> 12 & 511) * 8;
+        if (a < physBase || a > _size - 8) return false;
+        pte = Le64(a);
+        table = t;
+        return (pte & PteV) != 0 && (pte & (PteR | PteW | PteX)) != 0;
+    }
+
+    /// <summary>The guest's last-level table (a guest physical address) for the 2 MiB region of va, or ulong.MaxValue.</summary>
+    private ulong GuestLeafTable(ulong cpu, ulong va)
+    {
+        ulong physBase = Le64(cpu + CpuPhysBase), t = Le64(cpu + CpuPgd);
+        for (int level = 3; level > 0; level--)
+        {
+            ulong a = physBase + t + (va >> (12 + 9 * level) & 511) * 8;
+            if (a < physBase || a > _size - 8) return ulong.MaxValue;
+            ulong e = Le64(a);
+            if ((e & PteV) == 0 || (e & (PteR | PteW | PteX)) != 0) return ulong.MaxValue;
+            t = (e >> 10 & ((1UL << 44) - 1)) << 12;
+        }
+        return t;
+    }
+
+    /// <summary>The instruction at pc, or 0.</summary>
+    private uint Word(ulong cpu, ulong pc)
+    {
+        if ((pc & 3) != 0 || !Walk(cpu, pc, out _, out ulong pte)) return 0;
+        ulong lin = Le64(cpu + CpuPhysBase) + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
+        return lin > _size - 4096 ? 0 : *(uint*)(_base + lin + (pc & 0xfff));
+    }
+
+    /// <summary>
+    /// The instructions kwemu runs at pc: 1, or, at an exclusive store, the sequence from its
+    /// exclusive load, with pc moved back to it (see HvCpu).
+    /// </summary>
+    private int ExclusiveSteps(ulong cpu, ulong regs)
+    {
+        ulong pc = Le64(regs + RegsPc);
+        if ((pc & 3) != 0 || !Walk(cpu, pc, out _, out ulong pte) || !Allows(pte, AccExec)) return 1;
+        ulong lin = Le64(cpu + CpuPhysBase) + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
+        if (lin > _size - 4096) return 1;
+        uint* page = (uint*)(_base + lin);
+        int at = (int)((pc & 0xfff) / 4);
+        if (Block.A64.Decode(page[at]) is not { Op: Block.Op.LoadStore, Excl: 1, Load: false }) return 1;
+        for (int j = at - 1; j >= Math.Max(0, at - 32); j--)
+        {
+            var d = Block.A64.Decode(page[j]);
+            if (d is not { Op: Block.Op.LoadStore, Excl: 1 }) continue;
+            if (!d.Load || !Block.BlockCpu.Rerunnable(page + j, at - j + 1)) return 1;
+            Put64(regs + RegsPc, pc - 4 * (ulong)(at - j));
+            return at - j + 1;
+        }
+        return 1;
+    }
+
+    // ---- libc ----------------------------------------------------------------------
+
+    private const int PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1, MAP_FIXED = 0x10, FUTEX_WAIT = 0, FUTEX_WAKE = 1;
+    private const nint NR_futex = 98;
+
+    private struct Timespec
+    {
+        public long Sec, Nsec;
+    }
+
+    [DllImport("libc", SetLastError = true)] private static extern int memfd_create([MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint flags);
+    [DllImport("libc", SetLastError = true)] private static extern int ftruncate(int fd, nint length);
+    [DllImport("libc", SetLastError = true)] private static extern int fallocate(int fd, int mode, nint offset, nint length);
+    [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);
+    [DllImport("libc", SetLastError = true)] private static extern nint write(int fd, byte* p, nuint length);
+    [DllImport("libc")] private static extern int close(int fd);
+    [DllImport("libc", SetLastError = true)] private static extern void* mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
+    [DllImport("libc")] private static extern int munmap(void* addr, nuint length);
+    [DllImport("libc")] private static extern int kill(int pid, int sig);
+    [DllImport("libc")] private static extern nint syscall(nint n, nint a, nint b, nint c, nint d, nint e, nint f);
+}

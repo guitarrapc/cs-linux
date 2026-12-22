@@ -42,6 +42,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly Jit.JitHost _jit;
     private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
     private readonly CsLinux.Jit.Hv.HvCpu? _hv;
+    private readonly CsLinux.Jit.Direct.DirectCpu? _direct;
     /// <summary>Whether the SMP kernel's CPUs are virtual processors (<see cref="SmpCpus.InstallHv"/>).</summary>
     private readonly bool _smpHv;
     private int _pendingIrqs;
@@ -168,18 +169,20 @@ public sealed unsafe partial class Machine : IDisposable
             else if (smp) _smpHv = _smp!.InstallHv(0, _config.Jit == GuestJit.BasicBlock);
             else _hv = CsLinux.Jit.Hv.HvCpu.Install(this);
         }
-        if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv)
+        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !smp && !_config.Deterministic) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this);
+        if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv && _direct == null)
         {
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
         }
-        else if (_config.Jit == GuestJit.None && _hv == null && !_smpHv && !smp && !_config.Deterministic && s_decodedInterpreter)
+        else if (_config.Jit == GuestJit.None && _hv == null && _direct == null && !_smpHv && !smp && !_config.Deterministic && s_decodedInterpreter)
         {
             // CSLINUX_INTERP=decoded (opt-in): cslinux's interpreter of decoded forms instead of
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
             _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
         }
         if (snapshot != null) ApplySnapshot(snapshot);
+        _direct?.TakeMemory();
         }
         catch
         {
@@ -451,6 +454,7 @@ public sealed unsafe partial class Machine : IDisposable
         {
             _blocks?.Free();
             _hv?.Free();
+            _direct?.Free();
             _smp?.FreeHv();
             _smp?.FreeBlocks();
             _memory.Dispose();
