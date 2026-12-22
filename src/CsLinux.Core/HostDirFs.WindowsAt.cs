@@ -530,17 +530,15 @@ internal sealed unsafe partial class HostDirFs
         BinaryPrimitives.WriteUInt32LittleEndian(span[16..], (uint)nameBytes);
         System.Text.Encoding.Unicode.GetBytes(toName, span[20..]);
         int st;
-        int stEx = 0; // TEMP DIAG
         if (rename)
         {
             // Prefer the POSIX-semantics rename, which renames a directory in place (the legacy
-            // FileRenameInformation returns STATUS_ACCESS_DENIED / an unmapped status for a directory on
-            // some volumes); fall back to the legacy class where the volume does not support the Ex form,
-            // mirroring WinDeleteHandle.
+            // FileRenameInformation rejects a directory source with an unmapped status); fall back to the
+            // legacy class where the volume does not support the Ex form, mirroring WinDeleteHandle.
             const uint FILE_RENAME_REPLACE_IF_EXISTS = 0x1, FILE_RENAME_POSIX_SEMANTICS = 0x2;
             BinaryPrimitives.WriteUInt32LittleEndian(span, FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS);
-            st = stEx = NtSetInformationFile(h, out _, b, (uint)size, FileRenameInformationEx);
-            if (st != STATUS_SUCCESS) // TEMP DIAG: always try legacy too so we see both statuses
+            st = NtSetInformationFile(h, out _, b, (uint)size, FileRenameInformationEx);
+            if ((uint)st is 0xC00000BB or 0xC0000003 or 0xC0000008 or 0xC000000D) // not supported / invalid info / invalid handle-class / invalid parameter (e.g. non-NTFS)
             {
                 span[..4].Clear();
                 b[0] = 1; // ReplaceIfExists
@@ -556,8 +554,6 @@ internal sealed unsafe partial class HostDirFs
         {
             // Link onto an existing name is EEXIST, as on Linux.
             if (!rename && (uint)st == 0xC0000035) throw P9Errno.EEXIST.Ex();
-            if (rename) // TEMP DIAG: surface both the Ex and legacy NTSTATUS via the direct test
-                throw new IOException($"rename ex=0x{(uint)stEx:X8} legacy=0x{(uint)st:X8}");
             throw WinErr(st);
         }
     }
