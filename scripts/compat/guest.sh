@@ -15,13 +15,13 @@ apt-get install -y --no-install-recommends python3 libpython3.13-testsuite gcc l
 # the kernel has no UDP-Lite).
 step "python3 -m test"
 cd /tmp
-python3 -m test -j2 --timeout 600 \
+python3 -m test -j2 -W --timeout 600 \
   test_math test_json test_re test_bisect test_heapq test_struct test_float test_int test_long test_decimal \
   test_fractions test_statistics test_string test_bytes test_list test_dict test_set test_itertools \
   test_functools test_collections test_datetime test_hashlib test_zlib test_binascii test_base64 test_csv \
   test_pickle test_array test_random test_sort test_operator test_textwrap test_difflib test_os \
   test_subprocess test_threading test_mmap test_signal test_select test_tempfile test_shutil test_fcntl \
-  test_time >/tmp/py.log 2>&1 || { tail -40 /tmp/py.log; fail "python3 -m test"; }
+  test_time >/tmp/py.log 2>&1 || { grep -A12 -E "^(FAIL|ERROR): " /tmp/py.log; tail -40 /tmp/py.log; fail "python3 -m test"; }
 tail -6 /tmp/py.log
 
 step "zlib: build, make test"
