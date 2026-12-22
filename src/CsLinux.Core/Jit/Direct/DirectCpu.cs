@@ -84,9 +84,7 @@ internal sealed unsafe class DirectCpu
     private readonly Space?[] _spaces = new Space?[Slots];
     /// <summary>The process that was killed in a slot (<see cref="Kill"/>), until it is gone.</summary>
     private readonly int[] _dying = new int[Slots];
-    private readonly ManualResetEventSlim _started = new();
-    private Exception? _startError;
-    private Process? _zygote;
+    private readonly Starter _zygote;
     private Space? _cur;
     private long _seq, _useClock;
     private ulong _lastFaultPc = ulong.MaxValue, _lastFaultPage;
@@ -146,37 +144,46 @@ internal sealed unsafe class DirectCpu
         _mail = (byte*)mmap(null, SlotSize * Slots, PROT_READ | PROT_WRITE, MAP_SHARED, _mailFd, 0);
         if (_mail == (byte*)-1) throw Failed("mmap");
         // The zygote is killed when the thread that started it ends (PR_SET_PDEATHSIG): this one waits for it.
-        new Thread(Zygote, 1 << 20) { IsBackground = true, Name = "direct-zygote" }.Start();
-        _started.Wait();
-        if (_startError != null) throw new InvalidOperationException($"cannot start the stub ({_startError.Message})", _startError);
+        _zygote = new Starter(_ram, _mailFd);
+        new Thread(_zygote.Run, 1 << 20) { IsBackground = true, Name = "direct-zygote" }.Start();
+        _zygote.Started.Wait();
+        if (_zygote.Error is { } error) throw new InvalidOperationException($"cannot start the stub ({error.Message})", error);
         if (!WaitTurn(_mail)) throw new InvalidOperationException("the stub did not start");
     }
 
     private static InvalidOperationException Failed(string what) => new($"{what}: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
 
-    private void Zygote()
+    /// <summary>Starts the zygote and waits for its end, on a thread that does not hold the machine.</summary>
+    private sealed class Starter(int ram, int mail)
     {
-        int exe = -1;
-        try
+        public readonly ManualResetEventSlim Started = new();
+        public Exception? Error;
+        public Process? Process;
+
+        public void Run()
         {
-            using var elf = typeof(DirectCpu).Assembly.GetManifestResourceStream("CsLinux.direct-stub") ?? throw new InvalidOperationException("no stub in this build");
-            byte[] bytes = new byte[elf.Length];
-            elf.ReadExactly(bytes);
-            exe = memfd_create("cslinux-guest", 0);
-            fixed (byte* p = bytes)
-                if (exe < 0 || write(exe, p, (nuint)bytes.Length) != bytes.Length || fchmod(exe, 0x1ed) != 0) throw Failed("memfd");
-            _zygote = Process.Start(new ProcessStartInfo($"/proc/self/fd/{exe}", [_ram.ToString(), _mailFd.ToString()]) { UseShellExecute = false })!;
+            int exe = -1;
+            try
+            {
+                using var elf = typeof(DirectCpu).Assembly.GetManifestResourceStream("CsLinux.direct-stub") ?? throw new InvalidOperationException("no stub in this build");
+                byte[] bytes = new byte[elf.Length];
+                elf.ReadExactly(bytes);
+                exe = memfd_create("cslinux-guest", 0);
+                fixed (byte* p = bytes)
+                    if (exe < 0 || write(exe, p, (nuint)bytes.Length) != bytes.Length || fchmod(exe, 0x1ed) != 0) throw Failed("memfd");
+                Process = Process.Start(new ProcessStartInfo($"/proc/self/fd/{exe}", [ram.ToString(), mail.ToString()]) { UseShellExecute = false })!;
+            }
+            catch (Exception e)
+            {
+                Error = e;
+            }
+            finally
+            {
+                if (exe >= 0) close(exe);
+                Started.Set();
+            }
+            Process?.WaitForExit();
         }
-        catch (Exception e)
-        {
-            _startError = e;
-        }
-        finally
-        {
-            if (exe >= 0) close(exe);
-            _started.Set();
-        }
-        _zygote?.WaitForExit();
     }
 
     /// <summary>
@@ -222,7 +229,7 @@ internal sealed unsafe class DirectCpu
             foreach (var (insn, n) in _steps.OrderByDescending(s => s.Value).Take(8)) Console.Error.WriteLine($"direct:   {n} steps of {insn:x8}");
         }
         foreach (var s in _spaces) if (s != null) kill(s.Pid, SIGKILL);
-        try { _zygote?.Kill(); } catch (InvalidOperationException) { }
+        try { _zygote.Process?.Kill(); } catch (InvalidOperationException) { }
         munmap(_mail, SlotSize * Slots);
         close(_mailFd);
         close(_ram);
