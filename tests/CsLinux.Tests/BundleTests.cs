@@ -473,7 +473,9 @@ public sealed class BundleTests : IDisposable
         Assert.Contains("/var/data is lost", all);
         Assert.Contains("80/tcp is not published", all);
         Assert.Contains("53/udp is not published", all);
-        string none = Said("-p", "8080:80", "-p", "5353:53/udp", "-v", "d:/var/data", "-v", ".:/work");
+        // A multi-letter volume name: a single letter followed by ':' is a drive on Windows, where
+        // BindSpec.Split (rightly) reads "d:/var/data" as a bare host path with no guest target.
+        string none = Said("-p", "8080:80", "-p", "5353:53/udp", "-v", "store:/var/data", "-v", ".:/work");
         Assert.DoesNotContain("is lost", none);
         Assert.DoesNotContain("not published", none);
         Assert.Contains("asks to mount the host's . at /work", none);
