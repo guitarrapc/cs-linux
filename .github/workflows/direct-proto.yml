@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [attack, tune, sdk, sh]
+        what: [attack]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        direct: ["1"]
+        direct: ["1", "2", "3"]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -65,10 +65,13 @@ jobs:
       - run: dotnet build tests/CsLinux.Tests -c Release -v q 2>&1 | tail -n 2
       - run: dotnet tool install dotnet-dump --tool-path /tmp/tools 2>&1 | tail -n 2
       - run: |
-          for i in $(seq 8); do
+          for i in $(seq 5); do
             [ -f /tmp/held.dmp ] && break
-            DUMP_TOOL=/tmp/tools/dotnet-dump CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~ADisposedMachine" 2>&1 | tail -n 3 | cut -c1-300
+            DUMP_TOOL=/tmp/tools/dotnet-dump CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DistroImage|FullyQualifiedName~ADisposedMachine|FullyQualifiedName~ProcessRefusesMisuse" 2>&1 | grep -E "^  Failed|^Passed|^Failed|Message" -A1 | cut -c1-300
           done
+          [ -f /tmp/held.dmp ] || exit 0
           mt=$(/tmp/tools/dotnet-dump analyze /tmp/held.dmp -c "dumpheap -type CsLinux.Machine -stat" -c exit | tee /dev/stderr | awk '$NF == "CsLinux.Machine" { print $1 }')
-          a=$(/tmp/tools/dotnet-dump analyze /tmp/held.dmp -c "dumpheap -mt $mt -short" -c exit | grep -E '^[0-9a-f]{8,}$' | head -1)
-          /tmp/tools/dotnet-dump analyze /tmp/held.dmp -c "gcroot $a" -c "clrstack -all" -c exit | head -300
+          for a in $(/tmp/tools/dotnet-dump analyze /tmp/held.dmp -c "dumpheap -mt $mt -short" -c exit | grep -E '^ *[0-9a-f]{8,} *$'); do
+            /tmp/tools/dotnet-dump analyze /tmp/held.dmp -c "gcroot $a" -c exit | head -60
+          done
+          /tmp/tools/dotnet-dump analyze /tmp/held.dmp -c "clrstack -all" -c exit | grep -v "^ *OS Thread" | head -250
