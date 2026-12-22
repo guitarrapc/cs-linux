@@ -310,7 +310,8 @@ internal sealed unsafe class DirectCpu
                 esr = *(ulong*)(e + 8);
                 ec = (uint)(esr >> 26) & 63;
             }
-            if (ec is 0x20 or 0x24)
+            // A counter read the host refuses (PR_SET_TSC) is SIGSEGV too, with the last fault's record.
+            if (ec == 0x20 || ec == 0x24 && (Word(cpu, pc) & 0xffffff00) != 0xd53be000)
             {
                 int access = ec == 0x20 ? AccExec : (esr & 1 << 6) != 0 && (esr & 1 << 8) == 0 ? AccWrite : AccRead;
                 if (Fault(cpu, sp, pc, far, access))

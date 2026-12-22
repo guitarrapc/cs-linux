@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [sh, node, sdk]
+        what: [sh, node, sdk, tune]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
