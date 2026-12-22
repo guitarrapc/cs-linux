@@ -52,7 +52,8 @@ native code may); the zero register is a word of the state that reads as zero
 and another that takes what is written to it, so no form tests for it; an
 access's TLB entry is tagged with the page of its last byte, so a hit is also
 in one page, and a miss looks in the TLB's second way before it calls out; a
-compare or test (`SUBS`, `ANDS` of an immediate) runs the `B.cond` after it in
+compare or test (`SUBS`, `ANDS` of an immediate, and `ADDS`, as in a JavaScript engine's overflow
+check `ADDS` + `B.VS`) runs the `B.cond` after it in
 the same step, from the flags it just made; a form whose next one is nearly
 always of one kind (a load pair after a load pair, `BR` after the epilogue's
 `LDP`, `B.cond` after `CCMP`) tests for that kind and jumps straight to it; each form's own jump to the next

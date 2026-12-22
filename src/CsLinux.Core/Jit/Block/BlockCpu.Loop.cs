@@ -209,7 +209,8 @@ internal sealed unsafe partial class BlockCpu
         f->K = f->K switch
         {
             K.SubsI => K.SubsIBc, K.SubsI32 => K.SubsI32Bc, K.SubsR0 => K.SubsRBc, K.SubsR320 => K.SubsR32Bc,
-            K.AndsI => K.AndsIBc, _ => K.AndsI32Bc,
+            K.AndsI => K.AndsIBc, K.AndsI32 => K.AndsI32Bc,
+            K.AddsI => K.AddsIBc, K.AddsI32 => K.AddsI32Bc, K.AddsR => K.AddsRBc, _ => K.AddsR32Bc,
         };
     }
 
@@ -1070,6 +1071,56 @@ internal sealed unsafe partial class BlockCpu
                     if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
                     goto Jump;
                 }
+                case K.AddsIBc:
+                {
+                    ulong a = x[f->B], b = (ulong)f->Imm, r = a + b;
+                    SetF(s, 1 + 2 * 1, a, b);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 63) << 3 | (r == 0 ? 4 : 0) | (r < a ? 2 : 0) | (int)(((a ^ r) & (b ^ r)) >> 63);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AddsI32Bc:
+                {
+                    ulong a = x[f->B];
+                    uint a32 = (uint)a, b32 = (uint)f->Imm, r = a32 + b32;
+                    SetF(s, 1 + 2 * 1 + 1, a, b32);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 31) << 3 | (r == 0 ? 4 : 0) | (r < a32 ? 2 : 0) | (int)(((a32 ^ r) & (b32 ^ r)) >> 31);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AddsRBc:
+                {
+                    ulong a = x[f->B], b = x[f->C], r = a + b;
+                    SetF(s, 1 + 2 * 1, a, b);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 63) << 3 | (r == 0 ? 4 : 0) | (r < a ? 2 : 0) | (int)(((a ^ r) & (b ^ r)) >> 63);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AddsR32Bc:
+                {
+                    ulong a = x[f->B];
+                    uint a32 = (uint)a, b32 = (uint)x[f->C], r = a32 + b32;
+                    SetF(s, 1 + 2 * 1 + 1, a, b32);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 31) << 3 | (r == 0 ? 4 : 0) | (r < a32 ? 2 : 0) | (int)(((a32 ^ r) & (b32 ^ r)) >> 31);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
                 case K.AddX:
                 case K.AddsX:
                 {
@@ -1373,7 +1424,8 @@ internal sealed unsafe partial class BlockCpu
                         Refill(f, w);
                         Made(f, w);
                         Specialize(f);
-                        if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32) Fuse(f);
+                        if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32 or K.AddsI or K.AddsI32
+                            || (f->K is K.AddsR or K.AddsR32 && f->Imm == 0)) Fuse(f);
                         else if (f->K == K.Slow) LoopOnly(f, w);
                         if (f->K != K.Slow) goto Again;
                     }
