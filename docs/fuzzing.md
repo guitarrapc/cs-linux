@@ -20,6 +20,7 @@ format, run in process:
 | `snapshot` | `MachineSnapshot.Read`: a snapshot file (`--restore`) |
 | `restore` | a snapshot that passes its checks, with any header and memory, restored and run (slow: a machine a run) |
 | `converted` | `OciImage.Read`: a converted image (erofs and its configuration) |
+| `bundle` | a [bundle](bundles.md)'s footer, manifest, image and boot template, and the headers of the executable a bundle is made of (Mach-O, PE) |
 | `layer` | a layer's tar, tar.gz or tar.zst, laid over a root file system and written as erofs |
 | `archive` | `OciImage.Load`: an OCI layout or Docker archive tar; blobs can be renamed to their content's digest, so that changed documents get past the digest checks |
 | `vsock` | packets from the guest's AF_VSOCK driver, with the host's side reading and writing |
