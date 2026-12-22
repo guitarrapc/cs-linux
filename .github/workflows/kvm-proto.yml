@@ -70,3 +70,45 @@ jobs:
             run X=off
             run CSLINUX_BBJIT_KVM=2
           done
+
+  # Does `RULIDOT_HYPERVISOR=required` (the bench's "Rulidot hypervisor" column) really run in KVM?
+  rulidot-hv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm && sudo udevadm settle
+          [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm
+          ls -l /dev/kvm; grep -m1 "model name" /proc/cpuinfo
+          sudo mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
+      - name: Rulidot (as the bench builds it)
+        run: |
+          git clone --depth 1 https://github.com/mayuki/Rulidot "$RUNNER_TEMP/Rulidot"
+          git -C "$RUNNER_TEMP/Rulidot" rev-parse --short HEAD
+          dotnet publish "$RUNNER_TEMP/Rulidot/src/Rulidot.Containers.Cli" -c Release -r linux-x64 -p:RulidotAot=true -o "$RUNNER_TEMP/rulic"
+      - name: Which runs in KVM
+        run: |
+          R=$RUNNER_TEMP/rulic/rulic
+          # Watch for VMs: KVM's debugfs has a directory per VM while it lives; and vCPU file descriptors.
+          watch() { : > vms.txt; while :; do sudo sh -c 'ls /sys/kernel/debug/kvm 2>/dev/null | grep -E "^[0-9]+-"' >> vms.txt; sudo sh -c 'ls -l /proc/*/fd 2>/dev/null | grep -c "kvm-vcpu"' >> vcpus.txt; sleep 0.2; done; }
+          run() { : > vcpus.txt; watch & w=$!; s=$(date +%s.%N); env "$@" $R run --rm -m 2048m mcr.microsoft.com/dotnet/sdk:11.0 sh -c "$cmd" >out.txt 2>err.txt; rc=$?; e=$(date +%s.%N); kill $w; wait $w 2>/dev/null
+            echo "== $* rc=$rc wall $(echo "$e - $s" | bc) vms seen: $(sort -u vms.txt | wc -l) max vcpu fds: $(sort -n vcpus.txt | tail -1)"; tail -3 out.txt; grep -i -m5 -E "hypervisor|kvm|virtual machine|machine" err.txt || true; }
+          cmd='dotnet --version'
+          run X=pull
+          cmd='cd /tmp && export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 && dotnet new console -o a >/dev/null && dotnet build a >/dev/null && echo built'
+          for r in 1 2; do
+            run X=jit
+            run RULIDOT_HYPERVISOR=required
+          done
+          run RULIDOT_HYPERVISOR=required RULIDOT_HYPERVISOR_MODE=efficiency
+          # required with no usable /dev/kvm must refuse to start if it really needs KVM.
+          sudo chmod 600 /dev/kvm
+          cmd='true'
+          run RULIDOT_HYPERVISOR=required
+          sudo chmod 666 /dev/kvm
+
