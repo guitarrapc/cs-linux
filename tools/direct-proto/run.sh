@@ -18,6 +18,7 @@ t loop sh -c "i=0; while [ \$i -lt 1000000 ]; do i=\$((i+1)); done"
 t fork sh -c "i=0; while [ \$i -lt 500 ]; do /bin/true; i=\$((i+1)); done"
 t gzip sh -c "head -c 67108864 /dev/urandom | gzip | gunzip | wc -c | grep -q 67108864"
 t find sh -c "find / -xdev | sort | md5sum"' ;;
+attack) image=alpine:3.22; script= ;;
 tune) image=alpine:3.22
   script=$T't fork sh -c "i=0; while [ \$i -lt 1000 ]; do /bin/true; i=\$((i+1)); done"
 t pipe sh -c "head -c 134217728 /dev/zero | cat | wc -c"' ;;
@@ -28,10 +29,14 @@ t json node -e "const a=[];for(let i=0;i<1e5;i++)a.push({i,s:String(i)});for(let
 sdk) image=mcr.microsoft.com/dotnet/sdk:11.0
   script='export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 MSBUILDDISABLENODEREUSE=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false; cd /tmp; '$T't new dotnet new console -o a; cd a; t build dotnet build --disable-build-servers; t run dotnet bin/Debug/net11.0/a.dll; cat /tmp/o' ;;
 esac
+if [ "$what" = attack ]; then
+  CSLINUX_DIRECT=1 CSLINUX_DIRECT_TRACE=1 timeout 300 "$cs" --image "$image" -m 1024 -v "$(dirname "$0"):/a:ro" -c '/a/attack; uname -s; ls / | wc -l' 2>&1 | tail -n 60
+  exit
+fi
 if [ "$what" = tune ]; then
   echo "== native (docker)"; docker run --rm "$image" sh -c "$script" 2>/dev/null
   one "JIT" "$image" "$script" A=1
-  for e in A=1 CSLINUX_DIRECT_REMAP=0 CSLINUX_DIRECT_STUB_SPIN=5000 CSLINUX_DIRECT_REMAP=0 A=1; do
+  for e in A=1 CSLINUX_DIRECT_POPULATE=1 CSLINUX_DIRECT_AROUND=32 A=1 CSLINUX_DIRECT_POPULATE=1; do
     one "direct $e" "$image" "$script" CSLINUX_DIRECT=1 CSLINUX_DIRECT_TRACE=1 $e
   done
   exit

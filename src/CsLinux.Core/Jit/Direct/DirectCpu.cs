@@ -35,10 +35,12 @@ internal sealed unsafe class DirectCpu
     private const int AccRead = 0, AccWrite = 1, AccExec = 2;
 
     // struct mail (stub.c) and the layout of a mailbox.
-    private const int SlotSize = 65536, OpsOff = 4096, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32, Slots = 65;
-    private const int MailTurn = 0, MailHostWaits = 4, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailNops = 24, MailFailed = 28, MailAgain = 32, MailSpin = 36, MailTpidr = 40, MailPid = 48, MailError = 52;
+    private const int SlotSize = 65536, OpsOff = 4096, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32 - 1, Slots = 65;
+    private const int MailTurn = 0, MailHostWaits = 4, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailPopulate = 24, MailFailed = 28, MailAgain = 32, MailSpin = 36, MailTpidr = 40, MailPid = 48, MailError = 52;
     /// <summary>Where the stub has its mailbox, and the addresses it keeps for itself.</summary>
     private const ulong StubBase = 0x5a5a_0000_0000, StubMail = StubBase + 0x10_0000, StubEnd = StubBase + 0x20_0000;
+    /// <summary>The addresses no guest page is mapped at (seccomp refuses it): the stub's 4 GiB and the 4 GiB before.</summary>
+    private const ulong KeepBase = StubBase - (1UL << 32), KeepSize = 2UL << 32;
     private const int SIGILL = 4, SIGSEGV = 11, SIGKILL = 9, SIGURG = 23, SIGSYS = 31;
 
     // The signal frame's ucontext on arm64: fault_address, x0-x30, sp, pc, pstate, then records.
@@ -69,6 +71,8 @@ internal sealed unsafe class DirectCpu
         public readonly Dictionary<ulong, ulong[]> Regions = [];
         /// <summary>Mappings to make or drop before it runs again.</summary>
         public readonly List<MapOp> Ops = [];
+        /// <summary>Ops drops a page after an op that maps some: the stub must not be left with that list (see Go).</summary>
+        public bool Mixed;
     }
 
     private readonly Machine _machine;
@@ -78,6 +82,8 @@ internal sealed unsafe class DirectCpu
     private readonly int _ram, _mailFd;
     private readonly byte* _mail;
     private readonly Space?[] _spaces = new Space?[Slots];
+    /// <summary>The process that was killed in a slot (<see cref="Kill"/>), until it is gone.</summary>
+    private readonly int[] _dying = new int[Slots];
     private readonly ManualResetEventSlim _started = new();
     private Exception? _startError;
     private Process? _zygote;
@@ -89,11 +95,11 @@ internal sealed unsafe class DirectCpu
     private int _pendingAccess;
 
     // Tuning, for the experiment.
-    private static readonly int s_around = Env("CSLINUX_DIRECT_AROUND", 16), s_spinUs = Env("CSLINUX_DIRECT_SPIN_US", 20), s_stubSpin = Env("CSLINUX_DIRECT_STUB_SPIN", 1000);
+    private static readonly int s_around = Env("CSLINUX_DIRECT_AROUND", 16), s_spinUs = Env("CSLINUX_DIRECT_SPIN_US", 20), s_stubSpin = Env("CSLINUX_DIRECT_STUB_SPIN", 5000), s_populate = Env("CSLINUX_DIRECT_POPULATE", 0);
     private static readonly bool s_remap = Env("CSLINUX_DIRECT_REMAP", 1) != 0;
     private static int Env(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : def;
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_DIRECT_TRACE") is not (null or "" or "0");
-    private long _runs, _syscalls, _faults, _fills, _pages, _guestFaults, _prefills, _kwemuSteps, _slices, _spawns, _reuses, _switches, _revalidations, _resets, _refaults, _sleeps, _kicks, _ops, _batches, _inGuest;
+    private long _runs, _syscalls, _faults, _fills, _pages, _guestFaults, _prefills, _kwemuSteps, _slices, _spawns, _reuses, _switches, _revalidations, _resets, _refaults, _violations, _sleeps, _kicks, _ops, _batches, _inGuest;
     private readonly Dictionary<uint, long> _steps = [];
     /// <summary>For the trace: runs, their time, and mappings made, by whether the stub slept (1), had mappings to make (2) and stopped at a fault (4).</summary>
     private readonly long[] _kindRuns = new long[8], _kindTime = new long[8], _kindOps = new long[8];
@@ -209,7 +215,7 @@ internal sealed unsafe class DirectCpu
         _freed = true;
         if (s_trace)
         {
-            Console.Error.WriteLine($"direct: runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
+            Console.Error.WriteLine($"direct: runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} violations {_violations} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
             Console.Error.WriteLine($"direct:   finding address spaces {Stopwatch.GetElapsedTime(0, _takeTime).TotalMilliseconds:F0} ms");
             for (int k = 0; k < 8; k++)
                 if (_kindRuns[k] != 0) Console.Error.WriteLine($"direct:   {((k & 1) != 0 ? "asleep" : "awake"),-6} {((k & 2) != 0 ? "maps" : "no maps"),-7} to {((k & 4) != 0 ? "a fault" : "a call"),-7} {_kindRuns[k]} runs, {_kindOps[k]} ops, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMilliseconds:F0} ms, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMicroseconds / _kindRuns[k]:F1} us each");
@@ -286,7 +292,7 @@ internal sealed unsafe class DirectCpu
             ulong slice = Math.Min(Math.Max(left, MinSlice), MaxSlice);
             int kind = (Volatile.Read(ref *(int*)(sp.Mail + MailStubWaits)) != 0 ? 1 : 0) | (sp.Ops.Count != 0 ? 2 : 0), listed = sp.Ops.Count;
             long t0 = Stopwatch.GetTimestamp();
-            Go(sp, irq, slice);
+            bool sane = Go(sp, irq, slice);
             long took = Stopwatch.GetTimestamp() - t0;
             _inGuest += took;
             int sig = *(int*)(sp.Mail + MailSig);
@@ -295,11 +301,23 @@ internal sealed unsafe class DirectCpu
             _kindTime[kind] += took;
             _kindOps[kind] += listed;
             byte* uc = Frame(sp);
+            sane = sane && uc != null && Record(uc, FpsimdMagic) != null;
+            ulong pc = sane ? *(ulong*)(uc + UcPc) : StubBase;
             // At least one instruction is left for the one that stopped it (see HvCpu).
             ulong ns = (ulong)(took * (1_000_000_000.0 / Stopwatch.Frequency));
             ulong ran = sig == SIGURG && slice >= left ? left : Math.Min(Math.Max(ns, 1), sig == SIGURG ? left : left - 1);
             left -= ran;
             Put64(cpu + CpuICount, Le64(cpu + CpuICount) + ran);
+            if (pc - StubBase < StubEnd - StubBase)
+            {
+                // The guest's code went into the stub, or broke it. What it did there may not be
+                // undone: the process goes, and the guest gets the fault of a jump to an address
+                // it has nothing at.
+                _violations++;
+                if (sane) TakeRegs(sp, g);
+                Kill(sp);
+                return FaultEvent(cpu, AccExec, pc, left);
+            }
             if (sig == SIGURG)
             {
                 _slices++;
@@ -317,9 +335,9 @@ internal sealed unsafe class DirectCpu
                 TakeRegs(sp, g);
                 return Event(cpu, EvSyscall, left);
             }
-            ulong esr = 0, far = Block.A64.Untag(*(ulong*)(uc + UcFault)), pc = *(ulong*)(uc + UcPc);
+            ulong esr = 0, far = Block.A64.Untag(*(ulong*)(uc + UcFault));
             uint ec = 0;
-            if (sig == SIGSEGV && Record(sp, uc, EsrMagic) is var e && e != null)
+            if (sig == SIGSEGV && Record(uc, EsrMagic) is var e && e != null)
             {
                 esr = *(ulong*)(e + 8);
                 ec = (uint)(esr >> 26) & 63;
@@ -386,16 +404,16 @@ internal sealed unsafe class DirectCpu
 
     // ---- the stub's signal frame ------------------------------------------------------
 
-    /// <summary>The frame's ucontext in the mailbox. The guest can write its own mailbox: the address is checked.</summary>
+    /// <summary>The frame's ucontext in the mailbox, or null: the guest can write its own mailbox, so the address is checked.</summary>
     private static byte* Frame(Space sp)
     {
         ulong off = *(ulong*)(sp.Mail + MailFrame) - StubMail;
-        if (off < AltStackOff || off > SlotSize - UcEnd || (off & 15) != 0) throw new InvalidOperationException($"direct: the stub's signal frame is at {off:x}");
+        if (off < AltStackOff || off > SlotSize - UcEnd || (off & 15) != 0) return null;
         return sp.Mail + off;
     }
 
     /// <summary>The record of the frame with this magic number, or null.</summary>
-    private static byte* Record(Space sp, byte* uc, uint magic)
+    private static byte* Record(byte* uc, uint magic)
     {
         byte* end = uc + UcEnd;
         for (byte* p = uc + UcRecords; p <= end - 16;)
@@ -408,16 +426,11 @@ internal sealed unsafe class DirectCpu
         return null;
     }
 
-    private static byte* Fpsimd(Space sp, byte* uc)
-    {
-        byte* fp = Record(sp, uc, FpsimdMagic);
-        return fp != null ? fp : throw new InvalidOperationException("direct: the stub's signal frame has no FP registers");
-    }
-
     /// <summary>The guest's registers, struct kw_regs to the frame.</summary>
     private static void PutRegs(Space sp, byte* g)
     {
-        byte* uc = Frame(sp), fp = Fpsimd(sp, uc);
+        byte* uc = Frame(sp), fp = uc != null ? Record(uc, FpsimdMagic) : null;
+        if (fp == null) return; // the guest's code wrote over it: the next stop finds that (Run)
         Unsafe.CopyBlockUnaligned(uc + UcX, g, 32 * 8 + 8); // x0-x30, sp, pc
         *(ulong*)(uc + UcPstate) = *(uint*)(g + RegsNzcv) & 0xf000_0000;
         *(uint*)(fp + 8) = *(uint*)(g + RegsFpsr);
@@ -428,7 +441,8 @@ internal sealed unsafe class DirectCpu
 
     private static void TakeRegs(Space sp, byte* g)
     {
-        byte* uc = Frame(sp), fp = Fpsimd(sp, uc);
+        byte* uc = Frame(sp), fp = uc != null ? Record(uc, FpsimdMagic) : null;
+        if (fp == null) return; // the guest's code wrote over it: the next stop finds that (Run)
         Unsafe.CopyBlockUnaligned(g, uc + UcX, 32 * 8 + 8);
         *(uint*)(g + RegsNzcv) = (uint)*(ulong*)(uc + UcPstate) & 0xf000_0000;
         *(uint*)(g + RegsFpsr) = *(uint*)(fp + 8);
@@ -439,8 +453,11 @@ internal sealed unsafe class DirectCpu
 
     // ---- turns ------------------------------------------------------------------------
 
-    /// <summary>Makes sp's mappings and lets it run until it stops: by itself, for an interrupt, or at the slice's end.</summary>
-    private void Go(Space sp, int* irq, ulong slice)
+    /// <summary>
+    /// Makes sp's mappings and lets it run until it stops: by itself, for an interrupt, or at the
+    /// slice's end. False when the process is gone or its answer makes no sense: the guest's code did that to it.
+    /// </summary>
+    private bool Go(Space sp, int* irq, ulong slice)
     {
         byte* m = sp.Mail;
         while (true)
@@ -452,22 +469,28 @@ internal sealed unsafe class DirectCpu
             do
             {
                 int n = Math.Min(ops.Length - done, MaxOps);
-                ops.Slice(done, n).CopyTo(new Span<MapOp>(m + OpsOff, MaxOps));
+                ops.Slice(done, n).CopyTo(new Span<MapOp>(m + OpsOff + 32, MaxOps));
+                bool last = done == ops.Length;
                 done += n;
-                bool more = done < ops.Length;
-                *(int*)(m + MailNops) = n;
+                // The guest's code can have the last list's mappings made again (stub.c): after a list
+                // that also takes one back, an empty one comes last.
+                bool more = done < ops.Length || sp.Mixed && !last;
+                *(ulong*)(m + OpsOff) = (ulong)n;
+                *(int*)(m + MailPopulate) = s_populate;
                 *(int*)(m + MailAgain) = more ? 1 : 0;
                 *(int*)(m + MailFailed) = 0;
                 *(int*)(m + MailSpin) = s_stubSpin;
                 if (more) _batches++;
                 Resume(m);
-                Wait(sp, more ? null : irq, more ? ulong.MaxValue : slice);
+                if (!Wait(sp, more ? null : irq, more ? ulong.MaxValue : slice)) return false;
                 failed = *(int*)(m + MailFailed) != 0;
-            } while (!failed && done < ops.Length);
+                if (!more) break;
+            } while (!failed);
             sp.Ops.Clear();
-            if (!failed) return;
+            sp.Mixed = false;
+            if (!failed) return true;
             int error = *(int*)(m + MailFailed);
-            if (error != 12 /* ENOMEM: too many mappings */) throw new InvalidOperationException($"direct: the stub cannot map the guest's memory: {Marshal.GetPInvokeErrorMessage(error)}");
+            if (error != 12 /* ENOMEM: too many mappings */) return false;
             Reset(sp);
         }
     }
@@ -479,13 +502,13 @@ internal sealed unsafe class DirectCpu
         if (Volatile.Read(ref *(int*)(m + MailStubWaits)) != 0) syscall(NR_futex, (nint)(m + MailTurn), FUTEX_WAKE, 1, 0, 0, 0);
     }
 
-    private void Wait(Space sp, int* irq, ulong slice)
+    private bool Wait(Space sp, int* irq, ulong slice)
     {
         byte* m = sp.Mail;
         long start = Stopwatch.GetTimestamp(), spin = start + s_spinUs * Stopwatch.Frequency / 1_000_000;
         for (int i = 1; ; i++)
         {
-            if (Volatile.Read(ref *(int*)(m + MailTurn)) != 0) return;
+            if (Volatile.Read(ref *(int*)(m + MailTurn)) != 0) return true;
             Thread.SpinWait(1);
             if ((i & 15) == 0 && Stopwatch.GetTimestamp() >= spin) break;
         }
@@ -499,7 +522,7 @@ internal sealed unsafe class DirectCpu
             Interlocked.MemoryBarrier();
             if (Volatile.Read(ref *(int*)(m + MailTurn)) == 0) syscall(NR_futex, (nint)(m + MailTurn), FUTEX_WAIT, 0, (nint)(&ts), 0, 0);
             if (Volatile.Read(ref *(int*)(m + MailTurn)) != 0) break;
-            if (dead) throw new InvalidOperationException($"direct: the guest's process {sp.Pid} is gone");
+            if (dead) return false;
             long now = Stopwatch.GetTimestamp();
             if (irq != null && (Volatile.Read(ref *irq) != 0 || (ulong)Stopwatch.GetElapsedTime(start, now).Ticks * 100 >= slice))
             {
@@ -513,6 +536,7 @@ internal sealed unsafe class DirectCpu
             }
         }
         *(int*)(m + MailHostWaits) = 0;
+        return true;
     }
 
     /// <summary>Waits for a mailbox's turn without a slice (the zygote's, a new stub's); false after 5 s.</summary>
@@ -544,7 +568,8 @@ internal sealed unsafe class DirectCpu
             {
                 if (_spaces[i] is not { } s)
                 {
-                    if (free == 0) free = i;
+                    if (_dying[i] != 0 && kill(_dying[i], 0) != 0) _dying[i] = 0;
+                    if (free == 0 && _dying[i] == 0) free = i;
                     continue;
                 }
                 if (s.Pgd == pgd) c = s;
@@ -553,6 +578,7 @@ internal sealed unsafe class DirectCpu
             if (c == null && free != 0) c = _spaces[free] = Spawn(free, pgd);
             else if (c == null)
             {
+                if (oldest == 0) throw new InvalidOperationException("direct: the guest's processes do not end");
                 _reuses++;
                 c = _spaces[oldest]!;
                 Reset(c);
@@ -570,6 +596,7 @@ internal sealed unsafe class DirectCpu
     {
         _spawns++;
         byte* m = _mail + slot * (long)SlotSize;
+        new Span<byte>(m, OpsOff).Clear();
         *(int*)(_mail + MailSig) = slot;
         Resume(_mail);
         if (!WaitTurn(_mail)) throw new InvalidOperationException("direct: the stub does not answer");
@@ -580,12 +607,25 @@ internal sealed unsafe class DirectCpu
         return new Space { Pgd = pgd, Slot = slot, Pid = pid, Mail = m, Seq = _seq };
     }
 
+    /// <summary>Ends sp's process: the address space gets a new one when it runs again.</summary>
+    private void Kill(Space sp)
+    {
+        kill(sp.Pid, SIGKILL);
+        // The slot is free once the process is gone: until then it may write its mailbox.
+        _spaces[sp.Slot] = null;
+        _dying[sp.Slot] = sp.Pid;
+        if (_cur == sp) _cur = null;
+        _pendingVa = ulong.MaxValue;
+        _lastFaultPc = ulong.MaxValue;
+    }
+
     /// <summary>Everything sp has mapped goes.</summary>
     private void Reset(Space sp)
     {
         _resets++;
         sp.Regions.Clear();
         sp.Ops.Clear();
+        sp.Mixed = false;
         sp.Ops.Add(default); // a length of 0
         sp.Maps = 0;
         _lastFaultPc = ulong.MaxValue;
@@ -619,6 +659,7 @@ internal sealed unsafe class DirectCpu
                     continue;
                 }
                 // Another page or permission (fork's write protection, a copy): mapped so at once, without a fault.
+                sp.Mixed |= sp.Ops.Count != 0;
                 entries[k] = d;
                 Add(sp, new MapOp { Va = region + (ulong)k * 4096, Off = d & ~0xfffUL, Len = 4096, Prot = d & 7 });
             }
@@ -630,6 +671,7 @@ internal sealed unsafe class DirectCpu
     private static void Drop(Space sp, ulong[] entries, ulong region, int k)
     {
         entries[k] = 0;
+        sp.Mixed |= sp.Ops.Count != 0;
         Add(sp, new MapOp { Va = region + (ulong)k * 4096, Len = 4096 });
     }
 
@@ -688,7 +730,7 @@ internal sealed unsafe class DirectCpu
             _refaults++;
             return false;
         }
-        if (va - StubBase < StubEnd - StubBase) return false; // the guest's page there cannot be mapped
+        if (va - KeepBase < KeepSize) return false; // the guest's page there cannot be mapped
         if (!Walk(cpu, va, out ulong table, out ulong pte))
         {
             _guestFault = true;
@@ -728,7 +770,8 @@ internal sealed unsafe class DirectCpu
         {
             if (k != at && entries[k] != 0) continue;
             ulong page = region + (ulong)k * 4096, d = Leaf(physBase, k == at ? pte : ptes[k]);
-            if (d == 0 || page - StubBase < StubEnd - StubBase) continue;
+            if (d == 0 || page - KeepBase < KeepSize) continue;
+            sp.Mixed |= entries[k] != 0 && sp.Ops.Count != 0;
             entries[k] = d;
             _pages++;
             Add(sp, new MapOp { Va = page, Off = d & ~0xfffUL, Len = 4096, Prot = d & 7 });

@@ -4,6 +4,12 @@
 // it unchanged: seccomp turns each of its system calls into SIGSYS, its page faults are SIGSEGV,
 // and the handler hands both to DirectCpu, which edits the signal frame and lists mappings to make.
 //
+// The guest's code can jump into this program. What it can do there: seccomp allows four system
+// calls, each at one instruction and with checked arguments. A mapping can only be of the guest's
+// memory, never over this program or its mailbox, and the code after the call ends the process
+// unless DirectCpu listed that mapping in its last turn (the list is read-only here). So the guest's
+// code gets no page that its page tables do not give it. The process has no other file open.
+//
 // Build: scripts/build-direct-stub.sh (the result, stub.elf, is embedded in CsLinux.Core).
 // argv: the guest memory's fd, the mailboxes' fd. DirectCpu.cs has the same layout as struct mail.
 typedef unsigned long u64;
@@ -19,8 +25,9 @@ typedef unsigned char u8;
 #define OPS 4096ul
 #define ALTSTACK 24576ul
 
-enum { NR_close = 57, NR_exit_group = 94, NR_futex = 98, NR_sigaltstack = 132, NR_sigaction = 134,
-       NR_sigreturn = 139, NR_prctl = 167, NR_munmap = 215, NR_clone = 220, NR_mmap = 222 };
+enum { NR_close = 57, NR_exit_group = 94, NR_futex = 98, NR_sigaltstack = 132, NR_sigaction = 134, NR_sigreturn = 139,
+       NR_prctl = 167, NR_munmap = 215, NR_clone = 220, NR_mmap = 222, NR_mprotect = 226, NR_close_range = 436 };
+#define POPULATE 0x8000
 
 struct op { u64 va, off, len, prot; }; // prot 0: unmap; len 0: unmap everything
 struct mail {
@@ -29,11 +36,14 @@ struct mail {
   u32 stub_waits; // this process is
   u32 sig;        // why the guest stopped; for the zygote's mailbox, the slot asked for
   u64 frame;      // the signal frame's ucontext
-  u32 nops, failed, again, spin;
+  u32 populate, failed, again, spin;
   u64 tpidr;
   u32 pid, error;
 };
 #define M ((struct mail *)MAIL)
+// Read-only here: only DirectCpu writes the list.
+struct list { u64 n, pad[3]; struct op ops[]; };
+#define L ((const struct list *)(MAIL + OPS))
 
 static int ram;
 
@@ -45,24 +55,45 @@ static inline long sys(long n, long a, long b, long c, long d, long e, long f) {
 }
 static __attribute__((noreturn)) void die(int code) { for (;;) sys(NR_exit_group, code, 0, 0, 0, 0, 0); }
 
-asm(".text\nrestorer: mov x8, #139\n svc #0");
-extern const char restorer[];
+// The four system calls of the handler. seccomp knows each by the address after its SVC (at_*).
+#define STR2(x) #x
+#define STR(x) STR2(x)
+asm(".text\n"
+    "restorer: mov x8, #139\n svc #0\nat_sigreturn: udf #0\n"
+    // futex_call(op): on the mailbox's first word, with the value 1.
+    "futex_call: mov x1, x0\n movz x0, #0x10, lsl #16\n movk x0, #0x5a5a, lsl #32\n mov x2, #1\n mov x3, #0\n mov x4, #0\n mov x5, #0\n"
+    " mov x8, #98\n svc #0\nat_futex: ret\n"
+    "unmap_call: mov x8, #215\n svc #0\nat_unmap: ret\n"
+    // map_call(va, len, prot, flags, fd, off, index): the registers after the call are what the
+    // kernel was given, wherever its caller came from.
+    "map_call: mov x9, x6\n mov x8, #222\n svc #0\nat_map:\n"
+    " tbnz x0, #63, 1f\n"
+    " mov x10, #0x1000\n movk x10, #0x10, lsl #16\n movk x10, #0x5a5a, lsl #32\n"
+    " ldr x11, [x10]\n cmp x9, x11\n b.hs 2f\n"
+    " add x10, x10, x9, lsl #5\n ldp x11, x12, [x10, #32]\n ldp x13, x14, [x10, #48]\n"
+    " cmp x0, x11\n ccmp x5, x12, #0, eq\n ccmp x1, x13, #0, eq\n ccmp x2, x14, #0, eq\n b.ne 2f\n"
+    "1: ret\n"
+    "2: udf #0\n b 2b\n");
+extern const char restorer[], at_sigreturn[], at_futex[], at_unmap[], at_map[];
+long futex_call(long op);
+long unmap_call(u64 va, u64 len);
+long map_call(u64 va, u64 len, u64 prot, u64 flags, u64 fd, u64 off, u64 index);
 
 // Gives the turn to DirectCpu and waits to get it back.
 static void hand(struct mail *m) {
   __atomic_store_n(&m->turn, 1, __ATOMIC_SEQ_CST);
-  if (__atomic_load_n(&m->host_waits, __ATOMIC_SEQ_CST)) sys(NR_futex, (long)&m->turn, 1, 1, 0, 0, 0);
+  if (__atomic_load_n(&m->host_waits, __ATOMIC_SEQ_CST)) futex_call(1);
   for (u32 n = m->spin; n != 0; n--) {
     if (__atomic_load_n(&m->turn, __ATOMIC_ACQUIRE) == 0) return;
     asm volatile("isb");
   }
   __atomic_store_n(&m->stub_waits, 1, __ATOMIC_SEQ_CST);
-  while (__atomic_load_n(&m->turn, __ATOMIC_SEQ_CST) != 0) sys(NR_futex, (long)&m->turn, 0, 1, 0, 0, 0);
+  while (__atomic_load_n(&m->turn, __ATOMIC_SEQ_CST) != 0) futex_call(0);
   __atomic_store_n(&m->stub_waits, 0, __ATOMIC_RELAXED);
 }
 
 static long unmap_all(void) {
-  long a = sys(NR_munmap, 0, BASE, 0, 0, 0, 0), b = sys(NR_munmap, END, TOP - END, 0, 0, 0, 0);
+  long a = unmap_call(0, BASE), b = unmap_call(END, TOP - END);
   return a ? a : b;
 }
 
@@ -78,15 +109,14 @@ static void sync_code(u64 va, u64 len) {
 }
 
 static u32 apply(struct mail *m) {
-  struct op *o = (struct op *)(MAIL + OPS);
-  for (u32 i = 0, n = m->nops; i < n; i++, o++) {
+  const struct op *o = L->ops;
+  for (u64 i = 0, n = L->n; i < n; i++, o++) {
     long r;
     if (o->len == 0) r = unmap_all();
-    else if (o->prot == 0) r = sys(NR_munmap, o->va, o->len, 0, 0, 0, 0);
+    else if (o->prot == 0) r = unmap_call(o->va, o->len);
     else {
-      r = sys(NR_mmap, o->va, o->len, o->prot, 0x11 /* MAP_SHARED | MAP_FIXED */, ram, o->off);
-      if (r == (long)o->va) { r = 0; if (o->prot & 4) sync_code(o->va, o->len); }
-      else if (r >= 0) r = -1;
+      r = map_call(o->va, o->len, o->prot, 0x11 /* MAP_SHARED | MAP_FIXED */ | (m->populate ? POPULATE : 0), ram, o->off, i);
+      if (r >= 0) { r = 0; if (o->prot & 4) sync_code(o->va, o->len); }
     }
     if (r) return (u32)-r;
   }
@@ -109,12 +139,55 @@ static void on_signal(int sig, void *info, void *frame) {
 }
 
 struct filter { u16 code; u8 jt, jf; u32 k; };
-#define ST(c, k) { c, 0, 0, k }
-#define J(c, k, t, f) { c, t, f, k }
+struct prog { struct filter f[96]; u32 n; };
+static void st(struct prog *p, u16 code, u32 k) { p->f[p->n++] = (struct filter){ code, 0, 0, k }; }
+static void load(struct prog *p, u32 off) { st(p, 0x20, off); }
+static void ret(struct prog *p, u32 what) { st(p, 0x06, what); }
+#define TRAP 0x00030000
+#define ALLOW 0x7fff0000
+// Refuses the call unless the loaded word is k (or is not k).
+static void want(struct prog *p, u32 k) { p->f[p->n++] = (struct filter){ 0x15, 1, 0, k }; ret(p, TRAP); }
+static void refuse(struct prog *p, u32 k) { p->f[p->n++] = (struct filter){ 0x15, 0, 1, k }; ret(p, TRAP); }
+#define ARG(i) (16 + 8 * (i))
+static void want64(struct prog *p, u32 arg, u64 v) { load(p, ARG(arg)); want(p, (u32)v); load(p, ARG(arg) + 4); want(p, v >> 32); }
+// A range that starts outside the program's 4 GiB and the 4 GiB before, of less than 4 GiB: it cannot reach the program.
+static void range(struct prog *p) {
+  load(p, ARG(0) + 4); refuse(p, BASE >> 32); refuse(p, (BASE >> 32) - 1);
+  load(p, ARG(1) + 4); want(p, 0);
+}
+// The rules of the call at one address: up to end(), skipped for another address.
+static u32 at(struct prog *p, const char *ip, u32 nr) {
+  load(p, 8);
+  p->f[p->n++] = (struct filter){ 0x15, 0, 0, (u32)(u64)ip };
+  u32 skip = p->n - 1;
+  load(p, 0); want(p, nr);
+  return skip;
+}
+static void end(struct prog *p, u32 skip) { ret(p, ALLOW); p->f[skip].jf = p->n - skip - 1; }
+static void rules(struct prog *p) {
+  p->n = 0;
+  load(p, 4); p->f[p->n++] = (struct filter){ 0x15, 1, 0, 0xc00000b7 /* AUDIT_ARCH_AARCH64 */ }; ret(p, 0x80000000 /* killed */);
+  load(p, 12); want(p, BASE >> 32);
+  u32 s = at(p, at_sigreturn, NR_sigreturn); end(p, s);
+  s = at(p, at_futex, NR_futex); want64(p, 0, MAIL); load(p, ARG(1)); p->f[p->n++] = (struct filter){ 0x25, 0, 1, 1 }; ret(p, TRAP); end(p, s);
+  s = at(p, at_map, NR_mmap); range(p); load(p, ARG(3)); p->f[p->n++] = (struct filter){ 0x15, 2, 0, 0x11 }; want(p, 0x11 | POPULATE); load(p, ARG(4)); want(p, ram); end(p, s);
+  s = at(p, at_unmap, NR_munmap);
+  // Everything below the program, everything above it, or a range that cannot reach it.
+  load(p, ARG(1) + 4);
+  u32 down = p->n; p->f[p->n++] = (struct filter){ 0x15, 0, 0, BASE >> 32 };
+  want64(p, 0, 0); load(p, ARG(1)); want(p, (u32)BASE); ret(p, ALLOW);
+  p->f[down].jf = p->n - down - 1;
+  u32 up = p->n; p->f[p->n++] = (struct filter){ 0x15, 0, 0, (TOP - END) >> 32 };
+  want64(p, 0, END); load(p, ARG(1)); want(p, (u32)(TOP - END)); ret(p, ALLOW);
+  p->f[up].jf = p->n - up - 1;
+  range(p); end(p, s);
+  ret(p, TRAP);
+}
 
 static __attribute__((noreturn)) void space(u32 slot, int mail) {
   if (sys(NR_mmap, MAIL, SLOT, 3, 0x11, mail, slot * SLOT) != (long)MAIL) die(10);
-  sys(NR_close, mail, 0, 0, 0, 0, 0);
+  if (sys(NR_close, mail, 0, 0, 0, 0, 0)) die(16);
+  if (sys(NR_mprotect, MAIL + OPS, ALTSTACK - OPS, 1 /* PROT_READ */, 0, 0, 0)) die(17);
   sys(NR_prctl, 1 /* PR_SET_PDEATHSIG */, 9, 0, 0, 0, 0);
   // The guest is not told of pointer authentication: its hint-space instructions do nothing.
   sys(NR_prctl, 60 /* PR_PAC_SET_ENABLED_KEYS */, 15, 0, 0, 0, 0);
@@ -126,16 +199,9 @@ static __attribute__((noreturn)) void space(u32 slot, int mail) {
   struct { void *h; u64 flags; const void *r; u64 mask; } sa = { on_signal, 4 | 0x08000000 | 0x04000000, restorer, ~0ul };
   static const u8 sigs[] = { 4 /* ILL */, 5 /* TRAP */, 7 /* BUS */, 8 /* FPE */, 11 /* SEGV */, 23 /* URG */, 31 /* SYS */ };
   for (u32 i = 0; i < sizeof sigs; i++) if (sys(NR_sigaction, sigs[i], (long)&sa, 0, 8, 0, 0)) die(13);
-  // System calls only from this program's code, and only those the handler makes.
-  const u32 hi = BASE >> 32, lo = (u32)BASE, end = (u32)MAIL;
-  struct filter f[] = {
-    ST(0x20, 4), J(0x15, 0xc00000b7, 1, 0), ST(0x06, 0x80000000), // AUDIT_ARCH_AARCH64, or killed
-    ST(0x20, 12), J(0x15, hi, 0, 8),
-    ST(0x20, 8), J(0x35, lo, 0, 6), J(0x35, end, 5, 0),
-    ST(0x20, 0), J(0x15, NR_mmap, 4, 0), J(0x15, NR_munmap, 3, 0), J(0x15, NR_futex, 2, 0), J(0x15, NR_sigreturn, 1, 0),
-    ST(0x06, 0x00030000), // SECCOMP_RET_TRAP
-    ST(0x06, 0x7fff0000) }; // SECCOMP_RET_ALLOW
-  struct { u16 n; struct filter *f; } prog = { sizeof f / sizeof *f, f };
+  static struct prog p;
+  rules(&p);
+  struct { u16 n; struct filter *f; } prog = { p.n, p.f };
   if (sys(NR_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0, 0)) die(14);
   if (sys(NR_prctl, 22 /* PR_SET_SECCOMP */, 2, (long)&prog, 0, 0, 0)) die(15);
   // The first stop: DirectCpu gets a signal frame to put the guest's registers in.
@@ -147,6 +213,11 @@ static __attribute__((noreturn, used)) void start(int ram_fd, int mail) {
   ram = ram_fd;
   struct mail *m = M;
   if (sys(NR_mmap, MAIL, SLOT, 3, 0x11, mail, 0) != (long)MAIL) die(20);
+  // No file of cslinux's but the two it gave: not its standard streams either.
+  int lo = ram_fd < mail ? ram_fd : mail, hi = ram_fd < mail ? mail : ram_fd;
+  if (lo > 0) sys(NR_close_range, 0, lo - 1, 0, 0, 0, 0);
+  if (hi > lo + 1) sys(NR_close_range, lo + 1, hi - 1, 0, 0, 0, 0);
+  if (sys(NR_close_range, hi + 1, ~0u, 0, 0, 0, 0)) die(22);
   if (unmap_all()) die(21); // a host with fewer address bits
   sys(NR_prctl, 1, 9, 0, 0, 0, 0);
   struct { u64 h, flags, r, mask; } ign = { 1 /* SIG_IGN: no zombies */, 0, 0, 0 };
