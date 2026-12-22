@@ -90,6 +90,12 @@ public sealed unsafe partial class Machine : IDisposable
         // Side-effect-free config checks come before anything is opened or joined: a constructor
         // that throws is never Disposed, so a check that fired after StartNetwork used to leave the
         // half-made machine on its network (no instance to Leave with).
+        if (_config.DisplayVncPort is { } vnc)
+        {
+            if (_config.Display is null) throw new ArgumentException("MachineConfig.DisplayVncPort needs a Display");
+            if (_config.Deterministic) throw new ArgumentException("MachineConfig.DisplayVncPort: a connection from the host is not deterministic");
+            if (vnc is <= 0 or > 65535) throw new ArgumentException($"MachineConfig.DisplayVncPort: {vnc} is no port");
+        }
         if (_config.Gpu && _config.Display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
         if (_config.Gl && _config.Display is null) throw new ArgumentException("MachineConfig.Gl needs a Display");
         if (_config.Va && !_config.Gpu) throw new ArgumentException("MachineConfig.Va needs Gpu");
@@ -301,6 +307,7 @@ public sealed unsafe partial class Machine : IDisposable
         // Mounts and host programs are put in place as soon as the guest is up.
         if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || _config.Network.Name is not null || resume) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
         _gl?.StartForwarder();
+        if (_config.DisplayVncPort is { } vnc) _ = Task.Run(() => GuestVnc.RunAsync(this, _display!, vnc));
         if (_det != null) StartDeterministic();
         // A deterministic guest takes no host timer's work (its interrupts would land at any time).
         else StartTrimTimer();
