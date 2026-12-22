@@ -39,7 +39,8 @@ internal sealed unsafe partial class HostDirFs
     // Information classes.
     private const uint FileBasicInformation = 4, FileRenameInformation = 10, FileLinkInformation = 11,
         FileDispositionInformation = 13, FileEndOfFileInformation = 20, FileAttributeTagInformation = 35,
-        FileNetworkOpenInformation = 34, FileFullDirectoryInformation = 2, FileDispositionInformationEx = 64;
+        FileNetworkOpenInformation = 34, FileFullDirectoryInformation = 2, FileDispositionInformationEx = 64,
+        FileRenameInformationEx = 65;
 
     // NtQueryDirectoryFileEx query flags.
     private const uint SL_RESTART_SCAN = 0x00000001;
@@ -464,23 +465,6 @@ internal sealed unsafe partial class HostDirFs
         if (st != STATUS_SUCCESS) throw WinErr(st);
     }
 
-    // Temporary: write to the real OS stderr (bypasses xUnit's Console.Error capture) so a diagnostic
-    // reaches the CI log.
-    private static void WinDiag(string line)
-    {
-        var bytes = System.Text.Encoding.UTF8.GetBytes(line + "\n");
-        using var se = Console.OpenStandardError();
-        se.Write(bytes, 0, bytes.Length);
-        se.Flush();
-    }
-
-    // Whether two share paths share a parent directory (so a rename stays in place).
-    private static bool WinSameDir(string a, string b)
-    {
-        static string Parent(string p) { int i = p.LastIndexOf('/'); return i <= 0 ? "/" : p[..i]; }
-        return Parent(a) == Parent(b);
-    }
-
     private void WinRename(string from, string to)
     {
         nint fromDir = WinParent(from, out var fromName);
@@ -492,17 +476,11 @@ internal sealed unsafe partial class HostDirFs
                 nint h = INVALID_HANDLE_VALUE;
                 try
                 {
-                    int st = NtOpenAt(fromDir, fromName, DELETE | SYNCHRONIZE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT, FILE_ATTRIBUTE_NORMAL, out h);
-                    if (st != STATUS_SUCCESS)
-                    {
-                        if (WinErrno(st) == P9Errno.EIO) WinDiag($"[hostdir-diag] rename-open from={from} status=0x{(uint)st:X8}");
-                        throw WinErr(st);
-                    }
-                    // A rename within the same directory passes no RootDirectory handle, just the new leaf
-                    // name: FILE_RENAME_INFORMATION renames in place. A directory source rejects a
-                    // same-directory rename that still names its own parent as RootDirectory.
-                    nint root = WinSameDir(from, to) ? 0 : toDir;
-                    WinRenameOrLink(h, root, toName, FileRenameInformation);
+                    int st = NtOpenAt(fromDir, fromName, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT, FILE_ATTRIBUTE_NORMAL, out h);
+                    if (st != STATUS_SUCCESS) throw WinErr(st);
+                    // The destination leaf is resolved relative to its parent directory handle, so the
+                    // rename never leaves the share even if an intermediate component is swapped.
+                    WinRenameOrLink(h, toDir, toName, FileRenameInformation);
                 }
                 finally { if (h != INVALID_HANDLE_VALUE) NtClose(h); }
             }
@@ -536,24 +514,44 @@ internal sealed unsafe partial class HostDirFs
     // RootDirectory; uint FileNameLength; WCHAR FileName[] }. Rename replaces; link never does.
     private void WinRenameOrLink(nint h, nint toDir, string toName, uint infoClass)
     {
-        bool replace = infoClass == FileRenameInformation;
+        bool rename = infoClass == FileRenameInformation;
         int nameBytes = toName.Length * 2;
-        int size = 20 + nameBytes; // 1 + 3 pad + 8 (RootDirectory) + 4 (FileNameLength) + name; 8-aligned
+        // Both FILE_RENAME_INFORMATION and FILE_RENAME_INFORMATION_EX (and FILE_LINK_INFORMATION) share
+        // the same layout past offset 0: RootDirectory@8, FileNameLength@16, FileName@20. The first
+        // field is a BOOLEAN ReplaceIfExists for the legacy classes and a ULONG Flags for the Ex class.
+        int size = 20 + nameBytes;
         byte* b = stackalloc byte[size];
         var span = new Span<byte>(b, size);
         span.Clear();
-        b[0] = (byte)(replace ? 1 : 0);
         *(nint*)(b + 8) = toDir;
         BinaryPrimitives.WriteUInt32LittleEndian(span[16..], (uint)nameBytes);
         System.Text.Encoding.Unicode.GetBytes(toName, span[20..]);
-        int st = NtSetInformationFile(h, out _, b, (uint)size, infoClass);
+        int st;
+        if (rename)
+        {
+            // Prefer the POSIX-semantics rename, which renames a directory in place (the legacy
+            // FileRenameInformation returns STATUS_ACCESS_DENIED / an unmapped status for a directory on
+            // some volumes); fall back to the legacy class where the volume does not support the Ex form,
+            // mirroring WinDeleteHandle.
+            const uint FILE_RENAME_REPLACE_IF_EXISTS = 0x1, FILE_RENAME_POSIX_SEMANTICS = 0x2;
+            BinaryPrimitives.WriteUInt32LittleEndian(span, FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS);
+            st = NtSetInformationFile(h, out _, b, (uint)size, FileRenameInformationEx);
+            if ((uint)st is 0xC00000BB or 0xC0000003 or 0xC0000008 or 0xC000000D) // not supported / invalid info / invalid handle-class / invalid parameter (e.g. non-NTFS)
+            {
+                span[..4].Clear();
+                b[0] = 1; // ReplaceIfExists
+                st = NtSetInformationFile(h, out _, b, (uint)size, FileRenameInformation);
+            }
+        }
+        else
+        {
+            b[0] = 0; // a link never replaces an existing name
+            st = NtSetInformationFile(h, out _, b, (uint)size, FileLinkInformation);
+        }
         if (st != STATUS_SUCCESS)
         {
-            // A rename onto a name whose type differs is EISDIR/ENOTDIR as on Linux; link onto an
-            // existing name is EEXIST.
-            if (!replace && (uint)st == 0xC0000035) throw P9Errno.EEXIST.Ex();
-            if (WinErrno(st) == P9Errno.EIO)
-                WinDiag($"[hostdir-diag] {(replace ? "rename" : "link")} toName={toName} rootDir={(toDir == 0 ? "null" : "handle")} status=0x{(uint)st:X8}");
+            // Link onto an existing name is EEXIST, as on Linux.
+            if (!rename && (uint)st == 0xC0000035) throw P9Errno.EEXIST.Ex();
             throw WinErr(st);
         }
     }
