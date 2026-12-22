@@ -359,14 +359,21 @@ internal sealed unsafe class DirectCpu
     // ---- new address spaces: the block JIT --------------------------------------------
 
     /// <summary>
-    /// How long an address space runs on the block JIT before it gets a process, in microseconds. A process
-    /// costs its start and a hand-over for each page the program touches first; a small program is over by then.
+    /// How long a new address space may run on the block JIT, in microseconds. A process costs its start
+    /// and a hand-over for each page the program touches first; a small program is over by then.
     /// </summary>
     private const int JitUs = 2000;
+    /// <summary>
+    /// What a hand-over for a system call and for a fault costs a process, in nanoseconds: each such event
+    /// on the JIT adds that much to the time the address space may stay, up to MostUs in all. One that
+    /// mostly asks the kernel (a shell that starts programs) has nothing to gain from a process, and one
+    /// long run (a pause of the host's) does not send it there.
+    /// </summary>
+    private const int SyscallNs = 4000, FaultNs = 40_000, MostUs = 10_000;
 
     /// <summary>The block JIT's kw_run, or null: then all runs in processes. One CPU only: a CPU's JIT is not told of code another CPU's process changes.</summary>
     private FuncRef? _jit;
-    /// <summary>The time each address space (by its page table) has run on the JIT; long.MaxValue: it runs in a process now.</summary>
+    /// <summary>The time each address space (by its page table) has left on the JIT, in nanoseconds; 0: it runs in a process now.</summary>
     private readonly Dictionary<ulong, long> _onJit = [];
     /// <summary>A process ran last, not the JIT.</summary>
     private bool _inProcess;
@@ -379,8 +386,9 @@ internal sealed unsafe class DirectCpu
     private bool OnJit(ulong cpu, ulong regs, out uint ev)
     {
         ev = 0;
-        ref long used = ref CollectionsMarshal.GetValueRefOrAddDefault(_onJit, Le64(cpu + CpuPgd), out _);
-        if (used == long.MaxValue)
+        ref long left = ref CollectionsMarshal.GetValueRefOrAddDefault(_onJit, Le64(cpu + CpuPgd), out bool known);
+        if (!known) left = JitUs * 1000;
+        if (left == 0)
         {
             _inProcess = true;
             return false;
@@ -394,12 +402,12 @@ internal sealed unsafe class DirectCpu
         ev = (uint)((delegate*<object, long, long, int>)_jit!.Fn)(_jit.Instance, (long)cpu, (long)regs);
         long took = Stopwatch.GetTimestamp() - start;
         _jitTime += took;
-        used += took;
-        if (ev == EvSyscall && Exits(regs)) used = 0;
-        else if (used >= JitUs * Stopwatch.Frequency / 1_000_000)
+        if (ev == EvSyscall && Exits(regs)) left = JitUs * 1000;
+        else
         {
-            used = long.MaxValue;
-            _moved++;
+            long events = ev == EvFault ? FaultNs : SyscallNs;
+            left = Math.Clamp(left + events - (long)(took * (1_000_000_000.0 / Stopwatch.Frequency)), 0, MostUs * 1000);
+            if (left == 0) _moved++;
         }
         return true;
     }
@@ -494,7 +502,7 @@ internal sealed unsafe class DirectCpu
                 _syscalls++;
                 _lastFaultPc = ulong.MaxValue;
                 TakeRegs(sp, g);
-                if (_jit != null && Exits(regs)) _onJit[sp.Pgd] = 0;
+                if (_jit != null && Exits(regs)) _onJit[sp.Pgd] = JitUs * 1000;
                 return Event(cpu, EvSyscall, left);
             }
             ulong esr = 0, far = Block.A64.Untag(*(ulong*)(uc + UcFault));
