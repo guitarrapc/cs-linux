@@ -139,7 +139,9 @@ public sealed class OciCacheTests : OciTestBase
     {
         var opts = NewOptions();
         string path = LayoutOf(Dir, Small("damaged"));
-        Load(path, opts);
+        // Populate the cache, then release the image so its backing file is no longer held open:
+        // on Windows a mapped cache file could not be overwritten to damage it.
+        OciImage.Load(path, opts).Dispose();
         var images = OciImage.List(opts);
         Assert.Single(images);
         System.IO.File.WriteAllText(CachedFile(opts, images[0].Id), "damaged");
