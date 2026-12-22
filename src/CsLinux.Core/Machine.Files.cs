@@ -121,8 +121,34 @@ public sealed partial class Machine
                 p.CloseStdin();
             }
         }, CancellationToken.None);
-        // The program's output is read without holding threads while it runs.
-        var output = p.Stdout.CopyToAsync(stdout ?? Stream.Null);
+        // The program's output is read without holding threads while it runs. A destination that
+        // fails to be written (a full disk, a broken network stream) must not wedge the transfer:
+        // if the output simply stopped being read, the 256 KiB receive buffer would fill, the
+        // receive loop would stall delivering the exit frame, and the wait on Exited below would
+        // wait for the token alone and lose the real error. So on a write failure the program is
+        // hung up at once and its output is drained to nowhere until it ends, so the exit frame
+        // still arrives; the destination's error is the one reported. This mirrors go-linux's
+        // Cmd.copy and Machine.Exec's over-budget handling.
+        var dst = stdout ?? Stream.Null;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? outputFailed = null;
+        var output = Task.Run(async () =>
+        {
+            var buf = new byte[81920];
+            int n;
+            while ((n = await p.Stdout.ReadAsync(buf).ConfigureAwait(false)) > 0)
+            {
+                if (outputFailed is not null) continue; // keep draining so the guest is not stuck
+                try
+                {
+                    await dst.WriteAsync(buf.AsMemory(0, n)).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    outputFailed = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+                    Kill(p);
+                }
+            }
+        }, CancellationToken.None);
         var error = new StreamReader(p.Stderr).ReadToEndAsync();
         GuestExitStatus status;
         try
@@ -135,6 +161,7 @@ public sealed partial class Machine
         }
         await Task.WhenAll(input, output).ConfigureAwait(false);
         sourceFailed?.Throw();
+        outputFailed?.Throw();
         string stderr = (await error.ConfigureAwait(false)).Trim();
         if (status.ExitCode != 0 || status.Signal != 0)
             throw MapError(new GuestCommandException(operation, status.Signal != 0 ? 128 + status.Signal : status.ExitCode, stderr));
