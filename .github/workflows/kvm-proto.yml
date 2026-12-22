@@ -93,10 +93,11 @@ jobs:
           dotnet publish "$RUNNER_TEMP/Rulidot/src/Rulidot.Containers.Cli" -c Release -r linux-x64 -p:RulidotAot=true -o "$RUNNER_TEMP/rulic"
       - name: Which runs in KVM
         run: |
+          set +e
           R=$RUNNER_TEMP/rulic/rulic
           # Watch for VMs: KVM's debugfs has a directory per VM while it lives; and vCPU file descriptors.
-          watch() { : > vms.txt; while :; do sudo sh -c 'ls /sys/kernel/debug/kvm 2>/dev/null | grep -E "^[0-9]+-"' >> vms.txt; sudo sh -c 'ls -l /proc/*/fd 2>/dev/null | grep -c "kvm-vcpu"' >> vcpus.txt; sleep 0.2; done; }
-          run() { : > vcpus.txt; watch & w=$!; s=$(date +%s.%N); env "$@" $R run --rm -m 2048m mcr.microsoft.com/dotnet/sdk:11.0 sh -c "$cmd" >out.txt 2>err.txt; rc=$?; e=$(date +%s.%N); kill $w; wait $w 2>/dev/null
+          watch() { : > vms.txt; while :; do sudo sh -c 'ls /sys/kernel/debug/kvm 2>/dev/null | grep -E "^[0-9]+-" || true' >> vms.txt; sudo sh -c 'ls -l /proc/*/fd 2>/dev/null | grep -c "kvm-vcpu"' >> vcpus.txt; sleep 0.2; done; }
+          run() { : > vcpus.txt; watch & w=$!; s=$(date +%s.%N); env "$@" $R run --rm -m 2048m mcr.microsoft.com/dotnet/sdk:11.0 sh -c "$cmd" >out.txt 2>err.txt; rc=$?; e=$(date +%s.%N); kill $w 2>/dev/null; wait $w 2>/dev/null
             echo "== $* rc=$rc wall $(echo "$e - $s" | bc) vms seen: $(sort -u vms.txt | wc -l) max vcpu fds: $(sort -n vcpus.txt | tail -1)"; tail -3 out.txt; grep -i -m5 -E "hypervisor|kvm|virtual machine|machine" err.txt || true; }
           cmd='dotnet --version'
           run X=pull
