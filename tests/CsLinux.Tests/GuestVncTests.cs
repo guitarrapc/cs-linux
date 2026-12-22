@@ -126,6 +126,7 @@ public sealed class GuestVncTests
     [InlineData(3, 0, 2, 1, 0)] // past the right edge
     [InlineData(0, 2, 1, 1, 0)] // below the picture
     [InlineData(0, 0, 65535, 65535, -223)] // 16 GiB of picture
+    [InlineData(0, 0, 8192, 8192, -223)] // 256 MiB of picture
     [InlineData(0, 0, 1, 1, 7)] // an encoding nobody offered
     public async Task AServerThatBreaksTheProtocolIsLeft(int x, int y, int w, int h, int encoding)
     {
@@ -137,6 +138,51 @@ public sealed class GuestVncTests
         await server.WriteAsync(Rectangle(x, y, w, h, encoding), cts.Token);
         await Assert.ThrowsAsync<InvalidDataException>(() => session);
         Assert.Null(m.Display!.Mode);
+    }
+
+    [Fact]
+    public async Task ANewSizeEndsAnUpdate()
+    {
+        using var m = NotStarted();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var (client, server) = Pair();
+        var session = GuestVnc.ServeAsync(client, m.Display!, cts.Token);
+        await Greet(server, 4, 2, cts.Token);
+        // Two rectangles, each a new size.
+        byte[] first = Rectangle(0, 0, 64, 64, -223), second = Rectangle(0, 0, 128, 128, -223)[4..];
+        first[3] = 2;
+        await server.WriteAsync(first.Concat(second).ToArray(), cts.Token);
+        await Assert.ThrowsAsync<InvalidDataException>(() => session);
+    }
+
+    [Fact]
+    public async Task NewSizesTakeTheirTime()
+    {
+        using var m = NotStarted();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = cts.Token;
+        var (client, server) = Pair();
+        var session = GuestVnc.ServeAsync(client, m.Display!, ct);
+        await Greet(server, 1024, 1024, ct);
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (int i = 0; i < 10; i++)
+        {
+            int side = i % 2 == 0 ? 1000 : 1024;
+            await server.WriteAsync(Rectangle(0, 0, side, side, -223), ct);
+            Assert.Equal(Request(false, side, side), await Take(server, 10, ct));
+        }
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(start) > TimeSpan.FromMilliseconds(800));
+
+        // The smaller picture is all of what is read, and starts black.
+        await server.WriteAsync(Rectangle(0, 0, 1, 1, 0, 1, 2, 3, 0), ct);
+        Assert.Equal(Request(true, 1024, 1024), await Take(server, 10, ct));
+        await server.WriteAsync(Rectangle(0, 0, 2, 1, -223), ct);
+        Assert.Equal(Request(false, 2, 1), await Take(server, 10, ct));
+        var frame = new byte[8];
+        Assert.Equal(new DisplayMode(2, 1, 8, false), m.Display!.ReadFrame(frame));
+        Assert.Equal(new byte[8], frame);
+        server.Dispose();
+        await Assert.ThrowsAnyAsync<Exception>(() => session);
     }
 
     [Fact]
