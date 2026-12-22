@@ -83,6 +83,8 @@ public class EngineLifecycleTests
         await d.Start(ended);
         Assert.Equal(6, await d.Wait(ended));
         waiting = await d.Begin("POST", $"/containers/{ended}/wait?condition=removed");
+        // The connection ends with this answer, and says so: a client must not send its next request there.
+        Assert.True(waiting.Headers.ConnectionClose);
         await d.Ask("DELETE", $"/containers/{ended}");
         Assert.Equal(6, await TestDaemon.ExitCodeOf(waiting));
     }
