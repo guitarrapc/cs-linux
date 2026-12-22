@@ -17,7 +17,18 @@ namespace CsLinux.Jit.Block;
 /// </summary>
 internal sealed unsafe class KvmMachine : IDisposable
 {
-    public static readonly bool Requested = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_KVM") == "1";
+    public static readonly bool Requested = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_KVM") is "1" or "2";
+
+    /// <summary>
+    /// CSLINUX_BBJIT_KVM=2: guest memory through the machine's paging (the guest region) in place of
+    /// the TLB, where the processor has 5-level paging (guest addresses take 48 bits, the process's
+    /// own 47 more beside them).
+    /// </summary>
+    public static readonly bool RegionRequested = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_KVM") == "2";
+
+    /// <summary>Where guest memory starts in the machine (<see cref="StateLayout.VmBase"/>): the 17th of the PML5's entries.</summary>
+    public const ulong RegionBase = 1UL << 52;
+    private const int RegionSlot = (int)(RegionBase >> 48);
 
     private const nuint KvmCheckExtension = 0xae03, KvmEnableCap = 0x4068aea3;
     private const uint CapDisableExits = 143, DisablePause = 1 << 2;
@@ -30,7 +41,7 @@ internal sealed unsafe class KvmMachine : IDisposable
     // What each hand-over needs sits in the turn's own cache line (one line moves each way); a run's
     // state and code use the call arguments' places.
     private const int MTurn = 0, MKind = 8, MResult = 16, MFn = 24, MA0 = 32, MA1 = 40, MA2 = 48, MEntry = 56,
-        MState = MA0, MCode = MA1, MSleeping = 64, MVector = 128, MRip = 136, MErr = 144;
+        MState = MA0, MCode = MA1, MSleeping = 64, MFlush = 72, MVector = 128, MRip = 136, MErr = 144;
     private const long KindFinish = 1, KindCall = 2, KindFault = 3, KindFatal = 4;
 
     // The machine's own pages: code, mailbox, IDT and GDT in one block, its stack in another.
@@ -38,6 +49,25 @@ internal sealed unsafe class KvmMachine : IDisposable
     // Page tables: a pool at guest-physical 1 MiB; the process's memory at 4 GiB and up, 1 GiB a slot.
     private const ulong PoolGpa = 1 << 20, PoolSize = 64 << 20, ChunkBits = 30, FirstChunkGpa = 1UL << 32;
     private const ulong PtePresent = 1, PteWrite = 2;
+
+    /// <summary>Whether guest memory goes through the guest region (<see cref="RegionRequested"/> and 5-level paging).</summary>
+    public bool Region { get; private set; }
+
+    /// <summary>The guest region's fault (guest address, write): the host address of the guest page, 0 to have kwemu run the instruction.</summary>
+    public Func<ulong, bool, nint>? GuestFault { get; set; }
+
+    /// <summary>Where a fault in the guest region at a code address goes (<see cref="NativeCode.RegionExit"/>).</summary>
+    public Func<long, long>? RegionExit { get; set; }
+
+    // The guest region's tables: the PML5 (in region mode), the region's PML4 (0: none yet), the
+    // pool's pages free again, the region's pages in use, and the guest pages mapped writable by host page.
+    private ulong _pml5;
+    private readonly Stack<ulong> _freeTables = new();
+    private readonly List<ulong> _regionTables = [];
+    private readonly Dictionary<ulong, List<ulong>> _writers = [];
+    public long RegionFaults { get; private set; }
+    public long RegionExits { get; private set; }
+    public long Zaps { get; private set; }
 
     private readonly int _kvm, _vm, _vcpu;
     private readonly byte* _run;
@@ -143,6 +173,113 @@ internal sealed unsafe class KvmMachine : IDisposable
 
     private long _missCall, _helperCall, _loop;
 
+    /// <summary>Why the guest region is not used though asked for (null: it is, or was not asked for).</summary>
+    public string? RegionWhy { get; private set; }
+
+    /// <summary>A page of the pool for a table, zeroed: its guest-physical address (0 if the pool is full).</summary>
+    private ulong AllocTable()
+    {
+        ulong at;
+        if (_freeTables.Count > 0) at = _freeTables.Pop();
+        else
+        {
+            if (_poolUsed + 4096 > PoolSize) return 0;
+            at = PoolGpa + _poolUsed;
+            _poolUsed += 4096;
+        }
+        new Span<byte>(_pool + (at - PoolGpa), 4096).Clear();
+        return at;
+    }
+
+    private ulong* Table(ulong entry) => (ulong*)(_pool + ((entry & ~0xfffUL & ((1UL << 52) - 1)) - PoolGpa));
+
+    /// <summary>The guest region's entry of the guest page vpn (tables made if make), null if none.</summary>
+    private ulong* RegionPte(ulong vpn, bool make)
+    {
+        ulong* pml5 = (ulong*)(_pool + (_pml5 - PoolGpa));
+        if ((pml5[RegionSlot] & PtePresent) == 0)
+        {
+            if (!make) return null;
+            ulong t = AllocTable();
+            if (t == 0) return null;
+            _regionTables.Add(t);
+            pml5[RegionSlot] = t | PtePresent | PteWrite;
+        }
+        ulong* table = Table(pml5[RegionSlot]);
+        ulong va = vpn << 12;
+        for (int level = 3; level > 0; level--)
+        {
+            int i = (int)(va >> (12 + 9 * level) & 511);
+            if ((table[i] & PtePresent) == 0)
+            {
+                if (!make) return null;
+                ulong t = AllocTable();
+                if (t == 0) return null;
+                _regionTables.Add(t);
+                table[i] = t | PtePresent | PteWrite;
+            }
+            table = Table(table[i]);
+        }
+        return table + (vpn & 511);
+    }
+
+    /// <summary>Maps guest page vpn to the host's page (writable if write) in the guest region: false if it cannot.</summary>
+    private bool MapGuest(ulong vpn, ulong host, bool write)
+    {
+        ulong gpa = Gpa(host);
+        if (gpa == 0) return false;
+        ulong* pte = RegionPte(vpn, true);
+        if (pte == null)
+        {
+            // The pool is full: all of the region goes, and its pages come again as they are used.
+            ZapAll();
+            pte = RegionPte(vpn, true);
+            if (pte == null) return false;
+        }
+        *pte = gpa | PtePresent | (write ? PteWrite : 0);
+        if (write)
+        {
+            ulong page = host & ~0xfffUL;
+            if (!_writers.TryGetValue(page, out var list)) _writers[page] = list = [];
+            list.Add(vpn);
+        }
+        return true;
+    }
+
+    /// <summary>The guest region forgets guest page vpn (a flush of its mapping).</summary>
+    public void Unmap(ulong vpn)
+    {
+        if (!Region) return;
+        ulong* pte = RegionPte(vpn, false);
+        if (pte == null || *pte == 0) return;
+        *pte = 0;
+        _mail[MFlush / 8] = 1;
+    }
+
+    /// <summary>The guest pages mapped writable to the host's page lose their write permission (it now holds translated code).</summary>
+    public void Unwrite(ulong host)
+    {
+        if (!_writers.Remove(host & ~0xfffUL, out var list)) return;
+        foreach (ulong vpn in list)
+        {
+            ulong* pte = RegionPte(vpn, false);
+            if (pte != null) *pte &= ~PteWrite;
+        }
+        _mail[MFlush / 8] = 1;
+    }
+
+    /// <summary>The guest region forgets every guest page (a flush of all).</summary>
+    public void ZapAll()
+    {
+        if (!Region || _regionTables.Count == 0) return;
+        Zaps++;
+        ((ulong*)(_pool + (_pml5 - PoolGpa)))[RegionSlot] = 0;
+        foreach (ulong t in _regionTables) _freeTables.Push(t);
+        _regionTables.Clear();
+        _writers.Clear();
+        _mail[MFlush / 8] = 1;
+    }
+
     /// <summary>The machine's address of the call that hands miss (0) or helper (1) to the CPU's thread.</summary>
     public long CallAddress(int fn) => fn == 0 ? _missCall : _helperCall;
 
@@ -184,6 +321,14 @@ internal sealed unsafe class KvmMachine : IDisposable
         // Serializing (MOV to CR2): code made or linked since the last run is what runs.
         a.Byte(0x0f); a.Byte(0x20); a.Byte(0xd0); // mov rax, cr2
         a.Byte(0x0f); a.Byte(0x22); a.Byte(0xd0); // mov cr2, rax
+        // Entries the host changed since: the machine's TLB flushed (CR3 again).
+        int fresh = a.NewLabel();
+        a.AluImm(X64.Cmp, new Mem(R.Rcx, MFlush), 0);
+        a.J(CC.E, fresh);
+        a.StoreImm(new Mem(R.Rcx, MFlush), 0);
+        a.Byte(0x0f); a.Byte(0x20); a.Byte(0xd8); // mov rax, cr3
+        a.Byte(0x0f); a.Byte(0x22); a.Byte(0xd8); // mov cr3, rax
+        a.Bind(fresh);
         a.Load(R.Rdi, new Mem(R.Rcx, MState));
         a.Load(R.Rsi, new Mem(R.Rcx, MCode));
         a.Load(R.R11, new Mem(R.Rcx, MEntry));
@@ -210,6 +355,13 @@ internal sealed unsafe class KvmMachine : IDisposable
             Pause(a);
             a.AluImm(X64.Cmp, new Mem(R.R11, MTurn), 1);
             a.J(CC.NE, w);
+            int same = a.NewLabel();
+            a.AluImm(X64.Cmp, new Mem(R.R11, MFlush), 0);
+            a.J(CC.E, same);
+            a.StoreImm(new Mem(R.R11, MFlush), 0);
+            a.Byte(0x0f); a.Byte(0x20); a.Byte(0xd8); // mov rax, cr3
+            a.Byte(0x0f); a.Byte(0x22); a.Byte(0xd8); // mov cr3, rax
+            a.Bind(same);
             a.Load(R.Rax, new Mem(R.R11, MResult));
             a.Ret();
         }
@@ -224,12 +376,22 @@ internal sealed unsafe class KvmMachine : IDisposable
             a.Store(new Mem(R.Rcx, MA0), R.Rax);
             a.Load(R.Rax, new Mem(R.Rsp, 24)); // rip (above rcx, rax and the error code)
             a.Store(new Mem(R.Rcx, MRip), R.Rax);
+            a.Load(R.Rax, new Mem(R.Rsp, 16)); // the error code
+            a.Store(new Mem(R.Rcx, MA1), R.Rax);
             a.StoreImm(new Mem(R.Rcx, MKind), (int)KindFault);
             a.StoreImm(new Mem(R.Rcx, MTurn), 0);
             a.Bind(w);
             Pause(a);
             a.AluImm(X64.Cmp, new Mem(R.Rcx, MTurn), 1);
             a.J(CC.NE, w);
+            // A result: where the code goes on instead (the instruction's exit to kwemu).
+            int retry = a.NewLabel();
+            a.StoreImm(new Mem(R.Rcx, MFlush), 0);
+            a.Load(R.Rax, new Mem(R.Rcx, MResult));
+            a.Test(R.Rax, R.Rax);
+            a.J(CC.E, retry);
+            a.Store(new Mem(R.Rsp, 24), R.Rax);
+            a.Bind(retry);
             a.Byte(0x0f); a.Byte(0x20); a.Byte(0xd8); // mov rax, cr3
             a.Byte(0x0f); a.Byte(0x22); a.Byte(0xd8); // mov cr3, rax
             a.Pop(R.Rcx);
@@ -286,8 +448,25 @@ internal sealed unsafe class KvmMachine : IDisposable
         int n = 256;
         byte* cpuid = (byte*)NativeMemory.AllocZeroed((nuint)(8 + 40 * n));
         *(uint*)cpuid = (uint)n;
-        if (ioctl(_kvm, KvmGetSupportedCpuid, (nint)cpuid) == 0) ioctl(_vcpu, KvmSetCpuid2, (nint)cpuid);
+        bool la57 = false;
+        if (ioctl(_kvm, KvmGetSupportedCpuid, (nint)cpuid) == 0)
+        {
+            for (uint e = 0; e < *(uint*)cpuid; e++)
+            {
+                byte* entry = cpuid + 8 + 40 * e;
+                if (*(uint*)entry == 7 && *(uint*)(entry + 4) == 0) la57 = (*(uint*)(entry + 20) >> 16 & 1) != 0;
+            }
+            ioctl(_vcpu, KvmSetCpuid2, (nint)cpuid);
+        }
         NativeMemory.Free(cpuid);
+        if (RegionRequested && !la57) RegionWhy = "no 5-level paging in the machine: guest memory through the TLB";
+        if (RegionRequested && la57)
+        {
+            // 5-level paging: the PML5's first entry the process's PML4, the region's made as faults come.
+            _pml5 = AllocTable();
+            ((ulong*)(_pool + (_pml5 - PoolGpa)))[0] = PoolGpa | PtePresent | PteWrite;
+            Region = true;
+        }
         byte* sregs = stackalloc byte[312];
         if (ioctl(_vcpu, KvmGetSregs, (nint)sregs) < 0) { why = "KVM: KVM_GET_SREGS"; return false; }
         Segment(sregs + 0, 8, 11, l: true); // cs
@@ -297,8 +476,8 @@ internal sealed unsafe class KvmMachine : IDisposable
         *(ulong*)(sregs + 208) = (ulong)_own + IdtAt;
         *(ushort*)(sregs + 216) = 32 * 16 - 1;
         *(ulong*)(sregs + 224) = 0x80000001 | 0x2 | 0x10 | 0x20 | 0x10000; // PG PE MP ET NE WP
-        *(ulong*)(sregs + 240) = PoolGpa;                                      // CR3: the PML4
-        *(ulong*)(sregs + 248) = 0x20 | 0x200 | 0x400 | 0x40000;              // PAE OSFXSR OSXMMEXCPT OSXSAVE
+        *(ulong*)(sregs + 240) = Region ? _pml5 : PoolGpa;                     // CR3: the PML5 or the PML4
+        *(ulong*)(sregs + 248) = 0x20 | 0x200 | 0x400 | 0x40000 | (Region ? 0x1000UL : 0); // PAE OSFXSR OSXMMEXCPT OSXSAVE (LA57)
         *(ulong*)(sregs + 264) = 0x500;                                        // EFER LME LMA
         if (ioctl(_vcpu, KvmSetSregs, (nint)sregs) < 0) { why = $"KVM: KVM_SET_SREGS (errno {Marshal.GetLastPInvokeError()})"; return false; }
         // XCR0: x87, SSE and AVX state (the host's code uses VEX forms).
@@ -433,9 +612,27 @@ internal sealed unsafe class KvmMachine : IDisposable
                         ? _miss((nint)m[MA0 / 8], (ulong)m[MA1 / 8], (int)m[MA2 / 8])
                         : _helper((nint)m[MA0 / 8], (uint)m[MA1 / 8], (int)m[MA2 / 8]);
                     break;
+                case KindFault when Region && (ulong)m[MA0 / 8] - RegionBase < (1UL << 48) + 4096:
+                {
+                    RegionFaults++;
+                    ulong va = (ulong)m[MA0 / 8] - RegionBase;
+                    bool write = (m[MA1 / 8] & 2) != 0;
+                    nint host = GuestFault!(va, write);
+                    if (host != 0 && MapGuest(va >> 12, (ulong)host, write))
+                    {
+                        m[MResult / 8] = 0;
+                        break;
+                    }
+                    long rip = m[MRip / 8], to = RegionExit!(rip);
+                    if (to == 0) Fail($"bbjit kvm: guest region fault at {va:x} (rip {rip:x}) outside translated code's accesses");
+                    RegionExits++;
+                    m[MResult / 8] = to;
+                    break;
+                }
                 case KindFault:
                 {
                     Faults++;
+                    m[MResult / 8] = 0;
                     ulong va = (ulong)m[MA0 / 8];
                     if (!MapPage(va))
                         Fail($"bbjit kvm: page fault at {va:x} (rip {(ulong)m[MRip / 8]:x}) on a page the process has not mapped");
@@ -490,7 +687,7 @@ internal sealed unsafe class KvmMachine : IDisposable
         }
     }
 
-    public string Stats => $"kvm{(_noPause ? "" : " (pause exits)")} runs {Runs} faults {Faults} calls {Calls} (misses {Misses}) wakes {Wakes} halts {Halts} slots {_nextSlot - 1} tables {_poolUsed / 4096}"
+    public string Stats => $"kvm{(_noPause ? "" : " (pause exits)")}{(Region ? $" region faults {RegionFaults} to kwemu {RegionExits} zaps {Zaps}" : "")} runs {Runs} faults {Faults} calls {Calls} (misses {Misses}) wakes {Wakes} halts {Halts} slots {_nextSlot - 1} tables {_poolUsed / 4096}"
         + $" run {_runTicks * 1000 / Stopwatch.Frequency} ms (host side {_hostTicks * 1000 / Stopwatch.Frequency} ms)";
 
     public void Dispose()

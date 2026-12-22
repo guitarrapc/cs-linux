@@ -408,7 +408,15 @@ internal sealed unsafe partial class BlockCpu
             else if (KvmMachine.Requested && OpenKvm() is { } kvm)
             {
                 _kvm = kvm;
-                _nc = new NativeCode(kvm.CallAddress(0), kvm.CallAddress(1));
+                _nc = new NativeCode(kvm.CallAddress(0), kvm.CallAddress(1)) { GuestRegion = kvm.Region };
+                if (kvm.RegionWhy != null && Interlocked.Exchange(ref s_kvmTold, 1) == 0) Console.Error.WriteLine($"bbjit: {kvm.RegionWhy}");
+                if (kvm.Region)
+                {
+                    *(ulong*)(_s + L.VmBase) = KvmMachine.RegionBase;
+                    var nc = _nc;
+                    kvm.GuestFault = RegionFill;
+                    kvm.RegionExit = nc.RegionExit;
+                }
             }
             else _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
             {
@@ -975,6 +983,20 @@ internal sealed unsafe partial class BlockCpu
         return (nint)(_base + lin + (va & 0xfff));
     }
 
+    /// <summary>
+    /// A fault in the KVM machine's guest region (<see cref="KvmMachine.Region"/>): the host address of
+    /// the guest page as the TLB now has it (<see cref="Fill"/>), which the machine maps; 0 where the
+    /// TLB took no entry for it (kwemu runs the instruction then, as it would on a miss).
+    /// </summary>
+    private nint RegionFill(ulong va, bool write)
+    {
+        nint at = Fill(va, 1, write);
+        if (at == 0) return 0;
+        ulong vpn = va >> 12;
+        ulong* e = (ulong*)(_s + L.Tlb + (int)(vpn & (L.TlbSets - 1)) * L.TlbEntry + (write ? 16 : 0));
+        return e[0] == vpn && e[1] == ((ulong)at & ~0xfffUL) ? (nint)e[1] : 0;
+    }
+
     private void SetTlb(ulong vpn, ulong page, bool write)
     {
         int set = (int)(vpn & (L.TlbSets - 1)), h = write ? 16 : 0;
@@ -1014,6 +1036,7 @@ internal sealed unsafe partial class BlockCpu
 
     private void ClearTlb()
     {
+        _kvm?.ZapAll();
         for (int i = 0; i < L.TlbSets; i++) ClearSet(i);
         _filled.Clear();
         Array.Clear(_filledBits);
@@ -1242,6 +1265,7 @@ internal sealed unsafe partial class BlockCpu
                 if (e[0] == vpn) (e[0], e[1]) = (InvalidTag, 0);
                 if (e[2] == vpn) (e[2], e[3]) = (InvalidTag, 0);
             }
+            _kvm?.Unmap(vpn);
             if (vpn == last) break;
         }
         // The blocks of a page whose mapping changed are checked again before they run (Lookup): one
@@ -1333,6 +1357,7 @@ internal sealed unsafe partial class BlockCpu
         bits &= ~(1UL << (int)(n % 64));
         DropStack();
         ulong host = (ulong)_base + lin;
+        _kvm?.Unwrite(host);
         foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
         {
             for (int i = 0; i < L.TlbSets; i++)

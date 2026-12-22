@@ -46,33 +46,24 @@ jobs:
           name: cslinux-kvm
           path: out-aot/cslinux
           retention-days: 3
-      - name: sha256sum in the machine
+      - name: Programs in the machine (guest region, KVM=2)
         run: |
-          out=$(head -c 1000000 /dev/zero | CSLINUX_BBJIT_KVM=1 CSLINUX_BBJIT_TRACE=1 out-aot/cslinux --jit=block --timeout 300 -- sha256sum 2>trace.txt) || true
-          echo "$out"
-          grep -E "kvm|bbjit kvm|guest instructions" trace.txt | tail -5
-          [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ]
-      - name: Shell loop and SDK, off and on
-        run: |
-          t() { s=$(date +%s.%N); "$@" >/dev/null 2>err.txt; rc=$?; e=$(date +%s.%N); echo "rc=$rc $(echo "$e - $s" | bc)"; grep -m3 -E "kvm|rror" err.txt || true; }
-          loop='i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done'
-          for r in 1 2; do
-            echo "loop off: $(t out-aot/cslinux --jit=block -- sh -c "$loop")"
-            echo "loop on:  $(CSLINUX_BBJIT_KVM=1 t out-aot/cslinux --jit=block -- sh -c "$loop")"
+          for mode in 1 2; do
+            out=$(head -c 1000000 /dev/zero | CSLINUX_BBJIT_KVM=$mode CSLINUX_BBJIT_TRACE=1 out-aot/cslinux --jit=block --timeout 300 -- sha256sum 2>trace.txt) || true
+            echo "KVM=$mode sha: $out"; grep -E "^bbjit: (x64 code|no 5|KVM)" trace.txt | tail -2
+            [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ]
           done
-          sdk='cd /tmp && export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 && dotnet new console -o a && dotnet build a'
+          gz='head -c 3000000 /dev/urandom > /tmp/r && gzip -c /tmp/r | gzip -dc | cmp - /tmp/r && echo gzip-ok'
+          CSLINUX_BBJIT_KVM=2 out-aot/cslinux --jit=block --timeout 300 -- sh -c "$gz"
+          CSLINUX_BBJIT_KVM=2 out-aot/cslinux --jit=block --timeout 300 -- sh -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i'
+      - name: SDK off, KVM=1, KVM=2
+        run: |
+          sdk='cd /tmp && export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 && rm -rf b && dotnet new console -o b && dotnet build b && dotnet run --project b'
           out-aot/cslinux --jit=block --image mcr.microsoft.com/dotnet/sdk:11.0 -m 2048 -c 'dotnet --version'
-          for r in 1 2; do
-            echo "sdk off: $(t out-aot/cslinux --jit=block --image mcr.microsoft.com/dotnet/sdk:11.0 -m 2048 -c "$sdk")"
-            echo "sdk on:  $(CSLINUX_BBJIT_KVM=1 t out-aot/cslinux --jit=block --image mcr.microsoft.com/dotnet/sdk:11.0 -m 2048 -c "$sdk")"
-          done
-      - name: SDK traced, off and on, pause exits, fewer workers
-        run: |
-          sdk='cd /tmp && export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 && rm -rf b && dotnet new console -o b && dotnet build b'
-          run() { s=$(date +%s.%N); env "$@" CSLINUX_BBJIT_TRACE=1 out-aot/cslinux --jit=block --image mcr.microsoft.com/dotnet/sdk:11.0 -m 2048 -c "$sdk" >/dev/null 2>trace.txt || true; e=$(date +%s.%N)
-            echo "== $* wall $(echo "$e - $s" | bc)"; grep -E "^bbjit: x64 code" trace.txt | tail -1 | sed 's/.*translated/translated/'; }
+          run() { s=$(date +%s.%N); env "$@" CSLINUX_BBJIT_TRACE=1 /usr/bin/time -f "cpu %U %S" out-aot/cslinux --jit=block --image mcr.microsoft.com/dotnet/sdk:11.0 -m 2048 -c "$sdk" >out.txt 2>trace.txt || true; e=$(date +%s.%N)
+            echo "== $* wall $(echo "$e - $s" | bc) $(grep -c 'Hello, World' out.txt) hello"; grep -E "^cpu|^bbjit: x64 code|^bbjit: (no 5|kvm)" trace.txt | tail -3 | sed 's/.*translated/translated/'; }
           for r in 1 2 3; do
             run X=off
             run CSLINUX_BBJIT_KVM=1
+            run CSLINUX_BBJIT_KVM=2
           done
-          grep /proc/cpuinfo -m1 -e "model name"; nproc

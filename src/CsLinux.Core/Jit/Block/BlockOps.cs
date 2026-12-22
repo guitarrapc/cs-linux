@@ -92,6 +92,12 @@ internal static class StateLayout
     public const int LoopSink = LoopZero + 8;
     /// <summary>The interpreter's form its run of instructions not counted yet starts at.</summary>
     public const int LoopSeg = LoopSink + 8;
+    /// <summary>
+    /// Where guest memory starts in the KVM machine's address space (<see cref="KvmMachine"/>, guest
+    /// region mode): the translated code reaches guest address va at this plus va, through the
+    /// machine's page tables (0 without the machine).
+    /// </summary>
+    public const int VmBase = LoopSeg + 8;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed

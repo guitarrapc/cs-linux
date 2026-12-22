@@ -136,9 +136,16 @@ internal sealed partial class NativeEmitter
     /// <summary>What the block being emitted took from the budget at its start (<see cref="BudgetCharges"/>): 0, none, and none to give back.</summary>
     private int _charge;
 
+    /// <summary>Guest memory through the KVM machine's guest region (<see cref="NativeCode.GuestRegion"/>), not the TLB.</summary>
+    private readonly bool _region;
+
+    /// <summary>Where a fault in the guest region goes (<see cref="RegionAccess"/>): the code's offset from which on, the exit's label.</summary>
+    private readonly List<(int From, int Exit)> _regionExits = [];
+
     private NativeEmitter(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
     {
         _code = code;
+        _region = code.GuestRegion;
         _jump = jump;
         _blocks = blocks;
         _a = code.Assembler;
@@ -429,6 +436,7 @@ internal sealed partial class NativeEmitter
         stale = 0;
         if (code.X64Check is { } v)
         {
+            v.Region = code.GuestRegion;
             e._a.Resolve();
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             // Code that fails never runs: kwemu runs the region instead.
@@ -439,6 +447,7 @@ internal sealed partial class NativeEmitter
             lock (s_counted)
                 foreach (var (pc, counter, from, bytes) in e._pending) s_counted.Add((pc, counter, at + from, bytes));
         if (at != 0) code.AddSites(e._a, at, cold, e._sites);
+        if (at != 0 && e._region) code.AddRegionExits(e._a, at, cold, e._regionExits);
         stale = at == 0 ? 0 : (nint)e._a.RunAt(e._a.Offset(e._stale), at, cold);
         return at;
     }
@@ -452,6 +461,7 @@ internal sealed partial class NativeEmitter
         var e = new NativeEmitter(code, jump, blocks);
         e.EmitAll();
         e._a.Resolve();
+        code.X64Checker.Region = code.GuestRegion;
         return code.X64Checker.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump);
     }
 
@@ -2164,6 +2174,11 @@ internal sealed partial class NativeEmitter
     private void Access(int bytes, bool write, int bas = -1, int exit = -1, bool inRcx = false)
     {
         var a = _a;
+        if (_region)
+        {
+            RegionAccess(exit, inRcx);
+            return;
+        }
         if (bas >= 0)
         {
             // The page the base register's accesses last found first (one compare: the access lies in
@@ -2239,6 +2254,30 @@ internal sealed partial class NativeEmitter
         _cold.Add(new ColdPath(ColdKind.Miss, L1: miss, L2: hit, L3: exit, N: bytes | (write ? 1 << 16 : 0)));
     }
 
+    /// <summary>
+    /// <see cref="Access"/> in the KVM machine's guest region: rdx = the region's start, rcx = the
+    /// guest address (from rax, kept, or from rcx with inRcx, rax then the same), so that the access at
+    /// [rdx + rcx] goes through the machine's page tables, which map guest pages only. An address of
+    /// more than 48 bits leaves for kwemu (the walk of the guest's tables refuses those too); the
+    /// shifts make the bound plain to the checker. A fault on a page the machine has no entry for
+    /// asks the host (<see cref="KvmMachine"/>), which fills it as the TLB would, or sends the code to
+    /// the instruction's exit (<see cref="_regionExits"/>): nothing of the instruction has changed
+    /// the guest's state by then (<see cref="Plain"/>'s pairs, the SIMD write-back after the data).
+    /// </summary>
+    private void RegionAccess(int exit, bool inRcx)
+    {
+        var a = _a;
+        if (inRcx) a.Mov(R.Rax, R.Rcx);
+        else a.Mov(R.Rcx, R.Rax);
+        a.Shift(X64.Shl, R.Rcx, 16);
+        a.Shift(X64.Shr, R.Rcx, 16);
+        a.Alu(X64.Cmp, R.Rcx, R.Rax);
+        if (exit < 0) exit = ExitHere();
+        a.J(CC.NE, exit);
+        a.Load(R.Rdx, S(L.VmBase));
+        _regionExits.Add((a.Length, exit));
+    }
+
     /// <summary>A page line's miss (<see cref="Access"/> with a base, <see cref="ColdKind.Line"/>): through the TLB, which refills the line.</summary>
     private void LineMiss(in ColdPath c)
     {
@@ -2311,7 +2350,7 @@ internal sealed partial class NativeEmitter
         // sp's page everywhere (and the frame pointer's, which mostly points into the stack too), a
         // base register's in the loops that leave it or step it.
         ulong pc = _pc0 + 4 * (ulong)_k;
-        bool line = i.Mode != Mode.Literal && (i.Rn is 31 or 29 || InLoopSteady(pc, i.Rn));
+        bool line = !_region && i.Mode != Mode.Literal && (i.Rn is 31 or 29 || InLoopSteady(pc, i.Rn));
         // Without write-back the address goes straight into rcx, where the line's compare and the
         // offset want it (Access): rax, the address, is not needed after the access then.
         bool inRcx = i.Mode is not (Mode.Pre or Mode.Post or Mode.Literal);
@@ -2352,7 +2391,7 @@ internal sealed partial class NativeEmitter
                 break;
         }
         Access(total, !i.Load, line ? i.Rn : -1, inRcx: inRcx);
-        if (_exK < 0 && A64.Group(_insns, _k, out int end, out int lo, out int hi))
+        if (!_region && _exK < 0 && A64.Group(_insns, _k, out int end, out int lo, out int hi))
         {
             First(i, end, lo, hi);
             return;
@@ -2364,8 +2403,9 @@ internal sealed partial class NativeEmitter
         if (i.Simd)
         {
             Fold();
-            // Write-back first: the data moves touch only V registers.
-            WriteBack(i);
+            // Write-back first: the data moves touch only V registers. In the guest region after
+            // them (rax, the address, is kept): a fault on the way must find the base as it was.
+            if (!_region) WriteBack(i);
             a.Load(R.Rcx, S(L.VRegs));
             if (i.Selem != 0)
             {
@@ -2385,9 +2425,11 @@ internal sealed partial class NativeEmitter
                 }
                 if (A64.ZeroUpper(i))
                     for (int k = 0; k < i.Regs; k++) a.StoreImm(new Mem(R.Rcx, 16 * i.Reg(k) + 8), 0);
+                if (_region) WriteBack(i);
                 return;
             }
             for (int k = 0; k < i.Regs; k++) VAccess(i.Reg(k), k * bytes, i);
+            if (_region) WriteBack(i);
             return;
         }
         Plain(i);
@@ -2412,6 +2454,9 @@ internal sealed partial class NativeEmitter
                 if (d1 == R.Rax) d1 = R.Rcx;
                 var d2 = Dest(i.Rt2);
                 if (d2 == R.Rax) d2 = R.R11;
+                // In the guest region the pair may lie on two pages: the first's page touched before
+                // the second is loaded, so that a fault comes before any register changed.
+                if (_region) a.Load(R.R11, At(0), 1);
                 a.Load(d2, At(bytes), size, signed);
                 if (i.Sext == 32 && size < 4) a.Mov(d2, d2, false);
                 a.Load(d1, At(0), size, signed);

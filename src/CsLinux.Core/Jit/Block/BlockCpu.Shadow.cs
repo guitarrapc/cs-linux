@@ -167,6 +167,7 @@ internal sealed unsafe partial class BlockCpu
             ClearTlb();
             return;
         }
+        _kvm?.ZapAll();
         foreach (ushort i in _filled)
         {
             ClearSet(i);
