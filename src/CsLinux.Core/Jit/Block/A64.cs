@@ -210,9 +210,10 @@ internal static class A64
     public const ulong KwemuCtr = 0x8444c004, KwemuDczid = 4;
 
     /// <summary>
-    /// A branch target without its top byte (TBI0: bits 56-63 are a tag where bit 55 is clear),
-    /// as kwemu takes BR, BLR, RET and the pc it starts at since KW_ABI_VERSION 7 (OCaml 5 tags
-    /// return addresses with bit 60). Data addresses keep the top byte.
+    /// An address without its top byte (TBI0: bits 56-63 are a tag where bit 55 is clear), as
+    /// kwemu takes BR, BLR, RET and the pc it starts at since KW_ABI_VERSION 7 (OCaml 5 tags
+    /// return addresses with bit 60), and data addresses since linuxwasm2cs's kernel patches
+    /// (Android's allocator tags every heap pointer).
     /// </summary>
     public static ulong Untag(ulong t) => t & (ulong)((long)(t << 8) >> 8);
 
