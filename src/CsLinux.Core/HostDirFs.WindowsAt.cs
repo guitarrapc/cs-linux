@@ -483,7 +483,11 @@ internal sealed unsafe partial class HostDirFs
                 try
                 {
                     int st = NtOpenAt(fromDir, fromName, DELETE | SYNCHRONIZE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT, FILE_ATTRIBUTE_NORMAL, out h);
-                    if (st != STATUS_SUCCESS) throw WinErr(st);
+                    if (st != STATUS_SUCCESS)
+                    {
+                        if (WinErrno(st) == P9Errno.EIO) Console.Error.WriteLine($"[hostdir-diag] rename-open from={from} status=0x{(uint)st:X8}");
+                        throw WinErr(st);
+                    }
                     // A rename within the same directory passes no RootDirectory handle, just the new leaf
                     // name: FILE_RENAME_INFORMATION renames in place. A directory source rejects a
                     // same-directory rename that still names its own parent as RootDirectory.
@@ -538,6 +542,8 @@ internal sealed unsafe partial class HostDirFs
             // A rename onto a name whose type differs is EISDIR/ENOTDIR as on Linux; link onto an
             // existing name is EEXIST.
             if (!replace && (uint)st == 0xC0000035) throw P9Errno.EEXIST.Ex();
+            if (WinErrno(st) == P9Errno.EIO)
+                Console.Error.WriteLine($"[hostdir-diag] {(replace ? "rename" : "link")} toName={toName} rootDir={(toDir == 0 ? "null" : "handle")} status=0x{(uint)st:X8}");
             throw WinErr(st);
         }
     }
