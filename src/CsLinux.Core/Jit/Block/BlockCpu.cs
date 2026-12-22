@@ -1004,7 +1004,22 @@ internal sealed unsafe partial class BlockCpu
     /// </summary>
     private nint RegionKeep(ulong va, bool write)
     {
-        if (!Walk(_cpu, va, write ? AccWrite : AccRead, out ulong lin)) return 0;
+        // The guest's leaf table of va's 2 MiB, walked once for all its pages (KvmMachine goes in order).
+        if (va >> 21 != _keepKey)
+        {
+            _keepKey = va >> 21;
+            _keepTable = LeafTable(_cpu, va);
+        }
+        if (_keepTable == ulong.MaxValue) return 0;
+        ulong physBase = Le64(_cpu + CpuPhysBase);
+        ulong a = physBase + _keepTable + (va >> 12 & 511) * 8;
+        if (a < physBase || a > _size - 8) return 0;
+        ulong pte = Le64(a);
+        if ((pte & PteV) == 0 || (pte & (PteR | PteW | PteX)) == 0) return 0;
+        ulong need = write ? PteW | PteU | PteA | PteD : PteR | PteU | PteA;
+        if ((pte & need) != need || (pte & (PteW | PteR)) == PteW) return 0;
+        ulong lin = physBase + ((pte >> 10 & ((1UL << 44) - 1)) << 12);
+        if (((ulong)_base | lin) % PageSize != 0 || lin < physBase || lin > _size - PageSize) return 0;
         if (write)
         {
             if (_pages.ContainsKey(lin)) return 0;
@@ -1012,6 +1027,25 @@ internal sealed unsafe partial class BlockCpu
             _wrote[n / 64] |= 1UL << (int)(n % 64);
         }
         return (nint)((ulong)_base + lin);
+    }
+
+    private ulong _keepKey = ulong.MaxValue, _keepTable;
+
+    /// <summary>The guest's leaf table (level 0) of va, as <see cref="Walk"/> reaches it; ulong.MaxValue if none.</summary>
+    private ulong LeafTable(ulong cpu, ulong va)
+    {
+        if (va >> 48 != 0) return ulong.MaxValue;
+        ulong physBase = Le64(cpu + CpuPhysBase), table = Le64(cpu + CpuPgd);
+        for (int level = 3; level > 0; level--)
+        {
+            ulong idx = va >> (12 + 9 * level) & 511;
+            ulong a = physBase + table + idx * 8;
+            if (a < physBase || a > _size - 8) return ulong.MaxValue;
+            ulong e = Le64(a);
+            if ((e & PteV) == 0 || (e & (PteR | PteW | PteX)) != 0) return ulong.MaxValue;
+            table = (e >> 10 & ((1UL << 44) - 1)) << 12;
+        }
+        return table;
     }
 
     private void SetTlb(ulong vpn, ulong page, bool write)
@@ -1168,6 +1202,7 @@ internal sealed unsafe partial class BlockCpu
         // The machine's guest region: a space's own tables, checked when it comes back; a flush of all empties this one's.
         if (_kvm != null)
         {
+            _keepKey = ulong.MaxValue;
             if (pgd >= 0) _kvm.Switch(pgd, RegionKeep);
             else _kvm.ZapAll();
         }

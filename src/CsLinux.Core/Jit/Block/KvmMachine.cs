@@ -74,6 +74,8 @@ internal sealed unsafe class KvmMachine : IDisposable
     private readonly long* _mail;
     private ulong _poolUsed;
     private readonly Dictionary<ulong, ulong> _chunks = [];
+    /// <summary>The process's address of each slot (<see cref="_chunks"/> the other way), by slot from the first.</summary>
+    private readonly Dictionary<ulong, ulong> _chunkHost = [];
     private uint _nextSlot = 1;
     private ulong _nextChunkGpa = FirstChunkGpa;
     private readonly Thread _thread;
@@ -301,7 +303,7 @@ internal sealed unsafe class KvmMachine : IDisposable
         if (_spaces.Remove(pgd, out var back))
         {
             _space = back;
-            Check(back, keep);
+            if (back.Pml4 != 0) Check(back, keep);
         }
         else
         {
@@ -318,33 +320,51 @@ internal sealed unsafe class KvmMachine : IDisposable
         _mail[MFlush / 8] = 1;
     }
 
-    /// <summary>A space back: each page it maps kept as the guest's tables now give it, read only if only a read may, else dropped.</summary>
+    /// <summary>
+    /// A space back: each page it maps kept as the guest's tables now give it, read only if only a read
+    /// may, else dropped. The region's own tables are gone through in order (keep then walks each
+    /// guest leaf table once).
+    /// </summary>
     private void Check(Space sp, Func<ulong, bool, nint> keep)
     {
-        var mapped = sp.Mapped;
-        int n = 0;
-        for (int i = 0; i < mapped.Count; i++)
+        ulong* pml4 = Table(sp.Pml4);
+        for (int i4 = 0; i4 < 512; i4++)
         {
-            var (vpn, host) = mapped[i];
-            ulong* pte = RegionPte(sp, vpn, false);
-            if (pte == null || *pte == 0) continue;
-            if ((*pte & PteWrite) != 0 && (ulong)keep(vpn << 12, true) == host)
+            if ((pml4[i4] & PtePresent) == 0) continue;
+            ulong* pdpt = Table(pml4[i4]);
+            for (int i3 = 0; i3 < 512; i3++)
             {
-                Kept++;
-                mapped[n++] = (vpn, host);
-                continue;
+                if ((pdpt[i3] & PtePresent) == 0) continue;
+                ulong* pd = Table(pdpt[i3]);
+                for (int i2 = 0; i2 < 512; i2++)
+                {
+                    if ((pd[i2] & PtePresent) == 0) continue;
+                    ulong* pt = Table(pd[i2]);
+                    ulong vpn0 = (ulong)i4 << 27 | (ulong)i3 << 18 | (ulong)i2 << 9;
+                    for (int j = 0; j < 512; j++)
+                    {
+                        ulong e = pt[j];
+                        if (e == 0) continue;
+                        ulong gpa = e & ~0xfffUL & ((1UL << 52) - 1);
+                        ulong host = _chunkHost[(gpa - FirstChunkGpa) >> (int)ChunkBits] + (gpa & ((1UL << (int)ChunkBits) - 1));
+                        ulong va = (vpn0 + (ulong)j) << 12;
+                        if ((e & PteWrite) != 0 && (ulong)keep(va, true) == host)
+                        {
+                            Kept++;
+                            continue;
+                        }
+                        if ((ulong)keep(va, false) == host)
+                        {
+                            Kept++;
+                            pt[j] = e & ~PteWrite;
+                            continue;
+                        }
+                        Dropped++;
+                        pt[j] = 0;
+                    }
+                }
             }
-            if ((ulong)keep(vpn << 12, false) == host)
-            {
-                Kept++;
-                *pte &= ~PteWrite;
-                mapped[n++] = (vpn, host);
-                continue;
-            }
-            Dropped++;
-            *pte = 0;
         }
-        mapped.RemoveRange(n, mapped.Count - n);
     }
 
     private void Free(Space sp)
@@ -638,6 +658,7 @@ internal sealed unsafe class KvmMachine : IDisposable
             _nextSlot++;
             _nextChunkGpa += 1UL << (int)ChunkBits;
             _chunks[chunk] = gpa;
+            _chunkHost[(gpa - FirstChunkGpa) >> (int)ChunkBits] = chunk << (int)ChunkBits;
         }
         return gpa + (va & ((1UL << (int)ChunkBits) - 1) & ~0xfffUL);
     }
