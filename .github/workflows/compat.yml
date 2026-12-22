@@ -3,7 +3,8 @@ name: compat
 # Real software's own test suites in a Debian guest under --jit=block, on one CPU and on two:
 # CPython's standard library tests, zlib's and Lua's, built from source with gcc, a Node.js program
 # whose V8 JIT rewrites its own code, and cargo new/build/run of a Rust project (timed in the job's
-# summary) (scripts/compat-test.sh); and the .NET SDK on four CPUs (scripts/compat-dotnet.sh). They
+# summary) (scripts/compat-test.sh); the .NET SDK on four CPUs (scripts/compat-dotnet.sh); and
+# Android (scripts/compat-android.sh). They
 # catch what small tests miss (a wrong flag in one rarely used condition made glibc's
 # pthread_sigmask succeed). About 15 minutes a leg: daily, by hand, and
 # on pull requests that change the CPU engines.
@@ -17,6 +18,8 @@ on:
       - "src/CsLinux.Core/Jit/**"
       - "scripts/compat-test.sh"
       - "scripts/compat-dotnet.sh"
+      - "scripts/compat-android.sh"
+      - "src/CsLinux.Core/CsLinux.Core.csproj"
       - "scripts/compat/**"
       - "scripts/jit-fuzz.sh"
       - "tests/CsLinux.Tests/Guest/fuzz*"
@@ -160,3 +163,32 @@ jobs:
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
       - name: dotnet new, build x3, run in the guest (--jit=block --cpus 4)
         run: scripts/compat-dotnet.sh out-aot/cslinux --jit=block --cpus 4
+
+  # Android from a container image (scripts/compat-android.sh, docs/android.md): it boots, an APK is
+  # installed and an app opens. Nothing else here needs the SMP kernel's Binder, dma-buf heaps and
+  # BPF, or tagged data addresses with real programs, so a new kernel could break it unnoticed.
+  android:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, runner: ubuntu-latest }
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
+    name: android (${{ matrix.rid }}, --cpus 4)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Install adb
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends adb
+      - name: Publish (NativeAOT)
+        run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
+      - name: Android boots, takes an APK and opens an app (--jit=block --cpus 4)
+        run: scripts/compat-android.sh out-aot/cslinux --jit=block --cpus 4

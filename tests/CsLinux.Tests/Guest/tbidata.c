@@ -1,6 +1,6 @@
 // Data addresses with a tag in the top byte (TBI0, bit 55 clear), as Android's allocator hands
 // them out: loads and stores of every kind go to the untagged address, whatever tag the page was
-// seen with before; a page mapped anew or made code is not seen through an old tag; and system
+// seen with before; a page mapped anew, given back or made code is not seen through an old tag; and system
 // calls take tagged pointers once prctl(PR_SET_TAGGED_ADDR_CTRL) asked for it, and only then.
 // Prints "tbidata ok N", or what failed.
 // Built (no libc) with:
@@ -23,7 +23,7 @@ static void say(const char *s, u64 n) {
 }
 static void fail(const char *what, u64 i) { say(what, i); sys6(93, 1, 0, 0, 0, 0, 0); }
 #define TAG(p, t) ((void *)((u64)(p) | (u64)((t) & 0xff) << 56))
-static u8 area[4096 * 40] __attribute__((aligned(4096)));
+static u8 area[4096 * 48] __attribute__((aligned(4096)));
 
 // Every width, pairs, vectors, exclusives and atomics, through three tags of one address.
 __attribute__((noinline)) static u64 mix(u64 *a, u64 *b, u64 *c, u64 v) {
@@ -42,6 +42,28 @@ __attribute__((noinline)) static u64 mix(u64 *a, u64 *b, u64 *c, u64 v) {
   asm volatile("ldr %0, [%1]" : "=r"(x) : "r"(b) : "memory"); r += x ^ (v + 12);
   // Writeback keeps the tag.
   asm volatile("mov %0, %2\n ldr %1, [%0], #8" : "=&r"(y), "=&r"(x) : "r"(c) : "memory"); r += y ^ ((u64)c + 8);
+  return r;
+}
+
+#define GIVE_BACK "mov x8, #233\n and x0, x0, #0xffffffffffffff\n mov x1, #4096\n mov x2, #4 /* MADV_DONTNEED */\n svc 0\n"
+// Writes and reads a page through one base in a loop, gives it back and reads on, in one stretch of code.
+__attribute__((noinline)) static u64 given_back(u8 *p) {
+  u64 r, x;
+  asm volatile("mov x19, %2\n mov x20, #60\n"
+               "1: stp x20, x20, [x19]\n str x20, [x19, #24]\n ldr %1, [x19, #8]\n subs x20, x20, #1\n b.ne 1b\n"
+               "mov x0, x19\n" GIVE_BACK
+               "ldr %0, [x19]\n mov x20, #30\n"
+               "2: ldr %1, [x19, #24]\n orr %0, %0, %1\n ldr %1, [x19, #8]\n orr %0, %0, %1\n subs x20, x20, #1\n b.ne 2b"
+               : "=&r"(r), "=&r"(x) : "r"(p) : "x0", "x1", "x2", "x8", "x19", "x20", "memory", "cc");
+  return r;
+}
+__attribute__((noinline)) static u64 stack_given_back(u8 *p) {
+  u64 r, x;
+  asm volatile("mov x21, sp\n mov sp, %2\n mov x20, #60\n"
+               "1: str x20, [sp, #8]\n ldr %1, [sp, #8]\n str x20, [sp, #32]\n subs x20, x20, #1\n b.ne 1b\n"
+               "mov x0, sp\n" GIVE_BACK
+               "ldr %0, [sp, #8]\n ldr %1, [sp, #32]\n orr %0, %0, %1\n mov sp, x21"
+               : "=&r"(r), "=&r"(x) : "r"(p) : "x0", "x1", "x2", "x8", "x20", "x21", "memory", "cc");
   return r;
 }
 
@@ -67,8 +89,19 @@ void _start(void) {
     for (u64 t = 0; t < 4; t++) if (*(volatile u64 *)TAG(page + 64, i + t * 31) != 0) fail("stale ", i);
     n++;
   }
+  // Pages given back: the kernel flushes just their range, and the reads after it are zeros through
+  // the tags that wrote them, a base register's and the stack pointer's too.
+  if (sys6(222, (long)page, 7 * 4096, 3, 0x32, -1, 0) != (long)page) fail("mmap of 7 ", 0);
+  for (u64 i = 0; i < 3200; i++) {
+    u8 *p = page + i % 7 * 4096;
+    for (u64 t = 0; t < 3; t++) *(volatile u64 *)TAG(p + 64, i + t * 31) = i + 1;
+    if (given_back(TAG(p, i | 1))) fail("given back ", i);
+    for (u64 t = 0; t < 3; t++) if (*(volatile u64 *)TAG(p + 64, i + t * 31) != 0) fail("given back, a tag ", i);
+    if (stack_given_back(TAG(p, i | 1))) fail("given back stack ", i);
+    n++;
+  }
   // Code written and flushed through tagged pointers is what runs.
-  u32 *code = (u32 *)(area + 38 * 4096);
+  u32 *code = (u32 *)(area + 45 * 4096);
   if (MMAP(code, 7) != (long)code) fail("mmap code ", 0);
   for (u64 i = 0; i < 400; i++) {
     u32 *w = TAG(code, i);

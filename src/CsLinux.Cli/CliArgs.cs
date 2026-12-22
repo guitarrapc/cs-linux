@@ -102,6 +102,12 @@ internal static class CliArgs
         return (v[..i], v[(i + 1)..]);
     }
 
+    /// <summary>A hint where Android would end without a word: the kernel of one CPU has no Binder (docs/android.md).</summary>
+    public static string? AndroidHint(bool asInit, int cpus, string[]? program) =>
+        asInit && cpus < 2 && program != null && program.Any(a => a.StartsWith("androidboot.", StringComparison.Ordinal))
+            ? "Android needs --cpus 2 or more: the kernel for one CPU has no Binder"
+            : null;
+
     /// <summary>A hint when apk or apt would fail: the base system has neither, and without --allow the
     /// guest has no network. Only for the console, an interactive shell (such as an image's own
     /// bash: <c>--image debian -t</c>) and commands that use them.</summary>

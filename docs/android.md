@@ -9,6 +9,9 @@ machine), and it is slow: see [below](#what-to-expect).
 
 Checked with [redroid](https://github.com/remote-android/redroid-doc) 14
 (`redroid/redroid:14.0.0_64only-latest`), a build of AOSP as a container image.
+CI boots it daily on Linux x64 and arm64, installs an APK and opens an app
+([compat-android.sh](../scripts/compat-android.sh)); the display's page and the
+rest of this page were checked by hand on Linux x64 only.
 Google's own system images are not container images, and have a licence to accept.
 
 ## Start it
@@ -25,7 +28,8 @@ adb connect 127.0.0.1:5555
 - `--as-init`: Android's `init` does its work only as process 1.
 - `--cpus`: two or more. The options Android needs (Binder, binderfs, DMA-BUF
   heaps, BPF, IPv6 and others) are in the SMP kernel only; the one-CPU kernel
-  is kept small.
+  is kept small. With one CPU, Android ends after a minute without a message
+  (exit code 129), and cslinux says why when it starts.
 - `-m`: 6 GB leaves room for apps. Android itself used about 2 GB after boot.
 
 `adb shell getprop sys.boot_completed` prints `1` once it has booted. Then
@@ -72,6 +76,11 @@ With `--allow '*'` (or the hosts an app needs) Android's own Ethernet service
 sets the network up, and apps have it. `adb install` of an 8 MB APK took 10
 seconds. WebView (Chromium 125) loads pages and runs their JavaScript; its
 first page took about 30 seconds.
+
+The picture can come out torn while it moves, and many quick swipes in the
+first minutes have made the launcher stop responding.
+
+`--sandbox` refuses `--display`, so in the [sandbox](sandbox.md) there is only `adb`.
 
 There is no sound: this image's audio driver is silent. Bluetooth's service
 starts over and over, since there is no Bluetooth.

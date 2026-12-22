@@ -78,6 +78,17 @@ internal sealed class CliRun : IDisposable
 public class CliArgsTests
 {
     [Fact]
+    public void HintForAndroidOnOneCpu()
+    {
+        string[] android = ["/init", "qemu=1", "androidboot.hardware=redroid"];
+        Assert.Contains("--cpus 2", CliArgs.AndroidHint(true, 1, android), StringComparison.Ordinal);
+        Assert.Null(CliArgs.AndroidHint(true, 4, android));
+        Assert.Null(CliArgs.AndroidHint(false, 1, android));
+        Assert.Null(CliArgs.AndroidHint(true, 1, ["/sbin/init"]));
+        Assert.Null(CliArgs.AndroidHint(true, 1, null));
+    }
+
+    [Fact]
     public void HintForAShellWithoutNetwork()
     {
         // `cslinux --image debian -t` runs the image's bash: apt there needs --allow, as at the console.

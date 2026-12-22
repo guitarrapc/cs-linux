@@ -73,7 +73,7 @@ schedule; the rest were run by hand and are dated.
 | apt install from deb.debian.org | ✅ | CI (compat, x64 and arm64, `--cpus` 1 and 2) |
 | CPython 3.13 test suite (45 modules; 35 thread/process/socket/asyncio modules with `--cpus 2`) | ✅ but `test_socket`'s UDP-Lite tests (no UDP-Lite in the kernel) | CI (compat) |
 | zlib build and `make test`, Lua 5.5 build and its full test suite | ✅ | CI (compat) |
-| Android 14 (redroid, an AOSP container image; `--as-init --cpus 4`) | 🟡 boots to its home screen; touch, typing, adb, APKs, network and WebView work; slow, no sound ([android.md](android.md)) | by hand, Dec 22, 2026 |
+| Android 14 (redroid, an AOSP container image; `--as-init --cpus 4`) | 🟡 boots to its home screen; touch, typing, adb, APKs, network and WebView work; slow, no sound ([android.md](android.md)) | CI (compat: boot, an APK, an app); the rest by hand on Linux x64, Dec 22, 2026 |
 | Node.js 20 (V8's JIT, which rewrites its code as it runs) | ✅ | CI (compat) |
 | Rust: `cargo new`, `build --release` with crates.io dependencies, `run` | ✅ | CI (compat, timed) |
 | .NET SDK 11: `dotnet new console`, three `build --no-incremental`, `run` (zip round trips) | ✅ | CI (compat, x64 and arm64, `--cpus 4`) |
