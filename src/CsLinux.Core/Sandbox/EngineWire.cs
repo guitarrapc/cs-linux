@@ -235,6 +235,14 @@ internal sealed class MessageReader(int fd)
         return true;
     }
 
+    /// <summary>Whether <see cref="Next"/> has its answer without reading: a whole message, or one that is too long.</summary>
+    public bool HasMessage => _end - _start >= EngineWire.HeaderBytes
+        && BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(_start + 4)) is var length
+        && (length > EngineWire.MaxMessage || _end - _start - EngineWire.HeaderBytes >= (int)length);
+
+    /// <summary>Has <see cref="Next"/> give the message it gave last, whose body has this length, again.</summary>
+    public void Unread(int length) => _start -= EngineWire.HeaderBytes + length;
+
     private bool Fill(int need)
     {
         if (_end - _start >= need) return true;

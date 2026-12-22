@@ -56,8 +56,33 @@ public sealed partial class Machine
 
     internal bool HasNetwork => _net != null || Port is { HasNetwork: true };
 
-    internal void EnginePacket(byte[] packet) => ReleaseVsock(packet);
-    internal void EngineFrame(byte[] frame) => ReleaseFrames([frame]);
+    /// <summary>In an engine: whether the kernel idles while another thread reads what the machine's process sends.</summary>
+    internal volatile bool IdleBlocked;
+
+    private Func<uint>? _idleChanges;
+    private MessagePump.Handler? _idleTake;
+
+    /// <summary>In an engine: takes a message that only queues something for the guest; false for any other.</summary>
+    internal bool EngineTake(uint op, ReadOnlySpan<byte> body)
+    {
+        switch (op)
+        {
+            case EngineWire.Packet: ReleaseVsock(body.ToArray()); return true;
+            case EngineWire.Frame: ReleaseFrames([body.ToArray()]); return true;
+            case EngineWire.Input: Input(body); return true;
+            default: return false;
+        }
+    }
+
+    /// <summary>The idle of an engine's kernel: it reads what the machine's process sends itself, unless another thread does now (false).</summary>
+    private bool IdleOnPump(MessagePump pump, long waitNs)
+    {
+        _idleChanges ??= () => _wake.CurrentCount > 0 || _done.IsCancellationRequested ? 1u : 0;
+        if (!pump.WaitFor(_idleChanges, 0, _idleTake ??= EngineTake, waitNs)) return false;
+        _wake.Wait(0);
+        _done.Token.ThrowIfCancellationRequested();
+        return true;
+    }
 
     internal void EngineSnapshot() => _ = AnswerAsync(LocalSnapshotAsync(_done.Token), trim: false, s =>
     {

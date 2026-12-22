@@ -264,8 +264,11 @@ public sealed unsafe partial class Machine : IDisposable
             _smp.Idle(token, waitNs);
             return;
         }
+        if (waitNs == 0 || Port?.Pump is { } pump && IdleOnPump(pump, waitNs)) return;
+        IdleBlocked = true;
         if (waitNs < 0) _wake.Wait(_done.Token);
-        else if (waitNs > 0) _wake.Wait(TimeSpan.FromTicks(Math.Max(1, waitNs / 100)), _done.Token);
+        else _wake.Wait(TimeSpan.FromTicks(Math.Max(1, waitNs / 100)), _done.Token);
+        IdleBlocked = false;
     }
 
     /// <summary>Host interrupt lines: bits of the kernel's wasm_host_irqs word.</summary>
@@ -433,6 +436,7 @@ public sealed unsafe partial class Machine : IDisposable
         catch (SemaphoreFullException)
         {
         }
+        Port?.Pump?.Wake();
     }
 
     /// <summary>Raises interrupt lines; the kernel sees them at its next entry into the host.</summary>
@@ -474,6 +478,7 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        Port?.Pump?.Wake();
         _runCancel.Dispose();
         _shm?.Stop();
         _detSmp?.Stop();

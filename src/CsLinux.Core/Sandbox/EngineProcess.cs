@@ -22,6 +22,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
     private readonly Machine _machine;
     private readonly IReadOnlyList<Disk> _disks;
     private readonly SafeFileHandle _control;
+    private readonly MessagePump? _pump;
     private readonly SafeFileHandle? _diskSocket;
     private readonly SafeProcessHandle _process;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -80,6 +81,8 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             engineControl.Dispose();
             engineDisks?.Dispose();
             StartThread("engine-stderr", () => ForwardErrors(errors));
+            _pump = new MessagePump(Descriptor(control));
+            machine.Vsock.Pump = _pump;
             _reader = StartThread("engine-reader", ReadMessages);
             if (diskSocket is not null) _diskThread = StartThread("engine-disks", ServeDisks);
 
@@ -464,8 +467,11 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         string why = "the engine process ended";
         try
         {
-            var reader = new MessageReader(Descriptor(_control));
-            while (reader.Next(out uint op, out var body)) Take(op, body);
+            _pump!.Run((op, body) =>
+            {
+                Take(op, body);
+                return _machine.Vsock.TakeWokeBlocked();
+            });
         }
         catch (Exception e)
         {
@@ -757,6 +763,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         // A thread still in a call keeps its descriptor's number from being anyone else's.
         if (!ended) return;
         _control.Dispose();
+        _pump?.Dispose();
         _diskSocket?.Dispose();
     }
 

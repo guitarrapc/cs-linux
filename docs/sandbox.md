@@ -108,11 +108,19 @@ the runs alternating):
 | --- | --- | --- |
 | `cslinux -- true` from a boot template (25 runs) | 39 ms | 46 ms |
 | memory of the two processes, an idle shell (Pss) | 60 MB | 64 MB |
-| reading 900 small files of a shared directory (7 runs) | 652 ms | 824 ms |
+| reading 900 small files of a shared directory (7 runs) | 535 ms | 399 ms |
+| copying them into the guest and back out to another shared directory (7 runs) | 1154 ms | 860 ms |
+| reading one 100 MB file of a shared directory (5 runs) | 427 ms | 472 ms |
 
 The guest's own work costs nothing more: it does not leave the engine's
 process, and hashing and program starts measured the same within the noise.
-What costs is the number of round trips to your process, about 50 µs
-each, so a workload of many small operations on a shared directory feels
-it most. Under the JIT the engine takes about 50 ms to start, for the second
+What could cost is the number of round trips to your process. The threads
+that wait for one, the guest's idle kernel and the shared directories'
+server, read the socket between the processes themselves, and while
+messages come one soon after the other they look for the next for up to
+0.1 ms before they sleep. Waking a sleeping processor takes about that
+long, so small operations on a shared directory are faster than without
+the wall, where these threads sleep at once. They take about a fifth more
+processor time than without it. An idle guest's threads sleep.
+Under the JIT the engine takes about 50 ms to start, for the second
 runtime.
