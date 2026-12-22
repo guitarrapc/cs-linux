@@ -78,6 +78,14 @@ internal sealed class RestoreTarget : ITarget
             yield return Input(Encoding.UTF8.GetBytes(text.TrimEnd('}') + ",\"balloon\":{\"device\":1,\"status\":15,\"features\":4294967328,\"actual\":3,\"queues\":[{\"index\":2,\"num\":128,\"desc\":65536,\"avail\":69632,\"used\":73728,\"lastAvail\":5}]}}"));
     }
 
+    /// <summary>
+    /// An integer division by zero (or of the least value by -1) in the translated kernel: the
+    /// wasm trap of i32/i64.div and rem, which the converted code leaves to .NET's own exceptions.
+    /// </summary>
+    private static bool KernelTrap(Exception? e) =>
+        e is DivideByZeroException or OverflowException
+        && e.TargetSite?.DeclaringType?.Namespace?.StartsWith("LinuxWasm2Cs", StringComparison.Ordinal) == true;
+
     public void Run(byte[] input)
     {
         Base();
@@ -143,7 +151,7 @@ internal sealed class RestoreTarget : ITarget
             catch (AggregateException e) when (e.InnerException is OperationCanceledException)
             {
             }
-            catch (AggregateException e) when (e.InnerException is { } inner && (!Targets.IsBug(inner) || inner.InnerException is Wasm2Cs.Runtime.WasmTrap))
+            catch (AggregateException e) when (e.InnerException is { } inner && (!Targets.IsBug(inner) || inner.InnerException is Wasm2Cs.Runtime.WasmTrap || KernelTrap(inner.InnerException)))
             {
                 // The guest's end, reported as the machine's: a kernel that trapped on memory
                 // that is no kernel's is the sandbox holding.

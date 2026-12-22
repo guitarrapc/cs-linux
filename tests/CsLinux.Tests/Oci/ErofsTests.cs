@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using CsLinux.Oci;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 
 namespace CsLinux.Tests.Oci;
@@ -19,14 +20,14 @@ public sealed class ErofsTests : IDisposable
     }
 
     /// <summary>A builder whose image goes to a new file of the test.</summary>
-    private (ErofsBuilder Builder, string Path) NewBuilder()
+    private (ErofsBuilder Builder, SafeFileHandle File, string Path) NewBuilder()
     {
         string path = Path.Combine(_dir, $"image-{_open.Count}.erofs");
         var file = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite);
         _open.Add(file);
         var b = new ErofsBuilder(file);
         _open.Add(b);
-        return (b, path);
+        return (b, file, path);
     }
 
     private static ErofsNode Directory_(Dictionary<string, ErofsNode>? entries = null)
@@ -46,7 +47,7 @@ public sealed class ErofsTests : IDisposable
     [Fact]
     public void ContentRefusesWhatCannotBeStored()
     {
-        var (b, _) = NewBuilder();
+        var (b, _, _) = NewBuilder();
         Assert.Equal(5000, b.Content(new MemoryStream(new byte[5000]), 5000, null).Size);
         foreach (var (name, r, size) in new (string, Stream, long)[]
         {
@@ -90,7 +91,7 @@ public sealed class ErofsTests : IDisposable
             "an attribute's value of 64 KiB" => (new ErofsNode { Mode = Erofs.ModeDirectory | 0x1ED, Xattrs = new() { ["user.big"] = new byte[0x10000] } }, ""),
             _ => (Directory_(new() { ["f"] = new ErofsNode { Mode = Erofs.ModeFifo | 0x1A4, Xattrs = new() { ["user.a"] = new byte[3000], ["user.b"] = new byte[3000] } } }), ""),
         };
-        var (b, path) = NewBuilder();
+        var (b, _, path) = NewBuilder();
         Assert.Throws<ErofsUnrepresentableException>(() => b.Finish(root, label, Mtime));
         Assert.Equal(0, new FileInfo(path).Length);
     }
@@ -114,10 +115,10 @@ public sealed class ErofsTests : IDisposable
     [InlineData("a directory with two names")]
     public void FinishCanBeRetriedAfterUnrepresentable(string name)
     {
-        var (fresh, freshPath) = NewBuilder();
+        var (fresh, _, freshPath) = NewBuilder();
         var want = Image(freshPath, fresh.Finish(RetryTree(fresh).Root, "retry", Mtime));
 
-        var (b, path) = NewBuilder();
+        var (b, _, path) = NewBuilder();
         var (root, file, sub) = RetryTree(b);
         Action fix;
         switch (name)
@@ -168,7 +169,7 @@ public sealed class ErofsTests : IDisposable
     [Fact]
     public void SizeIsWhatTheSuperblockSays()
     {
-        var (b, path) = NewBuilder();
+        var (b, _, path) = NewBuilder();
         long size = b.Finish(Directory_(), "sized", DateTimeOffset.UnixEpoch);
         var image = Image(path, size);
         Assert.Equal(size, Erofs.Size(new MemoryStream([.. image, .. "more after it"u8])));
@@ -232,7 +233,7 @@ public sealed class ErofsTests : IDisposable
     [Fact]
     public async Task GuestReadsAnImage()
     {
-        var (builder, path) = NewBuilder();
+        var (builder, file, path) = NewBuilder();
         var tr = new Tree(builder);
 
         // Files around the sizes where the content's place changes: with the inode, in blocks,
@@ -270,7 +271,10 @@ public sealed class ErofsTests : IDisposable
         tr.File("/a/b/c/d/e/f/deep", "deep"u8.ToArray());
 
         long size_ = builder.Finish(tr.Root, "test-image", Mtime);
-        using (var f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) f.SetLength((size_ + 511) / 512 * 512);
+        // The image is written; close the builder's write handle before opening it as a read-only
+        // image (DistroImage.Open shares read only, which Windows denies while a writer is open).
+        file.Dispose();
+        using (var f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite)) f.SetLength((size_ + 511) / 512 * 512);
         using var image = DistroImage.Open(path);
         using var vm = new Machine(new MachineConfig { Image = image, MemoryBytes = 128 << 20, ExecTimeout = TimeSpan.FromMinutes(2) });
         _ = vm.RunAsync();

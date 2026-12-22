@@ -92,7 +92,13 @@ internal sealed unsafe class Virtqueue
             ushort next = *(ushort*)(d + 14);
             if ((flags & DescIndirect) != 0) throw new InvalidDataException($"queue {Index}: indirect descriptor (not negotiated)");
             if (!_mem.InRange(addr, len)) throw new InvalidDataException($"queue {Index}: buffer 0x{addr:x}+{len} outside memory");
-            if ((flags & DescWrite) != 0) chain.Writable.Add(new VirtqBuffer(addr, len));
+            if ((flags & DescWrite) != 0)
+            {
+                // Nor may the device write the available ring: a buffer over its index would make
+                // chains available as the device fills it, and a device taking them never ends.
+                if (addr < Avail + 6 + 2 * (ulong)Num && Avail < addr + len) throw new InvalidDataException($"queue {Index}: writable buffer 0x{addr:x}+{len} over the available ring");
+                chain.Writable.Add(new VirtqBuffer(addr, len));
+            }
             else
             {
                 if (chain.Writable.Count > 0) throw new InvalidDataException($"queue {Index}: readable descriptor after a writable one");
@@ -308,9 +314,16 @@ internal sealed class VirtioHost(LinearMemoryView memory, Action raise)
         // The rings' alignments (virtio 1.x, 2.7): the host reads and writes their indexes with
         // acquire and release accesses, which fault on arm64 at an address that is not aligned.
         if ((desc & 15) != 0 || (avail & 1) != 0 || (used & 3) != 0) return -22;
+        // The three areas are apart (virtio 1.x, 2.7): the device writes the used ring, and one
+        // that covers the available ring's index would make a chain available for each it returns.
+        ulong dEnd = (ulong)desc + 16UL * (ulong)num, aEnd = (ulong)avail + 6 + 2UL * (ulong)num, uEnd = (ulong)used + 6 + 8UL * (ulong)num;
+        if (Overlap((ulong)desc, dEnd, (ulong)avail, aEnd) || Overlap((ulong)desc, dEnd, (ulong)used, uEnd) || Overlap((ulong)avail, aEnd, (ulong)used, uEnd))
+            return -22;
         d.Queues[index] = new Virtqueue(index, num, (ulong)desc, (ulong)avail, (ulong)used, memory, q => Pushed(d, q));
         return 0;
     }
+
+    private static bool Overlap(ulong a, ulong aEnd, ulong b, ulong bEnd) => a < bEnd && b < aEnd;
 
     public void Notify(int dev, int index)
     {
