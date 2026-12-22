@@ -2,6 +2,11 @@ using System.Diagnostics;
 using CsLinux.Cli;
 using CsLinux;
 
+// The CLI's own lines end with "\n" on every platform, as go-linux's do, so its output is the
+// same on Windows as on Linux. Guest output, copied through raw, keeps whatever bytes it carries.
+Console.Out.NewLine = "\n";
+Console.Error.NewLine = "\n";
+
 const string Usage = """
     usage: cslinux run [options] <image> [args...]
            cslinux pull [--from docker|podman|<engine address>] <image>...

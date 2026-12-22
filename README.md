@@ -42,7 +42,10 @@ no JIT.
   program is granted from C#: network rules are judged on the host for
   each connection, a name resolves only when a rule allows it, a host
   directory cannot be left through `..` or a symbolic link, and the
-  guest's memory lies in a guarded reservation of its own.
+  guest's memory lies in a guarded reservation of its own. The guest
+  kernel is the isolation boundary and a JIT verifier bug could reach the
+  host; see the [threat model](docs/speed.md#threat-model-of-the-block-jit)
+  for what the sandbox does and does not promise against untrusted guests.
 - **Fast to start.** 0.1 s from start to a ready shell with ahead-of-time
   compilation, about 4 ms for one `ExecAsync`; a snapshot of a machine
   just booted is taken in about 30 ms and restores any number of times.

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Xunit;
 
@@ -61,24 +62,41 @@ public sealed class ReviewFixesTests
     private static WeakReference MakeAndDrop(CancellationToken token)
     {
         var m = new Machine(new MachineConfig { BootTemplate = false });
-        _ = m.RunAsync(token);
+        var run = m.RunAsync(token);
         m.ExecAsync("true").GetAwaiter().GetResult();
         m.Dispose();
+        // Let RunAsync finish and its async state machine be torn down, so the only thing that
+        // could still root the machine is the token's registration, which is what this checks.
+        // (An unobserved run task kept the machine alive and made the collection check flaky under
+        // a loaded parallel run.)
+        run.Wait(TimeSpan.FromSeconds(30));
         return new WeakReference(m);
     }
 
     /// <summary>A disposed machine is collectible even while a cancellation token it ran with lives on (P2-1).</summary>
     [Fact]
-    public async Task ADisposedMachineIsNotHeldByALiveRunToken()
+    public void ADisposedMachineIsNotHeldByALiveRunToken()
     {
         using var longLived = new CancellationTokenSource();
-        var w = MakeAndDrop(longLived.Token);
-        // Collection is observed, not timed: a full blocking collect each round, with a short wait
-        // for the machine's own background work to unwind, so the check does not race it under a
-        // loaded test run. With the registration disposed at shutdown the token roots it no longer.
-        for (int i = 0; i < 40 && w.IsAlive; i++)
+        // The machine is made and dropped on a dedicated thread that is then joined, and this test
+        // is synchronous: so neither that thread's stack nor an async continuation on a thread-pool
+        // thread can still hold the machine when the check runs. With the registration disposed at
+        // shutdown, the only thing that could root it is the token, which is what this checks.
+        WeakReference w = null!;
+        var maker = new Thread(() => w = MakeAndDrop(longLived.Token));
+        maker.Start();
+        maker.Join();
+        // Collection is observed, not timed. Dispose interrupts the kernel's threads but only joins
+        // them for a few seconds; under a loaded parallel run a thread can stay in kernel code a
+        // while longer, and its stack keeps the machine alive until it leaves — nothing to do with
+        // the token. So this polls, with a full blocking collect each round, up to a generous
+        // ceiling the threads are sure to have left within; it exits as soon as the machine is
+        // gone (well under a second in the normal case). A machine the live token still rooted
+        // would never be collected, however long this waited.
+        var deadline = Stopwatch.StartNew();
+        while (w.IsAlive && deadline.Elapsed < TimeSpan.FromSeconds(30))
         {
-            await Task.Delay(100);
+            Thread.Sleep(150);
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
             GC.WaitForPendingFinalizers();
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);

@@ -292,7 +292,10 @@ public sealed unsafe class GuestDisplay
     {
         lock (_lock)
         {
-            if (scanout == _scanout) return;
+            // The same non-null scanout is set again when its mode changes (a resolution change
+            // with the scanout kept): that is a new mode to signal. Only a repeated null, the
+            // framebuffer still closed, is nothing new. Callers do not call this without a change.
+            if (scanout is null && _scanout is null) return;
             _scanout = scanout;
             _generation++;
         }
