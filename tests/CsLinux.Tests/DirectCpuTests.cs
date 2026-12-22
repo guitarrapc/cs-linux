@@ -68,10 +68,41 @@ public class DirectCpuTests
         var (runs, moved) = m.Direct!.JitUse;
         Assert.True(runs > 1000, $"{runs} runs on the JIT");
         Assert.True(moved < 50, $"{moved} address spaces moved");
+        // Nor does a shell that mostly starts programs, however long it runs. The first ones may: their time is
+        // that of cslinux's own code being compiled and theirs translated.
+        int stayed = 0;
+        for (int i = 0; i < 60 && stayed < 5; i++)
+        {
+            moved = m.Direct.JitUse.Moved;
+            await m.ExecAsync(new GuestCommand("sh", "-c", "i=0; while [ $i -lt 100 ]; do /bin/true; i=$((i+1)); done"), cts.Token);
+            stayed = m.Direct.JitUse.Moved == moved ? stayed + 1 : 0;
+        }
+        Assert.Equal(5, stayed);
         // Rewrites its own code, on the JIT and then in a process.
         Assert.Equal(string.Concat(Enumerable.Repeat("3e25cf3b340a2260\n", 3)), (await m.ExecAsync(new GuestCommand("sh", "-c", "/g/smc; /g/smc; /g/smc"), cts.Token)).Stdout);
         await m.ExecAsync(new GuestCommand("sh", "-c", "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"), cts.Token);
         Assert.True(m.Direct.JitUse.Moved > 0);
+    }
+
+    /// <summary>
+    /// Several CPUs, new programs on the JIT and older ones in processes: Guest/smp.c rewrites code that
+    /// another CPU runs, Guest/smc.c its own, among programs that start and end.
+    /// </summary>
+    [Fact]
+    public async Task CodeChangedInAProcessIsSeenByTheJits()
+    {
+        using var m = Start(4, GuestJit.BasicBlock);
+        if (m == null) return;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c", """
+            (while :; do /bin/true; done) & a=$!
+            (while :; do echo x | cat >/dev/null; done) & b=$!
+            for i in 1 2 3 4 5 6 7 8; do /g/smp; /g/smc & /g/smc; wait $!; done | sort | uniq -c | sed 's/^ *//'
+            kill $a $b
+            """), cts.Token);
+        Assert.Equal("8 200000 200000 0 0\n16 3e25cf3b340a2260\n", r.Stdout);
+        Assert.True(m.Directs.Sum(d => d.JitUse.Runs) > 1000);
+        Assert.True(m.Directs.Sum(d => d.JitUse.Moved) > 8);
     }
 
     /// <summary>Guest/directattack.c: jumps to each of the stub's system calls with registers of its choice.</summary>
@@ -79,6 +110,7 @@ public class DirectCpuTests
     [InlineData(1, GuestJit.None)]
     [InlineData(1, GuestJit.BasicBlock)]
     [InlineData(2, GuestJit.None)]
+    [InlineData(2, GuestJit.BasicBlock)]
     public async Task AGuestCannotUseTheStubsSystemCalls(int cpus, GuestJit jit)
     {
         using var m = Start(cpus, jit);

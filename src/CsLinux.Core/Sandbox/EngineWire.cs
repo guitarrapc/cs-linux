@@ -23,12 +23,15 @@ internal static class EngineWire
     /// <summary>The largest packet and frame an engine sends: the drivers' own limits, with room.</summary>
     public const int MaxPacket = VsockHost.HeaderSize + (64 << 10), MaxFrame = 64 << 10;
 
-    // To the engine.
+    // To the engine. Snapshot and Trim carry the request's number (u64), which every reply to them starts with.
     public const uint Start = 1, Memory = 2, MemoryEnd = 3, Packet = 4, Frame = 5, Input = 6, Snapshot = 7, Trim = 8, Stats = 9, Run = 10;
 
     // From the engine.
     public const uint Ready = 64, Failed = 65, GuestReady = 66, GuestPacket = 67, GuestFrame = 68, Console = 69, Exit = 70, Fault = 71,
         SnapshotMemory = 72, SnapshotDone = 73, SnapshotFailed = 74, TrimDone = 75, StatsReply = 76;
+
+    /// <summary>The bytes of a snapshot's or a trim's number, and those in front of a snapshot piece's pages: the number and the offset.</summary>
+    public const int NumberBytes = 8, PieceBytes = NumberBytes + 8;
 
     /// <summary>A disk request: operation, device, offset, length (24 bytes); a write's data follows. The answer: errno or 0, length; a read's data follows.</summary>
     public const int DiskRequestBytes = 24, DiskReplyBytes = 8, MaxDiskTransfer = 1 << 20;
