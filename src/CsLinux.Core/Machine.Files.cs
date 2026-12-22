@@ -121,8 +121,25 @@ public sealed partial class Machine
                 p.CloseStdin();
             }
         }, CancellationToken.None);
-        // The program's output is read without holding threads while it runs.
-        var output = p.Stdout.CopyToAsync(stdout ?? Stream.Null);
+        // The program's output is read without holding threads while it runs. A destination that
+        // fails to be written (a full disk, a broken network stream) must not wedge the transfer:
+        // the 256 KiB receive buffer would fill, the receive loop would stop, and the exit frame
+        // would never arrive, so Exited below would wait for the token alone and the real error be
+        // lost. Instead the program is hung up at once and its destination's error is the one
+        // reported, as go-linux's Cmd.copy does.
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? outputFailed = null;
+        var output = Task.Run(async () =>
+        {
+            try
+            {
+                await p.Stdout.CopyToAsync(stdout ?? Stream.Null).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                outputFailed = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+                Kill(p);
+            }
+        }, CancellationToken.None);
         var error = new StreamReader(p.Stderr).ReadToEndAsync();
         GuestExitStatus status;
         try
@@ -135,6 +152,7 @@ public sealed partial class Machine
         }
         await Task.WhenAll(input, output).ConfigureAwait(false);
         sourceFailed?.Throw();
+        outputFailed?.Throw();
         string stderr = (await error.ConfigureAwait(false)).Trim();
         if (status.ExitCode != 0 || status.Signal != 0)
             throw MapError(new GuestCommandException(operation, status.Signal != 0 ? 128 + status.Signal : status.ExitCode, stderr));
