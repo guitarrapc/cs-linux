@@ -120,6 +120,8 @@ internal static class BootTemplates
         s.Append("reporting=").Append(c.FreePageReporting).Append('\n');
         s.Append("network=").Append(c.Network.Enabled).Append('\n');
         s.Append("image=").Append(image is null ? "" : $"{image.Size}:{image.Head}").Append('\n');
+        // An engine process's template came out of one: a machine without one does not start from it.
+        if (c.Sandbox != MachineSandbox.None) s.Append("sandbox=").Append(c.Sandbox).Append('\n');
         return Name(Encoding.UTF8.GetBytes(s.ToString()));
     }
 
@@ -154,6 +156,7 @@ internal static class BootTemplates
             // The boot is short: interpreting it is faster than translating it.
             Jit = GuestJit.None,
             BootTemplate = false,
+            Sandbox = c.Sandbox,
         };
         // A guest booted with a network keeps its device; this one reaches nothing.
         if (c.Network.Enabled) config.Network.Permit = static (_, _) => ValueTask.FromResult(false);

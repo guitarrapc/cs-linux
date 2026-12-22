@@ -1,0 +1,118 @@
+# The engine in a process of its own
+
+A machine's engine is the translated kernel, the guest's CPUs (the block
+JIT's code included) and the guest's memory. By default it runs in your
+process, and what keeps the guest in is the correctness of that engine:
+see [the block JIT's threat model](speed.md#threat-model-of-the-block-jit).
+With `--sandbox`, or `MachineConfig.Sandbox = MachineSandbox.Process`, it
+runs in a process of its own that the Linux kernel keeps from everything
+else. A guest that broke out of the engine would still have to break out
+of that process.
+
+```sh
+cslinux --sandbox --image alpine -- sh
+```
+
+```csharp
+using var vm = new Machine(new MachineConfig { Sandbox = MachineSandbox.Process });
+```
+
+It is off by default, works on Linux on x64 and arm64, and changes
+nothing for machines that do not ask for it. `CSLINUX_SANDBOX=process` in
+the environment turns it on for every machine whose program does not set
+`Sandbox` itself.
+
+## What is where
+
+| process | what runs there |
+| --- | --- |
+| the engine's | the kernel, the guest's CPUs and their JIT, the guest's memory |
+| yours | everything that touches the host: shared directories, the network stack and its rules, host programs, `ExecAsync` and its streams, disks' and volumes' files, images, snapshots' files |
+
+Between them go what the machine's devices carry anyway: vsock packets,
+Ethernet frames, console output and disk sectors. So host programs stay
+delegates, a disk stays any `Stream`, and network rules stay your code.
+Your process treats all of it as hostile, as it does when the engine is
+in it, and `tests/CsLinux.Fuzz` feeds it mutated messages
+([fuzzing.md](fuzzing.md)).
+
+## What the engine's process can do
+
+It is started from this process's own executable, with nothing inherited
+but its sockets, its stderr (a pipe), and the machine's boot template,
+which it can only read.
+
+- **Landlock** is applied before the .NET runtime starts, by a launcher
+  of about a hundred lines (`src/CsLinux.Core/Sandbox/launcher.c`): no
+  write to any file, and reads only of the program, the runtime and the
+  system's libraries. Where the host's kernel knows them, TCP, abstract
+  Unix sockets and signals to other processes are closed too.
+- **seccomp** is applied to every thread before the guest runs. It leaves
+  the system calls that memory, threads, clocks and the inherited sockets
+  take. Opening a file, making a socket, starting a program, a new
+  namespace, `ptrace`, `io_uring`, `bpf` and everything not on the list
+  fail; calls of another architecture end the process.
+- `no_new_privs`, no core dumps, and an environment with only the
+  `DOTNET_*` and `CSLINUX_*` settings and `LD_LIBRARY_PATH`, without
+  registry credentials.
+- It ends when your process does.
+
+`tests/CsLinux.Tests/SandboxTests.cs` plays a captured engine: it makes
+those calls from inside the locked process and checks that each is refused.
+
+**Where it cannot be set up, the machine does not start**: without Landlock or
+seccomp (an old kernel, a container whose seccomp profile forbids them),
+and on macOS and Windows, `new Machine` throws a `SandboxException` that
+says why. It never runs without the wall instead.
+
+## What it does not cover
+
+- The code in your process that serves the machine's devices. A bug there
+  is not behind the wall, and what you grant the guest (a shared
+  directory, a network destination, a host program) stays granted.
+- Side channels between processes of one host, such as the CPU's caches.
+- Load: the engine can still use CPU time and memory. Use cgroups to bound them.
+- `sched_setaffinity` is permitted for every thread the user owns,
+  because the engine places its own threads with it: a captured engine
+  could move your other processes between CPUs, nothing more.
+
+## What it does not work with
+
+`Display`, `Sound`, `Gpu`, `Shm`, `Wayland` (their host side reads the
+guest's memory in place), `Hypervisor`, `Deterministic` and
+`CSLINUX_DIRECT=1`. A machine that asks for one of these with `Sandbox`
+throws an `ArgumentException`.
+
+## In your own program
+
+The engine's process is your executable, started again. The library takes
+that process over before your `Main` runs:
+
+- **NativeAOT**: by a module initializer. Module initializers of your own
+  may run there too.
+- **Under the JIT** (`dotnet app.dll`, or an apphost): by a .NET startup
+  hook. A project with `PublishAot` turns startup hooks off in its
+  `runtimeconfig.json`; the engine is then started with `dotnet exec` and a
+  copy of that file with them on.
+
+Where neither can be done, `new Machine` throws a `SandboxException`.
+`Machine.EngineProcessId` is the process's id. If the engine's process
+ends on its own, `RunAsync` fails with a `SandboxException`.
+
+## What it costs
+
+Measured on a 4 CPU x64 cloud machine with the NativeAOT binary (medians,
+the runs alternating):
+
+| | without | `--sandbox` |
+| --- | --- | --- |
+| `cslinux -- true` from a boot template (25 runs) | 39 ms | 46 ms |
+| memory of the two processes, an idle shell (Pss) | 60 MB | 64 MB |
+| reading 900 small files of a shared directory (7 runs) | 652 ms | 824 ms |
+
+The guest's own work costs nothing more: it does not leave the engine's
+process, and hashing and program starts measured the same within the noise.
+What costs is the number of round trips to your process, about 50 µs
+each, so a workload of many small operations on a shared directory feels
+it most. Under the JIT the engine takes about 50 ms to start, for the second
+runtime.
