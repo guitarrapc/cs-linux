@@ -13,10 +13,10 @@ public class DirectCpuTests
     // The stub's own addresses (stub.c).
     private const ulong Base = 0x5a5a_0000_0000, End = Base + 0x20_0000;
 
-    private static Machine? Start()
+    private static Machine? Start(int cpus)
     {
         if (!DirectCpu.Enabled || !OperatingSystem.IsLinux() || System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.Arm64) return null;
-        var config = new MachineConfig();
+        var config = new MachineConfig { Cpus = cpus };
         config.Mounts.Add(new Mount(Path.Combine(AppContext.BaseDirectory, "Guest"), "/g", readOnly: true));
         var m = new Machine(config);
         Assert.NotNull(m.Direct);
@@ -24,15 +24,17 @@ public class DirectCpuTests
         return m;
     }
 
-    [Fact]
-    public async Task AGuestProcessHasOnlyTheGuestsMemory()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task AGuestProcessHasOnlyTheGuestsMemory(int cpus)
     {
-        using var m = Start();
+        using var m = Start(cpus);
         if (m == null) return;
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         Assert.Equal("ok\n", (await m.ExecAsync(new GuestCommand("sh", "-c", "sleep 1000 >/dev/null 2>&1 & sleep 1000 >/dev/null 2>&1 & sleep 0.2; echo ok"), cts.Token)).Stdout);
 
-        int[] processes = m.Direct!.Processes;
+        int[] processes = [.. m.Directs.SelectMany(d => d.Processes)];
         Assert.True(processes.Length > 1, $"{processes.Length} processes");
         foreach (int pid in processes)
         {
@@ -56,13 +58,20 @@ public class DirectCpuTests
     }
 
     /// <summary>Guest/directattack.c: jumps to each of the stub's system calls with registers of its choice.</summary>
-    [Fact]
-    public async Task AGuestCannotUseTheStubsSystemCalls()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AGuestCannotUseTheStubsSystemCalls(int cpus)
     {
-        using var m = Start();
+        using var m = Start(cpus);
         if (m == null) return;
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        // It reads the stub's own pages to find the calls. The guest's page tables do not have them, so a
+        // read that kwemu runs (it runs the last instructions of a slice) is a SIGSEGV, as it should be.
+        // The program then ends before its first try; once it has begun, it only jumps.
         var r = await m.ExecAsync(new GuestCommand("/g/directattack"), cts.Token);
+        for (int again = 0; again < 10 && r.ExitCode != 0 && !r.Stdout.Contains("tries", StringComparison.Ordinal) && !r.Stdout.Contains("lived", StringComparison.Ordinal); again++)
+            r = await m.ExecAsync(new GuestCommand("/g/directattack"), cts.Token);
         Assert.True(r.ExitCode == 0 && r.Stdout.Contains(" lived 0\n", StringComparison.Ordinal), $"{r.ExitCode}: {r.Stdout}{r.Stderr}");
         // It did find the calls and tried them, and the machine goes on.
         Assert.Matches(@"^calls [1-9][0-9]*\ntries [1-9][0-9]{2,} lived 0\n$", r.Stdout);

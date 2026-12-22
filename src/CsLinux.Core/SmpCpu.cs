@@ -86,6 +86,7 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
                 throw new InvalidOperationException($"CPU {cpu}: the kernel's data-segment flag is not 2: a new instance would initialise the memory again");
             var k = c.Instantiate(machine.Memory);
             if (_hv) c.InstallHv(_shared);
+            else if (_direct) c.InstallDirect(_cpus[0].Direct);
             else if (_shared != null) c.InstallBlocks(_shared);
             if (machine.Exited) throw StackDropped.Instance;
             if (resume) k.kw_secondary_resume(idle);
@@ -139,6 +140,26 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
         if (!_cpus[cpu].InstallHv(cpu == 0 ? null : _shared)) return false;
         _hv = true;
         return true;
+    }
+
+    private bool _direct;
+
+    /// <summary>
+    /// Runs the guest's code of every CPU in host processes (<see cref="Jit.Direct.DirectCpu"/>): CPU 0's from
+    /// now on, the others' as they start; false if CPU 0 cannot. CPU 0's then takes the guest's memory.
+    /// </summary>
+    public bool InstallDirect() => _direct = _cpus[0].InstallDirect(null);
+
+    /// <summary>CPU 0's, which has the file of the guest's memory, or null.</summary>
+    public Jit.Direct.DirectCpu? Direct => _cpus[0].Direct;
+
+    /// <summary>Those of the CPUs that have started.</summary>
+    public IEnumerable<Jit.Direct.DirectCpu> Directs => Started().Select(c => c.Direct).OfType<Jit.Direct.DirectCpu>();
+
+    /// <summary>Ends every CPU's processes, once no CPU runs (<see cref="Join"/>); CPU 0's last: it has the memory's file.</summary>
+    public void FreeDirect()
+    {
+        foreach (var c in Started().Reverse()) c.Direct?.Free();
     }
 
     /// <summary>Gives back every CPU's virtual processor, once no CPU runs (<see cref="Join"/>).</summary>
@@ -246,6 +267,15 @@ internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, i
         if (Hv != null) return true;
         if (shared != null) InstallBlocks(shared);
         return false;
+    }
+
+    /// <summary>What runs this CPU's guest code in host processes, or null.</summary>
+    public Jit.Direct.DirectCpu? Direct { get; private set; }
+
+    public bool InstallDirect(Jit.Direct.DirectCpu? first)
+    {
+        Direct = Jit.Direct.DirectCpu.InstallSmp(machine, Kernel!.__indirect_function_table, (uint)KernelSmp.KwRunSlot, number, first);
+        return Direct != null;
     }
 
     public void FreeHv()

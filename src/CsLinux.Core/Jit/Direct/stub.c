@@ -42,7 +42,7 @@ enum { NR_dup3 = 24, NR_close = 57, NR_pwrite = 68, NR_exit_group = 94, NR_futex
 struct op { u64 va, off, len, prot; }; // prot 0: unmap; len 0: unmap everything
 struct mail {
   u32 turn;       // the zygote's mailbox: 0: the zygote's, 1: DirectCpu's
-  u32 seen;       // the last odd number of the list's this process saw
+  u32 pad0;
   u32 stub_waits; // it is in FUTEX_WAIT (or about to be)
   u32 sig;        // why the guest stopped; for the zygote's mailbox, the slot asked for
   u64 frame;      // the signal frame's ucontext
@@ -52,8 +52,8 @@ struct mail {
   u64 tpidr;
 };
 #define M ((struct mail *)MAIL)
-// Read-only here: only DirectCpu writes it. The number is even while the guest may run, odd while it
-// is stopped, and the attest word gets the even one when it stops.
+// Read-only here: only DirectCpu writes it. The attest word gets the number when the guest
+// stops: it is stopped until DirectCpu writes the next one.
 struct list { u32 number, pad; u64 n; u32 again, pad1, spin, attest, host_waits, pad2[7]; struct op ops[]; };
 #define L ((const struct list *)(MAIL + OPS))
 
@@ -79,13 +79,11 @@ asm(".text\n"
     " ldr w9, [x16, #32]\n cbz w9, 1f\n"
     // DirectCpu sleeps on the attest word.
     " add x0, x17, #0x10, lsl #12\n ldr w9, [x16, #28]\n add x0, x0, x9\n mov x1, #1\n mov x2, #1\n mov x3, #0\n mov x4, #0\n mov x5, #0\n mov x8, #98\n svc #0\nat_wake:\n"
-    // Until it has seen the stop (an odd number), then until the number changes.
+    // Until the number is not the attest word's any more. Both are read each time: they are read-only
+    // here, and a register may be the guest's.
     "1: ldr w10, [x16, #24]\n"
-    "2: ldar w11, [x16]\n tbnz w11, #0, 3f\n cbz w10, 4f\n sub w10, w10, #1\n isb\n b 2b\n"
-    "4: mov w9, #1\n str w9, [x17, #8]\n dmb ish\n mov x0, x16\n mov x1, #0\n mov w2, w11\n mov x3, #0\n mov x4, #0\n mov x5, #0\n mov x8, #98\n svc #0\nat_wait1:\n b 2b\n"
-    "3: str wzr, [x17, #8]\n add x9, x17, #4\n stlr w11, [x9]\n ldr w10, [x16, #24]\n"
-    "5: ldar w12, [x16]\n cmp w12, w11\n b.ne 6f\n cbz w10, 7f\n sub w10, w10, #1\n isb\n b 5b\n"
-    "7: mov w9, #1\n str w9, [x17, #8]\n dmb ish\n mov x0, x16\n mov x1, #0\n mov w2, w11\n mov x3, #0\n mov x4, #0\n mov x5, #0\n mov x8, #98\n svc #0\nat_wait2:\n b 5b\n"
+    "2: ldr w9, [x16, #28]\n add x12, x17, #0x10, lsl #12\n ldr w11, [x12, x9]\n ldar w12, [x16]\n cmp w12, w11\n b.ne 6f\n cbz w10, 4f\n sub w10, w10, #1\n isb\n b 2b\n"
+    "4: mov w9, #1\n str w9, [x17, #8]\n dmb ish\n mov x0, x16\n mov x1, #0\n mov w2, w11\n mov x3, #0\n mov x4, #0\n mov x5, #0\n mov x8, #98\n svc #0\nat_wait:\n b 2b\n"
     // The list: x13 the index, x14 the entry, x15 not 0 in the first half of "unmap everything".
     "6: str wzr, [x17, #8]\n mov x13, #0\n"
     "10: ldr x9, [x16, #8]\n cmp x13, x9\n b.hs 20f\n"
@@ -111,7 +109,7 @@ asm(".text\n"
     "20: str wzr, [x17, #24]\n ldr w9, [x16, #16]\n cbnz w9, stop_call\n ret\n"
     "30: list x17\n sub x17, x17, #0x1000\n neg w0, w0\n str w0, [x17, #24]\n b stop_call\n"
     "40: udf #0\n b 40b\n");
-extern const char restorer[], at_sigreturn[], at_stop[], at_wake[], at_wait1[], at_wait2[], at_map[], at_unmap[];
+extern const char restorer[], at_sigreturn[], at_stop[], at_wake[], at_wait[], at_map[], at_unmap[];
 void stop_call(void);
 
 // The zygote gives the turn to DirectCpu and waits to get it back.
@@ -167,8 +165,7 @@ static void rules(struct prog *p, u32 attest) {
   u32 s = at(p, at_sigreturn, NR_sigreturn); end(p, s);
   s = at(p, at_stop, NR_pwrite); want64(p, 0, ATTEST_FD); want64(p, 1, MAIL + OPS); want64(p, 2, 4); want64(p, 3, attest); end(p, s);
   s = at(p, at_wake, NR_futex); want64(p, 0, ATTEST + attest); want64(p, 1, 1); end(p, s);
-  s = at(p, at_wait1, NR_futex); want64(p, 0, MAIL + OPS); want64(p, 1, 0); end(p, s);
-  s = at(p, at_wait2, NR_futex); want64(p, 0, MAIL + OPS); want64(p, 1, 0); end(p, s);
+  s = at(p, at_wait, NR_futex); want64(p, 0, MAIL + OPS); want64(p, 1, 0); end(p, s);
   s = at(p, at_map, NR_mmap); range(p); want64(p, 3, 0x11 /* MAP_SHARED | MAP_FIXED */); load(p, ARG(4)); want(p, RAM_FD); end(p, s);
   s = at(p, at_unmap, NR_munmap);
   // Everything below the program, everything above it, or a range that cannot reach it.
