@@ -66,5 +66,10 @@ is there after 3 to 4. In the first minutes some of its services are slow
 enough for "isn't responding" dialogs; choose "Wait". The process took about 7
 GB of the host's memory with `-m 6144`.
 
-Not checked yet: sound, network from apps, installing APKs, WebView.
-Bluetooth's service starts over and over, since there is no Bluetooth.
+With `--allow '*'` (or the hosts an app needs) Android's own Ethernet service
+sets the network up, and apps have it. `adb install` of an 8 MB APK took 10
+seconds. WebView (Chromium 125) loads pages and runs their JavaScript; its
+first page took about 30 seconds.
+
+There is no sound: this image's audio driver is silent. Bluetooth's service
+starts over and over, since there is no Bluetooth.
