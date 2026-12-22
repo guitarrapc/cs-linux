@@ -143,8 +143,8 @@ namespace CsLinux.Sandbox
                 case EngineWire.Run:
                     machine.RunAsync().ContinueWith(t => Ended(machine, port, t), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     break;
-                case EngineWire.Snapshot: machine.EngineSnapshot(); break;
-                case EngineWire.Trim: machine.EngineTrim(); break;
+                case EngineWire.Snapshot: machine.EngineSnapshot(BinaryPrimitives.ReadUInt64LittleEndian(body)); break;
+                case EngineWire.Trim: machine.EngineTrim(BinaryPrimitives.ReadUInt64LittleEndian(body)); break;
                 case EngineWire.Stats: port.Send(EngineWire.Message(EngineWire.StatsReply, w => WriteStats(w, machine))); break;
                 default: throw new InvalidDataException($"operation {op}");
             }
