@@ -41,6 +41,9 @@ internal sealed unsafe partial class HostDirFs
         FileDispositionInformation = 13, FileEndOfFileInformation = 20, FileAttributeTagInformation = 35,
         FileNetworkOpenInformation = 34, FileFullDirectoryInformation = 2, FileDispositionInformationEx = 64;
 
+    // NtQueryDirectoryFileEx query flags.
+    private const uint SL_RESTART_SCAN = 0x00000001;
+
     // FSCTLs and reparse tags.
     private const uint FSCTL_SET_REPARSE_POINT = 0x900A4, FSCTL_GET_REPARSE_POINT = 0x900A8;
     private const uint IO_REPARSE_TAG_SYMLINK = 0xA000000C, IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003;
@@ -254,9 +257,13 @@ internal sealed unsafe partial class HostDirFs
         {
             var list = new List<P9DirEntry>();
             byte* buf = stackalloc byte[65536];
+            // Restart the scan on the first query: the root uses the one long-lived _rootHandle, so its
+            // enumeration cursor is left at the end by the previous readdir and must be reset each call.
+            bool restart = true;
             while (true)
             {
-                int st = NtQueryDirectoryFileEx(dir, 0, 0, 0, out _, buf, 65536, FileFullDirectoryInformation, 0, 0);
+                int st = NtQueryDirectoryFileEx(dir, 0, 0, 0, out _, buf, 65536, FileFullDirectoryInformation, restart ? SL_RESTART_SCAN : 0u, 0);
+                restart = false;
                 if (st == STATUS_NO_MORE_FILES) break;
                 if (st != STATUS_SUCCESS) throw WinErr(st);
                 int off = 0;
@@ -457,6 +464,13 @@ internal sealed unsafe partial class HostDirFs
         if (st != STATUS_SUCCESS) throw WinErr(st);
     }
 
+    // Whether two share paths share a parent directory (so a rename stays in place).
+    private static bool WinSameDir(string a, string b)
+    {
+        static string Parent(string p) { int i = p.LastIndexOf('/'); return i <= 0 ? "/" : p[..i]; }
+        return Parent(a) == Parent(b);
+    }
+
     private void WinRename(string from, string to)
     {
         nint fromDir = WinParent(from, out var fromName);
@@ -470,7 +484,11 @@ internal sealed unsafe partial class HostDirFs
                 {
                     int st = NtOpenAt(fromDir, fromName, DELETE | SYNCHRONIZE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT, FILE_ATTRIBUTE_NORMAL, out h);
                     if (st != STATUS_SUCCESS) throw WinErr(st);
-                    WinRenameOrLink(h, toDir, toName, FileRenameInformation);
+                    // A rename within the same directory passes no RootDirectory handle, just the new leaf
+                    // name: FILE_RENAME_INFORMATION renames in place. A directory source rejects a
+                    // same-directory rename that still names its own parent as RootDirectory.
+                    nint root = WinSameDir(from, to) ? 0 : toDir;
+                    WinRenameOrLink(h, root, toName, FileRenameInformation);
                 }
                 finally { if (h != INVALID_HANDLE_VALUE) NtClose(h); }
             }
