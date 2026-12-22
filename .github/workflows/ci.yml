@@ -90,7 +90,7 @@ jobs:
         # from this process.
         run: |
           CSLINUX_SANDBOX=process scripts/smoke-test.sh alone/cslinux
-          CSLINUX_SANDBOX=process dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName!~DisplayTests&FullyQualifiedName!~ShmTests&FullyQualifiedName!~GuestJitTests.BasicBlocksRefuseAKernelWithoutItsSlots&FullyQualifiedName!~GuestJitTests.TheJitPrintsWhatTheInterpreterPrints&FullyQualifiedName!~GuestJitTests.BasicBlocksPrintWhatTheInterpreterPrints&FullyQualifiedName!~MachinesRestoredFromOneSnapshotShareItsMemory"
+          CSLINUX_SANDBOX=process dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName!~DisplayTests&FullyQualifiedName!~GuestVncTests&FullyQualifiedName!~ShmTests&FullyQualifiedName!~GuestJitTests.BasicBlocksRefuseAKernelWithoutItsSlots&FullyQualifiedName!~GuestJitTests.TheJitPrintsWhatTheInterpreterPrints&FullyQualifiedName!~GuestJitTests.BasicBlocksPrintWhatTheInterpreterPrints&FullyQualifiedName!~MachinesRestoredFromOneSnapshotShareItsMemory"
       - name: Fuzz the host's readers (10 s a target; compat.yml runs 3 minutes a target daily)
         # tests/CsLinux.Fuzz: image files, snapshot files and what the guest sends the host, mutated
         # from seeds; a failing input is printed (base64) with how to replay it.
