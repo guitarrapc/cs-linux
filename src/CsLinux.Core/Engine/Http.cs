@@ -111,6 +111,10 @@ internal sealed class HttpResponse(Stream connection)
     {
         if (Started) throw new InvalidOperationException("the answer has begun");
         Started = Hijacked = true;
+        // Read any unread request body (the attach/exec config, Content-Length bounded) before the
+        // connection becomes the raw stream. Unread inbound data makes Windows answer the eventual
+        // socket close with an RST, which the client sees as a forcibly-closed connection.
+        request.Body.CopyTo(System.IO.Stream.Null);
         string answer = request.Header("Upgrade") is { Length: > 0 }
             ? $"HTTP/1.1 101 UPGRADED\r\nContent-Type: {contentType}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
             : $"HTTP/1.1 200 OK\r\nContent-Type: {contentType}\r\n\r\n";
