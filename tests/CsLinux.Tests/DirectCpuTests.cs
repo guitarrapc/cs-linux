@@ -62,7 +62,12 @@ public class DirectCpuTests
         using var m = Start();
         if (m == null) return;
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        // It reads the stub's own pages to find the calls. The guest's page tables do not have them, so a
+        // read that kwemu runs (it runs the last instructions of a slice) is a SIGSEGV, as it should be.
+        // The program then ends before its first try; once it has begun, it only jumps.
         var r = await m.ExecAsync(new GuestCommand("/g/directattack"), cts.Token);
+        for (int again = 0; again < 10 && r.ExitCode != 0 && !r.Stdout.Contains("tries", StringComparison.Ordinal) && !r.Stdout.Contains("lived", StringComparison.Ordinal); again++)
+            r = await m.ExecAsync(new GuestCommand("/g/directattack"), cts.Token);
         Assert.True(r.ExitCode == 0 && r.Stdout.Contains(" lived 0\n", StringComparison.Ordinal), $"{r.ExitCode}: {r.Stdout}{r.Stderr}");
         // It did find the calls and tried them, and the machine goes on.
         Assert.Matches(@"^calls [1-9][0-9]*\ntries [1-9][0-9]{2,} lived 0\n$", r.Stdout);
