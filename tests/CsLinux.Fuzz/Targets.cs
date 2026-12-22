@@ -14,7 +14,6 @@ internal static class Targets
     [
         new SnapshotTarget(),
         new ConvertedImageTarget(),
-        new BundleTarget(),
         new LayerTarget(),
         new ArchiveTarget(),
         new VsockTarget(),

@@ -16,9 +16,17 @@ public sealed class SmpTests
     }
 
     /// <summary>The kernel brings up the other CPUs once boot first idles: waits for them.</summary>
-    private static async Task WaitForCpusAsync(Machine m, int n)
+    private static async Task WaitForCpusAsync(Machine m, int n, Task<MachineExit>? run = null)
     {
-        await ShAsync(m, $"i=0; while [ \"$(nproc)\" != {n} ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done; [ \"$(nproc)\" = {n} ]");
+        try
+        {
+            await ShAsync(m, $"i=0; while [ \"$(nproc)\" != {n} ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done; [ \"$(nproc)\" = {n} ]");
+        }
+        catch (Exception e) when (run is { IsCompleted: true })
+        {
+            // The machine's run ended first: say how, not only that the command was cancelled.
+            throw new InvalidOperationException($"the machine's run ended: {(run.IsFaulted ? run.Exception!.InnerException : run.Result)}", e);
+        }
     }
 
     [Fact]
@@ -51,8 +59,8 @@ public sealed class SmpTests
         var config = new MachineConfig { Cpus = 4, Jit = GuestJit.BasicBlock, ExecTimeout = Timeout };
         config.Mounts.Add(new Mount(Path.Combine(AppContext.BaseDirectory, "Guest"), "/g", readOnly: true));
         using var m = new Machine(config);
-        _ = m.RunAsync();
-        await WaitForCpusAsync(m, 4);
+        var run = m.RunAsync();
+        await WaitForCpusAsync(m, 4, run);
         Assert.Equal("200000 200000 0 0\n200000 200000 0 0\n", await ShAsync(m, "/g/smp; /g/smp"));
         Assert.Equal("4\n4\n4\n4\n", await ShAsync(m,
             "for i in 1 2 3 4; do (i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo 4) & done; wait"));
@@ -119,8 +127,8 @@ public sealed class SmpTests
         MachineSnapshot snapshot;
         using (var m = new Machine(new MachineConfig { Cpus = 4, Jit = jit, ExecTimeout = Timeout }))
         {
-            _ = m.RunAsync();
-            await WaitForCpusAsync(m, 4);
+            var run = m.RunAsync();
+            await WaitForCpusAsync(m, 4, run);
             // A process per CPU that runs through the snapshot (its count replaced whole, so a read never sees it half written), and one that sleeps.
             await ShAsync(m, "echo saved > /tmp/note; " +
                 "for i in 1 2 3 4; do (n=0; while :; do n=$((n+1)); [ $((n % 200)) = 0 ] && echo $n > /tmp/s$i && mv /tmp/s$i /tmp/spin$i; done) >/dev/null 2>&1 & done; " +

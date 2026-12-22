@@ -231,5 +231,5 @@ jobs:
         run: scripts/jit-fuzz.sh out-aot/cslinux 1 4 3000
       - name: Test (JIT, and the engine in a process of its own)
         run: |
-          dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SandboxTests"
+          dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests"
           CSLINUX_SANDBOX=process scripts/smoke-test.sh out-aot/cslinux

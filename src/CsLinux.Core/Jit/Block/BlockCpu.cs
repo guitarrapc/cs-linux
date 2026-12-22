@@ -474,8 +474,20 @@ internal sealed unsafe partial class BlockCpu
         table.Set(KwRunSlot, interp
             ? new FuncRef((nint)(delegate*<object, long, long, int>)&RunInterpEntry, cpu, run.TypeId, "interp.kw_run")
             : new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, run.TypeId, "bbjit.kw_run"));
-        table.Set(KwSetPgdSlot, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "bbjit.kw_set_pgd"));
-        table.Set(KwFlushTlbAllSlot, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "bbjit.kw_flush_tlb_all"));
+        if (shared != null)
+        {
+            // The SMP kernel's hooks name the CPU (its struct kw_cpu) first: kw_set_pgd(cpu, pgd),
+            // kw_flush_tlb_all(cpu). The one-CPU entries would drop pgd (and the CPU), and the
+            // kernel would take whatever its argument registers held (a host address under the
+            // .NET JIT on arm64).
+            table.Set(KwSetPgdSlot, new FuncRef((nint)(delegate*<object, long, long, void>)&SetPgdEntrySmp, cpu, setPgd.TypeId, "bbjit.kw_set_pgd"));
+            table.Set(KwFlushTlbAllSlot, new FuncRef((nint)(delegate*<object, long, void>)&FlushAllEntrySmp, cpu, flushAll.TypeId, "bbjit.kw_flush_tlb_all"));
+        }
+        else
+        {
+            table.Set(KwSetPgdSlot, new FuncRef((nint)(delegate*<object, long, void>)&SetPgdEntry, cpu, setPgd.TypeId, "bbjit.kw_set_pgd"));
+            table.Set(KwFlushTlbAllSlot, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, flushAll.TypeId, "bbjit.kw_flush_tlb_all"));
+        }
         table.Set(KwFlushTlbRangeSlot, new FuncRef((nint)(delegate*<object, long, long, long, void>)&FlushRangeEntry, cpu, flushRange.TypeId, "bbjit.kw_flush_tlb_range"));
         return cpu;
     }
@@ -557,6 +569,20 @@ internal sealed unsafe partial class BlockCpu
     {
         var c = Unsafe.As<BlockCpu>(self);
         ((delegate*<object, void>)c._flushAll.Fn)(c._flushAll.Instance);
+        c.FlushAll();
+    }
+
+    private static void SetPgdEntrySmp(object self, long cpu, long pgd)
+    {
+        var c = Unsafe.As<BlockCpu>(self);
+        ((delegate*<object, long, long, void>)c._setPgd.Fn)(c._setPgd.Instance, cpu, pgd);
+        c.FlushAll(pgd);
+    }
+
+    private static void FlushAllEntrySmp(object self, long cpu)
+    {
+        var c = Unsafe.As<BlockCpu>(self);
+        ((delegate*<object, long, void>)c._flushAll.Fn)(c._flushAll.Instance, cpu);
         c.FlushAll();
     }
 
