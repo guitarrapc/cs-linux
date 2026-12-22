@@ -378,6 +378,7 @@ internal sealed unsafe partial class BlockCpu
             _slots = NewSlots();
             _links = (Link*)NativeMemory.AllocZeroed((nuint)SlotBytes << (SlotBits + 1));
             _slotLin = new ulong[1 << SlotBits];
+            _slotUsed = new ulong[1 << SlotBits];
             _slotChecked = new ulong[1 << SlotBits];
             Array.Fill(_slotLin, InvalidTag);
             _hits = new PageHit[Hits];
