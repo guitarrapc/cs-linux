@@ -178,7 +178,10 @@ internal sealed unsafe class NativeCode : IDisposable
         else
         {
             // MFD_EXEC where the kernel knows it (vm.memfd_noexec may make memfds non-executable by default).
-            int fd = MemfdCreate("cslinux-bbjit", MfdCloexec | MfdExec);
+            // EXPERIMENT (not for merge): CSLINUX_EXP_HUGECODE=1 shmem THP (madvise, 2 MiB aligned
+            // views; needs shmem_enabled advise), =2 MFD_HUGETLB (needs nr_hugepages).
+            int fd = s_hugeCode == 2 ? MemfdCreate("cslinux-bbjit", MfdCloexec | MfdHugetlb) : -1;
+            if (fd < 0) fd = MemfdCreate("cslinux-bbjit", MfdCloexec | MfdExec);
             if (fd < 0) fd = MemfdCreate("cslinux-bbjit", MfdCloexec);
             if (fd < 0) throw new InvalidOperationException($"bbjit: memfd_create failed ({Marshal.GetLastPInvokeError()})");
             try
@@ -1323,15 +1326,25 @@ internal sealed unsafe class NativeCode : IDisposable
     private static extern int Munmap(nint addr, nuint length);
 
     /// <summary>Linux: the guard pages (no access) on each side of each view of the arena.</summary>
-    private const nuint GuardSize = 64 << 10;
+    private static nuint GuardSize => s_hugeCode != 0 ? 2u << 20 : 64u << 10;
+    private static readonly int s_hugeCode = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_EXP_HUGECODE"), out int h) ? h : 0;
+    private const uint MfdHugetlb = 4;
+
+    [DllImport("libc", EntryPoint = "madvise")]
+    private static extern int Madvise(nint addr, nuint length, int advice);
 
     /// <summary>Linux: a view of the memfd's ArenaSize bytes, with <see cref="GuardSize"/> bytes of no access on each side; -1 if refused.</summary>
     private static nint MapGuarded(int prot, int fd)
     {
-        nint r = Mmap(0, ArenaSize + 2 * GuardSize, 0, MapPrivate | LinuxMapAnon | LinuxMapNoReserve, -1, 0);
+        nuint extra = s_hugeCode != 0 ? 2u << 20 : 0;
+        nint r = Mmap(0, ArenaSize + 2 * GuardSize + extra, 0, MapPrivate | LinuxMapAnon | LinuxMapNoReserve, -1, 0);
         if (r == -1) return -1;
-        nint v = Mmap(r + (nint)GuardSize, ArenaSize, prot, MapShared | LinuxMapFixed, fd, 0);
-        if (v == -1) Munmap(r, ArenaSize + 2 * GuardSize);
+        nint at = r + (nint)GuardSize;
+        if (extra != 0) at = (nint)(((ulong)at + (extra - 1)) & ~(ulong)(extra - 1));
+        nint v = Mmap(at, ArenaSize, prot, MapShared | LinuxMapFixed, fd, 0);
+        if (v == -1) { Munmap(r, ArenaSize + 2 * GuardSize + extra); return -1; }
+        if (s_hugeCode == 1) Madvise(v, ArenaSize, 14);
+        if (s_hugeCode != 0) Console.Error.WriteLine($"bbjit: huge code {s_hugeCode} view {v:x} fd {fd}");
         return v;
     }
 
