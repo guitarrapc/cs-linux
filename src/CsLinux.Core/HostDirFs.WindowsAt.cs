@@ -519,7 +519,10 @@ internal sealed unsafe partial class HostDirFs
         // Both FILE_RENAME_INFORMATION and FILE_RENAME_INFORMATION_EX (and FILE_LINK_INFORMATION) share
         // the same layout past offset 0: RootDirectory@8, FileNameLength@16, FileName@20. The first
         // field is a BOOLEAN ReplaceIfExists for the legacy classes and a ULONG Flags for the Ex class.
-        int size = 20 + nameBytes;
+        // FILE_RENAME_INFORMATION_EX requires its full fixed size (24 bytes incl trailing padding on
+        // x64), not just FIELD_OFFSET(FileName)=20, or NtSetInformationFile rejects it with
+        // STATUS_INFO_LENGTH_MISMATCH. The extra trailing bytes are harmless for every class here.
+        int size = Math.Max(20 + nameBytes, 24);
         byte* b = stackalloc byte[size];
         var span = new Span<byte>(b, size);
         span.Clear();
@@ -537,7 +540,7 @@ internal sealed unsafe partial class HostDirFs
             const uint FILE_RENAME_REPLACE_IF_EXISTS = 0x1, FILE_RENAME_POSIX_SEMANTICS = 0x2;
             BinaryPrimitives.WriteUInt32LittleEndian(span, FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS);
             st = stEx = NtSetInformationFile(h, out _, b, (uint)size, FileRenameInformationEx);
-            if ((uint)st is 0xC00000BB or 0xC0000003 or 0xC0000008 or 0xC000000D) // not supported / invalid info / invalid handle-class / invalid parameter (e.g. non-NTFS)
+            if (st != STATUS_SUCCESS) // TEMP DIAG: always try legacy too so we see both statuses
             {
                 span[..4].Clear();
                 b[0] = 1; // ReplaceIfExists
@@ -553,8 +556,8 @@ internal sealed unsafe partial class HostDirFs
         {
             // Link onto an existing name is EEXIST, as on Linux.
             if (!rename && (uint)st == 0xC0000035) throw P9Errno.EEXIST.Ex();
-            if (rename && WinErrno(st) == P9Errno.EIO) // TEMP DIAG: surface the unmapped NTSTATUS via the direct test
-                throw new IOException($"rename unmapped ex=0x{(uint)stEx:X8} final=0x{(uint)st:X8}");
+            if (rename) // TEMP DIAG: surface both the Ex and legacy NTSTATUS via the direct test
+                throw new IOException($"rename ex=0x{(uint)stEx:X8} legacy=0x{(uint)st:X8}");
             throw WinErr(st);
         }
     }
