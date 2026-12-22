@@ -431,9 +431,10 @@ internal sealed unsafe class DirectCpu
     /// What a hand-over for a system call and for a fault costs a process, in nanoseconds: each such event
     /// on the JIT adds that much to the time the address space may stay, up to MostUs in all. One that
     /// mostly asks the kernel (a shell that starts programs) has nothing to gain from a process, and one
-    /// long run (a pause of the host's) does not send it there.
+    /// long run (a pause of the host's) does not send it there. With no core to spare (Crowded) both sides of a
+    /// hand-over sleep and are woken, which costs far more, whatever it is for.
     /// </summary>
-    private const int SyscallNs = 4000, FaultNs = 40_000, MostUs = 10_000;
+    private const int SyscallNs = 4000, FaultNs = 40_000, CrowdedNs = 80_000, MostUs = 10_000;
 
     /// <summary>The block JIT's kw_run, or null: then all runs in processes.</summary>
     private FuncRef? _jit;
@@ -522,8 +523,8 @@ internal sealed unsafe class DirectCpu
         Volatile.Write(ref _lastRun, start);
         ev = (uint)((delegate*<object, long, long, int>)_jit!.Fn)(_jit.Instance, (long)cpu, (long)regs);
         long end = Stopwatch.GetTimestamp(), took = end - start;
-        Volatile.Write(ref _lastRun, end);
         _jitTime += took;
+        bool crowded = Crowded(end);
         bool refused = _blocks!.Refused;
         _blocks.Refused = false;
         // Before an IC IVAU it goes on in a process at once.
@@ -540,7 +541,7 @@ internal sealed unsafe class DirectCpu
         else if (ev == EvSyscall && Exits(regs)) Volatile.Write(ref time, JitUs * 1000);
         else
         {
-            long events = ev == EvFault ? FaultNs : SyscallNs;
+            long events = crowded ? CrowdedNs : ev == EvFault ? FaultNs : SyscallNs;
             // (Unless another CPU changed it meanwhile, most of all to 0.)
             Interlocked.CompareExchange(ref time, Math.Clamp(had + events - (long)(took * (1_000_000_000.0 / Stopwatch.Frequency)), 0, MostUs * 1000), had);
         }
