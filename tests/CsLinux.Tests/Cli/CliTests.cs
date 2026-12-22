@@ -223,6 +223,22 @@ public class CliTests
         }
     }
 
+    /// <summary>A -p port another program has is told, not an unhandled exception: 125 with a program (docker run's own failures), 1 at the console.</summary>
+    [Fact]
+    public void APublishedPortThatIsTakenIsTold()
+    {
+        using var cli = new CliRun();
+        using var taken = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        taken.Start();
+        string port = $"{((System.Net.IPEndPoint)taken.LocalEndpoint).Port}:80";
+        foreach (var (args, code) in new (string[], int)[] { (["-p", port, "-c", "true"], 125), (["-p", port], 1) })
+        {
+            var (c, _, e) = cli.Run("", args);
+            Assert.True(c == code && e.Contains("cslinux: -p 127.0.0.1:", StringComparison.Ordinal) && !e.Contains("   at ", StringComparison.Ordinal),
+                $"cslinux {string.Join(' ', args)}: exit code {c}, stderr {e}");
+        }
+    }
+
     [Fact]
     public void VersionPrintsCslinuxsVersion()
     {

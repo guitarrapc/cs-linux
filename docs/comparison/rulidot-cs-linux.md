@@ -1,9 +1,8 @@
 # Rulidot and cs-linux
 
 [mayuki/Rulidot](https://github.com/mayuki/Rulidot) runs the same kernel (unkernel's Linux, as WebAssembly)
-on .NET, as cs-linux does, and is the fastest .NET host of it so far: the competitor cs-linux has to beat on
-speed. This page compares the two where they differ. Speed is measured side by side in [speed.md](speed.md).
-The version compared is in the [README](README.md).
+on .NET, as cs-linux does. This page compares the two where they differ, for the version of Rulidot named in the
+[README](README.md); newer versions are not followed here. Speed is measured side by side in [speed.md](speed.md).
 
 ## How the kernel and the guest's CPU run
 
@@ -20,22 +19,22 @@ The version compared is in the [README](README.md).
 
 ## Where Rulidot's speed comes from
 
-What Rulidot does for speed (its [guest-cpu-engine.md](https://github.com/mayuki/Rulidot/blob/main/docs/guest-cpu-engine.md)),
-and whether cs-linux takes it up. Taken up only where it keeps what cs-linux holds to: results that match
-kwemu's, the checks in [Isolation and safety](#isolation-and-safety), and one Native AOT binary.
+Background for the numbers in [speed.md](speed.md): what Rulidot does for speed (its
+[guest-cpu-engine.md](https://github.com/mayuki/Rulidot/blob/main/docs/guest-cpu-engine.md)) and what cs-linux does
+in the same place.
 
-| | Rulidot | cs-linux | For cs-linux |
-| --- | --- | --- | --- |
-| Interpreter | its own: a 16-byte decoded form per instruction (fields taken out once, the form chosen by what register 31 is), a page's forms kept by the page; no call in the loop, and it goes on from page to page itself (calls of the interpreter 818 M → 1.9 M). Since `#89` it resumes at the decoded instruction across loop boundaries, keeps two pages per set in its code-page cache, runs FP and SIMD words through their helpers from a decoded form, and decodes post-indexed 128-bit stores: 4–5% less guest time over five workloads, 9–12% on Node.js (its [interpreter-performance.md](https://github.com/mayuki/Rulidot/blob/main/docs/interpreter-performance.md)) | kwemu, the kernel's own interpreter (Wasm translated to C#); the block JIT's first tier decodes every instruction at every run | 🟡 in progress: the first tier on decoded forms (checked against the instruction's word at every run, so changed code needs no invalidation), going on from block to block without the dispatcher; then as the interpreter of `--jit=none` once it is faster than kwemu |
-| Interpreter dispatch | each form a method that ends in a tail call of the next (no `switch`; NZCV in a register; 3 ns → under 2 ns an instruction), checked at start-up that the compiler made jumps of the calls | one `switch` | to measure after the forms, under Native AOT |
-| FP, SIMD and crypto when interpreted | the host's arithmetic where the result is exact (else soft-float), `Vector128` for integer vectors, SHA-256 rounds as pairs | kwemu: soft-float and lanes in Wasm | the first tier uses the block JIT's helpers (`SimdFp`, `BlockOps`) |
-| When code is translated | at its first run, 0.25–0.35 µs an instruction, on the guest's thread | after 4 runs (8 on arm64), on worker threads; each region checked by the verifier first | kept: 2 runs was 6% slower on an M4, and the verifier stays |
-| Guest memory in generated code | a TLB look-up of 7 instructions; no checks of the code it makes | 8 instructions and a Spectre-safe address forming; each region verified | kept (safety) |
-| Guest registers in host registers | chosen per address space by what it runs (Node.js 3.5% fewer instructions) | a fixed map | small: swaps in the fixed map measured −1% |
-| Guest code in the host's hypervisor | KVM, WHP and Hypervisor.framework | Hypervisor.framework and KVM (arm64 hosts) | WHP on Windows arm64 possible later, opt-in; an x64 host cannot run the arm64 guest's code in a hypervisor |
-| Start of a container | resumed from a template snapshot, its pages written ahead (`#77`), the template saved with its agent already running (`rulidoc serve`, `#88`: 3 ms less, no kwtty session or exec in a guest not translated yet): `true` in 0.06–0.07 s on GitHub's runners | boot templates ([#244](https://github.com/guitarrapc/cs-linux/pull/244), on by default): the first machine of a kind boots and is saved, later ones resume from it; 0.04–0.08 s on the same runners | 🟡 templates done; pages written ahead not taken up |
-| Native AOT | static PGO (`aot-pgo.mibc`), x86-64-v3 | static PGO (`pgo/cslinux.mibc`), x86-64-v3 | done |
-| memory64 accesses in the kernel | masked to the reservation's span (`#93`): no compare | compared with the reservation's limit (wasm2cs `W.Ea64G`; checks that an earlier one implies left out, wasm2cs v0.23.1) | not taken up: a masked address past the span wraps into it instead of trapping, which wasm does not allow |
+| | Rulidot | cs-linux |
+| --- | --- | --- |
+| Interpreter | its own: a 16-byte decoded form per instruction (fields taken out once, the form chosen by what register 31 is), a page's forms kept by the page; no call in the loop, and it goes on from page to page itself (calls of the interpreter 818 M → 1.9 M). Since `#89` it resumes at the decoded instruction across loop boundaries, keeps two pages per set in its code-page cache, runs FP and SIMD words through their helpers from a decoded form, and decodes post-indexed 128-bit stores: 4–5% less guest time over five workloads, 9–12% on Node.js (its [interpreter-performance.md](https://github.com/mayuki/Rulidot/blob/main/docs/interpreter-performance.md)) | kwemu, the kernel's own interpreter (Wasm translated to C#); the block JIT's first tier runs decoded forms, each checked against the instruction's word at every run ([#241](https://github.com/guitarrapc/cs-linux/pull/241)), and `CSLINUX_INTERP=decoded` uses such forms for `--jit=none` too ([#306](https://github.com/guitarrapc/cs-linux/pull/306)) |
+| Interpreter dispatch | each form a method that ends in a tail call of the next (no `switch`; NZCV in a register; 3 ns → under 2 ns an instruction), checked at start-up that the compiler made jumps of the calls | one `switch` |
+| FP, SIMD and crypto when interpreted | the host's arithmetic where the result is exact (else soft-float), `Vector128` for integer vectors, SHA-256 rounds as pairs | kwemu: soft-float and lanes in Wasm; the block JIT's first tier: the JIT's helpers (`SimdFp`, `BlockOps`) |
+| When code is translated | at its first run, 0.25–0.35 µs an instruction, on the guest's thread | after 4 runs (8 on arm64), on worker threads; each region checked by the verifier first |
+| Guest memory in generated code | a TLB look-up of 7 instructions; no checks of the code it makes | 8 instructions and a Spectre-safe address forming; each region verified |
+| Guest registers in host registers | chosen per address space by what it runs (Node.js 3.5% fewer instructions) | a fixed map |
+| Guest code in the host's hypervisor | KVM, WHP and Hypervisor.framework | Hypervisor.framework and KVM (arm64 hosts) |
+| Start of a container | resumed from a template snapshot, its pages written ahead (`#77`), the template saved with its agent already running (`rulidoc serve`, `#88`: 3 ms less, no kwtty session or exec in a guest not translated yet): `true` in 0.06–0.07 s on GitHub's runners | boot templates ([#244](https://github.com/guitarrapc/cs-linux/pull/244), on by default): the first machine of a kind boots and is saved, later ones resume from it; 0.04–0.08 s on the same runners |
+| Native AOT | static PGO (`aot-pgo.mibc`), x86-64-v3 | static PGO (`pgo/cslinux.mibc`), x86-64-v3 |
+| memory64 accesses in the kernel | masked to the reservation's span (`#93`): no compare | compared with the reservation's limit (wasm2cs `W.Ea64G`; checks that an earlier one implies left out, wasm2cs v0.23.1) |
 
 ## Isolation and safety
 
@@ -51,7 +50,6 @@ kwemu's, the checks in [Isolation and safety](#isolation-and-safety), and one Na
 | Feature | Rulidot | cs-linux |
 | --- | --- | --- |
 | OCI images, Docker Engine API | ✅ `Rulidot.Containers`, `rulic` (volumes, bind mounts, tmpfs, `cp`, DNS networks, health checks, restart policies), a daemon (API 1.48 over a Unix socket, a Windows named pipe or TCP); in-process Aspire (`UseRulidotContainers()`) and Testcontainers integrations (the Testcontainers one passes on Windows x64 over the named pipe since `#87`); a container's start loads no OpenSSL and no JSON serializer (`#62`); a Ctrl+C while a container starts leaves no helper process behind (`#92`); `run --rm` removes the container after its exit is reported, moving its directory to a trash deleted on the thread pool (`#95`: 41 ms instead of 45 for `run --rm alpine true`) | ✅ `OciImage`, `cslinux run`, `cslinux dockerd` (API 1.47), named volumes (`-v NAME:PATH`, `docker volume`, compose `volumes:`), images loaded from Docker or Podman (`cslinux pull --from`, `cslinux load`, `docker load`). No Aspire or Testcontainers package |
-| An image as one executable | ✅ since v0.3.0 (`#99`), Linux only so far: `rulic bundle` puts the image's layers after its Native AOT executable and reads them in place; `run`'s options as defaults, `--rulidot` as the first argument or `RULIDOT_BUNDLE_OPTIONS` to change them; `-P` and `-p auto` (ports published as the program listens); asks on the terminal before it mounts host paths; boots at each run unless made with `--templates`, which its first run then makes in the cache; a macOS executable is refused, a Windows one not run | ✅ `cslinux bundle`: the same shape, the image as one converted file system; `--cslinux` as the first argument (no variable); a boot template inside the file by default, so the first run resumes too; made and run on Linux, macOS (signed again ad hoc, entitlements kept, without `codesign`) and Windows, and for another system with `--stub`; no automatic ports; asks before host paths and variables too, and before network access and ports open to other computers. See [bundles.md](../bundles.md) |
 | Distribution images | ✅ Alpine, Debian (downloaded on first use), a persistent `/data` disk | ✅ `--distro alpine` / `debian` (downloaded once from unkernel's release) or a file; `--data <file>`, a persistent data disk where the distribution's changes are kept |
 | Display | virtio-gpu with software 2D KMS, a C# Wayland compositor whose apps are windows of a desktop app (Avalonia on Windows, Linux and macOS; WPF on Windows); 3D OpenGL through virglrenderer on Windows | a web page cslinux serves (`--display`): the kwfb framebuffer and evdev input, a virtio-gpu with KMS (`--gpu`), the guest's GL run on the browser's WebGL2 through virglrenderer compiled to wasm (`--gl`, any host OS), VA-API video decoded by the page's WebCodecs (`--va`), and each Wayland app as a window of its own in the page (`--display=window`). See [display.md](../display.md) |
 | Sound | 🟡 `#64`: kwsnd (ALSA `hw:0,0`, OSS `/dev/dsp`; 8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone (`Rulidot.Audio`: WASAPI, AudioQueue, PulseAudio, ALSA), WAV files or C# sinks and sources; snapshots keep the streams | 🟡 `--sound`: the same kwsnd card, playback only, played by the display's page (needs `--display`); no microphone, no host audio device |
