@@ -12,7 +12,16 @@ public sealed class HostDirFsTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_root)) Directory.Delete(_root, true);
+        if (!Directory.Exists(_root)) return;
+        // A test may leave a read-only file (a 0o444 mode); Windows refuses to delete one, so the
+        // read-only bit is cleared across the tree before the recursive delete.
+        if (OperatingSystem.IsWindows())
+            foreach (var f in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+            {
+                var a = File.GetAttributes(f);
+                if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(f, a & ~FileAttributes.ReadOnly);
+            }
+        Directory.Delete(_root, true);
     }
 
     private string P(string name) => Path.Join(_root, name);
@@ -177,6 +186,17 @@ public sealed class HostDirFsTests : IDisposable
             Assert.Equal("new", Encoding.ASCII.GetString(buf, 0, 3));
         }
         Assert.Equal(P9Errno.ENOENT, Errno(() => dir.Open("/missing", new P9OpenFlags(true, false, false, false))));
+    }
+
+    /// <summary>A read-only file can still be unlinked, as unlink in a writable directory can on Linux.</summary>
+    [Fact]
+    public void RemoveOfAReadOnlyFile()
+    {
+        WriteHostFile("f", "data");
+        var dir = Dir();
+        dir.SetAttr("/f", new P9SetAttr(0x124, null, null, null)); // 0o444, read-only
+        dir.Remove("/f", false);
+        Assert.False(File.Exists(P("f")));
     }
 
     /// <summary>An open host file: its size changes, its content reaches the host, and it is gone once closed.</summary>

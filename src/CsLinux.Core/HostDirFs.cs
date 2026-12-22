@@ -322,7 +322,17 @@ internal sealed partial class HostDirFs : IP9FileSystem
         if (isDir) Directory.Delete(local, recursive: false);
         else if (type == P9FileType.Symlink && OperatingSystem.IsWindows() && (File.GetAttributes(local) & FileAttributes.Directory) != 0)
             Directory.Delete(local); // a directory link of Windows
-        else File.Delete(local);
+        else
+        {
+            // On Linux unlink in a writable directory succeeds whatever the file's own mode; on
+            // Windows a read-only file refuses deletion, so its read-only bit is cleared first.
+            if (OperatingSystem.IsWindows())
+            {
+                var a = File.GetAttributes(local);
+                if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(local, a & ~FileAttributes.ReadOnly);
+            }
+            File.Delete(local);
+        }
     }
 
     public void Rename(string from, string to)
@@ -354,8 +364,15 @@ internal sealed partial class HostDirFs : IP9FileSystem
     {
         string oldLocal = Local(target), newLocal = Local(path);
         if (TypeOf(LstatOrThrow(oldLocal)) != P9FileType.File) throw P9Errno.EPERM.Ex();
-        if (OperatingSystem.IsWindows()) throw P9Errno.EOPNOTSUPP.Ex();
-        // .NET has no API for hard links: link(2), which does not follow a link at oldpath.
+        if (OperatingSystem.IsWindows())
+        {
+            // File.CreateHardLink (.NET 11+) takes no errno, so the name's prior existence, which
+            // linkat reports as EEXIST, is checked here first.
+            if (Lstat(newLocal) is not null) throw P9Errno.EEXIST.Ex();
+            File.CreateHardLink(newLocal, oldLocal);
+            return;
+        }
+        // link(2) does not follow a link at oldpath, which is what the guest's linkat expects.
         if (Posix.Link(oldLocal, newLocal) != 0) throw P9Errors.LastPInvoke();
     }
 
