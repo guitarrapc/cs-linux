@@ -42,7 +42,8 @@ for (FP and SIMD arithmetic, system instructions, faults) and stays the
 default. A form is not compared with its word again: stores into a page with
 forms (the page has no write entry in the TLB) unmake the forms they write
 over, an IC IVAU those of its page, and after a TLB flush a page's forms are
-compared with its words before they run again.
+compared with its words before they run again (the slot keeps the words its
+forms were made from, so an unchanged page is one comparison of 4 KiB).
 
 What each instruction costs in the loop is kept small: instructions are
 counted at the branches that end a run of them, not one by one (the loop may
@@ -62,7 +63,9 @@ branch to another page goes to the form it went to last time while no TLB flush
 or new page in a slot came since (else it looks the page up in a small table of
 the pages it went to before); and instructions the shared first tier has no form for but which
 are frequent in compiled code (`FMOV` between general and FP registers,
-`MRS FPCR`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`) have forms of
+`MRS FPCR`, `MRS TPIDR_EL0`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`, `LDAR`/`STLR`,
+`LDXR`/`STXR` as the generic step runs them, `LDR` (literal), and SIMD `LDR`/`LDP` of Q or D
+registers) have forms of
 the loop's own instead of a step through the generic decoder.
 Register operands are specialized by their shift too: `AND`, `ORR` and `EOR` of
 a register shifted by `LSL`, `LSR`, `ASR` or `ROR`, `ADD` and `SUB` of one
