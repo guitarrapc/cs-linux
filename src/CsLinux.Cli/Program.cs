@@ -4,6 +4,10 @@ using CsLinux;
 
 // The CLI's own lines end with "\n" on every platform, as go-linux's do, so its output is the
 // same on Windows as on Linux. Guest output, copied through raw, keeps whatever bytes it carries.
+// --jit=none runs on cslinux's own decoded-form interpreter in the CLI (one CPU; docs/speed.md);
+// CSLINUX_INTERP=kwemu runs kwemu's instead. The library's default stays kwemu's. Before any
+// machine is made: the library reads the variable once.
+if (Environment.GetEnvironmentVariable("CSLINUX_INTERP") is null or "") Environment.SetEnvironmentVariable("CSLINUX_INTERP", "decoded");
 Console.Out.NewLine = "\n";
 Console.Error.NewLine = "\n";
 
@@ -56,7 +60,8 @@ const string Usage = """
                               basic block to machine code, where this host can run code it writes
                               (else the guest CPU interprets); region (also plain --jit) compiles
                               hot regions through the guest CPU's JIT to .NET code; none: the
-                              guest CPU interprets everything
+                              guest CPU interprets everything (on one CPU, cslinux's own
+                              interpreter; CSLINUX_INTERP=kwemu for kwemu's)
           --hypervisor        run the guest's code unchanged in a virtual machine (up to 15 CPUs):
                               macOS on Apple silicon (the executable needs the hypervisor
                               entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
