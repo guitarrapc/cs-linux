@@ -228,6 +228,8 @@ public sealed class GuestProcess : IAsyncDisposable
                         var status = frame.Payload[0] == ExitedBySignal ? new GuestExitStatus(-1, frame.Payload[1]) : new GuestExitStatus(frame.Payload[1], 0);
                         _stdout.Complete(null);
                         _stderr.Complete(null);
+                        // Before Exited says so: what is sent after it is refused.
+                        _conn.Dispose();
                         _exit.TrySetResult(status);
                         return;
                 }
@@ -241,8 +243,8 @@ public sealed class GuestProcess : IAsyncDisposable
         {
             _stdout.Complete(error);
             _stderr.Complete(error);
-            if (error is not null) _exit.TrySetException(error);
             _conn.Dispose();
+            if (error is not null) _exit.TrySetException(error);
         }
     }
 

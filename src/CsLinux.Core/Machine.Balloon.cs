@@ -13,7 +13,7 @@ public sealed partial class Machine
     /// (<see cref="MachineConfig.FreePageReporting"/>), or null when the machine offers no balloon.
     /// Reports stays 0 with a kernel built without the <c>virtio_balloon</c> driver.
     /// </summary>
-    public FreePageReportingStatistics? FreePageReporting => _balloon?.Statistics;
+    public FreePageReportingStatistics? FreePageReporting => _engine != null ? (_config.FreePageReporting || _restoredFrom?.Balloon != null ? _engine.Stats().Reporting : null) : _balloon?.Statistics;
 
     /// <summary>The balloon's discard: gives the host pages of a reported run of free guest pages back.</summary>
     private ulong DiscardFree(ulong addr, ulong length)

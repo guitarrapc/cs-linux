@@ -56,6 +56,10 @@ const string Usage = """
                               macOS on Apple silicon (the executable needs the hypervisor
                               entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
                               where there is none, the guest's code runs by --jit
+          --sandbox           run the machine's engine in a process of its own that can open no file,
+                              make no connection and start no program (Linux, seccomp and Landlock),
+                              a second wall around the guest. Fails where there is no such wall.
+                              Not with --display, --hypervisor or --deterministic
           --deterministic     run on virtual time with seeded randomness, one CPU at a time, so a
                               run repeats exactly (for reproducing failures)
           --record <file>     --deterministic, and write which idle took each host event to <file>
@@ -241,6 +245,8 @@ try
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
+            case "--sandbox" or "--sandbox=process": config.Sandbox = MachineSandbox.Process; break;
+            case "--sandbox=none": config.Sandbox = MachineSandbox.None; break;
             case "--hypervisor": config.Hypervisor = true; break;
             case "--deterministic": config.Deterministic = true; break;
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
@@ -360,7 +366,7 @@ catch (ArgumentException e) when (restore != null)
     Console.Error.WriteLine("cslinux: --restore: " + e.Message);
     return 2;
 }
-catch (ArgumentException e)
+catch (Exception e) when (e is ArgumentException or SandboxException)
 {
     // A configuration the machine cannot have (too little memory for the kernel): told, not a crash.
     Console.Error.WriteLine("cslinux: " + e.Message);

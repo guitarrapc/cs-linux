@@ -138,7 +138,7 @@ internal sealed unsafe partial class Host
     /// <summary>The driver's probe: the device's hardware address goes to <paramref name="mac"/>; a negative answer means no device.</summary>
     public long wasm_driver_net_init(KernelModule m, long mac)
     {
-        if (machine.Net == null || !InGuest((ulong)mac, 6)) return -1;
+        if (!machine.HasNetwork || !InGuest((ulong)mac, 6)) return -1;
         CsLinux.Net.NetStack.GuestMac.CopyTo(Bytes((ulong)mac, 6));
         return 0;
     }
@@ -162,7 +162,11 @@ internal sealed unsafe partial class Host
     /// <summary>Takes one frame from the guest.</summary>
     public long wasm_driver_net_send(KernelModule m, long buf, long size)
     {
-        if (machine.Net is { } net && size > 0 && InGuest((ulong)buf, (ulong)size))
+        if (config.EnginePort is { } port)
+        {
+            if (size is > 0 and <= Sandbox.EngineWire.MaxFrame && InGuest((ulong)buf, (ulong)size)) port.Send(Sandbox.EngineWire.GuestFrame, Bytes((ulong)buf, (ulong)size));
+        }
+        else if (machine.Net is { } net && size > 0 && InGuest((ulong)buf, (ulong)size))
         {
             machine.Det?.Sent(Bytes((ulong)buf, (ulong)size));
             net.Input(Bytes((ulong)buf, (ulong)size));
@@ -210,6 +214,11 @@ internal sealed unsafe partial class Host
     public int wasm_driver_vsock_init(KernelModule m, int guestCid, int maxPacket)
     {
         machine.Vsock.GuestReady((uint)guestCid, (int)(uint)maxPacket);
+        config.EnginePort?.Send(Sandbox.EngineWire.Message(Sandbox.EngineWire.GuestReady, w =>
+        {
+            w.Write((ulong)(uint)guestCid);
+            w.Write(maxPacket);
+        }));
         return 0;
     }
 
@@ -217,6 +226,12 @@ internal sealed unsafe partial class Host
     public int wasm_driver_vsock_send(KernelModule m, long hdr, long data, int length)
     {
         if (!machine.Memory.TryCheck((ulong)hdr, VsockHost.HeaderSize) || !machine.Memory.TryCheck((ulong)data, (uint)length)) return Eio;
+        if (config.EnginePort is { } port)
+        {
+            if ((uint)length > Sandbox.EngineWire.MaxPacket - VsockHost.HeaderSize) return Eio;
+            port.Send(Sandbox.EngineWire.GuestPacket, new ReadOnlySpan<byte>(Mem + hdr, VsockHost.HeaderSize), new ReadOnlySpan<byte>(Mem + data, length));
+            return 0;
+        }
         var pkt = new byte[VsockHost.HeaderSize + length];
         new ReadOnlySpan<byte>(Mem + hdr, VsockHost.HeaderSize).CopyTo(pkt);
         new ReadOnlySpan<byte>(Mem + data, length).CopyTo(pkt.AsSpan(VsockHost.HeaderSize));
