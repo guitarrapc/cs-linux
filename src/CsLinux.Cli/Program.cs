@@ -64,7 +64,9 @@ const string Usage = """
           --sandbox           run the machine's engine in a process of its own that can open no file,
                               make no connection and start no program (Linux, seccomp and Landlock),
                               a second wall around the guest. Fails where there is no such wall.
-                              Not with --display, --hypervisor or --deterministic
+                              Not with --display, --hypervisor or --deterministic. On Linux it is
+                              the default of cslinux run, which says so where it runs without;
+                              --sandbox=none turns it off
           --deterministic     run on virtual time with seeded randomness, one CPU at a time, so a
                               run repeats exactly (for reproducing failures)
           --record <file>     --deterministic, and write which idle took each host event to <file>
@@ -233,6 +235,8 @@ string? saveSnapshot = null;
 MachineSnapshot? restore = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 bool displayWait = false;
+MachineSandbox? sandbox = null;
+bool sandboxByDefault = false;
 try
 {
     if (runMode) config.MemoryBytes = 512UL << 20;
@@ -255,8 +259,8 @@ try
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
-            case "--sandbox" or "--sandbox=process": config.Sandbox = MachineSandbox.Process; break;
-            case "--sandbox=none": config.Sandbox = MachineSandbox.None; break;
+            case "--sandbox" or "--sandbox=process": sandbox = MachineSandbox.Process; break;
+            case "--sandbox=none": sandbox = MachineSandbox.None; break;
             case "--hypervisor": config.Hypervisor = true; break;
             case "--deterministic": config.Deterministic = true; break;
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
@@ -360,6 +364,15 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     return e is ArgumentException or FormatException ? 2 : 1;
 }
 
+// An image's program runs behind the process wall where the system has one, unless told otherwise.
+if (sandbox is { } wall) config.Sandbox = wall;
+else if (runMode && OperatingSystem.IsLinux() && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CSLINUX_SANDBOX")))
+{
+    string? why = CliArgs.NoSandbox(config);
+    if (why is null) (config.Sandbox, sandboxByDefault) = (MachineSandbox.Process, true);
+    else Console.Error.WriteLine($"cslinux: running without the process sandbox: {why} (--sandbox=none leaves this line out)");
+}
+
 // Where a package manager would not work, say why once (on stderr, before the machine starts).
 string? hint = CliArgs.Hint(config.Image is null, allow.Count > 0, program);
 if (hint != null) Console.Error.WriteLine("cslinux: " + hint);
@@ -385,7 +398,7 @@ catch (ArgumentException e) when (restore != null)
 catch (Exception e) when (e is ArgumentException or SandboxException)
 {
     // A configuration the machine cannot have (too little memory for the kernel): told, not a crash.
-    Console.Error.WriteLine("cslinux: " + e.Message);
+    Console.Error.WriteLine("cslinux: " + e.Message + (e is SandboxException && sandboxByDefault ? " (--sandbox=none runs the image without the process sandbox)" : ""));
     return 1;
 }
 using var _machine = machine;

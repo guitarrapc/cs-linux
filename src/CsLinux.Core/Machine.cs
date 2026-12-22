@@ -78,7 +78,7 @@ public sealed unsafe partial class Machine : IDisposable
         bool smp = _cpus > 1;
         bool process = _config.Sandbox == MachineSandbox.Process;
         if (!Enum.IsDefined(_config.Sandbox)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Sandbox), _config.Sandbox, "not a MachineSandbox");
-        if (process) CheckSandbox(_config, _config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1");
+        if (process) CheckSandbox(_config, IsDeterministic(_config));
         if (_config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1")
         {
             ulong seed = ulong.TryParse(Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC_SEED"), out ulong env) ? env : _config.DeterministicSeed;
