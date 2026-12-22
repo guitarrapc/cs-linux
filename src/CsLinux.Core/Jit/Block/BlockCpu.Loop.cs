@@ -143,6 +143,7 @@ internal sealed unsafe partial class BlockCpu
             // Zeros: forms not made yet. The page's write entries go: its stores come by Fill.
             NativeMemory.Clear(fpage, OpsBytes);
             fpage[1024] = new FOp { K = K.End };
+            new ReadOnlySpan<uint>((uint*)(_base + lin), 1024).CopyTo(new Span<uint>(WordsOf(fpage), 1024));
             if (_slotLin[slot] != InvalidTag) _hitGen++;
             _slotLin[slot] = lin;
             _slotChecked![slot] = _opsFlushes;
@@ -160,12 +161,30 @@ internal sealed unsafe partial class BlockCpu
         return true;
     }
 
-    /// <summary>Unmakes the forms whose words are no longer theirs.</summary>
+    /// <summary>
+    /// Unmakes the forms whose words are no longer theirs. The slot keeps the word each form was
+    /// made from (<see cref="WordsOf"/>, the page's words as of its last check, and each form's
+    /// own word as it is made), so that a page whose words are all as they were is told by one
+    /// comparison of 4 KiB rather than form by form.
+    /// </summary>
     private static void CheckOps(FOp* ops, uint* words)
     {
+        var kept = new Span<uint>(WordsOf(ops), 1024);
+        var now = new ReadOnlySpan<uint>(words, 1024);
+        if (now.SequenceEqual(kept)) return;
         for (int i = 0; i < 1024; i++)
             if (ops[i].W != words[i] && (ops[i].W | ops[i].K) != 0) ops[i] = default;
+        now.CopyTo(kept);
     }
+
+    /// <summary>The slot's words, past its forms and the end's: for each form made, the word it was made from.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint* WordsOf(FOp* ops) => (uint*)((byte*)ops + OpsBytes + 64);
+
+    /// <summary>Notes the word the form at f (in a slot) was made from.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Made(FOp* f, uint w) =>
+        WordsOf((FOp*)((nint)f & ~(nint)(SlotBytes - 1)))[((nint)f & (SlotBytes - 1)) >> 4] = w;
 
     /// <summary>
     /// Has the compare or test at f run the B.cond after it too, where there is one in the page:
@@ -183,6 +202,7 @@ internal sealed unsafe partial class BlockCpu
         if (nx->W != w || nx->K == K.Slow)
         {
             Refill(nx, w);
+            Made(nx, w);
             Specialize(nx);
         }
         if (nx->K != K.BCond) return;
@@ -255,10 +275,13 @@ internal sealed unsafe partial class BlockCpu
             K.Madd, K.Madd32, K.Msub, K.Msub32, K.Extr, K.MulL, K.Dp2,
             K.MovR, K.MovR32, K.AddR0, K.AddR320, K.SubR0, K.SubR320, K.SubsR0, K.SubsR320,
             K.LdR, K.LdRX, K.LdRW, K.LdRB);
+        Set(DBC, K.LdRXU, K.LdRXS, K.LdRWU, K.LdRWS, K.LdRH, K.LdRHU, K.LdRHS, K.LdRBU, K.LdRBS);
+        Set(RoleASrc | RoleBSrc | RoleCSrc, K.StRX, K.StRXU, K.StRXS, K.StRW, K.StRWU, K.StRWS, K.StRH, K.StRHU, K.StRHS, K.StRB, K.StRBU, K.StRBS);
         Set(RoleASrc, K.Cbz, K.Cbz32, K.Cbnz, K.Cbnz32, K.Tbz, K.Tbnz);
         Set(RoleBSrc, K.Br, K.Blr);
         Set(DB, K.UbfxM, K.LdXPost, K.LdWPost, K.LdBPost, K.SubsIBc, K.SubsI32Bc, K.AndsIBc, K.AndsI32Bc);
         Set(DBC, K.SubsRBc, K.SubsR32Bc);
+        Set(DBC, K.AndRLsl, K.AndRLsl32, K.AndRLsr, K.AndRLsr32, K.AndRAsr, K.AndRAsr32, K.AndRRor, K.AndRRor32, K.OrrRLsl, K.OrrRLsl32, K.OrrRLsr, K.OrrRLsr32, K.OrrRAsr, K.OrrRAsr32, K.OrrRRor, K.OrrRRor32, K.EorRLsl, K.EorRLsl32, K.EorRLsr, K.EorRLsr32, K.EorRAsr, K.EorRAsr32, K.EorRRor, K.EorRRor32, K.AddRLsl, K.AddRLsl32, K.SubRLsl, K.SubRLsl32, K.RorI, K.RorI32);
         Set(DBC, K.LslV, K.LslV32, K.LsrV, K.LsrV32, K.AsrV, K.AsrV32);
         Set(DB, K.Ld, K.LdPre, K.LdPost, K.LdX, K.LdW, K.LdH, K.LdB, K.LdSW, K.LdSH, K.LdSB, K.LdSH32, K.LdSB32);
         Set(RoleASrc | RoleBSrc, K.St, K.StPre, K.StPost, K.StX, K.StW, K.StH, K.StB);
@@ -267,10 +290,20 @@ internal sealed unsafe partial class BlockCpu
         return r;
     }
 
+    /// <summary>The logical register forms by the shift's type (LSL, LSR, ASR, ROR).</summary>
+    private static readonly byte[] s_andR = [K.AndRLsl, K.AndRLsr, K.AndRAsr, K.AndRRor], s_andR32 = [K.AndRLsl32, K.AndRLsr32, K.AndRAsr32, K.AndRRor32],
+        s_orrR = [K.OrrRLsl, K.OrrRLsr, K.OrrRAsr, K.OrrRRor], s_orrR32 = [K.OrrRLsl32, K.OrrRLsr32, K.OrrRAsr32, K.OrrRRor32],
+        s_eorR = [K.EorRLsl, K.EorRLsr, K.EorRAsr, K.EorRRor], s_eorR32 = [K.EorRLsl32, K.EorRLsr32, K.EorRAsr32, K.EorRRor32];
+
+    /// <summary>Loads and stores at a register's offset by size (X, W, H, B) and option (LSL, UXTW, SXTW).</summary>
+    private static readonly byte[] s_ldR = [K.LdRX, K.LdRXU, K.LdRXS, K.LdRW, K.LdRWU, K.LdRWS, K.LdRH, K.LdRHU, K.LdRHS, K.LdRB, K.LdRBU, K.LdRBS],
+        s_stR = [K.StRX, K.StRXU, K.StRXS, K.StRW, K.StRWU, K.StRWS, K.StRH, K.StRHU, K.StRHS, K.StRB, K.StRBU, K.StRBS];
+
     private static void SpecializeKind(FOp* f)
     {
         long imm = f->Imm >> 8;
         int sz = (int)(f->Imm & 0xff);
+        byte k0 = f->K;
         switch (f->K)
         {
             case K.Ld:
@@ -297,6 +330,27 @@ internal sealed unsafe partial class BlockCpu
             case K.SubR32 when f->Imm == 0: f->K = K.SubR320; return;
             case K.SubsR when f->Imm == 0: f->K = K.SubsR0; return;
             case K.SubsR32 when f->Imm == 0: f->K = K.SubsR320; return;
+            case K.AndR or K.AndR32 or K.OrrR or K.OrrR32 or K.EorR or K.EorR32 when (f->Imm >> 16 & 1) == 0:
+            {
+                // Not inverted: a form of the shift's type, Imm its amount.
+                int type = (int)(f->Imm >> 8) & 3;
+                f->K = f->K switch
+                {
+                    K.AndR => s_andR[type], K.AndR32 => s_andR32[type], K.OrrR => s_orrR[type],
+                    K.OrrR32 => s_orrR32[type], K.EorR => s_eorR[type], _ => s_eorR32[type],
+                };
+                f->Imm &= 63;
+                return;
+            }
+            case K.AddR when ((f->Imm >> 8) & 3) == 0: f->K = K.AddRLsl; f->Imm &= 63; return;
+            case K.AddR32 when ((f->Imm >> 8) & 3) == 0: f->K = K.AddRLsl32; f->Imm &= 63; return;
+            case K.SubR when ((f->Imm >> 8) & 3) == 0: f->K = K.SubRLsl; f->Imm &= 63; return;
+            case K.SubR32 when ((f->Imm >> 8) & 3) == 0: f->K = K.SubRLsl32; f->Imm &= 63; return;
+            case K.Extr when f->B == f->C:
+                // ROR (immediate): EXTR of one register.
+                f->K = (f->Imm >> 8) != 0 ? K.RorI : K.RorI32;
+                f->Imm &= 63;
+                return;
             case K.BCond:
             {
                 // Its conditions' NZCV mask in A (low byte) and B, for a compare that runs it (Fuse).
@@ -307,6 +361,8 @@ internal sealed unsafe partial class BlockCpu
             }
             case K.VSt when (f->Imm & 7) == 4: f->K = K.VStQ; return;
             case K.VStp when (f->Imm & 7) == 4: f->K = K.VStpQ; return;
+            case K.VLd when (f->Imm & 7) is 3 or 4: f->K = (f->Imm & 7) == 4 ? K.VLdQ : K.VLdD; return;
+            case K.VLdp when (f->Imm & 7) is 3 or 4: f->K = (f->Imm & 7) == 4 ? K.VLdpQ : K.VLdpD; return;
             case K.Ubfx:
                 f->K = K.UbfxM;
                 f->Imm = f->Imm >= 64 ? -1 : (long)((1UL << (int)f->Imm) - 1);
@@ -326,21 +382,21 @@ internal sealed unsafe partial class BlockCpu
             case K.LdPost:
                 f->K = sz switch { 3 => K.LdXPost, 2 => K.LdWPost, 0 => K.LdBPost, _ => K.LdPost };
                 break;
-            case K.LdR:
+            case K.LdR or K.StR:
             {
-                // Bits 8-10 the option (3: LSL/UXTX), 12-17 the shift (0 or the size).
+                // Bits 8-10 the option (LSL/UXTX or SXTX, UXTW, SXTW), 12-17 the shift (0 or the
+                // size): a form of each size (no sign extension) and option, Imm the shift.
                 int option = (int)(f->Imm >> 8 & 7), amount = (int)(f->Imm >> 12 & 63);
-                if (option != 3) return;
-                if (sz == 3 && (amount == 0 || amount == 3)) f->K = K.LdRX;
-                else if (sz == 2 && (amount == 0 || amount == 2)) f->K = K.LdRW;
-                else if (sz == 0 && amount == 0) f->K = K.LdRB;
-                else return;
+                int o = option switch { 3 or 7 => 0, 2 => 1, 6 => 2, _ => -1 };
+                if (o < 0 || sz > 3) return;
+                f->K = (f->K == K.LdR ? s_ldR : s_stR)[(3 - sz) * 3 + o];
                 f->Imm = amount;
                 return;
             }
             default: return;
         }
-        if (f->K >= K.LdX) f->Imm = imm;
+        // A load or store of one size: Imm the offset alone.
+        if (f->K != k0) f->Imm = imm;
     }
 
     /// <summary>
@@ -382,6 +438,33 @@ internal sealed unsafe partial class BlockCpu
             case Op.Mrs when d.Sys == 4:
                 f->K = K.MrsFpcr;
                 f->A = d.Rt == 31 ? SinkReg : (byte)d.Rt;
+                return;
+            case Op.Mrs when d.Sys == 1:
+                f->K = K.MrsTpidr;
+                f->A = d.Rt == 31 ? SinkReg : (byte)d.Rt;
+                return;
+            case Op.LoadStore when !d.Simd && d.Size >= 2 && d.Excl is 1 or 2:
+            {
+                // LDAR, STLR (and LDAPR), LDXR, LDAXR, STXR, STLXR of X and W: A the register
+                // loaded or stored, B the base (31: sp), C the status register of a store.
+                bool x64 = d.Size == 3;
+                f->K = (d.Excl, d.Load) switch
+                {
+                    (2, true) => x64 ? K.LdarX : K.LdarW,
+                    (2, false) => x64 ? K.StlrX : K.StlrW,
+                    (1, true) => x64 ? K.LdxrX : K.LdxrW,
+                    _ => x64 ? K.StxrX : K.StxrW,
+                };
+                f->A = d.Rt == 31 ? (d.Load ? SinkReg : ZeroReg) : (byte)d.Rt;
+                f->B = (byte)d.Rn;
+                f->C = d.Rs == 31 ? SinkReg : (byte)d.Rs;
+                return;
+            }
+            case Op.LoadStore when d.Mode == Mode.Literal && !d.Simd && d.Sext == 0:
+                // LDR (literal) of X and W: Imm the offset from the instruction.
+                f->K = d.Size == 3 ? K.LdLitX : K.LdLitW;
+                f->A = dst;
+                f->Imm = d.Off;
                 return;
             case Op.Simd:
                 switch (d.Sop)
@@ -1040,6 +1123,108 @@ internal sealed unsafe partial class BlockCpu
                     else if (mode == 2) x[f->B] = va + (ulong)imm;
                     break;
                 }
+                case K.VLdQ:
+                case K.VLdD:
+                {
+                    // As the generic VLd: the other half of a D load's register is zeroed.
+                    long m = f->Imm, imm = m >> 8;
+                    int mode = (int)(m >> 4 & 3);
+                    bool q = f->K == K.VLdQ;
+                    ulong b = x[f->B], va = mode == 2 ? b : b + (ulong)imm, end = va + (q ? 15UL : 7UL);
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == end >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if (e[Way2] == end >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, q ? 16 : 8, false)) == null) goto Refused;
+                    ulong* r = (ulong*)(*(byte**)(s + L.VRegs) + 16 * f->A);
+                    ulong lo = Unsafe.ReadUnaligned<ulong>(p), hi = q ? Unsafe.ReadUnaligned<ulong>(p + 8) : 0;
+                    r[0] = lo;
+                    r[1] = hi;
+                    if (mode == 1) x[f->B] = va;
+                    else if (mode == 2) x[f->B] = va + (ulong)imm;
+                    break;
+                }
+                case K.VLdpQ:
+                case K.VLdpD:
+                {
+                    long m = f->Imm, imm = m >> 8;
+                    int mode = (int)(m >> 4 & 3), w = f->K == K.VLdpQ ? 16 : 8;
+                    ulong b = x[f->B], va = mode == 2 ? b : b + (ulong)imm, end = va + (ulong)(2 * w - 1);
+                    ulong* e = TlbOf(s, va, false);
+                    byte* p;
+                    if (e[0] == end >> 12) p = (byte*)(e[1] + (va & 0xfff));
+                    else if (e[Way2] == end >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff));
+                    else if ((p = MemMiss(va, 2 * w, false)) == null) goto Refused;
+                    // Both read before either is written (A may equal C, which is unpredictable).
+                    ulong a0 = Unsafe.ReadUnaligned<ulong>(p), a1 = w == 16 ? Unsafe.ReadUnaligned<ulong>(p + 8) : 0;
+                    ulong c0 = Unsafe.ReadUnaligned<ulong>(p + w), c1 = w == 16 ? Unsafe.ReadUnaligned<ulong>(p + w + 8) : 0;
+                    byte* vr = *(byte**)(s + L.VRegs);
+                    ulong* ra = (ulong*)(vr + 16 * f->A), rc = (ulong*)(vr + 16 * f->C);
+                    ra[0] = a0; ra[1] = a1;
+                    rc[0] = c0; rc[1] = c1;
+                    if (mode == 1) x[f->B] = va;
+                    else if (mode == 2) x[f->B] = va + (ulong)imm;
+                    break;
+                }
+                case K.LdarX: { ulong va = x[f->B]; if ((va & 7) != 0) goto Refused; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = System.Threading.Volatile.Read(ref *(ulong*)p); break; }
+                case K.StlrX: { ulong va = x[f->B]; if ((va & 7) != 0) goto Refused; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused; System.Threading.Volatile.Write(ref *(ulong*)p, (ulong)x[f->A]); break; }
+                case K.LdxrX:
+                {
+                    // As Step's ExclusiveOp: through the write TLB (the store after it must find
+                    // the page writable), setting the monitor's address and the value read.
+                    ulong va = x[f->B];
+                    if ((va & 7) != 0) goto Refused;
+                    ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused;
+                    ulong v = System.Threading.Volatile.Read(ref *(ulong*)p);
+                    *(ulong*)(s + L.ExAddr) = va;
+                    *(ulong*)(s + L.ExVal) = v;
+                    x[f->A] = v;
+                    break;
+                }
+                case K.StxrX:
+                {
+                    // Succeeds where the address is the monitor's and the memory still holds the
+                    // value read (one compare-exchange); a store at another address is kwemu's.
+                    ulong va = x[f->B];
+                    if ((va & 7) != 0 || va != *(ulong*)(s + L.ExAddr)) goto Refused;
+                    ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused;
+                    ulong old = (ulong)*(ulong*)(s + L.ExVal);
+                    bool ok = System.Threading.Interlocked.CompareExchange(ref *(ulong*)p, (ulong)x[f->A], old) == old;
+                    x[f->C] = ok ? 0UL : 1UL;
+                    *(ulong*)(s + L.ExAddr) = ulong.MaxValue;
+                    break;
+                }
+                case K.LdLitX: { ulong va = PcOf(f) + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; break; }
+                case K.LdarW: { ulong va = x[f->B]; if ((va & 3) != 0) goto Refused; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = System.Threading.Volatile.Read(ref *(uint*)p); break; }
+                case K.StlrW: { ulong va = x[f->B]; if ((va & 3) != 0) goto Refused; ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused; System.Threading.Volatile.Write(ref *(uint*)p, (uint)x[f->A]); break; }
+                case K.LdxrW:
+                {
+                    // As Step's ExclusiveOp: through the write TLB (the store after it must find
+                    // the page writable), setting the monitor's address and the value read.
+                    ulong va = x[f->B];
+                    if ((va & 3) != 0) goto Refused;
+                    ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused;
+                    ulong v = System.Threading.Volatile.Read(ref *(uint*)p);
+                    *(ulong*)(s + L.ExAddr) = va;
+                    *(ulong*)(s + L.ExVal) = v;
+                    x[f->A] = v;
+                    break;
+                }
+                case K.StxrW:
+                {
+                    // Succeeds where the address is the monitor's and the memory still holds the
+                    // value read (one compare-exchange); a store at another address is kwemu's.
+                    ulong va = x[f->B];
+                    if ((va & 3) != 0 || va != *(ulong*)(s + L.ExAddr)) goto Refused;
+                    ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused;
+                    uint old = (uint)*(ulong*)(s + L.ExVal);
+                    bool ok = System.Threading.Interlocked.CompareExchange(ref *(uint*)p, (uint)x[f->A], old) == old;
+                    x[f->C] = ok ? 0UL : 1UL;
+                    *(ulong*)(s + L.ExAddr) = ulong.MaxValue;
+                    break;
+                }
+                case K.LdLitW: { ulong va = PcOf(f) + (ulong)f->Imm; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; break; }
+                case K.MrsTpidr: x[f->A] = *(ulong*)(s + L.Tpidr); break;
                 case K.Rbit: x[f->A] = BlockOps.Rbit64(x[f->B]); break;
                 case K.Rbit32: x[f->A] = BlockOps.Rbit32(x[f->B]); break;
                 case K.Rev: x[f->A] = BlockOps.Rev64(x[f->B]); break;
@@ -1089,9 +1274,60 @@ internal sealed unsafe partial class BlockCpu
                 case K.SubR320: x[f->A] = (uint)(x[f->B] - x[f->C]); break;
                 case K.SubsR0: { ulong a = x[f->B], b = x[f->C]; SetF(s, 1, a, b); x[f->A] = a - b; break; }
                 case K.SubsR320: { ulong a = x[f->B], b = (uint)x[f->C]; SetF(s, 2, a, b); x[f->A] = (uint)(a - b); break; }
+                case K.AndRLsl: x[f->A] = x[f->B] & (x[f->C] << (int)f->Imm); break;
+                case K.AndRLsl32: x[f->A] = (uint)(x[f->B] & ((uint)x[f->C] << (int)f->Imm)); break;
+                case K.AndRLsr: x[f->A] = x[f->B] & (x[f->C] >> (int)f->Imm); break;
+                case K.AndRLsr32: x[f->A] = (uint)(x[f->B] & ((uint)x[f->C] >> (int)f->Imm)); break;
+                case K.AndRAsr: x[f->A] = x[f->B] & ((ulong)((long)x[f->C] >> (int)f->Imm)); break;
+                case K.AndRAsr32: x[f->A] = (uint)(x[f->B] & ((uint)((int)x[f->C] >> (int)f->Imm))); break;
+                case K.AndRRor: x[f->A] = x[f->B] & (System.Numerics.BitOperations.RotateRight(x[f->C], (int)f->Imm)); break;
+                case K.AndRRor32: x[f->A] = (uint)(x[f->B] & (System.Numerics.BitOperations.RotateRight((uint)x[f->C], (int)f->Imm))); break;
+                case K.OrrRLsl: x[f->A] = x[f->B] | (x[f->C] << (int)f->Imm); break;
+                case K.OrrRLsl32: x[f->A] = (uint)(x[f->B] | ((uint)x[f->C] << (int)f->Imm)); break;
+                case K.OrrRLsr: x[f->A] = x[f->B] | (x[f->C] >> (int)f->Imm); break;
+                case K.OrrRLsr32: x[f->A] = (uint)(x[f->B] | ((uint)x[f->C] >> (int)f->Imm)); break;
+                case K.OrrRAsr: x[f->A] = x[f->B] | ((ulong)((long)x[f->C] >> (int)f->Imm)); break;
+                case K.OrrRAsr32: x[f->A] = (uint)(x[f->B] | ((uint)((int)x[f->C] >> (int)f->Imm))); break;
+                case K.OrrRRor: x[f->A] = x[f->B] | (System.Numerics.BitOperations.RotateRight(x[f->C], (int)f->Imm)); break;
+                case K.OrrRRor32: x[f->A] = (uint)(x[f->B] | (System.Numerics.BitOperations.RotateRight((uint)x[f->C], (int)f->Imm))); break;
+                case K.EorRLsl: x[f->A] = x[f->B] ^ (x[f->C] << (int)f->Imm); break;
+                case K.EorRLsl32: x[f->A] = (uint)(x[f->B] ^ ((uint)x[f->C] << (int)f->Imm)); break;
+                case K.EorRLsr: x[f->A] = x[f->B] ^ (x[f->C] >> (int)f->Imm); break;
+                case K.EorRLsr32: x[f->A] = (uint)(x[f->B] ^ ((uint)x[f->C] >> (int)f->Imm)); break;
+                case K.EorRAsr: x[f->A] = x[f->B] ^ ((ulong)((long)x[f->C] >> (int)f->Imm)); break;
+                case K.EorRAsr32: x[f->A] = (uint)(x[f->B] ^ ((uint)((int)x[f->C] >> (int)f->Imm))); break;
+                case K.EorRRor: x[f->A] = x[f->B] ^ (System.Numerics.BitOperations.RotateRight(x[f->C], (int)f->Imm)); break;
+                case K.EorRRor32: x[f->A] = (uint)(x[f->B] ^ (System.Numerics.BitOperations.RotateRight((uint)x[f->C], (int)f->Imm))); break;
+                case K.AddRLsl: x[f->A] = x[f->B] + (x[f->C] << (int)f->Imm); break;
+                case K.AddRLsl32: x[f->A] = (uint)(x[f->B] + (x[f->C] << (int)f->Imm)); break;
+                case K.SubRLsl: x[f->A] = x[f->B] - (x[f->C] << (int)f->Imm); break;
+                case K.SubRLsl32: x[f->A] = (uint)(x[f->B] - (x[f->C] << (int)f->Imm)); break;
+                case K.RorI: x[f->A] = System.Numerics.BitOperations.RotateRight(x[f->C], (int)f->Imm); break;
+                case K.RorI32: x[f->A] = System.Numerics.BitOperations.RotateRight((uint)x[f->C], (int)f->Imm); break;
                 case K.LdRX: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; break; }
                 case K.LdRW: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; break; }
                 case K.LdRB: { ulong va = x[f->B] + x[f->C]; ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 0) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = *p; break; }
+                case K.LdRXU: { ulong va = x[f->B] + ((ulong)(uint)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; break; }
+                case K.LdRXS: { ulong va = x[f->B] + ((ulong)(long)(int)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, false)) == null) goto Refused; x[f->A] = *(ulong*)p; break; }
+                case K.LdRWU: { ulong va = x[f->B] + ((ulong)(uint)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; break; }
+                case K.LdRWS: { ulong va = x[f->B] + ((ulong)(long)(int)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, false)) == null) goto Refused; x[f->A] = *(uint*)p; break; }
+                case K.LdRH: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 1) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = *(ushort*)p; break; }
+                case K.LdRHU: { ulong va = x[f->B] + ((ulong)(uint)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 1) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = *(ushort*)p; break; }
+                case K.LdRHS: { ulong va = x[f->B] + ((ulong)(long)(int)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 1) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, false)) == null) goto Refused; x[f->A] = *(ushort*)p; break; }
+                case K.LdRBU: { ulong va = x[f->B] + ((ulong)(uint)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 0) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = *(byte*)p; break; }
+                case K.LdRBS: { ulong va = x[f->B] + ((ulong)(long)(int)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, false); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 0) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, false)) == null) goto Refused; x[f->A] = *(byte*)p; break; }
+                case K.StRX: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused; *(ulong*)p = (ulong)x[f->A]; break; }
+                case K.StRXU: { ulong va = x[f->B] + ((ulong)(uint)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused; *(ulong*)p = (ulong)x[f->A]; break; }
+                case K.StRXS: { ulong va = x[f->B] + ((ulong)(long)(int)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 7) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 7) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 8, true)) == null) goto Refused; *(ulong*)p = (ulong)x[f->A]; break; }
+                case K.StRW: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused; *(uint*)p = (uint)x[f->A]; break; }
+                case K.StRWU: { ulong va = x[f->B] + ((ulong)(uint)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused; *(uint*)p = (uint)x[f->A]; break; }
+                case K.StRWS: { ulong va = x[f->B] + ((ulong)(long)(int)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 3) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 3) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 4, true)) == null) goto Refused; *(uint*)p = (uint)x[f->A]; break; }
+                case K.StRH: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 1) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, true)) == null) goto Refused; *(ushort*)p = (ushort)x[f->A]; break; }
+                case K.StRHU: { ulong va = x[f->B] + ((ulong)(uint)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 1) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, true)) == null) goto Refused; *(ushort*)p = (ushort)x[f->A]; break; }
+                case K.StRHS: { ulong va = x[f->B] + ((ulong)(long)(int)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 1) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 1) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 2, true)) == null) goto Refused; *(ushort*)p = (ushort)x[f->A]; break; }
+                case K.StRB: { ulong va = x[f->B] + (x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 0) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, true)) == null) goto Refused; *(byte*)p = (byte)x[f->A]; break; }
+                case K.StRBU: { ulong va = x[f->B] + ((ulong)(uint)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 0) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, true)) == null) goto Refused; *(byte*)p = (byte)x[f->A]; break; }
+                case K.StRBS: { ulong va = x[f->B] + ((ulong)(long)(int)x[f->C] << (int)f->Imm); ulong* e = TlbOf(s, va, true); byte* p; if (e[0] == (va + 0) >> 12) p = (byte*)(e[1] + (va & 0xfff)); else if (e[Way2] == (va + 0) >> 12) p = (byte*)(e[Way2 + 1] + (va & 0xfff)); else if ((p = MemMiss(va, 1, true)) == null) goto Refused; *(byte*)p = (byte)x[f->A]; break; }
                 case K.Dp2:
                 {
                     bool sf = (f->Imm >> 8) != 0;
@@ -1135,6 +1371,7 @@ internal sealed unsafe partial class BlockCpu
                     if (f->W != w || w == 0)
                     {
                         Refill(f, w);
+                        Made(f, w);
                         Specialize(f);
                         if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32) Fuse(f);
                         else if (f->K == K.Slow) LoopOnly(f, w);

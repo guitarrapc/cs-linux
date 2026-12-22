@@ -86,6 +86,7 @@ internal sealed unsafe class Kvm : Hypervisor
         _vm = ioctl(_kvm, KvmCreateVm, 0);
         if (_vm < 0) throw Error("KVM_CREATE_VM");
         AdviseHuge(mem, size);
+        (_mem, _memSize) = ((ulong)mem, size);
         try
         {
             Map(mem, MemoryIpa(mem), size);
@@ -107,6 +108,7 @@ internal sealed unsafe class Kvm : Hypervisor
 
     public override void DestroyVm(ulong size)
     {
+        if (s_trace) ReportHuge(_mem, _memSize);
         // The virtual processors' file descriptors are closed already (Destroy): closing the VM's frees it.
         if (_vm >= 0) close(_vm);
         _vm = -1;
@@ -121,11 +123,50 @@ internal sealed unsafe class Kvm : Hypervisor
     /// over 4 KiB stage-2 pages miss the TLB far more. Only the 2 MiB-aligned part of the range can
     /// have them (<see cref="MemoryIpa"/> gives the IPA the same offset in its block); a range the trim maps again gets ordinary pages. A host without THP ignores it.
     /// </summary>
+    private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE") is not (null or "" or "0");
+    private ulong _mem, _memSize;
+
+    /// <summary>
+    /// For CSLINUX_HVF_TRACE: the mappings (VMAs) of the guest's memory in /proc/self/smaps, its
+    /// resident bytes, how many are transparent huge pages, and how many mappings lack the
+    /// MADV_HUGEPAGE advice (a mapping made again over part of the memory loses it).
+    /// </summary>
+    private static void ReportHuge(ulong p, ulong size)
+    {
+        try
+        {
+            int vmas = 0, unadvised = 0;
+            long rss = 0, huge = 0;
+            bool inside = false;
+            foreach (string line in File.ReadLines("/proc/self/smaps"))
+            {
+                int dash = line.IndexOf('-');
+                if (dash > 0 && line.IndexOf(' ') > dash && ulong.TryParse(line.AsSpan(0, dash), System.Globalization.NumberStyles.HexNumber, null, out ulong lo)
+                    && ulong.TryParse(line.AsSpan(dash + 1, line.IndexOf(' ') - dash - 1), System.Globalization.NumberStyles.HexNumber, null, out ulong hi))
+                {
+                    inside = lo < p + size && hi > p;
+                    if (inside) vmas++;
+                    continue;
+                }
+                if (!inside) continue;
+                if (line.StartsWith("Rss:", StringComparison.Ordinal)) rss += Kb(line);
+                else if (line.StartsWith("AnonHugePages:", StringComparison.Ordinal)) huge += Kb(line);
+                else if (line.StartsWith("VmFlags:", StringComparison.Ordinal) && !line.Contains(" hg", StringComparison.Ordinal)) unadvised++;
+            }
+            Console.Error.WriteLine($"kvm: guest memory {vmas} mappings ({unadvised} without MADV_HUGEPAGE), resident {rss >> 10} MiB, of it huge pages {huge >> 10} MiB");
+        }
+        catch (IOException)
+        {
+        }
+
+        static long Kb(string line) => long.TryParse(line.AsSpan(line.IndexOf(':') + 1).Trim().TrimEnd("kB").Trim(), out long v) ? v : 0;
+    }
+
     private static void AdviseHuge(byte* p, ulong size)
     {
         ulong start = ((ulong)p + Huge - 1) & ~(Huge - 1), end = ((ulong)p + size) & ~(Huge - 1);
         if (end > start) madvise((void*)start, (nuint)(end - start), MADV_HUGEPAGE);
-        if (Environment.GetEnvironmentVariable("CSLINUX_HVF_TRACE") is not (null or "" or "0"))
+        if (s_trace)
             Console.Error.WriteLine($"kvm: guest memory at {(ulong)p:x}, IPA {(ulong)p & (Huge - 1):x}, MADV_HUGEPAGE on {(end > start ? end - start : 0) >> 20} MiB");
     }
 
@@ -171,6 +212,13 @@ internal sealed unsafe class Kvm : Hypervisor
     public override ulong Nanoseconds(ulong ticks) => (ulong)((UInt128)ticks * 1_000_000_000 / (ulong)Stopwatch.Frequency);
     public override ulong Ticks(ulong ns) => (ulong)((UInt128)ns * (ulong)Stopwatch.Frequency / 1_000_000_000);
     public override bool KicksAtDeadline => true;
+
+    /// <summary>
+    /// 1 ms: each slice's end costs an exit (tens of µs under nested virtualization). Measured in a
+    /// Linux VM on an M4 Mac: `dotnet new console` 8.3-9.1 s with 200 µs slices, 7.5 s with 1 ms;
+    /// 2 ms was no faster and made a loaded guest's sleeps later.
+    /// </summary>
+    public override ulong MinSlice => 1_000_000;
     public override ulong CounterTicks(ulong ns) => (ulong)((UInt128)ns * Volatile.Read(ref _counterHz) / 1_000_000_000);
     public override void SleepMicroseconds(uint us) => usleep(us);
 

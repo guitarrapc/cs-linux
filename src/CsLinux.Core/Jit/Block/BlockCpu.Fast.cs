@@ -49,58 +49,84 @@ internal sealed unsafe partial class BlockCpu
         return t;
     }
 
-    /// <summary>What a form is. Slow: <see cref="Step"/> runs it (or refuses it).</summary>
+    /// <summary>
+    /// What a form is. Slow: <see cref="Step"/> runs it (or refuses it). The numbers go by how often
+    /// the decoded-form loop runs each form (in shell, sha256sum, gzip, find/sort and node runs),
+    /// the most frequent first: each form's own jump to the next in the threaded loop
+    /// (BlockCpu.Loop.g.cs) has a table of those below <see cref="LoopHot"/> alone, small enough
+    /// to stay in the cache, and the others go by the loop's full one.
+    /// </summary>
     internal static class K
     {
+        /// <summary>The forms numbered below it are the loop's frequent ones.</summary>
+        public const byte LoopHot = 48;
+
         public const byte Slow = 0,
-            AddI = 1, AddI32 = 2, SubI = 3, SubI32 = 4,
-            AddsI = 5, AddsI32 = 6, SubsI = 7, SubsI32 = 8,
-            Const = 9, MovK = 10,
-            AndI = 11, AndI32 = 12, OrrI = 13, OrrI32 = 14, EorI = 15, EorI32 = 16, AndsI = 17, AndsI32 = 18,
-            AddR = 19, AddR32 = 20, SubR = 21, SubR32 = 22, AddsR = 23, AddsR32 = 24, SubsR = 25, SubsR32 = 26,
-            AndR = 27, AndR32 = 28, OrrR = 29, OrrR32 = 30, EorR = 31, EorR32 = 32, AndsR = 33, AndsR32 = 34,
-            Lsr = 35, Lsr32 = 36, Asr = 37, Asr32 = 38, Ubfx = 39, Sbfx = 40, Lsl = 41, Lsl32 = 42,
-            Adr = 43, Adrp = 44,
-            B = 45, Bl = 46, BCond = 47, Cbz = 48, Cbz32 = 49, Cbnz = 50, Cbnz32 = 51, Tbz = 52, Tbnz = 53,
-            Br = 54, Blr = 55,
-            Csel = 56, Csel32 = 57, Csinc = 58, Csinc32 = 59, Csinv = 60, Csinv32 = 61, Csneg = 62, Csneg32 = 63,
-            Ld = 64, LdPre = 65, LdPost = 66, St = 67, StPre = 68, StPost = 69,
-            LdR = 70, StR = 71,
-            Ldp = 72, LdpPre = 73, LdpPost = 74, Stp = 75, StpPre = 76, StpPost = 77,
-            Madd = 78, Madd32 = 79, Msub = 80, Msub32 = 81,
-            Nop = 82,
-            Dp2 = 83, Ccmp = 84, AddX = 85, AddsX = 86,
-            VLd = 87, VSt = 88, VLdp = 89, VStp = 90,
-            Ubfiz = 91, Sbfiz = 92, Extr = 93, MovK32 = 94, MulL = 95,
+            AddI = 2, AddI32 = 33, SubI = 46, SubI32 = 34,
+            AddsI = 108, AddsI32 = 69, SubsI = 76, SubsI32 = 51,
+            Const = 8, MovK = 74,
+            AndI = 52, AndI32 = 31, OrrI = 115, OrrI32 = 94, EorI = 126, EorI32 = 119, AndsI = 97, AndsI32 = 113,
+            AddR = 147, AddR32 = 67, SubR = 103, SubR32 = 111, AddsR = 109, AddsR32 = 129, SubsR = 123, SubsR32 = 122,
+            AndR = 83, AndR32 = 144, OrrR = 146, OrrR32 = 68, EorR = 99, EorR32 = 143, AndsR = 86, AndsR32 = 90,
+            Lsr = 41, Lsr32 = 85, Asr = 98, Asr32 = 104, Ubfx = 148, Sbfx = 40, Lsl = 82, Lsl32 = 75,
+            Adr = 91, Adrp = 22,
+            B = 9, Bl = 20, BCond = 29, Cbz = 37, Cbz32 = 30, Cbnz = 65, Cbnz32 = 28, Tbz = 32, Tbnz = 45,
+            Br = 17, Blr = 106,
+            Csel = 70, Csel32 = 64, Csinc = 95, Csinc32 = 72, Csinv = 136, Csinv32 = 117, Csneg = 139, Csneg32 = 130,
+            Ld = 149, LdPre = 110, LdPost = 132, St = 150, StPre = 102, StPost = 84,
+            LdR = 141, StR = 142,
+            Ldp = 54, LdpPre = 131, LdpPost = 151, Stp = 77, StpPre = 152, StpPost = 133,
+            Madd = 93, Madd32 = 101, Msub = 127, Msub32 = 116,
+            Nop = 100,
+            Dp2 = 121, Ccmp = 56, AddX = 36, AddsX = 73,
+            VLd = 96, VSt = 128, VLdp = 105, VStp = 114,
+            Ubfiz = 39, Sbfiz = 124, Extr = 145, MovK32 = 78, MulL = 71,
             // The end of a page's forms (BlockCpu.Loop.cs): on in the next page.
-            End = 96,
+            End = 107,
             // The loop's own (BlockCpu.Loop.cs, Specialize): a load or store at an offset of one
             // size and extension, Imm the offset.
-            LdX = 97, LdW = 98, LdH = 99, LdB = 100, LdSW = 101, LdSH = 102, LdSB = 103, LdSH32 = 104, LdSB32 = 105,
-            StX = 106, StW = 107, StH = 108, StB = 109,
+            LdX = 1, LdW = 12, LdH = 61, LdB = 11, LdSW = 112, LdSH = 140, LdSB = 134, LdSH32 = 137, LdSB32 = 135,
+            StX = 13, StW = 21, StH = 88, StB = 63,
             // Pairs of X registers: at an offset, post-indexed loads, pre-indexed stores.
-            LdpX = 110, StpX = 111, LdpXPost = 112, StpXPre = 113,
+            LdpX = 16, StpX = 15, LdpXPost = 43, StpXPre = 42,
             // Register forms with no shift (MOV: ORR with the zero register).
-            MovR = 114, MovR32 = 115, AddR0 = 116, SubR0 = 117, SubsR0 = 118, SubsR320 = 119, AddR320 = 120, SubR320 = 121,
+            MovR = 4, MovR32 = 3, AddR0 = 23, SubR0 = 49, SubsR0 = 60, SubsR320 = 79, AddR320 = 7, SubR320 = 53,
             // Loads at a register's offset, LSL by the size or none: X, W, B.
-            LdRX = 122, LdRW = 123, LdRB = 124,
+            LdRX = 38, LdRW = 50, LdRB = 35,
             // UBFX with its mask in Imm; shifts by a register (LSLV, LSRV, ASRV); post-indexed
             // loads of one size, Imm the step.
-            UbfxM = 125, LslV = 126, LslV32 = 127, LsrV = 128, LsrV32 = 129, AsrV = 130, AsrV32 = 131,
-            LdXPost = 132, LdWPost = 133, LdBPost = 134,
+            UbfxM = 44, LslV = 62, LslV32 = 81, LsrV = 89, LsrV32 = 87, AsrV = 138, AsrV32 = 118,
+            LdXPost = 125, LdWPost = 120, LdBPost = 58,
             // A compare (SUBS of an immediate or of a register with no shift) or a test (ANDS of
             // an immediate) that runs the B.cond after it too (BlockCpu.Loop.cs, Fuse).
-            SubsIBc = 135, SubsI32Bc = 136, SubsRBc = 137, SubsR32Bc = 138, AndsIBc = 139, AndsI32Bc = 140,
+            SubsIBc = 24, SubsI32Bc = 10, SubsRBc = 25, SubsR32Bc = 14, AndsIBc = 55, AndsI32Bc = 92,
             // Stores of one Q register and of a pair of them (Imm as VSt's, VStp's).
-            VStQ = 141, VStpQ = 142,
+            VStQ = 66, VStpQ = 80,
             // Made by the loop alone (BlockCpu.Loop.cs, LoopOnly) for instructions with no form
             // here: RBIT, REV, CLZ; BFM (BFI, BFXIL), C the rotation and Imm the bits it moves;
             // MRS of FPCR; FMOV to and from Dd, Sd and Vd.D[1] (B or A the V register); MOVI (set,
             // Imm the 64 bits, C whether the upper half too); DUP from a general register (C the
             // element's bytes, plus 16 for a whole Q register).
-            Rbit = 143, Rbit32 = 144, Rev = 145, Rev32 = 146, Clz = 147, Clz32 = 148, Bfm = 149, Bfm32 = 150,
-            MrsFpcr = 151, FmovFromD = 152, FmovFromS = 153, FmovFromHi = 154, FmovToD = 155, FmovToS = 156,
-            FmovToHi = 157, VMovI = 158, VDup = 159;
+            Rbit = 153, Rbit32 = 154, Rev = 155, Rev32 = 156, Clz = 157, Clz32 = 158, Bfm = 159, Bfm32 = 160,
+            MrsFpcr = 161, FmovFromD = 162, FmovFromS = 163, FmovFromHi = 164, FmovToD = 165, FmovToS = 166,
+            FmovToHi = 167, VMovI = 168, VDup = 169,
+            // Logical register forms of one shift's type, not inverted (AND, ORR, EOR; LSL, LSR,
+            // ASR, ROR), ADD and SUB of a register shifted left, and ROR of an immediate (EXTR of
+            // one register): Imm the amount.
+            AndRLsl = 170, AndRLsl32 = 18, AndRLsr = 171, AndRLsr32 = 172, AndRAsr = 173, AndRAsr32 = 174, AndRRor = 175, AndRRor32 = 176,
+            OrrRLsl = 57, OrrRLsl32 = 177, OrrRLsr = 178, OrrRLsr32 = 179, OrrRAsr = 180, OrrRAsr32 = 181, OrrRRor = 182, OrrRRor32 = 183,
+            EorRLsl = 184, EorRLsl32 = 5, EorRLsr = 185, EorRLsr32 = 186, EorRAsr = 187, EorRAsr32 = 188, EorRRor = 189, EorRRor32 = 6,
+            AddRLsl = 59, AddRLsl32 = 190, SubRLsl = 191, SubRLsl32 = 192, RorI = 193, RorI32 = 19,
+            // Loads and stores at a register's offset of each size and option (U: UXTW, S: SXTW), Imm the shift.
+            LdRXU = 194, LdRXS = 195, LdRWU = 196, LdRWS = 197, LdRH = 26, LdRHU = 198, LdRHS = 199,
+            LdRBU = 200, LdRBS = 27, StRX = 47, StRXU = 201, StRXS = 202, StRW = 48, StRWU = 203,
+            StRWS = 204, StRH = 205, StRHU = 206, StRHS = 207, StRB = 208, StRBU = 209, StRBS = 210,
+            // The loop's own (LoopOnly) too: LDAR, STLR, LDXR, STXR and LDR (literal) of X and W
+            // (A the register, B the base, C a store's status register; Imm a literal's offset),
+            // MRS of TPIDR_EL0; SIMD loads of one or two Q or D registers (as VLd and VLdp).
+            LdarX = 211, LdarW = 212, StlrX = 213, StlrW = 214, LdxrX = 215, LdxrW = 216, StxrX = 217, StxrW = 218,
+            LdLitX = 219, LdLitW = 220, MrsTpidr = 221,
+            VLdQ = 222, VLdpQ = 223, VLdD = 224, VLdpD = 225;
     }
 
     /// <summary>The form of word w, from its decoding (which says what is a valid instruction).</summary>

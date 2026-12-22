@@ -42,7 +42,8 @@ for (FP and SIMD arithmetic, system instructions, faults) and stays the
 default. A form is not compared with its word again: stores into a page with
 forms (the page has no write entry in the TLB) unmake the forms they write
 over, an IC IVAU those of its page, and after a TLB flush a page's forms are
-compared with its words before they run again.
+compared with its words before they run again (the slot keeps the words its
+forms were made from, so an unchanged page is one comparison of 4 KiB).
 
 What each instruction costs in the loop is kept small: instructions are
 counted at the branches that end a run of them, not one by one (the loop may
@@ -54,13 +55,26 @@ in one page, and a miss looks in the TLB's second way before it calls out; a
 compare or test (`SUBS`, `ANDS` of an immediate) runs the `B.cond` after it in
 the same step, from the flags it just made; a form whose next one is nearly
 always of one kind (a load pair after a load pair, `BR` after the epilogue's
-`LDP`, `B.cond` after `CCMP`) tests for that kind and jumps straight to it; a
+`LDP`, `B.cond` after `CCMP`) tests for that kind and jumps straight to it; each form's own jump to the next
+has a table of the most frequent forms alone (the forms are numbered by how often
+they run, so that table is small enough to stay in the cache), the rest going by
+the loop's full one; a
 branch to another page goes to the form it went to last time while no TLB flush
 or new page in a slot came since (else it looks the page up in a small table of
 the pages it went to before); and instructions the shared first tier has no form for but which
 are frequent in compiled code (`FMOV` between general and FP registers,
-`MRS FPCR`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`) have forms of
+`MRS FPCR`, `MRS TPIDR_EL0`, `BFI`/`BFXIL`, `REV`, `CLZ`, `RBIT`, `DUP`, `MOVI`, `LDAR`/`STLR`,
+`LDXR`/`STXR` as the generic step runs them, `LDR` (literal), and SIMD `LDR`/`LDP` of Q or D
+registers) have forms of
 the loop's own instead of a step through the generic decoder.
+Register operands are specialized by their shift too: `AND`, `ORR` and `EOR` of
+a register shifted by `LSL`, `LSR`, `ASR` or `ROR`, `ADD` and `SUB` of one
+shifted left, and `ROR` of an immediate each have a form of their own with the
+amount alone, rather than a form that picks the shift's type every time it runs
+(hash functions' `EOR` of a rotated register: `sha256sum` 18% faster). So are
+loads and stores at a register's offset: one form for each size and for each
+extension of the offset (`LSL`, `UXTW`, `SXTW`), with the shift alone (`gzip`
+9% faster).
 
 Cloud x64 (Xeon 2.3 GHz), NativeAOT, alpine:3.22 (node:22-alpine for node),
 whole command, best of three (node: of two) (Dec 21):
@@ -547,7 +561,10 @@ takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
 
 - **Memory.** The kernel's linear memory is the machine's memory at IPA 0, mapped once, with no
   copy. (KVM puts it at the host address's offset in its 2 MiB block instead, and asks for
-  transparent huge pages behind it, so that stage 2 can map it with 2 MiB blocks.) EL0's page tables (Arm's format, 4 KiB pages) are made from the guest's as accesses fault,
+  transparent huge pages behind it, so that stage 2 can map it with 2 MiB blocks. The kernel's
+  page clears write their first byte before .NET's clear reads it, since LinuxWasm2Cs 0.21.2:
+  that read used to map Linux's shared huge zero page, which the writes then split into 4 KiB
+  pages.) EL0's page tables (Arm's format, 4 KiB pages) are made from the guest's as accesses fault,
   with the 15 neighbours of the page in the same 64 KiB. Each address space (page table) keeps its
   tables and an ASID while others run (16 of them; the least recently used goes). The kernel's range
   flushes clear the current one's entries; since a flush does not say whose address space it is for,
@@ -565,6 +582,10 @@ takes (`kw_run`, `kw_set_pgd`, `kw_flush_tlb_all`, `kw_flush_tlb_range`).
   virtual timer ends a slice (the kernel's budget of 200,000 is 200 µs). A budget under 256 is
   kwemu's, exactly. An exception leaves at least one instruction of the budget for kwemu to run, so a
   host whose exits are slow (nested virtualization, an emulated processor) still makes progress.
+  The budget is only the kernel's poll for interrupts and work to do. Where the kicker thread ends
+  a run for an interrupt (KVM, and any machine with several CPUs), a slice may outlast it: on KVM a
+  slice is 1 ms at least (`CSLINUX_HV_SLICE_US` sets it, up to 2,000), since each slice's end is an
+  exit.
 - **Interrupts on KVM.** The virtual machine has no interrupt controller in the kernel
   (`KVM_CAP_ARM_USER_IRQ`): when the stub's virtual timer fires, `KVM_RUN` comes back with
   `KVM_EXIT_INTR` and the timer's line in `device_irq_level`, and the processor's IRQ line is raised

@@ -38,6 +38,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly List<Disk> _disks;
     private readonly Queue<byte[]> _toGuest = new();
     private int _started;
+    private CancellationTokenRegistration _runCancel;
     private readonly Jit.JitHost _jit;
     private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
     private readonly CsLinux.Jit.Hv.HvCpu? _hv;
@@ -85,6 +86,13 @@ public sealed unsafe partial class Machine : IDisposable
         ulong imagePages = smp ? SmpKernelImagePages : KernelImagePages;
         if (pages < imagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({imagePages * PageSize} bytes)");
         if (pages > MaxMemoryPages) throw new ArgumentException($"MemoryBytes is above {MaxMemoryPages * PageSize >> 30} GiB");
+        // Side-effect-free config checks come before anything is opened or joined: a constructor
+        // that throws is never Disposed, so a check that fired after StartNetwork used to leave the
+        // half-made machine on its network (no instance to Leave with).
+        if (_config.Gpu && _config.Display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
+        if (_config.Gl && _config.Display is null) throw new ArgumentException("MachineConfig.Gl needs a Display");
+        if (_config.Va && !_config.Gpu) throw new ArgumentException("MachineConfig.Va needs Gpu");
+        if (_config.Wayland && _config.Display is null) throw new ArgumentException("MachineConfig.Wayland needs a Display");
         // An image is the first disk (/dev/wda), before the configured ones.
         _disks = _config.Image is { } image ? [new Disk(image.OpenFileSystem(), readOnly: true), .. _config.Disks] : [.. _config.Disks];
         if (_disks.Count + _config.Volumes.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks, an image's and the volumes included");
@@ -98,6 +106,8 @@ public sealed unsafe partial class Machine : IDisposable
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
         // grow it further, followed by the guard region the unchecked translation relies on.
         // The SMP kernel's memory is shared: one instance of the kernel per CPU runs on it.
+        try
+        {
         _memory = new LinearMemory(imagePages, MaxMemoryPages, reservePages: pages, guarded: true, shared: smp, is64: LinuxWasm2Cs.KernelBundle.Memory64) { Scheduler = _detSmp };
         _vsock = new VsockHost(DeliverVsock);
         StartNetwork();
@@ -110,7 +120,6 @@ public sealed unsafe partial class Machine : IDisposable
             _virtio = new CsLinux.Virtio.VirtioHost(new CsLinux.Virtio.LinearMemoryView(_memory), () => RaiseIrqs(1 << CsLinux.Virtio.VirtioHost.Irq));
         if (_config.Gpu)
         {
-            if (_display is null) throw new ArgumentException("MachineConfig.Gpu needs a Display");
             // With Gl, 3D too: virglrenderer in the viewer page renders and presents.
             if (_config.Gl) _gpuLink = new CsLinux.Viewer.PageGpuLink();
             var gpu = new CsLinux.Virtio.VirtioGpu(_virtio!.Memory, _display, _gpuLink is null ? null : new CsLinux.Virtio.VirglBackend(_gpuLink, _virtio.Memory));
@@ -123,20 +132,11 @@ public sealed unsafe partial class Machine : IDisposable
             _virtio!.Add(_balloon);
         }
         if (_config.Gl)
-        {
-            if (_display is null) throw new ArgumentException("MachineConfig.Gl needs a Display");
             _gl = new CsLinux.Viewer.GlRelay(this);
-        }
         if (_config.Va)
-        {
-            if (!_config.Gpu) throw new ArgumentException("MachineConfig.Va needs Gpu");
             _va = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.VaPort);
-        }
         if (_config.Wayland)
-        {
-            if (_display is null) throw new ArgumentException("MachineConfig.Wayland needs a Display");
             _wayland = new CsLinux.Viewer.PageVsock(this, CsLinux.Viewer.PageVsock.WaylandPort);
-        }
         _host = new Host(this, _config);
         // The region JIT hooks the UP kernel's CPU only; the block JIT hooks every CPU's instance
         // (its kw_run and TLB hooks in the instance's function table).
@@ -180,6 +180,21 @@ public sealed unsafe partial class Machine : IDisposable
             _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
         }
         if (snapshot != null) ApplySnapshot(snapshot);
+        }
+        catch
+        {
+            // A later failure must not leave the half-made machine on its network or holding its
+            // reservation, disks and threads: the thrown-from constructor is never Disposed.
+            try { _config.Network.Join?.Leave(this); } catch { }
+            _net?.Close();
+            _vsock?.Close();
+            _smp?.Interrupt();
+            _kernel?.Interrupt();
+            _memory?.Dispose();
+            foreach (var d in _disks) { try { d.Stream.Dispose(); } catch { } }
+            foreach (var (_, disk) in _volumes) { try { disk.Stream.Dispose(); } catch { } }
+            throw;
+        }
     }
 
     private static readonly bool s_decodedInterpreter = Environment.GetEnvironmentVariable("CSLINUX_INTERP") == "decoded";
@@ -270,7 +285,9 @@ public sealed unsafe partial class Machine : IDisposable
     public Task<MachineExit> RunAsync(CancellationToken cancellationToken = default)
     {
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("a machine runs once");
-        cancellationToken.Register(() => Exit(new MachineExit(ExitKind.Stopped)));
+        // Kept and disposed at shutdown: a long-lived token (an ASP.NET Core stopping token reused
+        // across machines) would otherwise hold this machine alive through the registration.
+        _runCancel = cancellationToken.Register(() => Exit(new MachineExit(ExitKind.Stopped)));
         bool resume = _restoredFrom != null;
         if (_smp != null) _tasks.Start(_smp.Boot);
         else _tasks.Start(() => Entry(_kernel!, resume));
@@ -398,6 +415,7 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        _runCancel.Dispose();
         _shm?.Stop();
         _detSmp?.Stop();
         if (_det != null) EndDeterministic();

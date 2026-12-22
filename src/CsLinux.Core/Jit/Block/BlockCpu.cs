@@ -164,8 +164,8 @@ internal sealed unsafe partial class BlockCpu
     /// in one page (CSLINUX_BBJIT_PAGES=0), workers of the CPU's own (not a shared arena), and not
     /// with shadow runs. CSLINUX_BBJIT_LATEREGION=0: the dispatcher makes it, in Lookup.
     /// </summary>
-    /// <summary>CSLINUX_BBJIT_LATESHARED=1: late regions in an SMP guest's shared arena too (experiment).</summary>
-    private static readonly bool s_lateShared = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATESHARED") == "1";
+    /// <summary>Late regions in an SMP guest's shared arena too (CSLINUX_BBJIT_LATESHARED=0 turns them off there).</summary>
+    private static readonly bool s_lateShared = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATESHARED") != "0";
 
     private static readonly bool s_lateRegion = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_LATEREGION") != "0";
 
@@ -603,6 +603,10 @@ internal sealed unsafe partial class BlockCpu
         _cpu = cpu;
         if (_shared != null && _shared.Seq != _sharedSeen) CatchUp();
         if (_nc != null && _nc.Shared && _shared!.ArenaNo != _arenaSeen) Reset();
+        // The entry reads the pc as a branch does (LoadRegs), kwemu's also before it stops at once
+        // for the budget or an interrupt: struct kw_regs never holds a tagged pc after kw_run.
+        ulong pc0 = Le64(regs + RegsPC);
+        if (A64.Untag(pc0) != pc0) Put64(regs + RegsPC, A64.Untag(pc0));
         ulong left = Le64(cpu + CpuBudget);
         if (left == 0) return Event(cpu, EvBudget, 0);
         int* irq = IrqWord(cpu);

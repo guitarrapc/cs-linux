@@ -65,6 +65,35 @@ public sealed unsafe class VirtioBalloonTests
     }
 
     [Fact]
+    public void RingsThatOverlapAreRefused()
+    {
+        using var mem = new LinearMemory(64);
+        var host = new VirtioHost(new LinearMemoryView(mem), () => { });
+        host.Add(new VirtioBalloon((a, l) => l));
+        // A used ring over the available ring would make a chain available for each one returned.
+        Assert.Equal(-22, host.QueueSet(0, 2, Num, (long)Desc, (long)Avail, (long)Avail));
+        Assert.Equal(-22, host.QueueSet(0, 2, Num, (long)Desc, (long)Desc + 0x100, (long)Used));
+        Assert.Equal(-22, host.QueueSet(0, 2, Num, (long)Desc, (long)Avail, (long)Desc + 0x7f0));
+        Assert.Equal(0, host.QueueSet(0, 2, Num, (long)Desc, (long)Avail, (long)Used));
+    }
+
+    [Fact]
+    public void AWritableBufferOverTheAvailableRingNeedsAReset()
+    {
+        using var mem = new LinearMemory(64);
+        var host = new VirtioHost(new LinearMemoryView(mem), () => { });
+        var balloon = new VirtioBalloon((a, l) => l);
+        host.Add(balloon);
+        host.QueueSet(0, 2, Num, (long)Desc, (long)Avail, (long)Used);
+        host.SetStatus(0, 15);
+        Descriptor(mem, 0, Avail, 0x1000, 2, 0);
+        Offer(mem, 0, 0);
+        host.Notify(0, 2);
+        Assert.Equal(0, balloon.Statistics.Reports);
+        Assert.NotEqual(0, host.Save(balloon).Status & 0x40);
+    }
+
+    [Fact]
     public void AReportWithAReadableBufferNeedsAReset()
     {
         using var mem = new LinearMemory(64);
