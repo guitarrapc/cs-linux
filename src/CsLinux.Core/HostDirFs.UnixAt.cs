@@ -64,26 +64,34 @@ internal sealed unsafe partial class HostDirFs
     [DllImport("libc", SetLastError = true)] private static extern nint pread(int fd, byte* buf, nuint count, long offset);
     [DllImport("libc", SetLastError = true)] private static extern nint pwrite(int fd, byte* buf, nuint count, long offset);
     [DllImport("libc", SetLastError = true)] private static extern int fsync(int fd);
+    [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);
 
     // Linux file status.
     [DllImport("libc", SetLastError = true)] private static extern int statx(int dirfd, byte* path, int flags, uint mask, byte* buf);
     [DllImport("libc", SetLastError = true)] private static extern nint getdents64(int fd, byte* buf, nuint count);
 
-    // macOS file status and directory reading. On x86-64 these carry the "$INODE64" suffix; on arm64
-    // (Apple silicon, 64-bit inode only) they do not. Resolved once, so one symbol name serves both.
-    private static readonly delegate* unmanaged<int, byte*, byte*, int, int> s_fstatat = (delegate* unmanaged<int, byte*, byte*, int, int>)MacSym("fstatat");
-    private static readonly delegate* unmanaged<int, byte*, int> s_fstat = (delegate* unmanaged<int, byte*, int>)MacSym("fstat");
-    private static readonly delegate* unmanaged<int, nint> s_fdopendir = (delegate* unmanaged<int, nint>)MacSym("fdopendir");
-    private static readonly delegate* unmanaged<nint, nint> s_readdir = (delegate* unmanaged<nint, nint>)MacSym("readdir");
-    private static readonly delegate* unmanaged<nint, int> s_closedir = (delegate* unmanaged<nint, int>)MacSym("closedir");
+    // macOS file status and directory reading, as last-error P/Invokes so that errno is captured: a raw
+    // function-pointer call does not set the P/Invoke last error, which left Fail() reading a stale value
+    // (e.g. a stat of a missing name reported EIO instead of ENOENT). On x86-64 these symbols carry the
+    // "$INODE64" suffix (the 64-bit-inode ABI); on arm64 (Apple silicon, 64-bit inode only) they are the
+    // plain names. Both are declared and the right one is called by architecture; the unused declaration
+    // is never bound, because P/Invoke binds lazily. On Linux none of these is called (guarded by s_mac).
+    private static readonly bool s_macx64 = s_mac && RuntimeInformation.ProcessArchitecture == Architecture.X64;
 
-    private static nint MacSym(string name)
-    {
-        if (!s_mac) return 0;
-        nint lib = NativeLibrary.Load("/usr/lib/libSystem.B.dylib");
-        if (RuntimeInformation.ProcessArchitecture == Architecture.X64 && NativeLibrary.TryGetExport(lib, name + "$INODE64", out nint p)) return p;
-        return NativeLibrary.GetExport(lib, name);
-    }
+    [DllImport("libc", EntryPoint = "fstatat", SetLastError = true)] private static extern int mac_fstatat(int dirfd, byte* path, byte* buf, int flags);
+    [DllImport("libc", EntryPoint = "fstatat$INODE64", SetLastError = true)] private static extern int mac_fstatat64(int dirfd, byte* path, byte* buf, int flags);
+    [DllImport("libc", EntryPoint = "fstat", SetLastError = true)] private static extern int mac_fstat(int fd, byte* buf);
+    [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)] private static extern int mac_fstat64(int fd, byte* buf);
+    [DllImport("libc", EntryPoint = "fdopendir", SetLastError = true)] private static extern nint mac_fdopendir(int fd);
+    [DllImport("libc", EntryPoint = "fdopendir$INODE64", SetLastError = true)] private static extern nint mac_fdopendir64(int fd);
+    [DllImport("libc", EntryPoint = "readdir", SetLastError = true)] private static extern nint mac_readdir(nint dir);
+    [DllImport("libc", EntryPoint = "readdir$INODE64", SetLastError = true)] private static extern nint mac_readdir64(nint dir);
+    [DllImport("libc", EntryPoint = "closedir")] private static extern int mac_closedir(nint dir);
+
+    private static int MacFstatat(int dirfd, byte* path, byte* buf, int flags) => s_macx64 ? mac_fstatat64(dirfd, path, buf, flags) : mac_fstatat(dirfd, path, buf, flags);
+    private static int MacFstat(int fd, byte* buf) => s_macx64 ? mac_fstat64(fd, buf) : mac_fstat(fd, buf);
+    private static nint MacFdopendir(int fd) => s_macx64 ? mac_fdopendir64(fd) : mac_fdopendir(fd);
+    private static nint MacReaddir(nint dir) => s_macx64 ? mac_readdir64(dir) : mac_readdir(dir);
 
     private static byte[] Z(ReadOnlySpan<char> s)
     {
@@ -142,7 +150,7 @@ internal sealed unsafe partial class HostDirFs
         var buf = stackalloc byte[256];
         int rc;
         fixed (byte* p = Z(name))
-            rc = s_mac ? s_fstatat(dirfd, p, buf, AT_SYMLINK_NOFOLLOW) : statx(dirfd, p, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, buf);
+            rc = s_mac ? MacFstatat(dirfd, p, buf, AT_SYMLINK_NOFOLLOW) : statx(dirfd, p, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, buf);
         if (rc < 0) { r = default; return false; }
         r = s_mac ? FromStat(buf) : FromStatx(buf);
         return true;
@@ -153,7 +161,7 @@ internal sealed unsafe partial class HostDirFs
     {
         var buf = stackalloc byte[256];
         int rc;
-        if (s_mac) rc = s_fstat(fd, buf);
+        if (s_mac) rc = MacFstat(fd, buf);
         else fixed (byte* n = Z("")) rc = statx(fd, n, AT_EMPTY_PATH, STATX_BASIC_STATS, buf);
         if (rc < 0) throw Fail();
         return s_mac ? FromStat(buf) : FromStatx(buf);
@@ -357,21 +365,18 @@ internal sealed unsafe partial class HostDirFs
 
     private List<P9DirEntry> ReadDirMac(int fd)
     {
-        nint dir = s_fdopendir(fd);
+        nint dir = MacFdopendir(fd);
         if (dir == 0) { int e = UnixErrno(); close(fd); throw P9Of(e).Ex(); }
         try
         {
             var list = new List<P9DirEntry>();
             while (true)
             {
-                Marshal.SetLastPInvokeError(0);
-                nint ent = s_readdir(dir);
-                if (ent == 0)
-                {
-                    int e = UnixErrno();
-                    if (e != 0) throw P9Of(e).Ex();
-                    break;
-                }
+                // A null return ends the directory; a mid-stream read error on a freshly opened descriptor
+                // is pathological, and errno cannot be cleared before the call from managed code to tell
+                // the two apart, so the end is taken to mean the end.
+                nint ent = MacReaddir(dir);
+                if (ent == 0) break;
                 byte* p = (byte*)ent;
                 // struct dirent (64-bit inode): d_ino@0 (u64), d_reclen@16 (u16), d_namlen@18 (u16),
                 // d_type@20 (u8), d_name@21.
@@ -382,7 +387,7 @@ internal sealed unsafe partial class HostDirFs
             }
             return list;
         }
-        finally { s_closedir(dir); } // closes fd too
+        finally { mac_closedir(dir); } // closes fd too
     }
 
     private void AddEntry(List<P9DirEntry> list, int dirfd, ReadOnlySpan<byte> nameBytes, byte dtype, ulong ino)
@@ -427,6 +432,10 @@ internal sealed unsafe partial class HostDirFs
         if (fd < 0)
             // A symbolic link at the name, refused by O_NOFOLLOW, is ELOOP (Linux 40, macOS 62).
             throw (err == ErrnoLoop ? P9Errno.ELOOP : P9Of(err)).Ex();
+        // openat's mode is a C variadic argument, which Apple's arm64 ABI passes on the stack rather than
+        // in the register the runtime uses, so the created file's mode is unreliable there. The file was
+        // just made exclusively and only this descriptor holds it, so set the mode on the descriptor.
+        if (s_mac && (flags & O_CREAT) != 0) fchmod(fd, mode & 0x1FF);
         RawStat r;
         try { r = StatFd(fd); }
         catch { close(fd); throw; }
@@ -555,7 +564,9 @@ internal sealed unsafe partial class HostDirFs
             }
             if (attr.ATime is not null || attr.MTime is not null)
             {
-                const long UTIME_OMIT = (1L << 30) - 2;
+                // UTIME_OMIT differs: macOS -2, Linux (1<<30)-2. The Linux value fed to macOS was taken as
+                // a literal nanosecond count, so the "unchanged" time was overwritten with ~1.07 s.
+                long UTIME_OMIT = s_mac ? -2L : (1L << 30) - 2;
                 long* times = stackalloc long[4];
                 (times[0], times[1]) = attr.ATime is DateTime at ? ToTimespec(at) : (0, UTIME_OMIT);
                 (times[2], times[3]) = attr.MTime is DateTime mt ? ToTimespec(mt) : (0, UTIME_OMIT);
