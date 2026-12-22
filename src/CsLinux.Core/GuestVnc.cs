@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text;
 using System.Threading.Channels;
 
@@ -14,12 +15,18 @@ namespace CsLinux;
 internal sealed class GuestVnc : IScanout
 {
     private const int MaxSide = 8192, MaxText = 1 << 20, MaxQueued = 4096;
+    /// <summary>The most pixels of a picture (4096x4096, 64 MiB): each side alone may be longer.</summary>
+    internal const int MaxPixels = 4096 * 4096;
+    /// <summary>The least time between two new sizes: each clears a picture.</summary>
+    private static readonly TimeSpan s_resizeEvery = TimeSpan.FromMilliseconds(100);
     private const int EncodingRaw = 0, EncodingDesktopSize = -223;
 
     private readonly GuestDisplay _display;
     private readonly object _lock = new();
     private readonly Channel<byte[]> _out = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(MaxQueued) { SingleReader = true });
-    private byte[] _picture;
+    /// <summary>The picture, in the first <see cref="Bytes"/>: a smaller one keeps the buffer.</summary>
+    private byte[] _picture = [];
+    private long _resizedAt;
     private int _width, _height;
     private int _x, _y, _buttons;
     private bool _shift;
@@ -29,8 +36,10 @@ internal sealed class GuestVnc : IScanout
     private GuestVnc(GuestDisplay display, int width, int height)
     {
         _display = display;
-        _picture = new byte[Resize(width, height)];
+        Resize(width, height);
     }
+
+    private int Bytes => _width * _height * 4;
 
     /// <summary>Connects to the server on the guest's port as soon as there is one, and again when it ends, until the machine does.</summary>
     internal static async Task RunAsync(Machine machine, GuestDisplay display, int port)
@@ -132,7 +141,12 @@ internal sealed class GuestVnc : IScanout
                 case 0: // FramebufferUpdate
                     await stream.ReadExactlyAsync(b.AsMemory(0, 3), ct).ConfigureAwait(false);
                     bool resized = false;
-                    for (int left = BinaryPrimitives.ReadUInt16BigEndian(b.AsSpan(1)); left > 0; left--) resized |= await RectangleAsync(stream, b, ct).ConfigureAwait(false);
+                    for (int left = BinaryPrimitives.ReadUInt16BigEndian(b.AsSpan(1)); left > 0; left--)
+                    {
+                        // A new size is an update's last rectangle (RFC 6143, 7.8.2).
+                        if (resized) throw new InvalidDataException("the VNC server drew after a new size");
+                        resized = await RectangleAsync(stream, b, ct).ConfigureAwait(false);
+                    }
                     Request(incremental: !resized);
                     break;
                 case 1: // SetColourMapEntries: true colour has none
@@ -160,7 +174,10 @@ internal sealed class GuestVnc : IScanout
         switch (BinaryPrimitives.ReadInt32BigEndian(b.AsSpan(8)))
         {
             case EncodingDesktopSize:
-                lock (_lock) _picture = new byte[Resize(w, h)];
+                if (w == _width && h == _height) return true;
+                if (_resizedAt != 0 && s_resizeEvery - Stopwatch.GetElapsedTime(_resizedAt) is { Ticks: > 0 } wait) await Task.Delay(wait, ct).ConfigureAwait(false);
+                lock (_lock) Resize(w, h);
+                _resizedAt = Stopwatch.GetTimestamp();
                 _display.RemoteResized(this);
                 return true;
             case EncodingRaw:
@@ -183,11 +200,12 @@ internal sealed class GuestVnc : IScanout
         }
     }
 
-    private int Resize(int width, int height)
+    private void Resize(int width, int height)
     {
-        if (width is <= 0 or > MaxSide || height is <= 0 or > MaxSide) throw new InvalidDataException($"a VNC server's picture of {width}x{height}");
+        if (width is <= 0 or > MaxSide || height is <= 0 or > MaxSide || width * height > MaxPixels) throw new InvalidDataException($"a VNC server's picture of {width}x{height}");
         (_width, _height) = (width, height);
-        return width * height * 4;
+        if (_picture.Length < Bytes) _picture = new byte[Bytes];
+        else _picture.AsSpan(0, Bytes).Clear();
     }
 
     private void Request(bool incremental)
@@ -223,8 +241,8 @@ internal sealed class GuestVnc : IScanout
     {
         lock (_lock)
         {
-            if (bgra.Length < _picture.Length) return null;
-            _picture.CopyTo(bgra);
+            if (bgra.Length < Bytes) return null;
+            _picture.AsSpan(0, Bytes).CopyTo(bgra);
             return new DisplayMode(_width, _height, _width * 4, false);
         }
     }
