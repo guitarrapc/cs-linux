@@ -74,16 +74,23 @@ public sealed class ReviewFixesTests
 
     /// <summary>A disposed machine is collectible even while a cancellation token it ran with lives on (P2-1).</summary>
     [Fact]
-    public async Task ADisposedMachineIsNotHeldByALiveRunToken()
+    public void ADisposedMachineIsNotHeldByALiveRunToken()
     {
         using var longLived = new CancellationTokenSource();
-        var w = MakeAndDrop(longLived.Token);
+        // The machine is made and dropped on a dedicated thread that is then joined, and this test
+        // is synchronous: so neither that thread's stack nor an async continuation on a thread-pool
+        // thread can still hold the machine when the check runs. With the registration disposed at
+        // shutdown, the only thing that could root it is the token, which is what this checks.
+        WeakReference w = null!;
+        var maker = new Thread(() => w = MakeAndDrop(longLived.Token));
+        maker.Start();
+        maker.Join();
         // Collection is observed, not timed: a full blocking collect each round, with a short wait
         // for the machine's own background work to unwind, so the check does not race it under a
-        // loaded test run. With the registration disposed at shutdown the token roots it no longer.
-        for (int i = 0; i < 40 && w.IsAlive; i++)
+        // loaded test run.
+        for (int i = 0; i < 60 && w.IsAlive; i++)
         {
-            await Task.Delay(100);
+            Thread.Sleep(100);
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
             GC.WaitForPendingFinalizers();
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
