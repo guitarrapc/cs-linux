@@ -26,6 +26,71 @@ interpreter with `--cpus 2` ran 2-4x slower than with one CPU (x64, loop
 one; with it 10.9 s). Under `dotnet run` set
 `DOTNET_JitMaxLocalsToTrack=16384` for the same.
 
+### Guest code in host processes (opt-in, arm64 Linux)
+
+`CSLINUX_DIRECT=1` on an arm64 Linux host runs the guest's user code on the
+host's own CPU, unchanged and without `/dev/kvm`: the code is neither
+interpreted nor translated. Each address space of the guest gets a host process
+that has the guest's pages mapped and little else (`Jit/Direct/stub.c`).
+seccomp turns its system calls into signals, and its page faults are signals
+too; `DirectCpu.cs` takes the registers from the signal's frame and gives the
+event to the guest's kernel, which is the same translated kernel as always. It
+takes over kw_run and the TLB flushes, as the block JIT does; kwemu runs what
+the host's CPU cannot run in such a process.
+
+What takes long in the guest's own code gains the most, and starting many small
+processes loses. A GitHub arm64 runner (Neoverse N2), December 2026, medians of
+three runs (Docker: two); the shell loop has 1,000,000 rounds, the processes are
+`/bin/true`:
+
+| | block JIT | `CSLINUX_DIRECT=1` | Docker |
+|---|---|---|---|
+| `dotnet new console`, `build`, run | 48.8 s | 9.7 s | 3.9 s |
+| `sha256sum` of 256 MiB | 8.2 s | 4.7 s | 1.1 s |
+| shell loop | 9.1 s | 1.6 s | 1.4 s |
+| 500 processes | 0.31 s | 0.79 s | 0.23 s |
+
+With `--cpus` each guest CPU has processes of its own for the address spaces it
+runs, all with the same memory. Each side of a hand-over between cslinux and
+such a process spins a little for the other before it sleeps, unless as many
+guest CPUs are at work as the host has cores. Another runner (Neoverse V3, four
+cores), means of two or three runs; the lower rows are four such commands at a time:
+
+| | block JIT, 1 CPU | 4 CPUs | `CSLINUX_DIRECT=1`, 1 CPU | 4 CPUs | Docker |
+|---|---|---|---|---|---|
+| `dotnet new console`, `build`, run | 27.1 s | 27.2 s | 5.0 s | 5.6 s | 2.2 s |
+| 4 x `head`, `sha256sum` (64 MiB) | 4.6 s | 1.7 s | 3.5 s | 2.5 s | 0.5 s |
+| 4 x `gzip`, `gunzip` (32 MiB) | 15.6 s | 4.3 s | 7.8 s | 5.1 s | 1.4 s |
+| 4 x 500 processes | 0.50 s | 0.35 s | 2.1 s | 2.0 s | 0.16 s |
+
+With one CPU and the block JIT on, a new address space runs on the JIT first and
+goes to a process after 2 ms of running: most small programs are over by then,
+and a process costs its start and a hand-over for each page touched first. On the
+N2, 1,000 processes took 1.7 s without this, 1.3 s with it and 0.6 s on the JIT
+alone (the shell that starts them runs in a process); `dotnet build` and long
+runs took the same. With several CPUs all runs in processes: a CPU's JIT would
+not be told of code that another CPU's process changes.
+
+Work that is only computing gains fully from the CPUs (four shell loops at a
+time, on the N2: 6.6 s with one, 1.8 s with four). Work that is mostly system
+calls gains less, as a hand-over takes two cores to be fast: with all four busy
+the block JIT is ahead there. A small `dotnet build` does one thing at a time,
+in Docker too, and is a little slower with more CPUs.
+
+Limits:
+
+- arm64 Linux 6.12 or later (reads of the counter must trap) with 4 KiB pages,
+  and seccomp. Elsewhere cslinux says so and runs as without it.
+- Not `--deterministic`: time is the host's, not a count of instructions.
+- The guest's memory is a file in memory of its own, so machines restored from
+  one snapshot do not share its pages.
+
+Such a process has two files open (the guest's memory and a small one of counters),
+can make six system calls, each at one instruction and with checked
+arguments, and has none of cslinux's memory. The guest's code can jump into the
+code around those calls: `tests/CsLinux.Tests/Guest/directattack.c` does so at
+every one of them, and `DirectCpuTests` checks that nothing comes of it.
+
 ### The decoded-form interpreter (opt-in)
 
 `CSLINUX_INTERP=decoded` with `--jit=none` (one CPU, not `--deterministic`)
@@ -508,8 +573,9 @@ of a run after one divergence.
   compat suites check this, and bundles and the repro make any
   disagreement reproducible.
 - **What is left**: a bug in the verifier itself could let host-reaching
-  code run. There is no second wall inside the process (no separate JIT
-  process, no seccomp filter). For guests you do not trust, run cslinux
+  code run, and by default there is no second wall. For guests you do not
+  trust, use `--sandbox` (Linux: the engine in a process of its own under
+  Landlock and seccomp, see [sandbox.md](sandbox.md)), run cslinux
   under the operating system's own sandbox (a container, seccomp,
   AppArmor), or use `--jit=none`, which makes no code from what the guest
   runs. Windows and macOS have no crash handler and no arena guard pages

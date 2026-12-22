@@ -73,6 +73,8 @@ internal sealed class HttpResponse(Stream connection)
         sb.Append("Api-Version: ").Append(DockerEngine.ApiVersion).Append("\r\nOstype: linux\r\nServer: cs-linux\r\n");
         sb.Append("Date: ").Append(DateTime.UtcNow.ToString("r", CultureInfo.InvariantCulture)).Append("\r\n");
         foreach (var (k, v) in _headers) sb.Append(k).Append(": ").Append(v).Append("\r\n");
+        // Said, or the client sends its next request on a connection about to end.
+        if (Close) sb.Append("Connection: close\r\n");
         if (chunked) sb.Append("Transfer-Encoding: chunked\r\n");
         else if (length is long n) sb.Append(CultureInfo.InvariantCulture, $"Content-Length: {n}\r\n");
         sb.Append("\r\n");
@@ -111,6 +113,10 @@ internal sealed class HttpResponse(Stream connection)
     {
         if (Started) throw new InvalidOperationException("the answer has begun");
         Started = Hijacked = true;
+        // Read any unread request body (the attach/exec config, Content-Length bounded) before the
+        // connection becomes the raw stream. Unread inbound data makes Windows answer the eventual
+        // socket close with an RST, which the client sees as a forcibly-closed connection.
+        request.Body.CopyTo(System.IO.Stream.Null);
         string answer = request.Header("Upgrade") is { Length: > 0 }
             ? $"HTTP/1.1 101 UPGRADED\r\nContent-Type: {contentType}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
             : $"HTTP/1.1 200 OK\r\nContent-Type: {contentType}\r\n\r\n";

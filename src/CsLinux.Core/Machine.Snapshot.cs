@@ -38,26 +38,33 @@ public sealed partial class Machine
         await _snapshotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var request = new TaskCompletionSource<MachineSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Volatile.Write(ref _snapshotRequest, request);
-            RaiseIrqs((1 << IrqSnapshot) | (1 << IrqDropCaches));
-            try
-            {
-                var done = await Task.WhenAny(request.Task, _exit.Task).WaitAsync(cancellationToken).ConfigureAwait(false);
-                if (done != request.Task) throw Stopped();
-                var snap = await request.Task.ConfigureAwait(false);
-                return new MachineSnapshot(snap.Kernel, snap.MemoryBytes, snap.Pages, snap.MonotonicNs, snap.Vsock, snap.Network, image,
-                    [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Values.Select(p => p.Path)], _guestEndInstalled, snap.Cpus, snap.Balloon);
-            }
-            finally
-            {
-                // A request the kernel did not take is withdrawn: its cycle still ends at a snapshot point, which is answered that nothing waits.
-                Interlocked.CompareExchange(ref _snapshotRequest, null, request);
-            }
+            var snap = await LocalSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            return new MachineSnapshot(snap.Kernel, snap.MemoryBytes, snap.Pages, snap.MonotonicNs, snap.Vsock, snap.Network, image,
+                [.. _mounts.Select(m => m.Mount.GuestPath)], [.. _programs.Values.Select(p => p.Path)], _guestEndInstalled, snap.Cpus, snap.Balloon);
         }
         finally
         {
             _snapshotGate.Release();
+        }
+    }
+
+    /// <summary>The kernel's part of a snapshot, by this process's kernel or by the engine's process.</summary>
+    private async Task<MachineSnapshot> LocalSnapshotAsync(CancellationToken cancellationToken)
+    {
+        if (_engine != null) return await _engine.SnapshotAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        var request = new TaskCompletionSource<MachineSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _snapshotRequest, request);
+        RaiseIrqs((1 << IrqSnapshot) | (1 << IrqDropCaches));
+        try
+        {
+            var done = await Task.WhenAny(request.Task, _exit.Task).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (done != request.Task) throw Stopped();
+            return await request.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            // A request the kernel did not take is withdrawn: its cycle still ends at a snapshot point, which is answered that nothing waits.
+            Interlocked.CompareExchange(ref _snapshotRequest, null, request);
         }
     }
 
@@ -114,9 +121,9 @@ public sealed partial class Machine
             count++;
         }
         Flush();
-        var (ready, cid, maxPacket) = _vsock.Announced();
-        request.TrySetResult(new MachineSnapshot(MachineSnapshot.KernelDigestFor(Cpus), size, runs, MonotonicNs,
-            new MachineSnapshot.VsockState(ready, cid, maxPacket), _net != null, null, [], [], false, Cpus, SaveBalloon()));
+        var (ready, cid, maxPacket, nextPort) = _vsock.Announced();
+        request.TrySetResult(new MachineSnapshot(Port is null ? MachineSnapshot.KernelDigestFor(Cpus) : "", size, runs, MonotonicNs,
+            new MachineSnapshot.VsockState(ready, cid, maxPacket, nextPort), HasNetwork, null, [], [], false, Cpus, SaveBalloon()));
         return 0;
     }
 
@@ -160,6 +167,7 @@ public sealed partial class Machine
         else foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
         // Interrupts raised for the saved kernel are gone with their host.
         *(int*)(_memory.Base + _irqWord) = 0;
+        _vsock.ContinuePorts(s.Vsock.NextPort);
         if (s.Vsock.Ready) _vsock.GuestReady(s.Vsock.GuestCid, s.Vsock.MaxPacket);
         _clockOffsetNs = s.MonotonicNs;
         RestoreBalloon(s);

@@ -42,6 +42,7 @@ public sealed unsafe partial class Machine : IDisposable
     private readonly Jit.JitHost _jit;
     private readonly CsLinux.Jit.Block.BlockCpu? _blocks;
     private readonly CsLinux.Jit.Hv.HvCpu? _hv;
+    private readonly CsLinux.Jit.Direct.DirectCpu? _direct;
     /// <summary>Whether the SMP kernel's CPUs are virtual processors (<see cref="SmpCpus.InstallHv"/>).</summary>
     private readonly bool _smpHv;
     private int _pendingIrqs;
@@ -75,6 +76,9 @@ public sealed unsafe partial class Machine : IDisposable
         if (!Enum.IsDefined(_config.Jit)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Jit), _config.Jit, "not a GuestJit");
         if (_cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
         bool smp = _cpus > 1;
+        bool process = _config.Sandbox == MachineSandbox.Process;
+        if (!Enum.IsDefined(_config.Sandbox)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Sandbox), _config.Sandbox, "not a MachineSandbox");
+        if (process) CheckSandbox(_config, _config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1");
         if (_config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1")
         {
             ulong seed = ulong.TryParse(Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC_SEED"), out ulong env) ? env : _config.DeterministicSeed;
@@ -108,6 +112,34 @@ public sealed unsafe partial class Machine : IDisposable
         if (_config.Network.Join is null && (_config.Network.Name != null || _config.Network.Aliases.Count > 0 || _config.Network.Disconnected))
             throw new ArgumentException("Network.Name, Aliases and Disconnected are a machine's on a network it joins: Network.Join is not set");
 
+        if (process)
+        {
+            // The engine is another process: this one keeps the devices and has no memory, kernel or CPU.
+            _memory = null!;
+            _host = null!;
+            _tasks = null!;
+            _jit = null!;
+            SandboxMemoryBytes = pages * PageSize;
+            _vsock = new VsockHost(DeliverVsock);
+            try
+            {
+                StartNetwork();
+                _engine = new CsLinux.Sandbox.EngineProcess(this, _config, snapshot, _disks, SandboxMemoryBytes, _cpus, _net != null);
+                if (snapshot is not null) _vsock.ContinuePorts(snapshot.Vsock.NextPort);
+                if (snapshot is { Vsock.Ready: true }) _vsock.GuestReady(snapshot.Vsock.GuestCid, snapshot.Vsock.MaxPacket);
+            }
+            catch
+            {
+                try { _config.Network.Join?.Leave(this); } catch { }
+                _net?.Close();
+                _vsock.Close();
+                foreach (var d in _disks) { try { d.Stream.Dispose(); } catch { } }
+                foreach (var (_, disk) in _volumes) { try { disk.Stream.Dispose(); } catch { } }
+                throw;
+            }
+            return;
+        }
+
         // The kernel imports its memory: the host decides its size, and the kernel sizes its RAM
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
         // grow it further, followed by the guard region the unchecked translation relies on.
@@ -116,7 +148,8 @@ public sealed unsafe partial class Machine : IDisposable
         {
         _memory = new LinearMemory(imagePages, MaxMemoryPages, reservePages: pages, guarded: true, shared: smp, is64: LinuxWasm2Cs.KernelBundle.Memory64) { Scheduler = _detSmp };
         _vsock = new VsockHost(DeliverVsock);
-        StartNetwork();
+        // (In an engine's process the network is the machine's process's.)
+        if (Port is null) StartNetwork();
         _display = _config.Display is { } size ? new GuestDisplay(this, size) : null;
         _sound = _config.Sound ? new GuestSound(this) : null;
         _shm = _config.Shm || _config.Wayland ? new GuestShm(this) : null;
@@ -174,18 +207,24 @@ public sealed unsafe partial class Machine : IDisposable
             else if (smp) _smpHv = _smp!.InstallHv(0, _config.Jit == GuestJit.BasicBlock);
             else _hv = CsLinux.Jit.Hv.HvCpu.Install(this);
         }
-        if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv)
+        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !_config.Deterministic)
+        {
+            if (!smp) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this, _config.Jit == GuestJit.BasicBlock, out _blocks);
+            else if (_smp!.InstallDirect()) _direct = _smp.Direct;
+        }
+        if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv && _direct == null && _blocks == null)
         {
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
         }
-        else if (_config.Jit == GuestJit.None && _hv == null && !_smpHv && !smp && !_config.Deterministic && s_decodedInterpreter)
+        else if (_config.Jit == GuestJit.None && _hv == null && _direct == null && !_smpHv && !smp && !_config.Deterministic && s_decodedInterpreter)
         {
             // CSLINUX_INTERP=decoded (opt-in): cslinux's interpreter of decoded forms instead of
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
             _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
         }
         if (snapshot != null) ApplySnapshot(snapshot);
+        _direct?.TakeMemory();
         }
         catch
         {
@@ -196,6 +235,7 @@ public sealed unsafe partial class Machine : IDisposable
             _vsock?.Close();
             _smp?.Interrupt();
             _kernel?.Interrupt();
+            _direct?.Free();
             _memory?.Dispose();
             foreach (var d in _disks) { try { d.Stream.Dispose(); } catch { } }
             foreach (var (_, disk) in _volumes) { try { disk.Stream.Dispose(); } catch { } }
@@ -228,8 +268,11 @@ public sealed unsafe partial class Machine : IDisposable
             _smp.Idle(token, waitNs);
             return;
         }
+        if (waitNs == 0 || Port?.Pump is { } pump && IdleOnPump(pump, waitNs)) return;
+        IdleBlocked = true;
         if (waitNs < 0) _wake.Wait(_done.Token);
-        else if (waitNs > 0) _wake.Wait(TimeSpan.FromTicks(Math.Max(1, waitNs / 100)), _done.Token);
+        else _wake.Wait(TimeSpan.FromTicks(Math.Max(1, waitNs / 100)), _done.Token);
+        IdleBlocked = false;
     }
 
     /// <summary>Host interrupt lines: bits of the kernel's wasm_host_irqs word.</summary>
@@ -239,6 +282,11 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
     public bool RunsInHypervisor => _hv != null || _smpHv;
+
+    /// <summary>What runs the guest's code in host processes (CSLINUX_DIRECT=1), or null.</summary>
+    internal CsLinux.Jit.Direct.DirectCpu? Direct => _direct;
+    /// <summary>Those of the guest CPUs that have started, one each.</summary>
+    internal IEnumerable<CsLinux.Jit.Direct.DirectCpu> Directs => _smp != null ? _smp.Directs : _direct != null ? [_direct] : [];
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;
@@ -257,7 +305,8 @@ public sealed unsafe partial class Machine : IDisposable
     internal Jit.JitHost Jit => _jit;
 
     /// <summary>What the guest CPU's JIT has done (<see cref="MachineConfig.Jit"/>).</summary>
-    public GuestJitStats JitStats => _config.Jit != GuestJit.BasicBlock ? _jit.Stats
+    public GuestJitStats JitStats => _engine != null ? _engine.Stats().Jit
+        : _config.Jit != GuestJit.BasicBlock ? _jit.Stats
         : _smp != null ? _smp.BlockStats()
         : _blocks?.Stats(true) ?? new GuestJitStats(false, 0, 0, 0, 0, 0, TimeSpan.Zero);
     internal IReadOnlyList<Disk> Disks => _disks;
@@ -295,10 +344,12 @@ public sealed unsafe partial class Machine : IDisposable
         // across machines) would otherwise hold this machine alive through the registration.
         _runCancel = cancellationToken.Register(() => Exit(new MachineExit(ExitKind.Stopped)));
         bool resume = _restoredFrom != null;
-        if (_smp != null) _tasks.Start(_smp.Boot);
+        if (_engine != null) _engine.Run();
+        else if (_smp != null) _tasks.Start(_smp.Boot);
         else _tasks.Start(() => Entry(_kernel!, resume));
         // Mounts and host programs are put in place as soon as the guest is up.
-        if (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || _config.Network.Name is not null || resume) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
+        // (Not in an engine's process: they are its machine's.)
+        if (Port is null && (_mounts.Length > 0 || _programs.Count > 0 || _config.Image is not null || _config.Network.Name is not null || resume)) _ = PrepareAsync(CancellationToken.None).ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
         _gl?.StartForwarder();
         if (_config.DisplayVncPort is { } vnc) _ = Task.Run(() => GuestVnc.RunAsync(this, _display!, vnc));
         if (_det != null) StartDeterministic();
@@ -312,6 +363,11 @@ public sealed unsafe partial class Machine : IDisposable
     {
         // A deterministic guest gets it at its next idle.
         if (Hold(HostChannel.Vsock, pkt)) return;
+        if (_engine != null)
+        {
+            _engine.SendPacket(pkt);
+            return;
+        }
         ReleaseVsock(pkt);
     }
 
@@ -335,6 +391,11 @@ public sealed unsafe partial class Machine : IDisposable
     public void Input(ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty || Hold(HostChannel.Stdin, data.ToArray())) return;
+        if (_engine != null)
+        {
+            _engine.SendInput(data);
+            return;
+        }
         ReleaseInput(data);
     }
 
@@ -381,6 +442,7 @@ public sealed unsafe partial class Machine : IDisposable
         catch (SemaphoreFullException)
         {
         }
+        Port?.Pump?.Wake();
     }
 
     /// <summary>Raises interrupt lines; the kernel sees them at its next entry into the host.</summary>
@@ -422,6 +484,7 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        Port?.Pump?.Wake();
         _runCancel.Dispose();
         _shm?.Stop();
         _detSmp?.Stop();
@@ -444,13 +507,20 @@ public sealed unsafe partial class Machine : IDisposable
         _net?.Close();
         _config.Network.Join?.Leave(this);
         WakeIdle();
-        _tasks.DropAll();
+        _engine?.Stop();
+        _tasks?.DropAll();
         _smp?.DropAll();
     }
 
     public void Dispose()
     {
         Exit(new MachineExit(ExitKind.Stopped));
+        if (_engine != null)
+        {
+            _engine.Dispose();
+            foreach (var (_, disk) in _volumes) disk.Stream.Dispose();
+            return;
+        }
         // Every kernel thread leaves kernel code at its next entry into the host, or at the next
         // loop header its code passes (Shutdown). Only then can the memory go: a thread still in kernel code
         // would fault.
@@ -458,6 +528,8 @@ public sealed unsafe partial class Machine : IDisposable
         {
             _blocks?.Free();
             _hv?.Free();
+            _smp?.FreeDirect();
+            _direct?.Free();
             _smp?.FreeHv();
             _smp?.FreeBlocks();
             _memory.Dispose();

@@ -1,0 +1,98 @@
+using System.Globalization;
+using CsLinux.Jit.Direct;
+using Xunit;
+
+namespace CsLinux.Tests;
+
+/// <summary>
+/// The guest's code run in host processes (CSLINUX_DIRECT=1): what such a process can reach. These run
+/// on arm64 Linux with the variable set (ci.yml, linux-arm64); elsewhere there is nothing to check.
+/// </summary>
+public class DirectCpuTests
+{
+    // The stub's own addresses (stub.c).
+    private const ulong Base = 0x5a5a_0000_0000, End = Base + 0x20_0000;
+
+    private static Machine? Start(int cpus, GuestJit jit = GuestJit.None)
+    {
+        if (!DirectCpu.Enabled || !OperatingSystem.IsLinux() || System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.Arm64) return null;
+        var config = new MachineConfig { Cpus = cpus, Jit = jit };
+        config.Mounts.Add(new Mount(Path.Combine(AppContext.BaseDirectory, "Guest"), "/g", readOnly: true));
+        var m = new Machine(config);
+        Assert.NotNull(m.Direct);
+        _ = m.RunAsync();
+        return m;
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task AGuestProcessHasOnlyTheGuestsMemory(int cpus)
+    {
+        using var m = Start(cpus);
+        if (m == null) return;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        Assert.Equal("ok\n", (await m.ExecAsync(new GuestCommand("sh", "-c", "for n in 1 2; do (while :; do :; done) >/dev/null 2>&1 & done; sleep 0.5; echo ok"), cts.Token)).Stdout);
+
+        int[] processes = [.. m.Directs.SelectMany(d => d.Processes)];
+        Assert.True(processes.Length > 1, $"{processes.Length} processes");
+        foreach (int pid in processes)
+        {
+            var files = Directory.GetFiles($"/proc/{pid}/fd").Select(f => $"{Path.GetFileName(f)} {new FileInfo(f).LinkTarget}").Order(StringComparer.Ordinal);
+            Assert.Equal(["100 /memfd:cslinux-ram (deleted)", "101 /memfd:cslinux-attest (deleted)"], files);
+
+            foreach (string line in File.ReadLines($"/proc/{pid}/maps"))
+            {
+                string[] f = line.Split(' ', 6, StringSplitOptions.RemoveEmptyEntries), range = f[0].Split('-');
+                ulong start = ulong.Parse(range[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture), end = ulong.Parse(range[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                string name = f.Length > 5 ? f[5].Trim() : "";
+                if (start >= Base && end <= End) Assert.DoesNotContain("cslinux-ram", name);
+                else Assert.True(name == "/memfd:cslinux-ram (deleted)", $"not the guest's memory: {line}");
+            }
+
+            // seccomp's filter is on (2), and there is no way to more rights.
+            string[] status = File.ReadAllLines($"/proc/{pid}/status");
+            Assert.Contains("Seccomp:\t2", status);
+            Assert.Contains("NoNewPrivs:\t1", status);
+        }
+    }
+
+    /// <summary>A small program ends on the block JIT, one that runs on goes to a process.</summary>
+    [Fact]
+    public async Task ANewProgramStartsOnTheJit()
+    {
+        using var m = Start(1, GuestJit.BasicBlock);
+        if (m == null) return;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        Assert.Equal("100\n", (await m.ExecAsync(new GuestCommand("sh", "-c", "i=0; while [ $i -lt 100 ]; do /bin/true; i=$((i+1)); done; echo $i"), cts.Token)).Stdout);
+        var (runs, moved) = m.Direct!.JitUse;
+        Assert.True(runs > 1000, $"{runs} runs on the JIT");
+        Assert.True(moved < 50, $"{moved} address spaces moved");
+        // Rewrites its own code, on the JIT and then in a process.
+        Assert.Equal(string.Concat(Enumerable.Repeat("3e25cf3b340a2260\n", 3)), (await m.ExecAsync(new GuestCommand("sh", "-c", "/g/smc; /g/smc; /g/smc"), cts.Token)).Stdout);
+        await m.ExecAsync(new GuestCommand("sh", "-c", "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"), cts.Token);
+        Assert.True(m.Direct.JitUse.Moved > 0);
+    }
+
+    /// <summary>Guest/directattack.c: jumps to each of the stub's system calls with registers of its choice.</summary>
+    [Theory]
+    [InlineData(1, GuestJit.None)]
+    [InlineData(1, GuestJit.BasicBlock)]
+    [InlineData(2, GuestJit.None)]
+    public async Task AGuestCannotUseTheStubsSystemCalls(int cpus, GuestJit jit)
+    {
+        using var m = Start(cpus, jit);
+        if (m == null) return;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        // It reads the stub's own pages to find the calls. The guest's page tables do not have them, so a
+        // read that kwemu runs (it runs the last instructions of a slice) is a SIGSEGV, as it should be.
+        // The program then ends before its first try; once it has begun, it only jumps.
+        var r = await m.ExecAsync(new GuestCommand("/g/directattack"), cts.Token);
+        for (int again = 0; again < 10 && r.ExitCode != 0 && !r.Stdout.Contains("tries", StringComparison.Ordinal) && !r.Stdout.Contains("lived", StringComparison.Ordinal); again++)
+            r = await m.ExecAsync(new GuestCommand("/g/directattack"), cts.Token);
+        Assert.True(r.ExitCode == 0 && r.Stdout.Contains(" lived 0\n", StringComparison.Ordinal), $"{r.ExitCode}: {r.Stdout}{r.Stderr}");
+        // It did find the calls and tried them, and the machine goes on.
+        Assert.Matches(@"^calls [1-9][0-9]*\ntries [1-9][0-9]{2,} lived 0\n$", r.Stdout);
+        Assert.Equal("Linux\n", (await m.ExecAsync(new GuestCommand("uname"), cts.Token)).Stdout);
+    }
+}

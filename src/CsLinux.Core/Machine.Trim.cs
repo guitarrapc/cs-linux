@@ -40,23 +40,36 @@ public sealed partial class Machine
         await _snapshotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var request = new TaskCompletionSource<MemoryTrim>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Volatile.Write(ref _trimRequest, request);
-            RaiseIrqs(1 << IrqSnapshot);
-            try
-            {
-                var done = await Task.WhenAny(request.Task, _exit.Task).WaitAsync(cancellationToken).ConfigureAwait(false);
-                if (done != request.Task) throw Stopped();
-                return await request.Task.ConfigureAwait(false);
-            }
-            finally
-            {
-                Interlocked.CompareExchange(ref _trimRequest, null, request);
-            }
+            return await LocalTrimAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _snapshotGate.Release();
+        }
+    }
+
+    /// <summary>The kernel's part of a trim, by this process's kernel or by the engine's process.</summary>
+    private async Task<MemoryTrim> LocalTrimAsync(CancellationToken cancellationToken)
+    {
+        if (_engine != null)
+        {
+            var trim = await _engine.TrimAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            Interlocked.Increment(ref _trims);
+            Interlocked.Add(ref _trimmedBytes, trim.DiscardedBytes);
+            return trim;
+        }
+        var request = new TaskCompletionSource<MemoryTrim>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _trimRequest, request);
+        RaiseIrqs(1 << IrqSnapshot);
+        try
+        {
+            var done = await Task.WhenAny(request.Task, _exit.Task).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (done != request.Task) throw Stopped();
+            return await request.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _trimRequest, null, request);
         }
     }
 
@@ -85,6 +98,7 @@ public sealed partial class Machine
             discarded += (long)_memory.Discard(first * page, count * page);
             // On macOS the discard maps fresh pages there: the virtual machine's mapping follows.
             (_hv ?? _smp?.AnyHv)?.Remapped(first * page, count * page);
+            _direct?.Discarded(first * page, count * page);
             count = 0;
         }
         for (ulong p = 0; p < bits; p++)
