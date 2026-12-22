@@ -290,6 +290,28 @@ public sealed class ImageMachineTests : OciTestBase
         await Assert.ThrowsAnyAsync<IOException>(() => vm.CopyToAsync("/opt", new MemoryStream("not an archive"u8.ToArray()), Deadline()));
     }
 
+    /// <summary>The guest file-system service works inside an image's root: the review's rename/link semantics hold there too.</summary>
+    [Fact]
+    public async Task FileOperationsRunInsideTheImageRoot()
+    {
+        var vm = Boot(TestImageLoaded());
+        await vm.CreateDirectoryAsync("/opt/fs/dir", parents: true, cancellationToken: Deadline());
+        await vm.WriteFileAsync("/opt/fs/a", "hi"u8.ToArray(), Deadline());
+        // rename(2) to the same path keeps it; an ordinary rename moves it.
+        await vm.MoveAsync("/opt/fs/dir", "/opt/fs/dir", Deadline());
+        Assert.True(await vm.ExistsAsync("/opt/fs/dir", Deadline()));
+        await vm.MoveAsync("/opt/fs/a", "/opt/fs/b", Deadline());
+        Assert.Equal("hi", Encoding.UTF8.GetString(await vm.ReadFileAsync("/opt/fs/b", Deadline())));
+        // The link is made inside the image, not on the host or at a wrong place; a link at an existing dir is refused.
+        await vm.CreateSymbolicLinkAsync("/opt/fs/link", "b", Deadline());
+        Assert.Equal("b", await vm.ReadLinkAsync("/opt/fs/link", Deadline()));
+        await Assert.ThrowsAnyAsync<IOException>(() => vm.CreateSymbolicLinkAsync("/opt/fs/dir", "x", Deadline()));
+        await vm.CreateHardLinkAsync("/opt/fs/hard", "/opt/fs/b", Deadline());
+        Assert.Equal(2, (await vm.StatAsync("/opt/fs/b", cancellationToken: Deadline())).Links);
+        // The path is image-relative: the host must not have gained an /opt/fs.
+        Assert.False(System.IO.Directory.Exists("/opt/fs"));
+    }
+
     private static async Task<List<(TarEntry Entry, string Content)>> EntriesOf(Machine vm, string path)
     {
         var tree = new MemoryStream();
