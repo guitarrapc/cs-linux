@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Collections.Concurrent;
 using System.Text;
 using Xunit;
@@ -202,6 +203,30 @@ public class VsockHostTests
         g.Send(req, H.OpReset, 0, 0, 0);
         conn.Dispose();
         Assert.True(g.Packets.Count == 0, "a second close sent packets");
+    }
+
+    /// <summary>A connection the guest had not answered the close of does not keep its host, and so the machine, in memory.</summary>
+    [Fact]
+    public void AClosedHostIsNotHeldByAnUnansweredClose()
+    {
+        var host = CloseUnanswered();
+        for (int i = 0; i < 20 && host.IsAlive; i++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+            GC.WaitForPendingFinalizers();
+        }
+        Assert.False(host.IsAlive, "the timer of the unanswered close holds the host");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference CloseUnanswered()
+        {
+            var g = new Guest();
+            var (conn, _) = g.Dial(7, 100);
+            conn.Dispose();
+            g.Expect(H.OpShutdown);
+            g.Host.Close();
+            return new WeakReference(g.Host);
+        }
     }
 
     [Fact]

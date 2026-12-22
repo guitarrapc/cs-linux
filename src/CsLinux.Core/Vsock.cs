@@ -256,6 +256,8 @@ public sealed class VsockConnection : Stream
     // Sending: the guest's credit.
     private uint _txCnt, _peerBufAlloc, _peerFwdCnt;
     private bool _peerRecvDone, _sendDone, _closed;
+    /// <summary>Runs from a full shutdown until the guest answers it.</summary>
+    private Timer? _unanswered;
 
     internal VsockConnection(VsockHost host, uint hostPort, uint guestPort, ulong guestCid, int maxPayload, bool connected, uint bufAlloc, uint fwdCnt)
     {
@@ -308,6 +310,7 @@ public sealed class VsockConnection : Stream
     private void FailLocked(Exception e)
     {
         _error ??= e;
+        _unanswered?.Dispose();
         if (!_connected)
         {
             _connected = true;
@@ -534,28 +537,31 @@ public sealed class VsockConnection : Stream
             if (_closed) return;
             _closed = true;
             alive = _error is null;
-            if (alive) Send(VsockHost.OpShutdown, VsockHost.ShutdownReceive | VsockHost.ShutdownSend, []);
+            if (alive)
+            {
+                // The guest answers a full shutdown with a reset; one that does not is reset by the timer.
+                // FailLocked ends the timer: left to run out, it would keep a disposed machine in memory.
+                _unanswered = new Timer(static c => ((VsockConnection)c!).Unanswered(), this, VsockHost.CloseTimeout, Timeout.InfiniteTimeSpan);
+                Send(VsockHost.OpShutdown, VsockHost.ShutdownReceive | VsockHost.ShutdownSend, []);
+            }
             Monitor.PulseAll(_lock);
             _changed.Set();
         }
-        if (!alive)
+        if (!alive) _host.Forget(this);
+    }
+
+    /// <summary>The guest did not answer a full shutdown in time.</summary>
+    private void Unanswered()
+    {
+        lock (_lock)
         {
-            _host.Forget(this);
-            return;
-        }
-        // The guest answers a full shutdown with a reset; one that does not is reset here.
-        _ = Task.Delay(VsockHost.CloseTimeout).ContinueWith(_ =>
-        {
-            lock (_lock)
+            if (_error is null)
             {
-                if (_error is null)
-                {
-                    Send(VsockHost.OpReset, 0, []);
-                    FailLocked(VsockException.Closed());
-                }
+                Send(VsockHost.OpReset, 0, []);
+                FailLocked(VsockException.Closed());
             }
-            _host.Forget(this);
-        }, TaskScheduler.Default);
+        }
+        _host.Forget(this);
     }
 
     public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
