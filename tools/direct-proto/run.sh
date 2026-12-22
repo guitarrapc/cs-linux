@@ -1,6 +1,6 @@
 #!/bin/bash
 # direct-proto: one group of guest programs with the JIT and with CSLINUX_DIRECT=1, same runner.
-# Usage: run.sh <cslinux> sh|sdk|node
+# Usage: run.sh <cslinux> sh|sdk|node|tune|attack|perf
 set -u
 cs=$1; what=$2
 one() { # label, image, script, env...
@@ -19,6 +19,8 @@ t fork sh -c "i=0; while [ \$i -lt 500 ]; do /bin/true; i=\$((i+1)); done"
 t gzip sh -c "head -c 67108864 /dev/urandom | gzip | gunzip | wc -c | grep -q 67108864"
 t find sh -c "find / -xdev | sort | md5sum"' ;;
 attack) image=alpine:3.22; script= ;;
+perf) image=alpine:3.22
+  script=$T't fork sh -c "i=0; while [ \$i -lt 6000 ]; do /bin/true; i=\$((i+1)); done"' ;;
 tune) image=alpine:3.22
   script=$T't fork sh -c "i=0; while [ \$i -lt 1000 ]; do /bin/true; i=\$((i+1)); done"
 t pipe sh -c "head -c 134217728 /dev/zero | cat | wc -c"' ;;
@@ -31,6 +33,19 @@ sdk) image=mcr.microsoft.com/dotnet/sdk:11.0
 esac
 if [ "$what" = attack ]; then
   CSLINUX_DIRECT=1 CSLINUX_DIRECT_TRACE=1 timeout 300 "$cs" --image "$image" -m 1024 -v "$(dirname "$0"):/a:ro" -c '/a/attack; uname -s; ls / | wc -l' 2>&1 | tail -n 60
+  exit
+fi
+if [ "$what" = perf ]; then
+  # Where the host's time goes while the guest starts processes.
+  sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" >/dev/null 2>&1
+  sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+  one "direct" "$image" "echo" CSLINUX_DIRECT=1 >/dev/null
+  one "direct" "$image" "$script" CSLINUX_DIRECT=1 CSLINUX_DIRECT_TRACE=1 &
+  sleep 2; sudo perf record -q -a -g -F 1999 -o /tmp/p.data -- sleep 3; wait
+  sudo chmod a+r /tmp/p.data
+  echo "== threads"; perf report -i /tmp/p.data --no-children -g none -s comm,pid 2>/dev/null | grep -v '^#' | grep . | head -12
+  echo "== symbols"; perf report -i /tmp/p.data --no-children -g none -s comm,sym 2>/dev/null | grep -v '^#' | grep . | head -70
+  echo "== inclusive"; perf report -i /tmp/p.data --children -g none -s comm,sym 2>/dev/null | grep -v '^#' | grep . | head -90
   exit
 fi
 if [ "$what" = tune ]; then
