@@ -73,6 +73,8 @@ internal sealed unsafe class DirectCpu
         public readonly List<MapOp> Ops = [];
         /// <summary>Ops drops a page after an op that maps some: the stub must not be left with that list (see Go).</summary>
         public bool Mixed;
+        /// <summary>Ops has one that maps.</summary>
+        public bool HasMap;
     }
 
     private readonly Machine _machine;
@@ -94,10 +96,10 @@ internal sealed unsafe class DirectCpu
 
     // Tuning, for the experiment.
     private static readonly int s_around = Env("CSLINUX_DIRECT_AROUND", 16), s_spinUs = Env("CSLINUX_DIRECT_SPIN_US", 20), s_stubSpin = Env("CSLINUX_DIRECT_STUB_SPIN", 5000), s_populate = Env("CSLINUX_DIRECT_POPULATE", 0);
-    private static readonly bool s_remap = Env("CSLINUX_DIRECT_REMAP", 1) != 0;
+    private static readonly bool s_remap = Env("CSLINUX_DIRECT_REMAP", 1) != 0, s_fresh = Env("CSLINUX_DIRECT_FRESH", 1) != 0;
     private static int Env(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : def;
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_DIRECT_TRACE") is not (null or "" or "0");
-    private long _runs, _syscalls, _faults, _fills, _pages, _guestFaults, _prefills, _kwemuSteps, _slices, _spawns, _reuses, _switches, _revalidations, _resets, _refaults, _violations, _sleeps, _kicks, _ops, _batches, _inGuest;
+    private long _runs, _syscalls, _faults, _fills, _pages, _guestFaults, _prefills, _kwemuSteps, _slices, _spawns, _swaps, _reuses, _switches, _revalidations, _resets, _refaults, _violations, _sleeps, _kicks, _ops, _batches, _inGuest;
     private readonly Dictionary<uint, long> _steps = [];
     /// <summary>For the trace: runs, their time, and mappings made, by whether the stub slept (1), had mappings to make (2) and stopped at a fault (4).</summary>
     private readonly long[] _kindRuns = new long[8], _kindTime = new long[8], _kindOps = new long[8];
@@ -222,12 +224,13 @@ internal sealed unsafe class DirectCpu
         _freed = true;
         if (s_trace)
         {
-            Console.Error.WriteLine($"direct: runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} violations {_violations} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
+            Console.Error.WriteLine($"direct: runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} violations {_violations} spawns {_spawns} swaps {_swaps} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
             Console.Error.WriteLine($"direct:   finding address spaces {Stopwatch.GetElapsedTime(0, _takeTime).TotalMilliseconds:F0} ms");
             for (int k = 0; k < 8; k++)
                 if (_kindRuns[k] != 0) Console.Error.WriteLine($"direct:   {((k & 1) != 0 ? "asleep" : "awake"),-6} {((k & 2) != 0 ? "maps" : "no maps"),-7} to {((k & 4) != 0 ? "a fault" : "a call"),-7} {_kindRuns[k]} runs, {_kindOps[k]} ops, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMilliseconds:F0} ms, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMicroseconds / _kindRuns[k]:F1} us each");
             foreach (var (insn, n) in _steps.OrderByDescending(s => s.Value).Take(8)) Console.Error.WriteLine($"direct:   {n} steps of {insn:x8}");
         }
+        if (_ahead != 0 && WaitTurn(_mail) && *(int*)(_mail + MailPid) is var ahead && ahead != 0) kill(ahead, SIGKILL);
         foreach (var s in _spaces) if (s != null) kill(s.Pid, SIGKILL);
         try { _zygote.Process?.Kill(); } catch (InvalidOperationException) { }
         munmap(_mail, SlotSize * Slots);
@@ -494,7 +497,7 @@ internal sealed unsafe class DirectCpu
                 if (!more) break;
             } while (!failed);
             sp.Ops.Clear();
-            sp.Mixed = false;
+            sp.Mixed = sp.HasMap = false;
             if (!failed) return true;
             int error = *(int*)(m + MailFailed);
             if (error != 12 /* ENOMEM: too many mappings */) return false;
@@ -570,20 +573,15 @@ internal sealed unsafe class DirectCpu
             _switches++;
             _lastFaultPc = ulong.MaxValue;
             c = null;
-            int free = 0, oldest = 0;
+            int oldest = 0;
             for (int i = 1; i < Slots; i++)
             {
-                if (_spaces[i] is not { } s)
-                {
-                    if (_dying[i] != 0 && kill(_dying[i], 0) != 0) _dying[i] = 0;
-                    if (free == 0 && _dying[i] == 0) free = i;
-                    continue;
-                }
+                if (_spaces[i] is not { } s) continue;
                 if (s.Pgd == pgd) c = s;
                 if (oldest == 0 || s.LastUse < _spaces[oldest]!.LastUse) oldest = i;
             }
-            if (c == null && free != 0) c = _spaces[free] = Spawn(free, pgd);
-            else if (c == null)
+            c ??= Spawn(pgd);
+            if (c == null)
             {
                 if (oldest == 0) throw new InvalidOperationException("direct: the guest's processes do not end");
                 _reuses++;
@@ -595,23 +593,54 @@ internal sealed unsafe class DirectCpu
             c.LastUse = ++_useClock;
             _cur = c;
         }
-        if (c.Seq != _seq) Revalidate(cpu, c);
+        if (c.Seq != _seq && !Revalidate(cpu, c) && s_fresh && Spawn(pgd) is { } fresh)
+        {
+            // Nothing it had is left: another program has the page table now (the kernel uses its
+            // page again). A new process is ready sooner than the old one's mappings are gone.
+            _swaps++;
+            Kill(c);
+            fresh.LastUse = c.LastUse;
+            _cur = c = fresh;
+        }
         return c;
     }
 
-    private Space Spawn(int slot, ulong pgd)
+    /// <summary>The slot whose process the zygote was asked for ahead of its use, or 0.</summary>
+    private int _ahead;
+
+    /// <summary>Asks the zygote for a process in a free slot, without waiting for it; false when no slot is free.</summary>
+    private bool Ask()
     {
+        for (int i = 1; i < Slots; i++)
+        {
+            if (_spaces[i] != null) continue;
+            if (_dying[i] != 0 && kill(_dying[i], 0) == 0) continue;
+            _dying[i] = 0;
+            new Span<byte>(_mail + i * (long)SlotSize, OpsOff).Clear();
+            *(int*)(_mail + MailSig) = i;
+            Resume(_mail);
+            _ahead = i;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>A process with nothing of the guest's mapped, for pgd's address space; null when no slot is free.</summary>
+    private Space? Spawn(ulong pgd)
+    {
+        if (_ahead == 0 && !Ask()) return null;
         _spawns++;
+        int slot = _ahead;
+        _ahead = 0;
         byte* m = _mail + slot * (long)SlotSize;
-        new Span<byte>(m, OpsOff).Clear();
-        *(int*)(_mail + MailSig) = slot;
-        Resume(_mail);
         if (!WaitTurn(_mail)) throw new InvalidOperationException("direct: the stub does not answer");
         int pid = *(int*)(_mail + MailPid);
         if (pid == 0) throw new InvalidOperationException($"direct: cannot start a process for the guest: {Marshal.GetPInvokeErrorMessage(*(int*)(_mail + MailError))}");
         if (!WaitTurn(m) || *(int*)(m + MailSig) != SIGILL)
             throw new InvalidOperationException("direct: a process for the guest did not start (Linux 6.12 or later and seccomp are needed)");
-        return new Space { Pgd = pgd, Slot = slot, Pid = pid, Mail = m, Seq = _seq };
+        var sp = _spaces[slot] = new Space { Pgd = pgd, Slot = slot, Pid = pid, Mail = m, Seq = _seq };
+        if (s_fresh) Ask();
+        return sp;
     }
 
     /// <summary>Ends sp's process: the address space gets a new one when it runs again.</summary>
@@ -632,15 +661,17 @@ internal sealed unsafe class DirectCpu
         _resets++;
         sp.Regions.Clear();
         sp.Ops.Clear();
-        sp.Mixed = false;
+        sp.Mixed = sp.HasMap = false;
         sp.Ops.Add(default); // a length of 0
         sp.Maps = 0;
         _lastFaultPc = ulong.MaxValue;
     }
 
-    private void Revalidate(ulong cpu, Space sp)
+    /// <summary>Looks up again what sp has mapped; false when it had something and nothing is left.</summary>
+    private bool Revalidate(ulong cpu, Space sp)
     {
         _revalidations++;
+        bool any = sp.Regions.Count == 0;
         ulong physBase = Le64(cpu + CpuPhysBase);
         foreach (var (region, entries) in sp.Regions)
         {
@@ -666,25 +697,28 @@ internal sealed unsafe class DirectCpu
                     continue;
                 }
                 // Another page or permission (fork's write protection, a copy): mapped so at once, without a fault.
-                sp.Mixed |= sp.Ops.Count != 0;
+                sp.Mixed |= sp.HasMap;
                 entries[k] = d;
                 Add(sp, new MapOp { Va = region + (ulong)k * 4096, Off = d & ~0xfffUL, Len = 4096, Prot = d & 7 });
             }
             if (kept == 0) sp.Regions.Remove(region);
+            any |= kept != 0;
         }
         sp.Seq = _seq;
+        return any;
     }
 
     private static void Drop(Space sp, ulong[] entries, ulong region, int k)
     {
         entries[k] = 0;
-        sp.Mixed |= sp.Ops.Count != 0;
+        sp.Mixed |= sp.HasMap;
         Add(sp, new MapOp { Va = region + (ulong)k * 4096, Len = 4096 });
     }
 
     /// <summary>Lists op for sp, as part of the last one where it goes on from it.</summary>
     private static void Add(Space sp, MapOp op)
     {
+        sp.HasMap |= op.Prot != 0;
         var ops = CollectionsMarshal.AsSpan(sp.Ops);
         if (ops.Length != 0)
         {
@@ -778,7 +812,7 @@ internal sealed unsafe class DirectCpu
             if (k != at && entries[k] != 0) continue;
             ulong page = region + (ulong)k * 4096, d = Leaf(physBase, k == at ? pte : ptes[k]);
             if (d == 0 || page - KeepBase < KeepSize) continue;
-            sp.Mixed |= entries[k] != 0 && sp.Ops.Count != 0;
+            sp.Mixed |= entries[k] != 0 && sp.HasMap;
             entries[k] = d;
             _pages++;
             Add(sp, new MapOp { Va = page, Off = d & ~0xfffUL, Len = 4096, Prot = d & 7 });

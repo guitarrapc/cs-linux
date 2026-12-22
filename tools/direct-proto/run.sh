@@ -36,7 +36,7 @@ fi
 if [ "$what" = tune ]; then
   echo "== native (docker)"; docker run --rm "$image" sh -c "$script" 2>/dev/null
   one "JIT" "$image" "$script" A=1
-  for e in A=1 CSLINUX_DIRECT_POPULATE=1 CSLINUX_DIRECT_AROUND=32 A=1 CSLINUX_DIRECT_POPULATE=1; do
+  for e in A=1 CSLINUX_DIRECT_FRESH=0 A=1 CSLINUX_DIRECT_FRESH=0; do
     one "direct $e" "$image" "$script" CSLINUX_DIRECT=1 CSLINUX_DIRECT_TRACE=1 $e
   done
   exit
