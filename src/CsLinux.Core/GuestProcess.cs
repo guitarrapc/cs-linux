@@ -220,6 +220,14 @@ public sealed class GuestProcess : IAsyncDisposable
         return (type, payload);
     }
 
+    /// <summary>
+    /// Diagnostic hook (off by default): called for each frame the host reads from the session,
+    /// in order, with the frame's type byte and payload. Used by the terminal-drain reproduction
+    /// to record whether the program's last output ever arrived as a DATA frame before the EXIT
+    /// frame. Not for production use.
+    /// </summary>
+    internal static Action<byte, byte[]>? FrameSeen;
+
     [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder))]
     private async Task ReceiveAsync()
     {
@@ -229,6 +237,7 @@ public sealed class GuestProcess : IAsyncDisposable
             while (true)
             {
                 var frame = await ReadFrameAsync(_conn).ConfigureAwait(false) ?? throw new GuestSessionException("the connection ended before the program's exit status");
+                FrameSeen?.Invoke(frame.Type, frame.Payload);
                 switch (frame.Type)
                 {
                     case FrameData: await _stdout.AppendAsync(frame.Payload).ConfigureAwait(false); break;
