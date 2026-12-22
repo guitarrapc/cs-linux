@@ -290,33 +290,24 @@ internal sealed class Container(DockerEngine engine, string id, string name, Cre
         Image.Dispose();
     }
 
-    /// <summary>A start of the container after the one at <paramref name="since"/>: true once one started, false when it was removed without one.</summary>
-    public async Task<bool> WaitStartAsync(DateTimeOffset since)
+    /// <summary>
+    /// A start of the container after the one at <paramref name="since"/>: true once one started,
+    /// false when it failed, or the container was removed without one. <paramref name="next"/> is
+    /// <see cref="Next"/>'s task, read together with <paramref name="since"/>: a start that fails
+    /// meanwhile leaves nothing else to tell it by.
+    /// </summary>
+    public async Task<bool> WaitStartAsync(DateTimeOffset since, Task next)
     {
-        while (true)
+        await Task.WhenAny(next, Removed.Task).ConfigureAwait(false);
+        await Gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            Task next;
-            await Gate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                if (Started != since) return true;
-                next = Next.Task;
-            }
-            finally
-            {
-                Gate.Release();
-            }
-            await Task.WhenAny(next, Removed.Task).ConfigureAwait(false);
-            await Gate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                // A start that failed wakes it too: there is no run then. A removed container may have started and ended before.
-                if (Started != since || next.IsCompleted || Removed.Task.IsCompleted) return Started != since;
-            }
-            finally
-            {
-                Gate.Release();
-            }
+            // A removed container may have started and ended before.
+            return Started != since;
+        }
+        finally
+        {
+            Gate.Release();
         }
     }
 }
@@ -729,13 +720,16 @@ public sealed partial class DockerEngine
         bool raw = c.Request.Tty, running;
         InputPipe? stdin;
         DateTimeOffset started;
+        Task next;
         int from;
         await c.Gate.WaitAsync().ConfigureAwait(false);
         try
         {
             stdin = c.Input;
             running = c.State == "running";
+            // Before the answer, which a client takes for the attach being in place (and may then start the container).
             started = c.Started;
+            next = c.Next.Task;
             from = c.Out.Position;
         }
         finally
@@ -775,7 +769,7 @@ public sealed partial class DockerEngine
         }
         if (running || !stream) return;
         // A client attaches to a container that does not run before it starts it (docker start -a): the stream is the next run's.
-        if (!await c.WaitStartAsync(started).ConfigureAwait(false)) return;
+        if (!await c.WaitStartAsync(started, next).ConfigureAwait(false)) return;
         await c.Out.CopyToAsync(conn, from, true, raw, stdout, stderr, CancellationToken.None).ConfigureAwait(false);
     }
 
