@@ -464,6 +464,16 @@ internal sealed unsafe partial class HostDirFs
         if (st != STATUS_SUCCESS) throw WinErr(st);
     }
 
+    // Temporary: write to the real OS stderr (bypasses xUnit's Console.Error capture) so a diagnostic
+    // reaches the CI log.
+    private static void WinDiag(string line)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(line + "\n");
+        using var se = Console.OpenStandardError();
+        se.Write(bytes, 0, bytes.Length);
+        se.Flush();
+    }
+
     // Whether two share paths share a parent directory (so a rename stays in place).
     private static bool WinSameDir(string a, string b)
     {
@@ -485,7 +495,7 @@ internal sealed unsafe partial class HostDirFs
                     int st = NtOpenAt(fromDir, fromName, DELETE | SYNCHRONIZE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT, FILE_ATTRIBUTE_NORMAL, out h);
                     if (st != STATUS_SUCCESS)
                     {
-                        if (WinErrno(st) == P9Errno.EIO) Console.Error.WriteLine($"[hostdir-diag] rename-open from={from} status=0x{(uint)st:X8}");
+                        if (WinErrno(st) == P9Errno.EIO) WinDiag($"[hostdir-diag] rename-open from={from} status=0x{(uint)st:X8}");
                         throw WinErr(st);
                     }
                     // A rename within the same directory passes no RootDirectory handle, just the new leaf
@@ -543,7 +553,7 @@ internal sealed unsafe partial class HostDirFs
             // existing name is EEXIST.
             if (!replace && (uint)st == 0xC0000035) throw P9Errno.EEXIST.Ex();
             if (WinErrno(st) == P9Errno.EIO)
-                Console.Error.WriteLine($"[hostdir-diag] {(replace ? "rename" : "link")} toName={toName} rootDir={(toDir == 0 ? "null" : "handle")} status=0x{(uint)st:X8}");
+                WinDiag($"[hostdir-diag] {(replace ? "rename" : "link")} toName={toName} rootDir={(toDir == 0 ? "null" : "handle")} status=0x{(uint)st:X8}");
             throw WinErr(st);
         }
     }
