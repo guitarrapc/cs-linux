@@ -34,7 +34,7 @@ internal sealed unsafe partial class MessagePump : IDisposable
     /// <summary>How many waits in a row may end later than that before waits only sleep.</summary>
     private const int SpinTries = 8;
 
-    private readonly int _fd;
+    private readonly int _fd, _graceMs;
     private readonly SafeFileHandle _wake;
     private readonly MessageReader _reader;
     private readonly object _lock = new();
@@ -53,9 +53,10 @@ internal sealed unsafe partial class MessagePump : IDisposable
     /// <summary>1 while a waiting thread is in, or about to enter, its wait.</summary>
     private int _waiting;
 
-    /// <summary>Makes a descriptor of its own: in the engine, before its filter is installed.</summary>
-    public MessagePump(int fd)
+    /// <summary>Makes a descriptor of its own: in the engine, before its filter is installed. A test may set the grace.</summary>
+    public MessagePump(int fd, int graceMs = GraceMs)
     {
+        _graceMs = graceMs;
         const int EFD_CLOEXEC = 0x80000, EFD_NONBLOCK = 0x800;
         _fd = fd;
         _reader = new MessageReader(fd);
@@ -89,7 +90,7 @@ internal sealed unsafe partial class MessagePump : IDisposable
                 uint seen = _turns, first = seen;
                 while (true)
                 {
-                    if (!_handOver) Monitor.Wait(_lock, GraceMs);
+                    if (!_handOver) Monitor.Wait(_lock, _graceMs);
                     if (!_taken && (_handOver || _turns == seen)) break;
                     if (_taken && _turns == seen)
                     {

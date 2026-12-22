@@ -16,6 +16,7 @@ namespace CsLinux.Tests;
 public class MessagePumpTests
 {
     private const uint Any = 1, OnlyReader = 2;
+    private const int LongGraceMs = 2000;
 
     /// <summary>A pump, its reader thread, and the other end of its socket.</summary>
     private sealed class Kit : IDisposable
@@ -28,10 +29,14 @@ public class MessagePumpTests
         public Exception? Failure;
         public uint Changes;
 
-        public Kit()
+        /// <summary>
+        /// The reader thread takes the socket back once nobody waited for its grace, and a wait is then
+        /// refused. A test that expects to wait itself takes one that no pause of its thread outlasts.
+        /// </summary>
+        public Kit(int graceMs)
         {
             (_mine, _theirs) = EngineProcess.SocketPair();
-            Pump = new MessagePump((int)_mine.DangerousGetHandle());
+            Pump = new MessagePump((int)_mine.DangerousGetHandle(), graceMs);
             _thread = new Thread(() =>
             {
                 try
@@ -82,13 +87,14 @@ public class MessagePumpTests
         public void Lead()
         {
             Blocked = true;
-            for (int i = -1; ; i--)
+            for (int i = -1; !Wait(0); i--)
             {
-                Assert.True(i > -5000, "the reader thread does not leave the socket");
+                Assert.True(i > -100, "the reader thread does not leave the socket");
                 int count = Got.Count;
                 Send(i);
                 Until(() => Got.Count > count, "a message is lost");
-                if (Wait(0)) break;
+                // It leaves just after it handled the message.
+                Thread.Sleep(1);
             }
             Blocked = false;
             Got.Clear();
@@ -113,7 +119,7 @@ public class MessagePumpTests
     public void AWaitingThreadReadsForItself()
     {
         if (!OperatingSystem.IsLinux()) return;
-        using var kit = new Kit();
+        using var kit = new Kit(LongGraceMs);
         kit.Lead();
         // Long enough for the reader thread to sleep until it is called.
         var later = Task.Delay(100).ContinueWith(_ => kit.Send(7));
@@ -130,7 +136,7 @@ public class MessagePumpTests
     public void WhatAWaitingThreadMayNotHandleIsTheReaderThreads()
     {
         if (!OperatingSystem.IsLinux()) return;
-        using var kit = new Kit();
+        using var kit = new Kit(LongGraceMs);
         kit.Lead();
         kit.Send(1);
         kit.Send(2, OnlyReader);
@@ -148,7 +154,7 @@ public class MessagePumpTests
     public void AWaitEndsWithTheTimeAChangeOrTheStream()
     {
         if (!OperatingSystem.IsLinux()) return;
-        using var kit = new Kit();
+        using var kit = new Kit(LongGraceMs);
         kit.Lead();
         var t = Stopwatch.StartNew();
         Assert.True(kit.Wait(50));
@@ -173,11 +179,44 @@ public class MessagePumpTests
         Assert.False(kit.Wait(-1), "a thread waits for a stream that ended");
     }
 
+    /// <summary>A change made as a wait begins ends it: one that is missed would last the whole time.</summary>
+    [Fact]
+    public void NoChangeIsMissedAsAWaitBegins()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var kit = new Kit(LongGraceMs);
+        kit.Lead();
+        const int rounds = 20_000;
+        int seen = 0;
+        var changer = new Thread(() =>
+        {
+            for (int i = 1; i <= rounds; i++)
+            {
+                while (Volatile.Read(ref seen) != i - 1) Thread.SpinWait(1);
+                Thread.SpinWait(i % 64);
+                Volatile.Write(ref kit.Changes, (uint)i);
+                kit.Pump.Wake();
+            }
+        }) { IsBackground = true };
+        changer.Start();
+        for (uint i = 1; i <= rounds; i++)
+        {
+            var t = Stopwatch.StartNew();
+            while (Volatile.Read(ref kit.Changes) != i)
+            {
+                Assert.True(t.Elapsed < TimeSpan.FromSeconds(30), $"change {i} was missed");
+                kit.Pump.WaitFor(() => Volatile.Read(ref kit.Changes), i - 1, kit.Take, 60_000_000_000);
+            }
+            Volatile.Write(ref seen, (int)i);
+        }
+        Assert.True(changer.Join(TimeSpan.FromSeconds(20)));
+    }
+
     [Fact]
     public void AMessageNoOneSendsEndsTheReaderThread()
     {
         if (!OperatingSystem.IsLinux()) return;
-        using var kit = new Kit();
+        using var kit = new Kit(LongGraceMs);
         kit.Lead();
         kit.SendRaw([1, 0, 0, 0, 255, 255, 255, 255]);
         Assert.True(kit.Wait(20_000));
@@ -190,7 +229,7 @@ public class MessagePumpTests
     public void EveryMessageIsHandledOnceAndInOrder()
     {
         if (!OperatingSystem.IsLinux()) return;
-        using var kit = new Kit();
+        using var kit = new Kit(1);
         const int count = 30_000;
         var random = new Random(1);
         var gaps = Enumerable.Range(0, count).Select(_ => random.Next(200) switch { 0 => 2, < 20 => 1, _ => 0 }).ToArray();
