@@ -29,8 +29,9 @@ sdk) image=mcr.microsoft.com/dotnet/sdk:11.0
   script='export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 MSBUILDDISABLENODEREUSE=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false; cd /tmp; '$T't new dotnet new console -o a; cd a; t build dotnet build --disable-build-servers; t run dotnet bin/Debug/net11.0/a.dll; cat /tmp/o' ;;
 esac
 if [ "$what" = tune ]; then
-  for e in A=1 CSLINUX_DIRECT_STUB_SPIN=100 CSLINUX_DIRECT_STUB_SPIN=5000 CSLINUX_DIRECT_STUB_SPIN=20000 CSLINUX_DIRECT_SPIN_US=5 CSLINUX_DIRECT_SPIN_US=100 \
-    CSLINUX_DIRECT_AROUND=1 CSLINUX_DIRECT_AROUND=64 CSLINUX_DIRECT_AROUND=512; do
+  echo "== native (docker)"; docker run --rm "$image" sh -c "$script" 2>/dev/null
+  one "JIT" "$image" "$script" A=1
+  for e in A=1 CSLINUX_DIRECT_REMAP=0 CSLINUX_DIRECT_STUB_SPIN=5000 CSLINUX_DIRECT_REMAP=0 A=1; do
     one "direct $e" "$image" "$script" CSLINUX_DIRECT=1 CSLINUX_DIRECT_TRACE=1 $e
   done
   exit

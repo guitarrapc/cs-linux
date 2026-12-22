@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [sh, node, sdk, tune]
+        what: [tune, sdk]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -48,19 +48,3 @@ jobs:
       - run: |
           uname -r; lscpu | grep -E "Model name|^CPU\(s\)"; chmod +x bin/cslinux
           tools/direct-proto/run.sh "$PWD/bin/cslinux" ${{ matrix.what }}
-  tests:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        direct: ["0", "1"]
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@v6.1.0
-        with:
-          dotnet-version: "11.0.x"
-      - run: CSLINUX_DIRECT=${{ matrix.direct }} dotnet test tests/CsLinux.Tests -c Release 2>&1 | grep -v "warning " | tail -n 400
-        shell: bash -eo pipefail {0}

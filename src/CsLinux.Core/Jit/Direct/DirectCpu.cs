@@ -90,10 +90,14 @@ internal sealed unsafe class DirectCpu
 
     // Tuning, for the experiment.
     private static readonly int s_around = Env("CSLINUX_DIRECT_AROUND", 16), s_spinUs = Env("CSLINUX_DIRECT_SPIN_US", 20), s_stubSpin = Env("CSLINUX_DIRECT_STUB_SPIN", 1000);
+    private static readonly bool s_remap = Env("CSLINUX_DIRECT_REMAP", 1) != 0;
     private static int Env(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : def;
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_DIRECT_TRACE") is not (null or "" or "0");
     private long _runs, _syscalls, _faults, _fills, _pages, _guestFaults, _prefills, _kwemuSteps, _slices, _spawns, _reuses, _switches, _revalidations, _resets, _refaults, _sleeps, _kicks, _ops, _batches, _inGuest;
     private readonly Dictionary<uint, long> _steps = [];
+    /// <summary>For the trace: runs, their time, and mappings made, by whether the stub slept (1), had mappings to make (2) and stopped at a fault (4).</summary>
+    private readonly long[] _kindRuns = new long[8], _kindTime = new long[8], _kindOps = new long[8];
+    private long _takeTime;
 
     public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
 
@@ -206,6 +210,9 @@ internal sealed unsafe class DirectCpu
         if (s_trace)
         {
             Console.Error.WriteLine($"direct: runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
+            Console.Error.WriteLine($"direct:   finding address spaces {Stopwatch.GetElapsedTime(0, _takeTime).TotalMilliseconds:F0} ms");
+            for (int k = 0; k < 8; k++)
+                if (_kindRuns[k] != 0) Console.Error.WriteLine($"direct:   {((k & 1) != 0 ? "asleep" : "awake"),-6} {((k & 2) != 0 ? "maps" : "no maps"),-7} to {((k & 4) != 0 ? "a fault" : "a call"),-7} {_kindRuns[k]} runs, {_kindOps[k]} ops, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMilliseconds:F0} ms, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMicroseconds / _kindRuns[k]:F1} us each");
             foreach (var (insn, n) in _steps.OrderByDescending(s => s.Value).Take(8)) Console.Error.WriteLine($"direct:   {n} steps of {insn:x8}");
         }
         foreach (var s in _spaces) if (s != null) kill(s.Pid, SIGKILL);
@@ -257,7 +264,9 @@ internal sealed unsafe class DirectCpu
         if (Volatile.Read(ref *irq) != 0) return Event(cpu, EvInterrupt, left);
         if (left < ExactBudget) return Kwemu(cpu, regs);
         _runs++;
+        long taking = s_trace ? Stopwatch.GetTimestamp() : 0;
         var sp = TakeSpace(cpu);
+        if (s_trace) _takeTime += Stopwatch.GetTimestamp() - taking;
         if (_pendingVa != ulong.MaxValue)
         {
             // The page the kernel mapped for the last fault it was given is mapped now, instead of after another fault.
@@ -275,11 +284,16 @@ internal sealed unsafe class DirectCpu
         {
             if (_machine.Exited) throw StackDropped.Instance;
             ulong slice = Math.Min(Math.Max(left, MinSlice), MaxSlice);
+            int kind = (Volatile.Read(ref *(int*)(sp.Mail + MailStubWaits)) != 0 ? 1 : 0) | (sp.Ops.Count != 0 ? 2 : 0), listed = sp.Ops.Count;
             long t0 = Stopwatch.GetTimestamp();
             Go(sp, irq, slice);
             long took = Stopwatch.GetTimestamp() - t0;
             _inGuest += took;
             int sig = *(int*)(sp.Mail + MailSig);
+            if (sig == SIGSEGV) kind |= 4;
+            _kindRuns[kind]++;
+            _kindTime[kind] += took;
+            _kindOps[kind] += listed;
             byte* uc = Frame(sp);
             // At least one instruction is left for the one that stopped it (see HvCpu).
             ulong ns = (ulong)(took * (1_000_000_000.0 / Stopwatch.Frequency));
@@ -590,8 +604,23 @@ internal sealed unsafe class DirectCpu
             {
                 ulong e = entries[k];
                 if (e == 0) continue;
-                if (pte != null && Leaf(physBase, pte[k]) == e) kept++;
-                else Drop(sp, entries, region, k);
+                ulong d = pte != null ? Leaf(physBase, pte[k]) : 0;
+                if (d == 0)
+                {
+                    Drop(sp, entries, region, k);
+                    continue;
+                }
+                kept++;
+                if (d == e) continue;
+                if (!s_remap)
+                {
+                    kept--;
+                    Drop(sp, entries, region, k);
+                    continue;
+                }
+                // Another page or permission (fork's write protection, a copy): mapped so at once, without a fault.
+                entries[k] = d;
+                Add(sp, new MapOp { Va = region + (ulong)k * 4096, Off = d & ~0xfffUL, Len = 4096, Prot = d & 7 });
             }
             if (kept == 0) sp.Regions.Remove(region);
         }
