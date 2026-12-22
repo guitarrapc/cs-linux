@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Xunit;
 
@@ -85,12 +86,17 @@ public sealed class ReviewFixesTests
         var maker = new Thread(() => w = MakeAndDrop(longLived.Token));
         maker.Start();
         maker.Join();
-        // Collection is observed, not timed: a full blocking collect each round, with a short wait
-        // for the machine's own background work to unwind, so the check does not race it under a
-        // loaded test run.
-        for (int i = 0; i < 60 && w.IsAlive; i++)
+        // Collection is observed, not timed. Dispose interrupts the kernel's threads but only joins
+        // them for a few seconds; under a loaded parallel run a thread can stay in kernel code a
+        // while longer, and its stack keeps the machine alive until it leaves — nothing to do with
+        // the token. So this polls, with a full blocking collect each round, up to a generous
+        // ceiling the threads are sure to have left within; it exits as soon as the machine is
+        // gone (well under a second in the normal case). A machine the live token still rooted
+        // would never be collected, however long this waited.
+        var deadline = Stopwatch.StartNew();
+        while (w.IsAlive && deadline.Elapsed < TimeSpan.FromSeconds(30))
         {
-            Thread.Sleep(100);
+            Thread.Sleep(150);
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
             GC.WaitForPendingFinalizers();
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
