@@ -140,19 +140,24 @@ internal sealed unsafe class DirectCpu
 
     public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
 
-    /// <summary>Takes the UP kernel's kw_run and TLB hooks, or says on stderr why it cannot and returns null.</summary>
-    public static DirectCpu? Install(Machine machine) =>
-        Install(machine, machine.Kernel.__indirect_function_table, (uint)Block.BlockCpu.KwRunSlot, 0, null);
+    /// <summary>
+    /// Takes the UP kernel's kw_run and TLB hooks, or says on stderr why it cannot and returns null. With
+    /// <paramref name="jit"/>, <paramref name="blocks"/> is the block JIT, installed first: it runs what is new
+    /// (see <see cref="OnJit"/>), and everything when null is returned.
+    /// </summary>
+    public static DirectCpu? Install(Machine machine, bool jit, out Block.BlockCpu? blocks) =>
+        Install(machine, machine.Kernel.__indirect_function_table, (uint)Block.BlockCpu.KwRunSlot, 0, null, smp: false, jit, out blocks);
 
     /// <summary>
     /// The same for CPU <paramref name="number"/> of the SMP kernel (its hooks name the CPU), in its instance's
     /// table. Each CPU has processes of its own for the address spaces it runs, as each has a TLB; they
     /// map the one file of the guest's memory, CPU 0's (<paramref name="first"/>).
     /// </summary>
-    public static DirectCpu? InstallSmp(Machine machine, Table table, uint slot, int number, DirectCpu? first) => Install(machine, table, slot, number, first, smp: true);
+    public static DirectCpu? InstallSmp(Machine machine, Table table, uint slot, int number, DirectCpu? first) => Install(machine, table, slot, number, first, smp: true, jit: false, out _);
 
-    private static DirectCpu? Install(Machine machine, Table table, uint slot, int number, DirectCpu? first, bool smp = false)
+    private static DirectCpu? Install(Machine machine, Table table, uint slot, int number, DirectCpu? first, bool smp, bool jit, out Block.BlockCpu? blocks)
     {
+        blocks = null;
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64 || Environment.SystemPageSize != 4096)
         {
             Console.Error.WriteLine("cslinux: CSLINUX_DIRECT needs an arm64 Linux host with 4 KiB pages; the guest's code runs as without it");
@@ -161,7 +166,11 @@ internal sealed unsafe class DirectCpu
         FuncRef Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : throw new InvalidOperationException($"the kernel's table has no {name} at slot {s}");
         try
         {
-            var cpu = new DirectCpu(machine, number, smp, first, Slot(slot, "kw_run"), Slot(slot + 1, "kw_set_pgd"), Slot(slot + 2, "kw_flush_tlb_all"), Slot(slot + 3, "kw_flush_tlb_range"));
+            var kwemu = Slot(slot, "kw_run");
+            if (jit) blocks = Block.BlockCpu.Install(machine, table, (int)slot, null);
+            string by = blocks != null ? "bbjit." : "";
+            var cpu = new DirectCpu(machine, number, smp, first, kwemu, Slot(slot + 1, by + "kw_set_pgd"), Slot(slot + 2, by + "kw_flush_tlb_all"), Slot(slot + 3, by + "kw_flush_tlb_range"));
+            if (blocks != null) cpu._jit = Slot(slot, "bbjit.kw_run");
             table.Set(slot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, cpu._run.TypeId, "direct.kw_run"));
             if (smp)
             {
@@ -277,7 +286,7 @@ internal sealed unsafe class DirectCpu
         lock (s_cpusLock) s_cpus = [.. s_cpus.Where(c => c != this)];
         if (s_trace)
         {
-            Console.Error.WriteLine($"direct: {(_smp ? $"cpu {_number} " : "")}runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} crowded {_crowdedRuns} violations {_violations} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
+            Console.Error.WriteLine($"direct: {(_smp ? $"cpu {_number} " : "")}runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} crowded {_crowdedRuns} violations {_violations} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} jit-runs {_jitRuns} {Stopwatch.GetElapsedTime(0, _jitTime).TotalSeconds:F2} s moved {_moved} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
             Console.Error.WriteLine($"direct:   finding address spaces {Stopwatch.GetElapsedTime(0, _takeTime).TotalMilliseconds:F0} ms");
             for (int k = 0; k < 8; k++)
                 if (_kindRuns[k] != 0) Console.Error.WriteLine($"direct:   {((k & 1) != 0 ? "asleep" : "awake"),-6} {((k & 2) != 0 ? "maps" : "no maps"),-7} to {((k & 4) != 0 ? "a fault" : "a call"),-7} {_kindRuns[k]} runs, {_kindOps[k]} ops, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMilliseconds:F0} ms, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMicroseconds / _kindRuns[k]:F1} us each");
@@ -347,6 +356,60 @@ internal sealed unsafe class DirectCpu
     private void Put64(ulong a, ulong v) => *(ulong*)(_base + a) = v;
     private void Put32(ulong a, uint v) => *(uint*)(_base + a) = v;
 
+    // ---- new address spaces: the block JIT --------------------------------------------
+
+    /// <summary>
+    /// How long an address space runs on the block JIT before it gets a process, in microseconds. A process
+    /// costs its start and a hand-over for each page the program touches first; a small program is over by then.
+    /// </summary>
+    private const int JitUs = 2000;
+
+    /// <summary>The block JIT's kw_run, or null: then all runs in processes. One CPU only: a CPU's JIT is not told of code another CPU's process changes.</summary>
+    private FuncRef? _jit;
+    /// <summary>The time each address space (by its page table) has run on the JIT; long.MaxValue: it runs in a process now.</summary>
+    private readonly Dictionary<ulong, long> _onJit = [];
+    /// <summary>A process ran last, not the JIT.</summary>
+    private bool _inProcess;
+    private long _jitRuns, _jitTime, _moved;
+
+    /// <summary>For tests: runs on the JIT, and address spaces that went on in a process.</summary>
+    internal (long Runs, long Moved) JitUse => (_jitRuns, _moved);
+
+    /// <summary>Runs the guest's code on the JIT if its address space is new; false if it is to run in a process.</summary>
+    private bool OnJit(ulong cpu, ulong regs, out uint ev)
+    {
+        ev = 0;
+        ref long used = ref CollectionsMarshal.GetValueRefOrAddDefault(_onJit, Le64(cpu + CpuPgd), out _);
+        if (used == long.MaxValue)
+        {
+            _inProcess = true;
+            return false;
+        }
+        // The JIT did not see what code the guest changed in a process: after a flush it compares before it runs any.
+        if (_inProcess) ((delegate*<object, void>)_flushAll.Fn)(_flushAll.Instance);
+        _inProcess = false;
+        _pendingVa = ulong.MaxValue;
+        _jitRuns++;
+        long start = Stopwatch.GetTimestamp();
+        ev = (uint)((delegate*<object, long, long, int>)_jit!.Fn)(_jit.Instance, (long)cpu, (long)regs);
+        long took = Stopwatch.GetTimestamp() - start;
+        _jitTime += took;
+        used += took;
+        if (ev == EvSyscall && Exits(regs)) used = 0;
+        else if (used >= JitUs * Stopwatch.Frequency / 1_000_000)
+        {
+            used = long.MaxValue;
+            _moved++;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The system call is exit_group: the page table's address is another program's before long, which
+    /// starts on the JIT again. (One that a signal ends leaves its time to the next: that only costs speed.)
+    /// </summary>
+    private bool Exits(ulong regs) => Le64(regs + 8 * 8) == 94;
+
     // ---- the run loop --------------------------------------------------------------
 
     /// <summary>kw_run(cpu, regs): runs guest code from regs until an event, and returns its kind.</summary>
@@ -360,6 +423,7 @@ internal sealed unsafe class DirectCpu
         int zero = 0;
         int* irq = irqAt == 0 || irqAt > _size - 4 || (irqAt & 3) != 0 ? &zero : (int*)(_base + irqAt);
         if (Volatile.Read(ref *irq) != 0) return Event(cpu, EvInterrupt, left);
+        if (_jit != null && OnJit(cpu, regs, out uint ev)) return ev;
         if (left < ExactBudget) return Kwemu(cpu, regs);
         _runs++;
         long taking = s_trace ? Stopwatch.GetTimestamp() : 0;
@@ -430,6 +494,7 @@ internal sealed unsafe class DirectCpu
                 _syscalls++;
                 _lastFaultPc = ulong.MaxValue;
                 TakeRegs(sp, g);
+                if (_jit != null && Exits(regs)) _onJit[sp.Pgd] = 0;
                 return Event(cpu, EvSyscall, left);
             }
             ulong esr = 0, far = Block.A64.Untag(*(ulong*)(uc + UcFault));
@@ -464,7 +529,7 @@ internal sealed unsafe class DirectCpu
             if (s_trace && Word(cpu, pc) is var insn) _steps[insn] = _steps.GetValueOrDefault(insn) + 1;
             ulong steps = Math.Min((ulong)ExclusiveSteps(cpu, regs), left);
             Put64(cpu + CpuBudget, steps);
-            uint ev = Kwemu(cpu, regs);
+            ev = Kwemu(cpu, regs);
             ulong retired = steps - Le64(cpu + CpuBudget);
             left -= Math.Min(retired, left);
             if (ev != EvBudget || retired != steps)

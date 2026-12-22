@@ -63,10 +63,19 @@ cores), means of two or three runs; the lower rows are four such commands at a t
 | 4 x `gzip`, `gunzip` (32 MiB) | 15.6 s | 4.3 s | 7.8 s | 5.1 s | 1.4 s |
 | 4 x 500 processes | 0.50 s | 0.35 s | 2.1 s | 2.0 s | 0.16 s |
 
+With one CPU and the block JIT on, a new address space runs on the JIT first and
+goes to a process after 2 ms of running: most small programs are over by then,
+and a process costs its start and a hand-over for each page touched first. On the
+N2, 1,000 processes took 1.7 s without this, 1.3 s with it and 0.6 s on the JIT
+alone (the shell that starts them runs in a process); `dotnet build` and long
+runs took the same. With several CPUs all runs in processes: a CPU's JIT would
+not be told of code that another CPU's process changes.
+
 Work that is only computing gains fully from the CPUs (four shell loops at a
-time, on the N2: 6.6 s with one, 1.8 s with four). Work that is mostly system calls gains less, as a hand-over takes two cores to be fast: with
-all four busy the block JIT is ahead there. A small `dotnet build` does one thing
-at a time, in Docker too, and is a little slower with more CPUs.
+time, on the N2: 6.6 s with one, 1.8 s with four). Work that is mostly system
+calls gains less, as a hand-over takes two cores to be fast: with all four busy
+the block JIT is ahead there. A small `dotnet build` does one thing at a time,
+in Docker too, and is a little slower with more CPUs.
 
 Limits:
 
