@@ -159,6 +159,13 @@ jobs:
           dotnet-version: "11.0.x"
       - name: Publish (NativeAOT)
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
+      # The full test suite on Windows, x64 only: file-system and socket behaviour is an OS
+      # property, the same on both Windows architectures, and the win-arm64 runner is billed at
+      # a higher rate, so it keeps the smoke test below. Catches Windows-specific regressions
+      # that the Linux jobs cannot.
+      - name: Test (full suite)
+        if: matrix.rid == 'win-x64'
+        run: dotnet test tests/CsLinux.Tests -c Release
       - name: --jit=block runs native code
         run: |
           bin=out-aot/cslinux.exe
