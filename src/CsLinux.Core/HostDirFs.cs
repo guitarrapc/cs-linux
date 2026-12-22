@@ -36,6 +36,14 @@ internal sealed partial class HostDirFs : IP9FileSystem
         if (!info.Exists) throw new DirectoryNotFoundException($"{path}: no such directory");
         _root = RealPath(full);
         if (!Directory.Exists(_root)) throw new DirectoryNotFoundException($"{path}: no such directory");
+        // On Linux every access walks from this descriptor with openat/O_NOFOLLOW (HostDirFs.LinuxAt.cs),
+        // so a component swapped to a symbolic link while the guest runs can never lead out of the share.
+        if (OperatingSystem.IsLinux()) _rootFd = OpenRootFd(_root);
+    }
+
+    ~HostDirFs()
+    {
+        if (_rootFd >= 0) close(_rootFd);
     }
 
     public string Root => _root;
@@ -171,6 +179,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     public P9Attr Stat(string path)
     {
+        if (_rootFd >= 0) return AtStat(path);
         string local = Local(path);
         var a = AttrOf(LstatOrThrow(local));
         (a.Ino, a.Dev) = Identity(local);
@@ -186,6 +195,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     public List<P9DirEntry> ReadDir(string path)
     {
+        if (_rootFd >= 0) return AtReadDir(path);
         string local = Local(path);
         var fi = LstatOrThrow(local);
         if (TypeOf(fi) != P9FileType.Dir) throw P9Errno.ENOTDIR.Ex();
@@ -273,14 +283,16 @@ internal sealed partial class HostDirFs : IP9FileSystem
     /// <summary>Opens a regular file. Append is the guest's business: its kernel places each write at the end.</summary>
     public IP9File Open(string path, P9OpenFlags flags)
     {
+        if (_rootFd >= 0) return AtOpen(path, flags);
         var access = flags.Write ? (flags.Read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read;
         return OpenFile(path, FileMode.Open, access, flags.Truncate);
     }
 
-    public IP9File Create(string path, uint perm) => OpenFile(path, FileMode.CreateNew, FileAccess.ReadWrite, false, perm);
+    public IP9File Create(string path, uint perm) => _rootFd >= 0 ? AtCreate(path, perm) : OpenFile(path, FileMode.CreateNew, FileAccess.ReadWrite, false, perm);
 
     public void Mkdir(string path, uint perm)
     {
+        if (_rootFd >= 0) { AtMkdir(path, perm); return; }
         string local = Local(path);
         // Directory.CreateDirectory makes parents and accepts an existing directory: mkdir does neither.
         if (Lstat(local) is not null) throw P9Errno.EEXIST.Ex();
@@ -295,6 +307,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
     /// </summary>
     public void Symlink(string path, string target)
     {
+        if (_rootFd >= 0) { AtSymlink(path, target); return; }
         string local = Local(path);
         if (OperatingSystem.IsWindows() && (target.Contains('\\') || (target.Length >= 2 && target[1] == ':')))
             throw P9Errno.EINVAL.Ex();
@@ -305,6 +318,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
     /// <summary>The target of the link as the guest reads it: with slashes, whatever separator the host stores.</summary>
     public string Readlink(string path)
     {
+        if (_rootFd >= 0) return AtReadlink(path);
         var fi = LstatOrThrow(Local(path));
         string? target = fi.LinkTarget;
         if (target is null) throw P9Errno.EINVAL.Ex();
@@ -314,6 +328,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     public void Remove(string path, bool dir)
     {
+        if (_rootFd >= 0) { AtRemove(path, dir); return; }
         string local = Local(path);
         var type = TypeOf(LstatOrThrow(local));
         bool isDir = type == P9FileType.Dir;
@@ -337,6 +352,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     public void Rename(string from, string to)
     {
+        if (_rootFd >= 0) { AtRename(from, to); return; }
         string oldLocal = Local(from), newLocal = Local(to);
         if (!OperatingSystem.IsWindows())
         {
@@ -362,6 +378,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     public void Link(string target, string path)
     {
+        if (_rootFd >= 0) { AtLink(target, path); return; }
         string oldLocal = Local(target), newLocal = Local(path);
         if (TypeOf(LstatOrThrow(oldLocal)) != P9FileType.File) throw P9Errno.EPERM.Ex();
         if (OperatingSystem.IsWindows())
@@ -378,6 +395,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     public void SetAttr(string path, P9SetAttr attr)
     {
+        if (_rootFd >= 0) { AtSetAttr(path, attr); return; }
         string local = Local(path);
         var fi = LstatOrThrow(local);
         if (TypeOf(fi) == P9FileType.Symlink)
