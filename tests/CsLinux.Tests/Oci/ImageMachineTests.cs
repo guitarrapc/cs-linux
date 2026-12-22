@@ -176,6 +176,61 @@ public sealed class ImageMachineTests : OciTestBase
         Assert.Equal("app heard: over the published address\n", answer);
     }
 
+    /// <summary>
+    /// GuestCommand.AsInit: the program is process 1 of the image's root, as a docker container's
+    /// first is, with the programs started after it in its PID namespace.
+    /// </summary>
+    [Fact]
+    public async Task ProgramThatIsProcessOne()
+    {
+        var vm = Boot(TestImageLoaded());
+        // Before it, programs run under the root's own init.
+        Assert.NotEqual("1\n", await Sh(vm, "echo $$"));
+        const string Report = "trap 'exit 7' TERM; echo $$ $(readlink /proc/self/ns/pid) $(id -u):$(id -g) $PWD $VAR; while :; do sleep 0.05; done";
+        for (int round = 0; round < 2; round++)
+        {
+            await using var p = await vm.StartProcessAsync(new GuestCommand("sh", "-c", Report) { AsInit = true, User = "7:8", Dir = "/tmp", Env = ["VAR=x y"] }, Deadline());
+            var reader = new StreamReader(p.Stdout);
+            string[] said = (await reader.ReadLineAsync(Deadline()))!.Split(' ');
+            Assert.Equal("1", said[0]);
+            Assert.Equal(["7:8", "/tmp", "x", "y"], said[2..]);
+            // A later program is beside it: the same namespace, whose /proc the root has.
+            Assert.Equal($"{said[1]}\nsh\n", await Sh(vm, "readlink /proc/self/ns/pid; cat /proc/1/comm"));
+            // Only one program can be it.
+            var second = await vm.ExecAsync(new GuestCommand("true") { AsInit = true }, Deadline());
+            Assert.Equal(126, second.ExitCode);
+            // The others end with it.
+            await using var other = await vm.StartProcessAsync(new GuestCommand("sh", "-c", "echo up; exec sleep 1000"), Deadline());
+            Assert.Equal("up", await new StreamReader(other.Stdout).ReadLineAsync(Deadline()));
+            p.Signal("TERM");
+            Assert.Equal(new GuestExitStatus(7, 0), await p.Exited.WaitAsync(Deadline()));
+            Assert.Equal(9, (await other.Exited.WaitAsync(Deadline())).Signal);
+            // And the root's own namespace is back, with its /proc, for another round.
+            string after = await Sh(vm, "readlink /proc/self/ns/pid; echo $$");
+            Assert.DoesNotContain(said[1], after);
+            Assert.False(after.EndsWith("\n1\n"), after);
+        }
+        // A program that does not start leaves nothing behind either.
+        var missing = await vm.ExecAsync(new GuestCommand("no-such-program") { AsInit = true }, Deadline());
+        Assert.Equal(127, missing.ExitCode);
+        var ends = await vm.ExecAsync(new GuestCommand("sh", "-c", "exit 3") { AsInit = true }, Deadline());
+        Assert.Equal(3, ends.ExitCode);
+        // Its root is a mount namespace's own: what it mounts, the programs beside it see, and the root loses with it.
+        await using (var mounter = await vm.StartProcessAsync(new GuestCommand("sh", "-c", "set -e; b=/bin/busybox; $b mkdir /mnt; $b mount -t tmpfs none /mnt; $b cp $b /mnt/busybox; echo up; read end") { AsInit = true, User = "root" }, Deadline()))
+        {
+            Assert.Equal("up", await new StreamReader(mounter.Stdout).ReadLineAsync(Deadline()));
+            var seen = await vm.ExecAsync(new GuestCommand("/mnt/busybox", "sh", "-c", "/bin/busybox grep -c ' / / ' /proc/self/mountinfo; exec /mnt/busybox readlink /proc/self/exe") { User = "root" }, Deadline());
+            Assert.True(seen.Stdout == "1\n/mnt/busybox\n", seen.Stdout + seen.Stderr);
+            mounter.CloseStdin();
+            await mounter.Exited.WaitAsync(Deadline());
+        }
+        Assert.Equal("", await Sh(vm, "ls /mnt"));
+        // On a terminal, as docker run -t gives one.
+        var tty = await vm.ExecAsync(new GuestCommand("sh", "-c", "[ -t 0 ] && echo $$ > /tmp/tty") { AsInit = true, Terminal = new GuestTerminal() }, Deadline());
+        Assert.Equal(0, tty.ExitCode);
+        Assert.Equal("1\n", await Sh(vm, "cat /tmp/tty"));
+    }
+
     [Theory]
     [InlineData("the base system")]
     [InlineData("an image")]

@@ -361,7 +361,8 @@ _ = vm.RunAsync();
 var res = await vm.ExecAsync("sh", "-c", "echo hello | upper");
 ```
 
-The guest's end is go-linux's `internal/hostprog/guest` helper,
+The guest's end is go-linux's `internal/hostprog/guest` helper (with
+`scripts/hostprog/first.patch`),
 registered with binfmt_misc. A kill of the process cancels the
 delegate's token.
 

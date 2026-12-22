@@ -122,8 +122,9 @@ const string Usage = """
 
     commands (like docker's):
       run       run an image's program: the options above, then the image, then the arguments
-                to its entrypoint (in place of its Cmd). Also --entrypoint <program>, and -i,
-                which is taken and ignored (stdin is always given to the program). Memory is
+                to its entrypoint (in place of its Cmd). Also --entrypoint <program>, --as-init
+                (the program is process 1 of the image's root, for systemd and other inits,
+                which work only so), and -i, which is taken and ignored (stdin is always given to the program). Memory is
                 512 MiB unless -m says otherwise. Ctrl-C sends the image's stop signal, and
                 SIGKILL 10 s later; a second Ctrl-C stops the machine
       bundle    make one executable file of this cslinux and an image: started, it runs the
@@ -231,6 +232,7 @@ var config = new MachineConfig { Jit = GuestJit.BasicBlock, JitWarmup = 5_000_00
 string[]? program = null;
 var env = new List<string>();
 string? workdir = null, user = null, entrypoint = null;
+bool asInit = false;
 string[]? runArgs = null;
 bool showConsole = false, tty = false;
 var puts = new List<(string Host, string Guest)>();
@@ -346,6 +348,7 @@ try
             case "--timeout": timeout = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--" when !runMode: program = args[(i + 1)..]; i = args.Length; break;
             case "--entrypoint" when runMode: entrypoint = Next(); break;
+            case "--as-init" when runMode: asInit = true; break;
             case "-i" or "--interactive" when runMode: break;
             case var a when runMode && (!a.StartsWith('-') || (a == "--" && i + 1 < args.Length)):
                 if (a == "--") i++;
@@ -525,7 +528,7 @@ if (program != null)
     var size = tty ? Terminal.Size() : default;
     var command = new GuestCommand(program[0], program[1..])
     {
-        Env = env, Dir = workdir, User = user,
+        Env = env, Dir = workdir, User = user, AsInit = asInit,
         Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
     };
     string stopSignal = (config.Image as CsLinux.Oci.OciImage)?.Config.StopSignalName ?? "TERM";

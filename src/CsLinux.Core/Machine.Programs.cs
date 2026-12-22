@@ -13,7 +13,8 @@ public sealed partial class Machine
 
     // $1 is the end's path, $2 the rule's name and $3 the rule; the executable comes on stdin. The
     // rule goes to the kernel in one write, which is what it takes for one rule. Its other names
-    // (enter, forward, init, copy, killall) are go-linux's tools under the same executable.
+    // (enter, forward, init, copy, killall) are go-linux's tools under the same executable; first
+    // and becomefirst are cs-linux's (scripts/hostprog/).
     private const string InstallGuestEnd = """
         set -e
         d=/proc/sys/fs/binfmt_misc
@@ -23,7 +24,7 @@ public sealed partial class Machine
         rm -f "$1"
         cat > "$1"
         chmod 755 "$1"
-        for name in enter forward init copy killall; do ln -sf "$(basename "$1")" "$(dirname "$1")/$name"; done
+        for name in enter first becomefirst forward init copy killall; do ln -sf "$(basename "$1")" "$(dirname "$1")/$name"; done
         printf '%s' "$3" > $d/register
         """;
 

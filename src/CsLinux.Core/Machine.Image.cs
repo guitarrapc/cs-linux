@@ -12,6 +12,7 @@ public sealed partial class Machine
     private const string ImageTools = "/run/cs-linux/bin";
 
     private const string GuestEnter = "/usr/lib/cs-linux/enter";
+    private const string GuestFirst = "/usr/lib/cs-linux/first";
     private const string GuestInit = "/usr/lib/cs-linux/init";
     private const string GuestKillAll = "/usr/lib/cs-linux/killall";
     private const string DefaultTerm = "xterm-256color";
@@ -84,7 +85,7 @@ public sealed partial class Machine
                 env.AddRange(command.Env);
                 string user = command.User ?? config.User;
                 string dir = command.Dir ?? config.WorkingDir;
-                return new GuestCommand(GuestEnter, [ImageRoot, user, dir, env.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), .. env, .. command.Args])
+                return new GuestCommand(command.AsInit ? GuestFirst : GuestEnter, [ImageRoot, user, dir, env.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), .. env, .. command.Args])
                 {
                     User = "root",
                     Dir = "/",
