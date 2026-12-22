@@ -597,9 +597,10 @@ of a run after one divergence.
   compat suites check this, and bundles and the repro make any
   disagreement reproducible.
 - **What is left**: a bug in the verifier itself could let host-reaching
-  code run, and by default there is no second wall. For guests you do not
-  trust, use `--sandbox` (Linux: the engine in a process of its own under
-  Landlock and seccomp, see [sandbox.md](sandbox.md)), run cslinux
+  code run. `cslinux run` has a second wall on Linux (the engine in a
+  process of its own under Landlock and seccomp, see
+  [sandbox.md](sandbox.md)); everything else has none by default. For guests
+  you do not trust, use that wall (`--sandbox`), run cslinux
   under the operating system's own sandbox (a container, seccomp,
   AppArmor), or use `--jit=none`, which makes no code from what the guest
   runs. Windows and macOS have no crash handler and no arena guard pages

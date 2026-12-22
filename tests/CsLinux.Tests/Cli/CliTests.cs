@@ -239,6 +239,46 @@ public class CliTests
         }
     }
 
+    /// <summary>On Linux run puts the engine in a process of its own by default, and says where it does not; no other command changes.</summary>
+    [Fact]
+    public async Task RunHasTheProcessSandboxByDefault()
+    {
+        if (!OperatingSystem.IsLinux() || CsLinux.Sandbox.SeccompFilter.Missing() is not null) return;
+        using var cli = new CliRun();
+        string image = cli.TestImage();
+        foreach (var (args, env, walled, told) in new (string[], string?, bool, string)[]
+        {
+            (["run", image, "echo up; cat"], null, true, ""),
+            (["run", "--sandbox=none", image, "echo up; cat"], null, false, ""),
+            (["run", image, "echo up; cat"], "none", false, ""),
+            (["run", "--deterministic", image, "echo up; cat"], null, false, "without the process sandbox: --deterministic"),
+            (["-c", "echo up; cat"], null, false, ""),
+            (["--sandbox", "-c", "echo up; cat"], null, true, ""),
+        })
+        {
+            var info = cli.StartInfo(args);
+            info.Environment.Remove("CSLINUX_SANDBOX");
+            if (env is not null) info.Environment["CSLINUX_SANDBOX"] = env;
+            using var p = Process.Start(info)!;
+            var stderr = p.StandardError.ReadToEndAsync();
+            string? up = await p.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            // The engine is a child of the CLI's process.
+            string children = string.Concat(Directory.GetDirectories($"/proc/{p.Id}/task").Select(t =>
+            {
+                try { return File.ReadAllText(t + "/children"); }
+                catch (IOException) { return ""; }
+            }));
+            p.StandardInput.Close();
+            await p.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            string e = await stderr;
+            Assert.True(up == "up" && p.ExitCode == 0 && walled == (children.Trim().Length > 0) && (told == "" ? e == "" : e.Contains(told, StringComparison.Ordinal)),
+                $"cslinux {string.Join(' ', args)}: exit code {p.ExitCode}, stdout {up}, stderr {e}, children {children}");
+        }
+        // Asked for, it is never left out.
+        var (code, _, no) = cli.Run("", "run", "--sandbox", "--deterministic", image, "true");
+        Assert.True(code == 1 && no.Contains("Deterministic does not work with MachineSandbox.Process", StringComparison.Ordinal), $"exit code {code}, stderr {no}");
+    }
+
     [Fact]
     public void VersionPrintsCslinuxsVersion()
     {
