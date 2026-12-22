@@ -32,6 +32,15 @@ public sealed partial class Machine
     private Dictionary<string, HostProgram> _programs = new(StringComparer.Ordinal);
     private SemaphoreSlim? _programSlots;
     private IDisposable? _programListener;
+    private readonly object _programListenerLock = new();
+
+    /// <summary>Starts the host-program vsock listener once; both configured programs and the file-system service use it.</summary>
+    private void EnsureProgramListener()
+    {
+        if (_programListener is not null) return;
+        lock (_programListenerLock)
+            _programListener ??= ListenVsock(Wire.Port, conn => _ = Task.Run(() => RunProgramAsync(conn)));
+    }
 
     /// <summary>Checks the configured programs before anything boots.</summary>
     private void ResolvePrograms()
@@ -84,13 +93,35 @@ public sealed partial class Machine
         if (_programs.Count == 0) return;
         int limit = _config.MaxHostPrograms > 0 ? _config.MaxHostPrograms : DefaultMaxHostPrograms;
         _programSlots = new SemaphoreSlim(limit, limit);
-        _programListener = ListenVsock(Wire.Port, conn => _ = Task.Run(() => RunProgramAsync(conn)));
+        EnsureProgramListener();
         foreach (var p in _programs.Values)
         {
             await RunFileCommandAsync($"program {p.Path}",
                 new GuestCommand("sh", "-c", InstallProgramFile, "sh", ImageRootPrefix + p.Path) { User = "root", Dir = "/", Scope = GuestScope.System },
                 new MemoryStream(Wire.ProgramFile(p.Path), writable: false), null, _done.Token).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Serves a dynamic program (the file-system service): no MaxHostPrograms slot, its own lifetime.</summary>
+    private async Task ServeDynamicAsync(HostProgramSession s, HostProgram program)
+    {
+        s.Serve();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(s.Done, _done.Token);
+        int code;
+        try
+        {
+            code = await program.Run(new HostProgramProcess(s), cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception) when (cts.IsCancellationRequested)
+        {
+            code = (int)Wire.CannotRun;
+        }
+        catch (Exception e)
+        {
+            await s.ExitAsync(Wire.CannotRun, $"cs-linux: {program.Path}: {e.GetType().Name}: {e.Message}\n").ConfigureAwait(false);
+            return;
+        }
+        await s.ExitAsync((uint)code, "").ConfigureAwait(false);
     }
 
     /// <summary>Serves one guest process that executed a program's file.</summary>
@@ -108,6 +139,12 @@ public sealed partial class Machine
         }
         if (!_programs.TryGetValue(s.File, out var program))
         {
+            // The file-system service (and any other dynamic program) is served without a slot.
+            if (_dynamicPrograms.TryGetValue(s.File, out var dynamic))
+            {
+                await ServeDynamicAsync(s, dynamic).ConfigureAwait(false);
+                return;
+            }
             await s.ExitAsync(Wire.CannotRun, "cs-linux: the file is not a program of this machine's host\n").ConfigureAwait(false);
             return;
         }
