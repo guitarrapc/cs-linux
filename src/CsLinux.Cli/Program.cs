@@ -2,8 +2,14 @@ using System.Diagnostics;
 using CsLinux.Cli;
 using CsLinux;
 
+// The CLI's own lines end with "\n" on every platform, as go-linux's do, so its output is the
+// same on Windows as on Linux. Guest output, copied through raw, keeps whatever bytes it carries.
+Console.Out.NewLine = "\n";
+Console.Error.NewLine = "\n";
+
 const string Usage = """
     usage: cslinux run [options] <image> [args...]
+           cslinux bundle -o <file> [options] <image> [-- args...]
            cslinux pull [--from docker|podman|<engine address>] <image>...
            cslinux load [-i <file>]
            cslinux save -o <file> <image>
@@ -116,10 +122,18 @@ const string Usage = """
 
     commands (like docker's):
       run       run an image's program: the options above, then the image, then the arguments
-                to its entrypoint (in place of its Cmd). Also --entrypoint <program>, and -i,
-                which is taken and ignored (stdin is always given to the program). Memory is
+                to its entrypoint (in place of its Cmd). Also --entrypoint <program>, --as-init
+                (the program is process 1 of the image's root, for systemd and other inits,
+                which work only so), and -i, which is taken and ignored (stdin is always given to the program). Memory is
                 512 MiB unless -m says otherwise. Ctrl-C sends the image's stop signal, and
                 SIGKILL 10 s later; a second Ctrl-C stops the machine
+      bundle    make one executable file of this cslinux and an image: started, it runs the
+                image's program as `cslinux run` with these options does, with its own arguments
+                as the program's (else the ones after --, else the image's). Relative paths of
+                -v, and -e NAME without a value, are taken where it runs. --name names it (its
+                volumes are its own; default: the file's name), --stub <cslinux> makes it of
+                another system's cslinux, --no-template leaves out the saved boot that makes it
+                start faster (17 MB). FILE --cslinux --help tells how to change its options
       pull      pull images to the cache and print their sizes. With --from, copy them from a
                 container engine of this computer instead of a registry, under the names it
                 has for them: docker (DOCKER_HOST, else Docker's socket), podman
@@ -138,13 +152,23 @@ const string Usage = """
       version   print cslinux's version
     """;
 
+// An executable with an image in it (cslinux bundle) is that image's program, not cslinux.
+BundleRun? bundle;
+try
+{
+    bundle = BundleRun.Find();
+    if (bundle?.Read(args, Version()) is int answered) return answered;
+}
+catch (Exception e) when (e is IOException or InvalidDataException)
+{
+    Console.Error.WriteLine("cslinux: " + e.Message);
+    return 125;
+}
+if (bundle != null) args = bundle.CommandLine;
+
 if (args.Length == 1 && args[0] == "version")
 {
-    // The release's version, or "(devel)" for a build of a checkout.
-    string? version = null;
-    foreach (var m in System.Reflection.CustomAttributeExtensions.GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(Program).Assembly))
-        if (m.Key == "CslinuxVersion") version = "v" + m.Value;
-    Console.WriteLine("cslinux " + (version ?? "(devel)"));
+    Console.WriteLine("cslinux " + Version());
     return 0;
 }
 
@@ -200,12 +224,15 @@ if (args.Length > 0 && args[0] == "dockerd")
     }
     return 0;
 }
-bool runMode = args.Length > 0 && args[0] == "run";
+// bundle takes run's options, for the runs of the executable it makes.
+var bundling = args.Length > 0 && args[0] == "bundle" ? new BundleRequest() : null;
+bool runMode = bundling != null || (args.Length > 0 && args[0] == "run");
 
 var config = new MachineConfig { Jit = GuestJit.BasicBlock, JitWarmup = 5_000_000 };
 string[]? program = null;
 var env = new List<string>();
 string? workdir = null, user = null, entrypoint = null;
+bool asInit = false;
 string[]? runArgs = null;
 bool showConsole = false, tty = false;
 var puts = new List<(string Host, string Guest)>();
@@ -219,12 +246,51 @@ string? saveSnapshot = null;
 MachineSnapshot? restore = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 bool displayWait = false;
+// In a bundle: how many of each were the bundle's own options, which the run's take the place of.
+(int Publish, int Env, int Mounts, int Volumes, int Allow, bool Private, bool Listen)? bundled = null;
+bool accessGiven = false;
 try
 {
     if (runMode) config.MemoryBytes = 512UL << 20;
     for (int i = runMode ? 1 : 0; i < args.Length; i++)
     {
-        string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
+        string Next() => i + 1 < (bundle?.ImageAt ?? args.Length) ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
+        if (bundling != null)
+        {
+            // What is bundle's own; the image may be anywhere among the options.
+            if (args[i] is "-o" or "--output") { bundling.Output = Next(); continue; }
+            if (args[i] == "--name") { bundling.Name = Next(); continue; }
+            if (args[i] == "--stub") { bundling.Stub = Next(); continue; }
+            if (args[i] == "--no-template") { bundling.Template = false; continue; }
+            if (args[i] == "--") { bundling.Args = args[(i + 1)..]; break; }
+            if (!args[i].StartsWith('-'))
+            {
+                if (bundling.Image != null) throw new ArgumentException($"bundle: one image, not {bundling.Image} and {args[i]} (the program's arguments go after --)");
+                bundling.Image = args[i];
+                continue;
+            }
+            BundleRequest.Check(args[i]);
+        }
+        if (bundle != null)
+        {
+            if (i >= bundle.OwnOptions) bundled ??= (publish.Count, env.Count, config.Mounts.Count, config.Volumes.Count, allow.Count, allowPrivate, !System.Net.IPAddress.IsLoopback(displayListen.Address));
+            if (i == bundle.ImageAt)
+            {
+                config.Image = bundle.File.OpenImage();
+                runArgs = args[(i + 1)..];
+                break;
+            }
+            if (args[i] == BundleAccess.Option)
+            {
+                // The run's to say, never the bundle's.
+                if (i < bundle.OwnOptions) throw new ArgumentException($"the bundle is damaged: it carries {BundleAccess.Option}");
+                accessGiven = true;
+                continue;
+            }
+            if (!args[i].StartsWith('-') || args[i] is "-c" or "--command" or "--image" or "--distro")
+                throw new ArgumentException($"{BundleRun.Word}: {args[i]} is no option of a bundle (the program's arguments go after --)");
+        }
+        int first = i;
         switch (args[i])
         {
             case "-m" or "--memory": config.MemoryBytes = ulong.Parse(Next()) << 20; break;
@@ -246,7 +312,8 @@ try
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
             case "--replay": config.Deterministic = true; config.DeterministicReplay = Next(); break;
             case "-v" or "--volume":
-                switch (CliArgs.ParseVolume(Next()))
+                switch (bundle != null ? BundleRun.ParseVolume(Next(), bundle.Name, running: true)
+                    : bundling != null ? BundleRun.ParseVolume(Next(), "bundle", running: false) : CliArgs.ParseVolume(Next()))
                 {
                     case Mount m: config.Mounts.Add(m); break;
                     case Volume v: config.Volumes.Add(v); break;
@@ -281,6 +348,7 @@ try
             case "--timeout": timeout = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--" when !runMode: program = args[(i + 1)..]; i = args.Length; break;
             case "--entrypoint" when runMode: entrypoint = Next(); break;
+            case "--as-init" when runMode: asInit = true; break;
             case "-i" or "--interactive" when runMode: break;
             case var a when runMode && (!a.StartsWith('-') || (a == "--" && i + 1 < args.Length)):
                 if (a == "--") i++;
@@ -291,6 +359,33 @@ try
             case "-h" or "--help": Console.WriteLine(Usage); return 0;
             default: throw new ArgumentException($"unknown argument {args[i]}");
         }
+        bundling?.Options.AddRange(args[first..(i + 1)]);
+    }
+    if (bundle != null && bundled is { } was)
+    {
+        // An option of the run's replaces the bundle's for the same guest port, path or variable.
+        int ownPorts = publish.Count - was.Publish, ownMounts = config.Mounts.Count - was.Mounts, ownVolumes = config.Volumes.Count - was.Volumes;
+        for (int i = was.Publish - 1; i >= 0; i--)
+            if (publish.Skip(was.Publish).Any(p => p.Network == publish[i].Network && p.Guest == publish[i].Guest)) publish.RemoveAt(i);
+        var paths = config.Mounts.Skip(was.Mounts).Select(m => m.GuestPath).Concat(config.Volumes.Skip(was.Volumes).Select(v => v.GuestPath)).ToHashSet();
+        for (int i = was.Mounts - 1; i >= 0; i--) if (paths.Contains(config.Mounts[i].GuestPath)) config.Mounts.RemoveAt(i);
+        for (int i = was.Volumes - 1; i >= 0; i--) if (paths.Contains(config.Volumes[i].GuestPath)) config.Volumes.RemoveAt(i);
+        // What is left of the bundle's own that reaches the host is asked about before any of it is used.
+        BundleAccess.Require(bundle, accessGiven, BundleAccess.List(bundle,
+            config.Mounts.SkipLast(ownMounts), config.Volumes.SkipLast(ownVolumes), BundleRun.HostVariables(env, was.Env),
+            allow.Take(was.Allow), was.Private, publish.SkipLast(ownPorts).Select(p => p.Host).Concat(was.Listen && config.Display != null ? [displayListen] : [])));
+        env = BundleRun.Environ(env, was.Env);
+        // A terminal when there is one, as programs look for themselves.
+        tty |= !Console.IsInputRedirected && !Console.IsOutputRedirected;
+        if (bundle.File.Manifest.Template is { } saved) config.BundledTemplate = new BundledTemplate(saved.Key, bundle.File.OpenTemplate);
+    }
+    if (bundling != null)
+    {
+        if (bundling.Output is null) throw new ArgumentException("bundle needs -o <file>");
+        if (bundling.Image is null) throw new ArgumentException("bundle needs an image");
+        bundling.BundleName();
+        config.Image = OpenImage(bundling.Image);
+        runArgs = bundling.Args;
     }
     if (runMode)
     {
@@ -333,13 +428,30 @@ try
 catch (Exception e) when (e is ArgumentException or FormatException or IOException or InvalidDataException)
 {
     Console.Error.WriteLine("cslinux: " + e.Message);
+    // The program's own exit codes are its; 125 is the runtime's, as docker run's.
+    if (bundle != null) return 125;
     // The usage helps with a wrong argument, not with a file or an image that failed.
     if (e is ArgumentException or FormatException) Console.Error.WriteLine(Usage);
     return e is ArgumentException or FormatException ? 2 : 1;
 }
 
+if (bundling != null)
+{
+    try
+    {
+        using var image = (CsLinux.Oci.OciImage)config.Image!;
+        bundling.Make(image, config, showConsole, Version());
+        return 0;
+    }
+    catch (Exception e) when (e is ArgumentException or IOException or InvalidDataException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine("cslinux: " + e.Message);
+        return e is ArgumentException ? 2 : 1;
+    }
+}
+
 // Where a package manager would not work, say why once (on stderr, before the machine starts).
-string? hint = CliArgs.Hint(config.Image is null, allow.Count > 0, program);
+string? hint = bundle != null ? null : CliArgs.Hint(config.Image is null, allow.Count > 0, program);
 if (hint != null) Console.Error.WriteLine("cslinux: " + hint);
 
 // The console's shell on the base system: exit and Ctrl-D stop the machine instead of respawning it
@@ -416,11 +528,11 @@ if (program != null)
     var size = tty ? Terminal.Size() : default;
     var command = new GuestCommand(program[0], program[1..])
     {
-        Env = env, Dir = workdir, User = user,
+        Env = env, Dir = workdir, User = user, AsInit = asInit,
         Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
     };
     string stopSignal = (config.Image as CsLinux.Oci.OciImage)?.Config.StopSignalName ?? "TERM";
-    return await RunProgram(machine, command, puts, gets, publish, tty, stopSignal, writable, saveSnapshot, stop.Token, cts.Token);
+    return await RunProgram(machine, command, puts, gets, publish, tty, bundle != null, stopSignal, writable, saveSnapshot, stop.Token, cts.Token);
 }
 
 bool raw = !Console.IsInputRedirected && Terminal.TryEnterRaw();
@@ -477,18 +589,34 @@ try
     if (exit.Kind == ExitKind.Panic) Console.Error.WriteLine(exit.Message);
     return exit.Kind == ExitKind.Halt ? 0 : 1;
 }
+catch (IOException e)
+{
+    if (raw) { Terminal.Restore(); raw = false; }
+    Console.Error.WriteLine("cslinux: " + e.Message);
+    return 1;
+}
 finally
 {
     if (raw) Terminal.Restore();
 }
 
-/// <summary>Runs one program in the guest with the host's stdin, stdout and stderr; returns its exit code.</summary>
+/// <summary>Runs one program in the guest with the host's stdin, stdout and stderr; returns its exit code. With typed, a terminal's lines are its stdin too when it has no terminal of its own.</summary>
 static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(string Host, string Guest)> puts, List<(string Guest, string Host)> gets,
-    List<(string Network, System.Net.IPEndPoint Host, string Guest)> publish, bool tty, string stopSignal, bool sync, string? saveSnapshot,
+    List<(string Network, System.Net.IPEndPoint Host, string Guest)> publish, bool tty, bool typed, string stopSignal, bool sync, string? saveSnapshot,
     CancellationToken stop, CancellationToken ct)
 {
     var run = machine.RunAsync(ct);
-    using var published = Publish(machine, publish);
+    Published ports;
+    try
+    {
+        ports = Publish(machine, publish);
+    }
+    catch (IOException e)
+    {
+        Console.Error.WriteLine("cslinux: " + e.Message);
+        return 125;
+    }
+    using var published = ports;
     bool raw = false;
     try
     {
@@ -497,7 +625,7 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         await using var p = await machine.StartProcessAsync(command, ct);
         var stdout = Task.Run(() => p.Stdout.CopyTo(Console.OpenStandardOutput()));
         var stderr = Task.Run(() => p.Stderr.CopyTo(Console.OpenStandardError()));
-        if (Console.IsInputRedirected || tty)
+        if (Console.IsInputRedirected || tty || typed)
         {
             _ = Task.Run(() =>
             {
@@ -613,6 +741,14 @@ static void Signal(GuestProcess p, string name)
     catch (Exception e) when (e is IOException or ObjectDisposedException)
     {
     }
+}
+
+/// <summary>The release's version, or "(devel)" for a build of a checkout.</summary>
+static string Version()
+{
+    foreach (var m in System.Reflection.CustomAttributeExtensions.GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(Program).Assembly))
+        if (m.Key == "CslinuxVersion") return "v" + m.Value;
+    return "(devel)";
 }
 
 /// <summary>pull, save, images and rmi: the commands on the image cache.</summary>
@@ -758,7 +894,16 @@ static Published Publish(Machine machine, List<(string Network, System.Net.IPEnd
     var ports = new List<PublishedPort>();
     foreach (var (network, host, guest) in publish)
     {
-        var port = machine.Publish(network, host, guest);
+        PublishedPort port;
+        try
+        {
+            port = machine.Publish(network, host, guest);
+        }
+        catch (System.Net.Sockets.SocketException e)
+        {
+            foreach (var p in ports) p.Dispose();
+            throw new IOException($"-p {host}: {e.Message}", e);
+        }
         port.Failed += e => Console.Error.Write($"\r\ncslinux: {host} -> {guest}: {e.Message}\r\n");
         ports.Add(port);
     }

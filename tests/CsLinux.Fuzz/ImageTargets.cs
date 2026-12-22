@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using CsLinux.Bundles;
 using CsLinux.Oci;
 
 namespace CsLinux.Fuzz;
@@ -36,6 +37,133 @@ internal sealed class SnapshotTarget : ITarget
     }
 
     public void Run(byte[] input) => MachineSnapshot.Read(new MemoryStream(input, writable: false));
+}
+
+/// <summary>
+/// A bundle (cslinux bundle): the executable's headers that say where a signature is, the footer, the
+/// manifest and what it points to, read as the executable reads itself, and the same bytes as the
+/// executable a new bundle is made of (--stub).
+/// </summary>
+internal sealed class BundleTarget : ITarget
+{
+    public string Name => "bundle";
+    public string Description => "BundleFile.Open of a bundle, its image and its boot template, and the Mach-O and PE headers of a stub";
+
+    // An executable's least: what the headers' readers look at, and the mark a stub has.
+    private static byte[] Stub(ExecutableKind kind)
+    {
+        var b = new byte[kind == ExecutableKind.MachO ? 4096 : 1024];
+        void U32(int at, uint v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at), v);
+        switch (kind)
+        {
+            case ExecutableKind.Elf:
+                "\x7f"u8.CopyTo(b);
+                "ELF"u8.CopyTo(b.AsSpan(1));
+                break;
+            case ExecutableKind.Pe:
+                "MZ"u8.CopyTo(b);
+                U32(0x3c, 64);
+                "PE\0\0"u8.CopyTo(b.AsSpan(64));
+                U32(88, 0x20b);
+                U32(88 + 108, 16);
+                break;
+            case ExecutableKind.MachO:
+                MachO.Magic64.CopyTo(b);
+                U32(16, 3); // __TEXT, __LINKEDIT and the symbol table
+                U32(20, 72 + 72 + 24);
+                U32(32, 0x19);
+                U32(36, 72);
+                "__TEXT"u8.CopyTo(b.AsSpan(40));
+                U32(104, 0x19);
+                U32(108, 72);
+                "__LINKEDIT"u8.CopyTo(b.AsSpan(112));
+                U32(104 + 24, 0x4000);
+                U32(104 + 40, 2048);
+                U32(104 + 48, 2048);
+                U32(176, 2);
+                U32(180, 24);
+                U32(176 + 16, 2048);
+                U32(176 + 20, 2048);
+                break;
+        }
+        BundleFile.Magic.CopyTo(b.AsSpan(600));
+        return b;
+    }
+
+    public IEnumerable<byte[]> Seeds()
+    {
+        string dir = Targets.TempDir("seed-");
+        try
+        {
+            byte[] converted = new ConvertedImageTarget().Seeds().First();
+            string file = Path.Combine(dir, "image");
+            File.WriteAllBytes(file, converted);
+            foreach (var kind in new[] { ExecutableKind.Elf, ExecutableKind.Pe, ExecutableKind.MachO })
+            {
+                string stub = Path.Combine(dir, "stub" + kind), made = Path.Combine(dir, "made" + kind);
+                File.WriteAllBytes(stub, Stub(kind));
+                using var image = OciImage.Read(file);
+                BundleWriter.Write(made, stub, image, new BundleManifest { Name = "seed", Image = "seed", Options = ["-e", "A=1"], Args = ["x"] }, null);
+                yield return File.ReadAllBytes(made);
+            }
+            // A template in place of the image: the reader takes any section for one.
+            using (var f = new FileStream(Path.Combine(dir, "template"), FileMode.Create))
+            {
+                BootTemplates.Write(f, SnapshotTarget.Sample(1, true));
+                f.Position = 0;
+                var template = new byte[f.Length];
+                f.ReadExactly(template);
+                yield return template;
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static readonly string s_file = Path.Combine(Targets.TempDir("bundle-"), "input");
+
+    public void Run(byte[] input)
+    {
+        string file = s_file + Environment.CurrentManagedThreadId;
+        File.WriteAllBytes(file, input);
+        // Each reader on its own: one that refuses the input does not hide the next.
+        Exception? refused = null;
+        void Try(Action read)
+        {
+            try { read(); }
+            catch (Exception e) when (Clean(e)) { refused = e; }
+        }
+        bool Clean(Exception e) => Targets.CleanByDefault(e);
+        Try(() =>
+        {
+            using var bundle = BundleFile.Open(file);
+            if (bundle is null) return;
+            Try(() =>
+            {
+                using var image = bundle.OpenImage();
+                Targets.CheckConfig(image.Config);
+                using var fs = image.OpenFileSystem();
+                fs.CopyTo(Stream.Null);
+            });
+            if (bundle.Manifest.Template is not null) Try(() => bundle.OpenTemplate());
+            bundle.Verify();
+        });
+        Try(() =>
+        {
+            using var f = new FileStream(file, FileMode.Open);
+            BootTemplates.Read(f, file);
+        });
+        Try(() =>
+        {
+            using var image = OciImage.Read(new MemoryStream(Seed, writable: false));
+            BundleWriter.Write(file + ".out", file, image, new BundleManifest { Name = "x" }, null);
+        });
+        if (refused is not null) throw refused;
+    }
+
+    private static readonly byte[] Seed = new ConvertedImageTarget().Seeds().First();
 }
 
 /// <summary>A converted image file (cslinux image files, OciImage.Read): its file system's superblock and its configuration trailer.</summary>

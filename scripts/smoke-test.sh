@@ -151,4 +151,58 @@ else
   echo "smoke-test: network check skipped (no host address or python3)"
 fi
 
+# A bundle: this binary and an image as one executable (cslinux bundle). The image is made in the
+# guest, so that its modes and links are the same from every host. Only a native binary (NativeAOT)
+# can be a bundle: the .NET runtime's says so.
+exe=; case "$bin" in *.exe) exe=.exe ;; esac
+"$bin" --timeout 120 --get "/tmp/image.tar:$tmp" -c '
+mkdir -p /i/r/bin /i/r/tmp && cd /i && cp /bin/busybox r/bin/ && for a in sh cat echo wc env nc true; do ln -s busybox r/bin/$a; done
+tar -C r -cf layer.tar . && d=$(sha256sum layer.tar | cut -d" " -f1)
+printf "{\"architecture\":\"arm64\",\"os\":\"linux\",\"config\":{\"Env\":[\"PATH=/bin\"],\"Cmd\":[\"echo\",\"the image\"]},\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[\"sha256:$d\"]}}" > config.json
+printf "[{\"Config\":\"config.json\",\"RepoTags\":[\"smoke:1\"],\"Layers\":[\"layer.tar\"]}]" > manifest.json
+tar -cf /tmp/image.tar manifest.json config.json layer.tar'
+export CSLINUX_IMAGE_CACHE="$tmp/images"
+app="$tmp/app$exe"
+if err=$("$bin" bundle -e BAKED=1 -e FROM_HOST "$tmp/image.tar" -v ./shared:/shared -v data:/data -o "$app" 2>&1); then
+  out=$("$bin" bundle "$tmp/image.tar" -o "$tmp/plain$exe")
+  case "$out" in *"boot template"*) ;; *) fail "bundle: no boot template: '$out'" ;; esac
+  # What the bundle needs is in it: it runs without the image and the caches.
+  rm -rf "$CSLINUX_IMAGE_CACHE"
+  check_plain() {
+    [ "$("$tmp/plain$exe")" = "the image" ] || fail "bundle ($1): the image's own command"
+    [ "$("$tmp/plain$exe" echo an 'argument  or' two)" = "an argument  or two" ] || fail "bundle ($1): arguments"
+    [ "$(head -c 100000 /dev/zero | "$tmp/plain$exe" wc -c)" = 100000 ] || fail "bundle ($1): stdin"
+    set +e; "$tmp/plain$exe" sh -c 'exit 7'; code=$?; set -e
+    [ "$code" = 7 ] || fail "bundle ($1): exit code $code"
+    "$tmp/plain$exe" --cslinux --verify >/dev/null || fail "bundle ($1): --verify"
+  }
+  check_plain made
+  trace=$(CSLINUX_CACHE="$tmp/empty-cache" "$tmp/plain$exe")
+  [ "$trace" = "the image" ] && [ ! -e "$tmp/empty-cache/templates" ] || fail "bundle: it made a template where it carries one"
+  mkdir -p "$tmp/run/shared"
+  if (cd "$tmp/run" && "$app" true </dev/null 2>/dev/null); then fail "bundle: it took a host directory unasked"; fi
+  echo from-host > "$tmp/run/shared/f"
+  for i in 1 2; do
+    out=$(cd "$tmp/run" && CSLINUX_CACHE="$tmp/cache" FROM_HOST=yes "$app" --cslinux --allow-access -- sh -c 'cat /shared/f; echo "$BAKED $FROM_HOST"; echo x >> /data/n; wc -l < /data/n')
+    [ "$out" = "$(printf 'from-host\n1 yes\n%s' "$i")" ] || fail "bundle: volumes and variables ($i): got '$out'"
+  done
+  out=$(cd "$tmp/run" && CSLINUX_CACHE="$tmp/cache" "$app" --cslinux --allow-access -e BAKED=2 -m 300 -- sh -c 'echo "$BAKED"; echo --cslinux')
+  [ "$out" = "$(printf '2\n--cslinux')" ] || fail "bundle: --cslinux options: got '$out'"
+  out=$("$tmp/plain$exe" --cslinux --licenses)
+  case "$out" in *"GNU GENERAL PUBLIC LICENSE"*) ;; *) fail "bundle: --licenses" ;; esac
+  if [ "$(uname -s)" = Darwin ] && codesign -d "$bin" 2>/dev/null; then
+    codesign --verify --strict --verbose=4 "$tmp/plain" || fail "bundle: its signature"
+    want=$(codesign -d --entitlements - --xml "$bin" 2>/dev/null || true)
+    [ "$(codesign -d --entitlements - --xml "$tmp/plain" 2>/dev/null || true)" = "$want" ] || fail "bundle: its entitlements"
+  fi
+  if [ "$(uname -s)" = Darwin ]; then
+    # Signed by codesign afterwards, as with a certificate.
+    codesign --force --sign - "$tmp/plain" || fail "bundle: codesign"
+    codesign --verify --strict "$tmp/plain" || fail "bundle: codesign's signature"
+    check_plain signed
+  fi
+else
+  case "$err" in *"not a native executable"*) echo "smoke-test: bundle check skipped (not a native executable)" ;; *) fail "bundle: $err" ;; esac
+fi
+
 echo "smoke-test: ok"

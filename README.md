@@ -42,7 +42,10 @@ no JIT.
   program is granted from C#: network rules are judged on the host for
   each connection, a name resolves only when a rule allows it, a host
   directory cannot be left through `..` or a symbolic link, and the
-  guest's memory lies in a guarded reservation of its own.
+  guest's memory lies in a guarded reservation of its own. The guest
+  kernel is the isolation boundary and a JIT verifier bug could reach the
+  host; see the [threat model](docs/speed.md#threat-model-of-the-block-jit)
+  for what the sandbox does and does not promise against untrusted guests.
 - **Fast to start.** 0.1 s from start to a ready shell with ahead-of-time
   compilation, about 4 ms for one `ExecAsync`; a snapshot of a machine
   just booted is taken in about 30 ms and restores any number of times.
@@ -223,7 +226,8 @@ binary (NativeAOT) in an archive with the licenses and notices of what
 it carries ([THIRD-PARTY.md](THIRD-PARTY.md)); or
 `dotnet tool install -g CsLinux.Cli`, the same native binary as a .NET
 tool. `cslinux version` tells which it is. Nightly builds, attestations
-and every option are in [docs/cli.md](docs/cli.md); [docs/usage.md](docs/usage.md)
+and every option are in [docs/cli.md](docs/cli.md), `cslinux bundle` (an image as
+one executable) in [docs/bundles.md](docs/bundles.md); [docs/usage.md](docs/usage.md)
 shows the common commands with clips of what they print.
 
 ```sh
@@ -357,7 +361,8 @@ _ = vm.RunAsync();
 var res = await vm.ExecAsync("sh", "-c", "echo hello | upper");
 ```
 
-The guest's end is go-linux's `internal/hostprog/guest` helper,
+The guest's end is go-linux's `internal/hostprog/guest` helper (with
+`scripts/hostprog/first.patch`),
 registered with binfmt_misc. A kill of the process cancels the
 delegate's token.
 

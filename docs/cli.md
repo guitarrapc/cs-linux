@@ -134,10 +134,16 @@ whole Native AOT process.
 ## `cslinux run` and the image cache
 
 `cslinux run [options] IMAGE [ARG...]` takes the options above plus
-`--entrypoint` and `-i`, with 512 MiB by default; Ctrl-C sends the
-image's stop signal, and SIGKILL 10 s later. `cslinux pull IMAGE...`,
+`--entrypoint`, `--as-init` and `-i`, with 512 MiB by default; Ctrl-C
+sends the image's stop signal, and SIGKILL 10 s later. With `--as-init`
+the program is process 1 of the image's root (its PID namespace), which a
+system's own init such as systemd needs; without it an init of cslinux's
+is, and the program is a child of it. `cslinux pull IMAGE...`,
 `cslinux save -o FILE IMAGE`, `cslinux images` and `cslinux rmi IMAGE...`
 work on the image cache.
+`cslinux bundle -o FILE [options] IMAGE` makes one executable of cslinux
+and the image, which runs it with those options: see
+[Bundles](bundles.md).
 
 ### The cache, and images from Docker, Podman and Apple's container
 

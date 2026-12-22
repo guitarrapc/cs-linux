@@ -45,6 +45,10 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="CsLinux.Tests" />
+    <!-- The licenses and notices of what the binary carries: a bundle (`cslinux bundle`) is given
+         away as one file, and prints them (docs/bundles.md). -->
+    <EmbeddedResource Include="../../LICENSE;../../THIRD-PARTY.md" LogicalName="notices/%(Filename)%(Extension)" WithCulture="false" />
+    <EmbeddedResource Include="../../licenses/**/*" LogicalName="notices/licenses/%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
     <!-- The release's version (the tag's, without its v), which the release workflow passes as
          -p:CslinuxVersion=...; `cslinux version` prints it, or "(devel)" without one. -->
     <AssemblyMetadata Include="CslinuxVersion" Value="$(CslinuxVersion)" Condition="'$(CslinuxVersion)' != ''" />
