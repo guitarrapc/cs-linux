@@ -63,8 +63,7 @@ internal sealed unsafe class KvmMachine : IDisposable
     // pool's pages free again, the region's pages in use, and the guest pages mapped writable by host page.
     private ulong _pml5;
     private readonly Stack<ulong> _freeTables = new();
-    private readonly List<ulong> _regionTables = [];
-    private readonly Dictionary<ulong, List<ulong>> _writers = [];
+    private readonly Dictionary<ulong, List<(Space, ulong)>> _writers = [];
     public long RegionFaults { get; private set; }
     public long RegionExits { get; private set; }
     public long Zaps { get; private set; }
@@ -193,19 +192,37 @@ internal sealed unsafe class KvmMachine : IDisposable
 
     private ulong* Table(ulong entry) => (ulong*)(_pool + ((entry & ~0xfffUL & ((1UL << 52) - 1)) - PoolGpa));
 
-    /// <summary>The guest region's entry of the guest page vpn (tables made if make), null if none.</summary>
-    private ulong* RegionPte(ulong vpn, bool make)
+    /// <summary>An address space's tables in the guest region: its PML4 (0: none yet), its table pages, and the guest pages mapped (with their host pages).</summary>
+    private sealed class Space
     {
-        ulong* pml5 = (ulong*)(_pool + (_pml5 - PoolGpa));
-        if ((pml5[RegionSlot] & PtePresent) == 0)
+        public ulong Pml4;
+        public readonly List<ulong> Tables = [];
+        public readonly List<(ulong Vpn, ulong Host)> Mapped = [];
+        public long Used;
+    }
+
+    private Space _space = new();
+    private readonly Dictionary<long, Space> _spaces = [];
+    private long _pgd = -1, _switches;
+    private const int MaxSpaces = 64;
+    public long Kept { get; private set; }
+    public long Dropped { get; private set; }
+
+    /// <summary>The guest region's entry of the guest page vpn in the current space (tables made if make), null if none.</summary>
+    private ulong* RegionPte(ulong vpn, bool make) => RegionPte(_space, vpn, make);
+
+    private ulong* RegionPte(Space sp, ulong vpn, bool make)
+    {
+        if (sp.Pml4 == 0)
         {
             if (!make) return null;
             ulong t = AllocTable();
             if (t == 0) return null;
-            _regionTables.Add(t);
-            pml5[RegionSlot] = t | PtePresent | PteWrite;
+            sp.Tables.Add(t);
+            sp.Pml4 = t;
+            if (sp == _space) ((ulong*)(_pool + (_pml5 - PoolGpa)))[RegionSlot] = t | PtePresent | PteWrite;
         }
-        ulong* table = Table(pml5[RegionSlot]);
+        ulong* table = Table(sp.Pml4);
         ulong va = vpn << 12;
         for (int level = 3; level > 0; level--)
         {
@@ -215,7 +232,7 @@ internal sealed unsafe class KvmMachine : IDisposable
                 if (!make) return null;
                 ulong t = AllocTable();
                 if (t == 0) return null;
-                _regionTables.Add(t);
+                sp.Tables.Add(t);
                 table[i] = t | PtePresent | PteWrite;
             }
             table = Table(table[i]);
@@ -231,22 +248,23 @@ internal sealed unsafe class KvmMachine : IDisposable
         ulong* pte = RegionPte(vpn, true);
         if (pte == null)
         {
-            // The pool is full: all of the region goes, and its pages come again as they are used.
-            ZapAll();
+            // The pool is full: every space's tables go, and their pages come again as they are used.
+            ZapEvery();
             pte = RegionPte(vpn, true);
             if (pte == null) return false;
         }
+        if (*pte == 0) _space.Mapped.Add((vpn, host & ~0xfffUL));
         *pte = gpa | PtePresent | (write ? PteWrite : 0);
         if (write)
         {
             ulong page = host & ~0xfffUL;
             if (!_writers.TryGetValue(page, out var list)) _writers[page] = list = [];
-            list.Add(vpn);
+            list.Add((_space, vpn));
         }
         return true;
     }
 
-    /// <summary>The guest region forgets guest page vpn (a flush of its mapping).</summary>
+    /// <summary>The guest region forgets guest page vpn in the current space (a flush of its mapping; other spaces are checked when they come back).</summary>
     public void Unmap(ulong vpn)
     {
         if (!Region) return;
@@ -256,27 +274,109 @@ internal sealed unsafe class KvmMachine : IDisposable
         _mail[MFlush / 8] = 1;
     }
 
-    /// <summary>The guest pages mapped writable to the host's page lose their write permission (it now holds translated code).</summary>
+    /// <summary>The guest pages mapped writable to the host's page, in any space, lose their write permission (it now holds translated code).</summary>
     public void Unwrite(ulong host)
     {
         if (!_writers.Remove(host & ~0xfffUL, out var list)) return;
-        foreach (ulong vpn in list)
+        foreach (var (sp, vpn) in list)
         {
-            ulong* pte = RegionPte(vpn, false);
+            ulong* pte = RegionPte(sp, vpn, false);
             if (pte != null) *pte &= ~PteWrite;
         }
         _mail[MFlush / 8] = 1;
     }
 
-    /// <summary>The guest region forgets every guest page (a flush of all).</summary>
+    /// <summary>
+    /// The guest's address space is now pgd's (kw_set_pgd): its tables come back if the region still
+    /// has them, each page checked again (keep: the host page the guest's tables now give it, for a
+    /// write or a read, 0 if none), so that only what a fresh walk would give stays.
+    /// </summary>
+    public void Switch(long pgd, Func<ulong, bool, nint> keep)
+    {
+        if (!Region || pgd == _pgd) return;
+        _switches++;
+        if (_pgd >= 0 && _space.Pml4 != 0) _spaces[_pgd] = _space;
+        _space.Used = _switches;
+        _pgd = pgd;
+        if (_spaces.Remove(pgd, out var back))
+        {
+            _space = back;
+            Check(back, keep);
+        }
+        else
+        {
+            _space = new Space();
+            if (_spaces.Count >= MaxSpaces)
+            {
+                long oldest = -1, at = long.MaxValue;
+                foreach (var (k, sp) in _spaces) if (sp.Used < at) (oldest, at) = (k, sp.Used);
+                Free(_spaces[oldest]);
+                _spaces.Remove(oldest);
+            }
+        }
+        ((ulong*)(_pool + (_pml5 - PoolGpa)))[RegionSlot] = _space.Pml4 == 0 ? 0 : _space.Pml4 | PtePresent | PteWrite;
+        _mail[MFlush / 8] = 1;
+    }
+
+    /// <summary>A space back: each page it maps kept as the guest's tables now give it, read only if only a read may, else dropped.</summary>
+    private void Check(Space sp, Func<ulong, bool, nint> keep)
+    {
+        var mapped = sp.Mapped;
+        int n = 0;
+        for (int i = 0; i < mapped.Count; i++)
+        {
+            var (vpn, host) = mapped[i];
+            ulong* pte = RegionPte(sp, vpn, false);
+            if (pte == null || *pte == 0) continue;
+            if ((*pte & PteWrite) != 0 && (ulong)keep(vpn << 12, true) == host)
+            {
+                Kept++;
+                mapped[n++] = (vpn, host);
+                continue;
+            }
+            if ((ulong)keep(vpn << 12, false) == host)
+            {
+                Kept++;
+                *pte &= ~PteWrite;
+                mapped[n++] = (vpn, host);
+                continue;
+            }
+            Dropped++;
+            *pte = 0;
+        }
+        mapped.RemoveRange(n, mapped.Count - n);
+    }
+
+    private void Free(Space sp)
+    {
+        // Its writable pages leave the host pages' lists.
+        foreach (var (_, host) in sp.Mapped)
+            if (_writers.TryGetValue(host, out var list))
+            {
+                list.RemoveAll(w => w.Item1 == sp);
+                if (list.Count == 0) _writers.Remove(host);
+            }
+        foreach (ulong t in sp.Tables) _freeTables.Push(t);
+        sp.Tables.Clear();
+        sp.Mapped.Clear();
+        sp.Pml4 = 0;
+    }
+
+    /// <summary>Every space forgets its pages (the pool is full).</summary>
+    private void ZapEvery()
+    {
+        foreach (var sp in _spaces.Values) Free(sp);
+        _spaces.Clear();
+        ZapAll();
+    }
+
+    /// <summary>The current space forgets every guest page (a flush of all; other spaces are checked when they come back).</summary>
     public void ZapAll()
     {
-        if (!Region || _regionTables.Count == 0) return;
+        if (!Region || _space.Pml4 == 0) return;
         Zaps++;
         ((ulong*)(_pool + (_pml5 - PoolGpa)))[RegionSlot] = 0;
-        foreach (ulong t in _regionTables) _freeTables.Push(t);
-        _regionTables.Clear();
-        _writers.Clear();
+        Free(_space);
         _mail[MFlush / 8] = 1;
     }
 
@@ -687,7 +787,7 @@ internal sealed unsafe class KvmMachine : IDisposable
         }
     }
 
-    public string Stats => $"kvm{(_noPause ? "" : " (pause exits)")}{(Region ? $" region faults {RegionFaults} to kwemu {RegionExits} zaps {Zaps}" : "")} runs {Runs} faults {Faults} calls {Calls} (misses {Misses}) wakes {Wakes} halts {Halts} slots {_nextSlot - 1} tables {_poolUsed / 4096}"
+    public string Stats => $"kvm{(_noPause ? "" : " (pause exits)")}{(Region ? $" region faults {RegionFaults} to kwemu {RegionExits} zaps {Zaps} spaces {_spaces.Count + 1} kept {Kept} dropped {Dropped}" : "")} runs {Runs} faults {Faults} calls {Calls} (misses {Misses}) wakes {Wakes} halts {Halts} slots {_nextSlot - 1} tables {_poolUsed / 4096}"
         + $" run {_runTicks * 1000 / Stopwatch.Frequency} ms (host side {_hostTicks * 1000 / Stopwatch.Frequency} ms)";
 
     public void Dispose()

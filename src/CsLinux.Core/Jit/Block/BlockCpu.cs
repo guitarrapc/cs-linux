@@ -997,6 +997,23 @@ internal sealed unsafe partial class BlockCpu
         return e[0] == vpn && e[1] == ((ulong)at & ~0xfffUL) ? (nint)e[1] : 0;
     }
 
+    /// <summary>
+    /// Whether the guest region may keep a page of a space that comes back (<see cref="KvmMachine.Switch"/>):
+    /// the host address of the page the guest's tables now give va for the access, 0 if none (or a
+    /// write to translated code). A write kept counts as a write entry (<see cref="Protect"/>).
+    /// </summary>
+    private nint RegionKeep(ulong va, bool write)
+    {
+        if (!Walk(_cpu, va, write ? AccWrite : AccRead, out ulong lin)) return 0;
+        if (write)
+        {
+            if (_pages.ContainsKey(lin)) return 0;
+            ulong n = lin / PageSize;
+            _wrote[n / 64] |= 1UL << (int)(n % 64);
+        }
+        return (nint)((ulong)_base + lin);
+    }
+
     private void SetTlb(ulong vpn, ulong page, bool write)
     {
         int set = (int)(vpn & (L.TlbSets - 1)), h = write ? 16 : 0;
@@ -1036,7 +1053,6 @@ internal sealed unsafe partial class BlockCpu
 
     private void ClearTlb()
     {
-        _kvm?.ZapAll();
         for (int i = 0; i < L.TlbSets; i++) ClearSet(i);
         _filled.Clear();
         Array.Clear(_filledBits);
@@ -1149,6 +1165,12 @@ internal sealed unsafe partial class BlockCpu
         _opsFlushes++;
         _hitGen++;
         ClearFilled();
+        // The machine's guest region: a space's own tables, checked when it comes back; a flush of all empties this one's.
+        if (_kvm != null)
+        {
+            if (pgd >= 0) _kvm.Switch(pgd, RegionKeep);
+            else _kvm.ZapAll();
+        }
         Unlink("all");
         _flushes++;
         if (s_restore && _shared == null)

@@ -64,6 +64,5 @@ jobs:
             echo "== $* wall $(echo "$e - $s" | bc) $(grep -c 'Hello, World' out.txt) hello"; grep -E "^cpu|^bbjit: x64 code|^bbjit: (no 5|kvm)" trace.txt | tail -3 | sed 's/.*translated/translated/'; }
           for r in 1 2 3; do
             run X=off
-            run CSLINUX_BBJIT_KVM=1
             run CSLINUX_BBJIT_KVM=2
           done

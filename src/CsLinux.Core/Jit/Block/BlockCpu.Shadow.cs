@@ -167,7 +167,6 @@ internal sealed unsafe partial class BlockCpu
             ClearTlb();
             return;
         }
-        _kvm?.ZapAll();
         foreach (ushort i in _filled)
         {
             ClearSet(i);
@@ -234,6 +233,7 @@ internal sealed unsafe partial class BlockCpu
         long lim = (long)Math.Min(left, (ulong)MaxRun);
         // Each page's first access misses, and is copied before it is made (Fill).
         ClearFilled();
+        _kvm?.ZapAll();
         _snaps = [];
         Budget = lim;
         ulong next;
