@@ -493,10 +493,21 @@ internal sealed unsafe partial class HostDirFs
     private void AtRemove(string path, bool dir)
     {
         int dirfd = Parent(path, out var name);
-        int r;
-        try { fixed (byte* n = Z(name)) r = unlinkat(dirfd, n, dir ? AT_REMOVEDIR : 0); }
+        int r, err = 0;
+        try
+        {
+            fixed (byte* n = Z(name)) r = unlinkat(dirfd, n, dir ? AT_REMOVEDIR : 0);
+            if (r < 0)
+            {
+                err = UnixErrno(); // before StatName below, or Release's close, overwrites it
+                // Removing a directory without AT_REMOVEDIR is EISDIR on Linux and the P9 contract, but
+                // EPERM on macOS. Translate by the target's type while the descriptor is still open.
+                if (s_mac && !dir && err == 1 && StatName(dirfd, name, out var st) && st.Type == P9FileType.Dir)
+                    err = 21; // EISDIR
+            }
+        }
         finally { Release(dirfd); }
-        if (r < 0) throw Fail();
+        if (r < 0) throw P9Of(err).Ex();
     }
 
     private void AtRename(string from, string to)
