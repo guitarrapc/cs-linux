@@ -207,7 +207,11 @@ public sealed unsafe partial class Machine : IDisposable
             else if (smp) _smpHv = _smp!.InstallHv(0, _config.Jit == GuestJit.BasicBlock);
             else _hv = CsLinux.Jit.Hv.HvCpu.Install(this);
         }
-        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !smp && !_config.Deterministic) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this);
+        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !_config.Deterministic)
+        {
+            if (!smp) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this);
+            else if (_smp!.InstallDirect()) _direct = _smp.Direct;
+        }
         if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv && _direct == null)
         {
             if (smp) _smp!.InstallBlocks(0);
@@ -281,6 +285,8 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>What runs the guest's code in host processes (CSLINUX_DIRECT=1), or null.</summary>
     internal CsLinux.Jit.Direct.DirectCpu? Direct => _direct;
+    /// <summary>Those of the guest CPUs that have started, one each.</summary>
+    internal IEnumerable<CsLinux.Jit.Direct.DirectCpu> Directs => _smp != null ? _smp.Directs : _direct != null ? [_direct] : [];
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;
@@ -522,6 +528,7 @@ public sealed unsafe partial class Machine : IDisposable
         {
             _blocks?.Free();
             _hv?.Free();
+            _smp?.FreeDirect();
             _direct?.Free();
             _smp?.FreeHv();
             _smp?.FreeBlocks();
