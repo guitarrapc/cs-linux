@@ -554,9 +554,9 @@ internal sealed unsafe partial class EngineProcess : IDisposable
                 using var r = EngineWire.Reader(body);
                 ulong monotonic = r.ReadUInt64();
                 var balloon = EngineWire.ReadBalloon(r);
-                var (ready, cid, maxPacket) = _machine.Vsock.Announced();
+                var (ready, cid, maxPacket, nextPort) = _machine.Vsock.Announced();
                 var s = new MachineSnapshot(MachineSnapshot.KernelDigestFor(_machine.Cpus), _machine.SandboxMemoryBytes, runs, monotonic,
-                    new MachineSnapshot.VsockState(ready, cid, maxPacket), _machine.Net is not null, null, [], [], false, _machine.Cpus, balloon);
+                    new MachineSnapshot.VsockState(ready, cid, maxPacket, nextPort), _machine.Net is not null, null, [], [], false, _machine.Cpus, balloon);
                 s.Validate();
                 Interlocked.Exchange(ref _snapshot, null)?.TrySetResult(s);
                 break;

@@ -291,10 +291,9 @@ internal sealed class Container(DockerEngine engine, string id, string name, Cre
     }
 
     /// <summary>
-    /// A start of the container after the one at <paramref name="since"/>: true once one started,
-    /// false when it failed, or the container was removed without one. <paramref name="next"/> is
-    /// <see cref="Next"/>'s task, read together with <paramref name="since"/>: a start that fails
-    /// meanwhile leaves nothing else to tell it by.
+    /// A start of the container after the one at <paramref name="since"/>: true once one started, false when
+    /// it failed or the container was removed without one. <paramref name="next"/> is <see cref="Next"/>'s
+    /// task as it was with that start: a start that failed since then has replaced it.
     /// </summary>
     public async Task<bool> WaitStartAsync(DateTimeOffset since, Task next)
     {
@@ -727,7 +726,6 @@ public sealed partial class DockerEngine
         {
             stdin = c.Input;
             running = c.State == "running";
-            // Before the answer, which a client takes for the attach being in place (and may then start the container).
             started = c.Started;
             next = c.Next.Task;
             from = c.Out.Position;

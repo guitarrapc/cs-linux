@@ -45,6 +45,8 @@ public sealed partial class Machine
         string? no = c.Display is not null ? nameof(c.Display) : c.Sound ? nameof(c.Sound) : c.Shm ? nameof(c.Shm) : c.Wayland ? nameof(c.Wayland)
             : c.Gpu ? nameof(c.Gpu) : c.Hypervisor ? nameof(c.Hypervisor) : deterministic ? nameof(c.Deterministic) : null;
         if (no is not null) throw new ArgumentException($"MachineConfig.{no} does not work with MachineSandbox.Process");
+        // It runs the guest's code in host processes, which the engine's process may not start.
+        if (CsLinux.Jit.Direct.DirectCpu.Enabled) throw new ArgumentException("CSLINUX_DIRECT does not work with MachineSandbox.Process");
     }
 
     // ------------------------------------------------------------------ in the engine's process

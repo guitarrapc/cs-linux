@@ -86,4 +86,8 @@
       <EmbeddedResource Include="@(CompressedAsset->'$(IntermediateOutputPath)assets/%(Filename)%(Extension).deflate')" LogicalName="%(CompressedAsset.LogicalName)" WithCulture="false" Type="Non-Resx" />
     </ItemGroup>
   </Target>
+  <!-- Experiment (CSLINUX_DIRECT): the process that runs guest code on arm64 Linux, built by scripts/build-direct-stub.sh. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Jit/Direct/stub.elf" LogicalName="CsLinux.direct-stub" />
+  </ItemGroup>
 </Project>

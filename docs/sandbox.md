@@ -79,8 +79,9 @@ says why. It never runs without the wall instead.
 ## What it does not work with
 
 `Display`, `Sound`, `Gpu`, `Shm`, `Wayland` (their host side reads the
-guest's memory in place), `Hypervisor` and `Deterministic`. A
-machine that asks for one of these with `Sandbox` throws an `ArgumentException`.
+guest's memory in place), `Hypervisor`, `Deterministic` and
+`CSLINUX_DIRECT=1`. A machine that asks for one of these with `Sandbox`
+throws an `ArgumentException`.
 
 ## In your own program
 

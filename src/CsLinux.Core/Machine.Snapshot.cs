@@ -121,9 +121,9 @@ public sealed partial class Machine
             count++;
         }
         Flush();
-        var (ready, cid, maxPacket) = _vsock.Announced();
+        var (ready, cid, maxPacket, nextPort) = _vsock.Announced();
         request.TrySetResult(new MachineSnapshot(Port is null ? MachineSnapshot.KernelDigestFor(Cpus) : "", size, runs, MonotonicNs,
-            new MachineSnapshot.VsockState(ready, cid, maxPacket), HasNetwork, null, [], [], false, Cpus, SaveBalloon()));
+            new MachineSnapshot.VsockState(ready, cid, maxPacket, nextPort), HasNetwork, null, [], [], false, Cpus, SaveBalloon()));
         return 0;
     }
 
@@ -167,6 +167,7 @@ public sealed partial class Machine
         else foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
         // Interrupts raised for the saved kernel are gone with their host.
         *(int*)(_memory.Base + _irqWord) = 0;
+        _vsock.ContinuePorts(s.Vsock.NextPort);
         if (s.Vsock.Ready) _vsock.GuestReady(s.Vsock.GuestCid, s.Vsock.MaxPacket);
         _clockOffsetNs = s.MonotonicNs;
         RestoreBalloon(s);

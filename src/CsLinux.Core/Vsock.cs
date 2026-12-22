@@ -50,10 +50,20 @@ internal sealed class VsockHost(Action<byte[]> deliver)
 
     internal Action<byte[]> Deliver => deliver;
 
-    /// <summary>What the kernel's driver announced at its start, for a snapshot.</summary>
-    public (bool Ready, ulong GuestCid, int MaxPacket) Announced()
+    /// <summary>What the kernel's driver announced at its start, and the port the host connects from next, for a snapshot.</summary>
+    public (bool Ready, ulong GuestCid, int MaxPacket, uint NextPort) Announced()
     {
-        lock (_lock) return (_ready.Task.IsCompleted && !_closed, _guestCid, _maxPayload + HeaderSize);
+        lock (_lock) return (_ready.Task.IsCompleted && !_closed, _guestCid, _maxPayload + HeaderSize, _nextPort);
+    }
+
+    /// <summary>
+    /// Has a restored machine's host connect from the port the saved one's would have: the guest may still
+    /// hold connections of the saved machine, and what it then sends as it closes them must not reach a new
+    /// connection of the same ports. 0 (a snapshot that does not say) leaves the first port.
+    /// </summary>
+    public void ContinuePorts(uint next)
+    {
+        lock (_lock) _nextPort = Math.Max(next, FirstHostPort);
     }
 
     /// <summary>Records what the kernel's driver announced at its start.</summary>
@@ -246,8 +256,6 @@ public sealed class VsockConnection : Stream
     private bool _connected;
     /// <summary>Wakes async readers and writers, as Monitor.PulseAll wakes the others.</summary>
     private AsyncSignal _changed;
-    /// <summary>Resets a closed connection whose guest does not answer; stopped once it is over, so that it does not hold the machine.</summary>
-    private Timer? _closing;
 
     // Receiving: what the guest sent and Read has not taken.
     private readonly Queue<byte[]> _rx = new();
@@ -258,6 +266,8 @@ public sealed class VsockConnection : Stream
     // Sending: the guest's credit.
     private uint _txCnt, _peerBufAlloc, _peerFwdCnt;
     private bool _peerRecvDone, _sendDone, _closed;
+    /// <summary>Runs from a full shutdown until the guest answers it.</summary>
+    private Timer? _unanswered;
 
     internal VsockConnection(VsockHost host, uint hostPort, uint guestPort, ulong guestCid, int maxPayload, bool connected, uint bufAlloc, uint fwdCnt)
     {
@@ -310,7 +320,7 @@ public sealed class VsockConnection : Stream
     private void FailLocked(Exception e)
     {
         _error ??= e;
-        _closing?.Dispose();
+        _unanswered?.Dispose();
         if (!_connected)
         {
             _connected = true;
@@ -536,17 +546,22 @@ public sealed class VsockConnection : Stream
         {
             if (_closed) return;
             _closed = true;
-            if (_error is null) Send(VsockHost.OpShutdown, VsockHost.ShutdownReceive | VsockHost.ShutdownSend, []);
             alive = _error is null;
-            // The guest answers a full shutdown with a reset; one that does not is reset in time.
-            if (alive) _closing = new Timer(static c => ((VsockConnection)c!).CloseTimedOut(), this, VsockHost.CloseTimeout, Timeout.InfiniteTimeSpan);
+            if (alive)
+            {
+                // The guest answers a full shutdown with a reset; one that does not is reset by the timer.
+                // FailLocked ends the timer: left to run out, it would keep a disposed machine in memory.
+                _unanswered = new Timer(static c => ((VsockConnection)c!).Unanswered(), this, VsockHost.CloseTimeout, Timeout.InfiniteTimeSpan);
+                Send(VsockHost.OpShutdown, VsockHost.ShutdownReceive | VsockHost.ShutdownSend, []);
+            }
             Monitor.PulseAll(_lock);
             _changed.Set();
         }
         if (!alive) _host.Forget(this);
     }
 
-    private void CloseTimedOut()
+    /// <summary>The guest did not answer a full shutdown in time.</summary>
+    private void Unanswered()
     {
         lock (_lock)
         {

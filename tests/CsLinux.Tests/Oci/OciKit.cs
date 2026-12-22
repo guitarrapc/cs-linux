@@ -217,7 +217,7 @@ internal static class OciKit
 internal sealed class TestRegistry : IDisposable
 {
     private const string Token = "a-token";
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     public string Host { get; }
 
     /// <summary>The manifests by tag ("repository:tag"), everything by digest.</summary>
@@ -231,13 +231,7 @@ internal sealed class TestRegistry : IDisposable
 
     public TestRegistry()
     {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        Host = $"127.0.0.1:{port}";
-        _listener.Prefixes.Add($"http://{Host}/");
-        _listener.Start();
+        (_listener, Host) = TestHttp.Listen();
         _ = Task.Run(ServeAsync);
     }
 
@@ -399,18 +393,34 @@ public abstract class OciTestBase : IDisposable
 /// <summary>An HTTP server on 127.0.0.1 that answers every request with a handler (Go's httptest.Server).</summary>
 internal sealed class TestHttp : IDisposable
 {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     public string Host { get; }
+
+    /// <summary>Listens on a free port of 127.0.0.1. HttpListener cannot pick one itself, and one found free may be taken before it listens there.</summary>
+    public static (HttpListener Listener, string Host) Listen()
+    {
+        for (int tries = 0; ; tries++)
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            string host = $"127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}";
+            probe.Stop();
+            var listener = new HttpListener();
+            listener.Prefixes.Add($"http://{host}/");
+            try
+            {
+                listener.Start();
+                return (listener, host);
+            }
+            catch (HttpListenerException) when (tries < 10)
+            {
+            }
+        }
+    }
 
     public TestHttp(Action<HttpListenerContext> handle)
     {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        Host = $"127.0.0.1:{port}";
-        _listener.Prefixes.Add($"http://{Host}/");
-        _listener.Start();
+        (_listener, Host) = Listen();
         _ = Task.Run(async () =>
         {
             while (true)

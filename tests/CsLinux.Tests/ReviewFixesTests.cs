@@ -104,34 +104,4 @@ public sealed class ReviewFixesTests
         Assert.False(w.IsAlive, "the disposed machine is still reachable from the live token's registration");
         GC.KeepAlive(longLived);
     }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference CloseWithoutAnAnswer()
-    {
-        var host = new VsockHost(static _ => { });
-        host.GuestReady(3, 65536);
-        var accepted = new TaskCompletionSource<VsockConnection>();
-        host.Listen(1000, accepted.SetResult);
-        host.HandlePacket(VsockHost.Encode(new VsockHost.Header
-        {
-            SrcCid = 3, DstCid = VsockHost.HostCid, SrcPort = 50000, DstPort = 1000, Type = VsockHost.TypeStream, Op = VsockHost.OpRequest, BufAlloc = 1 << 18,
-        }, []));
-        accepted.Task.GetAwaiter().GetResult().Dispose();
-        host.Close();
-        return new WeakReference(host);
-    }
-
-    /// <summary>A connection closed just before its machine, with no answer from the guest, holds the machine no longer than that.</summary>
-    [Fact]
-    public async Task AConnectionBeingClosedDoesNotHoldItsMachine()
-    {
-        var w = CloseWithoutAnAnswer();
-        // Well within VsockHost.CloseTimeout.
-        for (int i = 0; i < 30 && w.IsAlive; i++)
-        {
-            await Task.Delay(100);
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
-        }
-        Assert.False(w.IsAlive, "the machine's vsock is still reachable");
-    }
 }

@@ -110,7 +110,7 @@ namespace CsLinux.Sandbox
             if (!r.ReadBoolean()) return new Machine(config);
 
             ulong monotonic = r.ReadUInt64();
-            var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32());
+            var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32(), 0);
             var balloon = EngineWire.ReadBalloon(r);
             MachineSnapshot Snapshot(IReadOnlyList<MachineSnapshot.PageRun> pages, MachineSnapshot.StoredMemory? file) =>
                 new("", bytes, pages, monotonic, vsock, port.HasNetwork, null, [], [], false, config.Cpus, balloon) { Stored = file };
