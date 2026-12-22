@@ -129,6 +129,10 @@ whole command, best of three (node: of two) (Dec 21):
 | `seq 1000000 \| gzip \| gunzip` | 17.6 s | 8.6 s | 23.4 s |
 | node: 300k objects to JSON and back | 11.5 s | 7.8 s | 13.6 s |
 
+Large programs that run most of their code only a few times gain little:
+`dotnet new console` in the .NET SDK image takes about as long with either
+interpreter (95 s and 93 s), since most of its time goes to making forms.
+
 The NativeAOT binary is compiled with a profile of the CLI running shell
 commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
 process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`
