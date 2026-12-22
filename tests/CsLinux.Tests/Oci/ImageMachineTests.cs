@@ -3,6 +3,7 @@ using CsLinux.Oci;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
 using Xunit;
 using static CsLinux.Tests.Oci.OciKit;
 
@@ -328,6 +329,23 @@ public sealed class ImageMachineTests : OciTestBase
         var vm = Boot(TestImageLoaded(), new MachineConfig { Network = { Join = new MachineNetwork(), Name = "web-1" } });
         // The image's programs see the name, and find the machine by it without asking a name server.
         Assert.Equal("web-1\nweb-1\n127.0.0.1\n", await Sh(vm, "cat /proc/sys/kernel/hostname /etc/hostname; while read address name; do [ $name != web-1 ] || echo $address; done < /etc/hosts"));
+    }
+
+    [Fact]
+    public async Task ImageWhoseEtcIsALink()
+    {
+        // Android's: an absolute link, to be followed within the image's root.
+        var image = Build(Config(section: new JsonObject { ["Env"] = new JsonArray("PATH=/bin") }), Layer(
+        [
+            .. Tools(),
+            File("system/etc/hosts", "127.0.0.1 localhost\n"),
+            Symlink("etc", "/system/etc"),
+        ]));
+        var vm = Boot(Load(LayoutOf(Dir, image), NewOptions()), new MachineConfig { Network = { Join = new MachineNetwork(), Name = "web-1" } });
+        Assert.Equal("/system/etc\nweb-1\n127.0.0.1 localhost\n127.0.0.1 web-1\n", await Sh(vm, "readlink /etc; cat /system/etc/hostname /system/etc/hosts"));
+        // Nothing was written through the link into the base system.
+        var r = await vm.ExecAsync(new GuestCommand("sh", "-c", "[ ! -e /system ] && echo absent") { User = "root", Scope = GuestScope.System }, Deadline());
+        Assert.Equal("absent\n", r.Stdout);
     }
 
     [Theory]
