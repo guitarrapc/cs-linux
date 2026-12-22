@@ -54,7 +54,7 @@ internal sealed class BundleRequest
         static string MiB(long n) => (n / (1024.0 * 1024)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " MiB";
         long total = new FileInfo(Output!).Length;
         Console.WriteLine($"{Output}: {MiB(total)} (image {MiB(manifest.ImageFile.Length)}{(manifest.Template is { } t ? $", boot template {MiB(t.Length)}" : "")})");
-        foreach (var m in config.Mounts) Console.WriteLine($"  mounts the host's {m.HostPath} at {m.GuestPath}{(m.ReadOnly ? " (read-only)" : "")}");
+        foreach (var m in config.Mounts) Console.WriteLine($"  asks to mount the host's {m.HostPath} at {m.GuestPath}{(m.ReadOnly ? " (read-only)" : "")}");
         foreach (var line in Notes(image.Config, config)) Console.WriteLine("  " + line);
     }
 
@@ -106,6 +106,8 @@ internal sealed class BundleRun(BundleFile file)
         -v, -e, -w, -u, --allow, --jit, --hypervisor, ... (docs/bundles.md and docs/cli.md of
         https://github.com/guitarrapc/cs-linux).
 
+              --allow-access  let the bundle use what it asks for of this computer (host
+                          directories, variables, the network) without a question
               --info      what the bundle holds, and the options it was made with
               --licenses  the licenses of cslinux and of the Linux kernel in it
               --verify    check the bundle's contents against its digests
@@ -261,6 +263,13 @@ internal sealed class BundleRun(BundleFile file)
         if (!running) return new Mount(source, parts[0], readOnly);
         if (!Directory.Exists(host)) throw new ArgumentException($"--volume: {source} is not a directory");
         return new Mount(Path.GetFullPath(host), parts[0], readOnly);
+    }
+
+    /// <summary>The variables of this process that the bundle's own entries (before <paramref name="own"/>) pass on.</summary>
+    internal static IEnumerable<string> HostVariables(List<string> env, int own)
+    {
+        var given = env.Skip(own).Select(e => e.Split('=')[0]).ToHashSet(StringComparer.Ordinal);
+        return env.Take(own).Where(e => !e.Contains('=') && !given.Contains(e) && Environment.GetEnvironmentVariable(e) is not null).Distinct();
     }
 
     /// <summary>

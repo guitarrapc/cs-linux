@@ -240,7 +240,8 @@ MachineSnapshot? restore = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 bool displayWait = false;
 // In a bundle: how many of each were the bundle's own options, which the run's take the place of.
-(int Publish, int Env, int Mounts, int Volumes)? bundled = null;
+(int Publish, int Env, int Mounts, int Volumes, int Allow, bool Private, bool Listen)? bundled = null;
+bool accessGiven = false;
 try
 {
     if (runMode) config.MemoryBytes = 512UL << 20;
@@ -265,12 +266,19 @@ try
         }
         if (bundle != null)
         {
-            if (i >= bundle.OwnOptions) bundled ??= (publish.Count, env.Count, config.Mounts.Count, config.Volumes.Count);
+            if (i >= bundle.OwnOptions) bundled ??= (publish.Count, env.Count, config.Mounts.Count, config.Volumes.Count, allow.Count, allowPrivate, !System.Net.IPAddress.IsLoopback(displayListen.Address));
             if (i == bundle.ImageAt)
             {
                 config.Image = bundle.File.OpenImage();
                 runArgs = args[(i + 1)..];
                 break;
+            }
+            if (args[i] == BundleAccess.Option)
+            {
+                // The run's to say, never the bundle's.
+                if (i < bundle.OwnOptions) throw new ArgumentException($"the bundle is damaged: it carries {BundleAccess.Option}");
+                accessGiven = true;
+                continue;
             }
             if (!args[i].StartsWith('-') || args[i] is "-c" or "--command" or "--image" or "--distro")
                 throw new ArgumentException($"{BundleRun.Word}: {args[i]} is no option of a bundle (the program's arguments go after --)");
@@ -348,11 +356,16 @@ try
     if (bundle != null && bundled is { } was)
     {
         // An option of the run's replaces the bundle's for the same guest port, path or variable.
+        int ownPorts = publish.Count - was.Publish, ownMounts = config.Mounts.Count - was.Mounts, ownVolumes = config.Volumes.Count - was.Volumes;
         for (int i = was.Publish - 1; i >= 0; i--)
             if (publish.Skip(was.Publish).Any(p => p.Network == publish[i].Network && p.Guest == publish[i].Guest)) publish.RemoveAt(i);
         var paths = config.Mounts.Skip(was.Mounts).Select(m => m.GuestPath).Concat(config.Volumes.Skip(was.Volumes).Select(v => v.GuestPath)).ToHashSet();
         for (int i = was.Mounts - 1; i >= 0; i--) if (paths.Contains(config.Mounts[i].GuestPath)) config.Mounts.RemoveAt(i);
         for (int i = was.Volumes - 1; i >= 0; i--) if (paths.Contains(config.Volumes[i].GuestPath)) config.Volumes.RemoveAt(i);
+        // What is left of the bundle's own that reaches the host is asked about before any of it is used.
+        BundleAccess.Require(bundle, accessGiven, BundleAccess.List(bundle,
+            config.Mounts.SkipLast(ownMounts), config.Volumes.SkipLast(ownVolumes), BundleRun.HostVariables(env, was.Env),
+            allow.Take(was.Allow), was.Private, publish.SkipLast(ownPorts).Select(p => p.Host).Concat(was.Listen && config.Display != null ? [displayListen] : [])));
         env = BundleRun.Environ(env, was.Env);
         // A terminal when there is one, as programs look for themselves.
         tty |= !Console.IsInputRedirected && !Console.IsOutputRedirected;

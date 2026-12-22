@@ -323,7 +323,7 @@ public sealed class BundleTests : IDisposable
     {
         string file = MakeByCommand("-e", "SHARED=bundle", "-e", "FROM_HOST", "-e", "UNSET_ONE", _cli.TestImage(), "-w", "/tmp");
         Assert.Equal((0, "default arguments\n"), RunBundle(file) is var a ? (a.Code, a.Stdout) : default);
-        var info = Bundle(file, "echo $GREETING $SHARED $FROM_HOST ${UNSET_ONE-none}; pwd; cat; exit 3");
+        var info = Bundle(file, "--cslinux", "--allow-access", "--", "echo $GREETING $SHARED $FROM_HOST ${UNSET_ONE-none}; pwd; cat; exit 3");
         info.Environment["FROM_HOST"] = "yes";
         info.Environment.Remove("UNSET_ONE");
         Assert.Equal((3, "hello bundle yes none\n/tmp\nin\n", ""), CliRun.Run(info, "in\n"));
@@ -364,12 +364,37 @@ public sealed class BundleTests : IDisposable
         Directory.CreateDirectory(Path.Combine(Dir, "keep"));
         File.WriteAllText(Path.Combine(Dir, "shared", "f"), "host\n");
         for (int i = 1; i <= 2; i++)
-            Assert.Equal((0, "host\n" + string.Concat(Enumerable.Repeat("x\n", i))), RunBundle(file, "cat /shared/f; echo x >> /keep/n; cat /keep/n") is var r ? (r.Code, r.Stdout) : default);
+            Assert.Equal((0, "host\n" + string.Concat(Enumerable.Repeat("x\n", i))), RunBundle(file, "--cslinux", "--allow-access", "--", "cat /shared/f; echo x >> /keep/n; cat /keep/n") is var r ? (r.Code, r.Stdout) : default);
         Assert.True(File.Exists(Path.Combine(Dir, "cache", "volumes", "bundles", "tool", "keep.img")));
         // The run's directory in place of the bundle's.
         string other = Directory.CreateDirectory(Path.Combine(Dir, "other")).FullName;
         File.WriteAllText(Path.Combine(other, "f"), "other\n");
         Assert.Equal("other\n", RunBundle(file, "--cslinux", "-v", other + ":/shared", "--", "cat /shared/f").Stdout);
+    }
+
+    [Fact]
+    public void ABundlesAccessToTheHostIsAskedFor()
+    {
+        Directory.CreateDirectory(Path.Combine(Dir, "d"));
+        string file = MakeByCommand("-v", "./d:/d", "-e", "HOST_SECRET", "-e", "NOT_SET", "--allow", "example.com", "-p", "0.0.0.0:0:7000", "-p", "0:7001", "-v", "own:/own", _cli.TestImage());
+        var info = Bundle(file, "echo ran");
+        info.Environment["HOST_SECRET"] = "s3cret";
+        var (code, stdout, stderr) = CliRun.Run(info);
+        Assert.Equal((125, ""), (code, stdout));
+        foreach (var line in new[] { "host directory " + Path.Combine(Dir, "d") + " -> /d (read and write)", "variable HOST_SECRET", "network: example.com", "other computers on 0.0.0.0:0", "--cslinux --allow-access" })
+            Assert.Contains(line, stderr);
+        foreach (var no in new[] { "s3cret", "NOT_SET", "127.0.0.1", "/own" }) Assert.DoesNotContain(no, stderr);
+        // Nothing was made for a run that was refused.
+        Assert.False(Directory.Exists(Path.Combine(Dir, "cache", "volumes")));
+        info.Environment["CSLINUX_BUNDLE_ALLOW_ACCESS"] = "1";
+        Assert.Equal((0, "ran\n"), CliRun.Run(info) is var ok ? (ok.Code, ok.Stdout) : default);
+        // The run's own options are its own doing.
+        string mine = MakeByCommand(_cli.TestImage());
+        Assert.Equal((0, "ran\n"), RunBundle(mine, "--cslinux", "-v", Path.Combine(Dir, "d") + ":/d", "--", "echo ran") is var r ? (r.Code, r.Stdout) : default);
+        // A bundle cannot allow itself.
+        Assert.Equal(2, _cli.Run("", "bundle", "-o", file, "--stub", Write("stub", Elf()), _cli.TestImage(), "--allow-access").Code);
+        string forged = Make(Elf(), "forged", null, "--allow-access", "-v", "./d:/d");
+        Assert.Equal(125, RunBundle(forged, "true").Code);
     }
 
     [Fact]
@@ -451,6 +476,6 @@ public sealed class BundleTests : IDisposable
         string none = Said("-p", "8080:80", "-p", "5353:53/udp", "-v", "d:/var/data", "-v", ".:/work");
         Assert.DoesNotContain("is lost", none);
         Assert.DoesNotContain("not published", none);
-        Assert.Contains("mounts the host's . at /work", none);
+        Assert.Contains("asks to mount the host's . at /work", none);
     }
 }

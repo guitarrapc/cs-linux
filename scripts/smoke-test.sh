@@ -179,12 +179,14 @@ if err=$("$bin" bundle -e BAKED=1 -e FROM_HOST "$tmp/image.tar" -v ./shared:/sha
   check_plain made
   trace=$(CSLINUX_CACHE="$tmp/empty-cache" "$tmp/plain$exe")
   [ "$trace" = "the image" ] && [ ! -e "$tmp/empty-cache/templates" ] || fail "bundle: it made a template where it carries one"
-  mkdir -p "$tmp/run/shared"; echo from-host > "$tmp/run/shared/f"
+  mkdir -p "$tmp/run/shared"
+  if (cd "$tmp/run" && "$app" true </dev/null 2>/dev/null); then fail "bundle: it took a host directory unasked"; fi
+  echo from-host > "$tmp/run/shared/f"
   for i in 1 2; do
-    out=$(cd "$tmp/run" && CSLINUX_CACHE="$tmp/cache" FROM_HOST=yes "$app" sh -c 'cat /shared/f; echo "$BAKED $FROM_HOST"; echo x >> /data/n; wc -l < /data/n')
+    out=$(cd "$tmp/run" && CSLINUX_CACHE="$tmp/cache" FROM_HOST=yes "$app" --cslinux --allow-access -- sh -c 'cat /shared/f; echo "$BAKED $FROM_HOST"; echo x >> /data/n; wc -l < /data/n')
     [ "$out" = "$(printf 'from-host\n1 yes\n%s' "$i")" ] || fail "bundle: volumes and variables ($i): got '$out'"
   done
-  out=$(cd "$tmp/run" && CSLINUX_CACHE="$tmp/cache" "$app" --cslinux -e BAKED=2 -m 300 -- sh -c 'echo "$BAKED"; echo --cslinux')
+  out=$(cd "$tmp/run" && CSLINUX_CACHE="$tmp/cache" "$app" --cslinux --allow-access -e BAKED=2 -m 300 -- sh -c 'echo "$BAKED"; echo --cslinux')
   [ "$out" = "$(printf '2\n--cslinux')" ] || fail "bundle: --cslinux options: got '$out'"
   out=$("$tmp/plain$exe" --cslinux --licenses)
   case "$out" in *"GNU GENERAL PUBLIC LICENSE"*) ;; *) fail "bundle: --licenses" ;; esac

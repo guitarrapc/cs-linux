@@ -46,7 +46,7 @@ The bundle is made of the `cslinux` that makes it, which must be the
 native executable (a release's, or the .NET tool's), not one run by
 `dotnet`.
 
-`cslinux bundle` prints the size, the host directories a run will mount,
+`cslinux bundle` prints the size, the host directories a run will ask to mount,
 the image's ports that no `-p` publishes, and the image's volumes that no
 `-v` keeps.
 
@@ -97,9 +97,34 @@ These are read where the bundle runs, not where it was made:
 | `-e NAME=value` | the value, which anyone can read in the file: not for secrets |
 | `-e NAME` | the variable of who runs it, when it is set |
 
-A host directory must exist when the bundle runs. A bundle mounts its
-host directories without asking: it is a native program, which could read
-them anyway. `--cslinux --info` tells which they are, before a run.
+A host directory must exist when the bundle runs.
+
+### Access to the computer it runs on
+
+Whoever runs a bundle may not have made it, so a run asks before it uses
+what the bundle's own options take of the computer: host directories and
+files (`-v` of a path), host variables (`-e NAME`, when set), the network
+(`--allow`), and ports open to other computers (`-p` with an address other
+than 127.0.0.1).
+
+```
+py asks for access to this computer:
+  host directory /home/me/project -> /work (read and write)
+Allow? [y]es, [a]lways, [N]o:
+```
+
+"Always" is for this bundle and these accesses: in another directory,
+`-v .:/work` is asked about again. The answers are files in
+`bundles-allowed` in the cache directory; delete them to be asked again.
+Without a terminal (a script, a service, a pipe) the bundle does not start
+(exit code 125) unless the run allows it, with `--cslinux --allow-access`
+as the first arguments or `CSLINUX_BUNDLE_ALLOW_ACCESS=1`. Options a run
+gives itself after `--cslinux` are not asked about, nor are the bundle's
+own volumes and ports on 127.0.0.1.
+
+This shows what a bundle will do. It is no protection from a bundle whose
+maker means harm: the file is a native program, so run only files you
+trust.
 
 The program has no network and no published port unless the bundle was
 made with `--allow` and `-p`, or is run with them.
