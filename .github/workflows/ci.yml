@@ -245,6 +245,6 @@ jobs:
       - name: Hunt for the lost terminal tail (real guest, under load)
         env:
           CSLINUX_DRAIN_REPRO: "1"
-          CSLINUX_DRAIN_ITERS: "100000"
           CSLINUX_DRAIN_SECONDS: "2700"
+          CSLINUX_DRAIN_CONCURRENCY: "8"
         run: dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DrainRepro" --logger "console;verbosity=detailed"
