@@ -73,6 +73,8 @@ internal sealed class HttpResponse(Stream connection)
         sb.Append("Api-Version: ").Append(DockerEngine.ApiVersion).Append("\r\nOstype: linux\r\nServer: cs-linux\r\n");
         sb.Append("Date: ").Append(DateTime.UtcNow.ToString("r", CultureInfo.InvariantCulture)).Append("\r\n");
         foreach (var (k, v) in _headers) sb.Append(k).Append(": ").Append(v).Append("\r\n");
+        // Said, or the client sends its next request on a connection about to end.
+        if (Close) sb.Append("Connection: close\r\n");
         if (chunked) sb.Append("Transfer-Encoding: chunked\r\n");
         else if (length is long n) sb.Append(CultureInfo.InvariantCulture, $"Content-Length: {n}\r\n");
         sb.Append("\r\n");

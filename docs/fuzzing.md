@@ -20,13 +20,13 @@ format, run in process:
 | `snapshot` | `MachineSnapshot.Read`: a snapshot file (`--restore`) |
 | `restore` | a snapshot that passes its checks, with any header and memory, restored and run (slow: a machine a run) |
 | `converted` | `OciImage.Read`: a converted image (erofs and its configuration) |
-| `bundle` | a [bundle](bundles.md)'s footer, manifest, image and boot template, and the headers of the executable a bundle is made of (Mach-O, PE) |
 | `layer` | a layer's tar, tar.gz or tar.zst, laid over a root file system and written as erofs |
 | `archive` | `OciImage.Load`: an OCI layout or Docker archive tar; blobs can be renamed to their content's digest, so that changed documents get past the digest checks |
 | `vsock` | packets from the guest's AF_VSOCK driver, with the host's side reading and writing |
 | `p9` | 9P2000.L requests to a host directory share; a directory beside the share, which the share's links point to, must not change |
 | `virtqueue` | rings and descriptors in guest memory that the host follows with raw pointers (VirtioHost, the balloon) |
 | `wire` | what a guest process sends a host program's session (vsock port 1019) |
+| `engine` | what an engine process ([sandbox.md](sandbox.md)) sends the process that has its machine's devices: packets, frames, snapshots, disk requests (Linux) |
 
 A run fails on an exception that is no clean error (a clean error is an
 `IOException` or `InvalidDataException` that says what is wrong with the

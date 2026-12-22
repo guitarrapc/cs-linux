@@ -36,9 +36,10 @@ internal sealed partial class HostDirFs : IP9FileSystem
         if (!info.Exists) throw new DirectoryNotFoundException($"{path}: no such directory");
         _root = RealPath(full);
         if (!Directory.Exists(_root)) throw new DirectoryNotFoundException($"{path}: no such directory");
-        // On Linux every access walks from this descriptor with openat/O_NOFOLLOW (HostDirFs.LinuxAt.cs),
-        // so a component swapped to a symbolic link while the guest runs can never lead out of the share.
-        if (OperatingSystem.IsLinux()) _rootFd = OpenRootFd(_root);
+        // On Linux and macOS every access walks from this descriptor with openat/O_NOFOLLOW
+        // (HostDirFs.UnixAt.cs), so a component swapped to a symbolic link while the guest runs can
+        // never lead out of the share.
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) _rootFd = OpenRootFd(_root);
     }
 
     ~HostDirFs()

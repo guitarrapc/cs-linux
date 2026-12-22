@@ -14,13 +14,13 @@ internal static class Targets
     [
         new SnapshotTarget(),
         new ConvertedImageTarget(),
-        new BundleTarget(),
         new LayerTarget(),
         new ArchiveTarget(),
         new VsockTarget(),
         new P9Target(),
         new VirtqueueTarget(),
         new WireTarget(),
+        new EngineTarget(),
         new RestoreTarget(),
     ];
 

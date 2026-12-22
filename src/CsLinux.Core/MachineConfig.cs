@@ -539,6 +539,28 @@ public sealed class MachineConfig
     /// </summary>
     public bool Va { get; set; }
 
+    /// <summary>
+    /// Runs the machine's engine (the kernel, the CPUs and the guest's memory) in a process of its
+    /// own that the system keeps from files, the network and other processes, so that a guest that
+    /// broke out of the engine would still reach nothing (docs/sandbox.md). The default runs it in
+    /// this process. A machine that cannot have the process fails with
+    /// <see cref="SandboxException"/>; it never runs without it. Not with a display, sound, shared
+    /// memory, GPU, <see cref="Hypervisor"/> or <see cref="Deterministic"/>. CSLINUX_SANDBOX=process
+    /// makes it the default of this process's machines.
+    /// </summary>
+    public MachineSandbox Sandbox { get; set; } = s_sandbox;
+
+    private static readonly MachineSandbox s_sandbox = Environment.GetEnvironmentVariable("CSLINUX_SANDBOX") switch
+    {
+        null or "" or "none" => MachineSandbox.None,
+        "process" => MachineSandbox.Process,
+        // A mistyped wall must not be no wall.
+        var other => throw new ArgumentException($"CSLINUX_SANDBOX is \"{other}\": process or none"),
+    };
+
+    /// <summary>In an engine's process: the way to the machine's process.</summary>
+    internal CsLinux.Sandbox.EnginePort? EnginePort { get; set; }
+
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
 
@@ -563,9 +585,6 @@ public sealed class MachineConfig
     /// null for <c>templates</c> in CSLINUX_CACHE, or in the user's cache directory.
     /// </summary>
     public string? BootTemplateDirectory { get; set; }
-
-    /// <summary>A bundle's own template, which a machine of its kind (<see cref="BootTemplates.Key"/>) starts from.</summary>
-    internal BundledTemplate? BundledTemplate { get; set; }
 
     /// <summary>
     /// How long <see cref="Machine.ExecAsync(GuestCommand, CancellationToken)"/> lets a program
@@ -607,6 +626,3 @@ public enum ExitKind
 
 /// <summary>How a machine's run ended.</summary>
 public sealed record MachineExit(ExitKind Kind, int Code = 0, string? Message = null);
-
-/// <summary>A boot template carried by a bundle: the kind of machine it is of, and how to read it.</summary>
-internal sealed record BundledTemplate(string Key, Func<MachineSnapshot> Open);
