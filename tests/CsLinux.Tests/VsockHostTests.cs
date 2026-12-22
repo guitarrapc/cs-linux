@@ -229,6 +229,23 @@ public class VsockHostTests
         }
     }
 
+    /// <summary>What a restored guest sends as it closes a connection of the saved machine does not reach a new one.</summary>
+    [Fact]
+    public void ARestoredHostDoesNotUseTheSavedConnectionsPorts()
+    {
+        var saved = new Guest();
+        var (_, old) = saved.Dial(7, 100);
+
+        var g = new Guest();
+        g.Host.ContinuePorts(saved.Host.Announced().NextPort);
+        var (conn, req) = g.Dial(7, 100);
+        g.Send(old, H.OpShutdown, H.ShutdownReceive | H.ShutdownSend, 0, 0);
+        g.Expect(H.OpReset);
+        g.Send(req, H.OpReadWrite, 0, 100, 0, "ok"u8.ToArray());
+        var buf = new byte[4];
+        Assert.Equal(2, conn.Read(buf));
+    }
+
     [Fact]
     public void PacketForAnUnknownConnectionIsReset()
     {

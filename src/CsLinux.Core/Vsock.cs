@@ -50,10 +50,20 @@ internal sealed class VsockHost(Action<byte[]> deliver)
 
     internal Action<byte[]> Deliver => deliver;
 
-    /// <summary>What the kernel's driver announced at its start, for a snapshot.</summary>
-    public (bool Ready, ulong GuestCid, int MaxPacket) Announced()
+    /// <summary>What the kernel's driver announced at its start, and the port the host connects from next, for a snapshot.</summary>
+    public (bool Ready, ulong GuestCid, int MaxPacket, uint NextPort) Announced()
     {
-        lock (_lock) return (_ready.Task.IsCompleted && !_closed, _guestCid, _maxPayload + HeaderSize);
+        lock (_lock) return (_ready.Task.IsCompleted && !_closed, _guestCid, _maxPayload + HeaderSize, _nextPort);
+    }
+
+    /// <summary>
+    /// Has a restored machine's host connect from the port the saved one's would have: the guest may still
+    /// hold connections of the saved machine, and what it then sends as it closes them must not reach a new
+    /// connection of the same ports. 0 (a snapshot that does not say) leaves the first port.
+    /// </summary>
+    public void ContinuePorts(uint next)
+    {
+        lock (_lock) _nextPort = Math.Max(next, FirstHostPort);
     }
 
     /// <summary>Records what the kernel's driver announced at its start.</summary>
