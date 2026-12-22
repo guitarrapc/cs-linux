@@ -1266,13 +1266,35 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>Linux: the guard pages (no access) on each side of each view of the arena.</summary>
     private const nuint GuardSize = 64 << 10;
 
+    /// <summary>Linux: the alignment of each view, so that the kernel can map the code with 2 MiB pages.</summary>
+    private const nuint HugeSize = 2 << 20;
+
+    private const int MadvHugepage = 14;
+
+    [DllImport("libc", EntryPoint = "madvise")]
+    private static extern int Madvise(nint addr, nuint length, int advice);
+
     /// <summary>Linux: a view of the memfd's ArenaSize bytes, with <see cref="GuardSize"/> bytes of no access on each side; -1 if refused.</summary>
     private static nint MapGuarded(int prot, int fd)
     {
-        nint r = Mmap(0, ArenaSize + 2 * GuardSize, 0, MapPrivate | LinuxMapAnon | LinuxMapNoReserve, -1, 0);
+        // Reserve room to put the view on a 2 MiB boundary, then give back what lies outside the
+        // guards. Aligned and advised, the view can get 2 MiB pages where the host lets shared
+        // memory have them (transparent_hugepage/shmem_enabled advise or always): fewer iTLB
+        // misses in translated code. Elsewhere the advice does nothing.
+        nuint span = ArenaSize + 2 * GuardSize + HugeSize;
+        nint r = Mmap(0, span, 0, MapPrivate | LinuxMapAnon | LinuxMapNoReserve, -1, 0);
         if (r == -1) return -1;
-        nint v = Mmap(r + (nint)GuardSize, ArenaSize, prot, MapShared | LinuxMapFixed, fd, 0);
-        if (v == -1) Munmap(r, ArenaSize + 2 * GuardSize);
+        nint at = (nint)(((ulong)r + GuardSize + (HugeSize - 1)) & ~(ulong)(HugeSize - 1));
+        nint lo = at - (nint)GuardSize, hi = at + (nint)(ArenaSize + GuardSize);
+        nint v = Mmap(at, ArenaSize, prot, MapShared | LinuxMapFixed, fd, 0);
+        if (v == -1)
+        {
+            Munmap(r, span);
+            return -1;
+        }
+        if (lo > r) Munmap(r, (nuint)(lo - r));
+        if (r + (nint)span > hi) Munmap(hi, (nuint)(r + (nint)span - hi));
+        Madvise(v, ArenaSize, MadvHugepage);
         return v;
     }
 

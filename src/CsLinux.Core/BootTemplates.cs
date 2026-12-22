@@ -15,7 +15,7 @@ namespace CsLinux;
 internal static class BootTemplates
 {
     /// <summary>Changes when what a template holds or how it is named changes, so older files are not read.</summary>
-    private const int Format = 2;
+    internal const int Format = 3;
     /// <summary>The template files a directory keeps; the ones used longest ago go first.</summary>
     private const int MaxFiles = 8;
     /// <summary>Templates kept in this process.</summary>
@@ -48,18 +48,6 @@ internal static class BootTemplates
     {
         string? kind = Key(config);
         if (kind is null) return null;
-        if (config.BundledTemplate is { } bundled && bundled.Key == kind)
-        {
-            try
-            {
-                return bundled.Open();
-            }
-            catch (Exception e) when (e is IOException or InvalidDataException)
-            {
-                // A damaged one: the machine starts as one without it does.
-                Trace($"cannot read the bundle's template: {e.Message}");
-            }
-        }
         string dir = config.BootTemplateDirectory ?? DefaultDirectory;
         string path = Path.Combine(dir, kind + ".tmpl");
         // The process's templates are those of a directory: one the config names afresh starts empty.
@@ -151,9 +139,6 @@ internal static class BootTemplates
         }
         return h.ToString("x32");
     }
-
-    /// <summary>A new template of the config's kind, for a bundle to carry (<see cref="Bundles.BundleWriter"/>); the directory is not used.</summary>
-    internal static MachineSnapshot Make(MachineConfig config) => Task.Run(() => MakeAsync(config)).GetAwaiter().GetResult();
 
     /// <summary>Boots a machine of the config's kind, with nothing of its own, and saves it once its base system is up.</summary>
     private static async Task<MachineSnapshot> MakeAsync(MachineConfig c)
@@ -266,6 +251,7 @@ internal static class BootTemplates
         w.Write(s.Vsock.Ready);
         w.Write(s.Vsock.GuestCid);
         w.Write(s.Vsock.MaxPacket);
+        w.Write(s.Vsock.NextPort);
         w.Write(s.Network);
         w.Write(s.Image is not null);
         if (s.Image is { } image)
@@ -340,17 +326,11 @@ internal static class BootTemplates
     private const ulong Align = 65536;
 
     /// <summary>Reads what <see cref="Write"/> wrote, and checks that this kernel build can resume it.</summary>
-    internal static MachineSnapshot Read(FileStream input, string path) => Read(input, path, 0, input.Length);
-
-    /// <summary>
-    /// Reads the template that is <paramref name="length"/> bytes of a file from
-    /// <paramref name="start"/>, a multiple of <see cref="Align"/> (a bundle's).
-    /// </summary>
-    internal static MachineSnapshot Read(FileStream input, string path, long start, long length)
+    internal static MachineSnapshot Read(FileStream input, string path)
     {
         try
         {
-            return ReadAt(input, path, start, length);
+            return ReadChecked(input, path);
         }
         catch (FormatException e)
         {
@@ -359,16 +339,15 @@ internal static class BootTemplates
         }
     }
 
-    private static MachineSnapshot ReadAt(FileStream input, string path, long start, long length)
+    private static MachineSnapshot ReadChecked(FileStream input, string path)
     {
-        input.Position = start;
         using var r = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
         if (Encoding.ASCII.GetString(r.ReadBytes(Magic.Length)) != Magic) throw new InvalidDataException("not a cs-linux template");
         if (r.ReadInt32() != Format) throw new InvalidDataException("a template of another format");
         string kernel = r.ReadString();
         int cpus = r.ReadInt32();
         ulong memory = r.ReadUInt64(), monotonic = r.ReadUInt64();
-        var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32());
+        var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32(), r.ReadUInt32());
         bool network = r.ReadBoolean();
         var image = r.ReadBoolean() ? new MachineSnapshot.ImageIdentity(r.ReadInt64(), r.ReadString()) : null;
         bool guestEnd = r.ReadBoolean();
@@ -396,7 +375,7 @@ internal static class BootTemplates
         }
         long dataStart = (input.Position + (long)Align - 1) / (long)Align * (long)Align;
         // Mapped: a file shorter than its chunks would fault where the guest reads.
-        if (stored > memory || stored > long.MaxValue || start + length - dataStart < (long)stored) throw new InvalidDataException("the template is cut short");
+        if (stored > memory || stored > long.MaxValue || input.Length - dataStart < (long)stored) throw new InvalidDataException("the template is cut short");
         var s = new MachineSnapshot(kernel, memory, [], monotonic, vsock, network, image, [], [], guestEnd, cpus, balloon)
         {
             Stored = new MachineSnapshot.StoredMemory(path, input, dataStart, chunks),

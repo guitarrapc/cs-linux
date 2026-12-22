@@ -129,6 +129,22 @@ public sealed class BootTemplateTests : IDisposable
     }
 
     [Fact]
+    public void ATemplateWithACorruptHeaderIsRefused()
+    {
+        // The kernel's name with a length that is none: refused as any damage is, so that it is made again.
+        string file = Path.Combine(_dir, "corrupt.tmpl");
+        using (var w = new BinaryWriter(File.Create(file)))
+        {
+            w.Write("cs-linux template\n"u8);
+            w.Write(BootTemplates.Format);
+            w.Write([0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        }
+        using var f = File.OpenRead(file);
+        var e = Assert.Throws<InvalidDataException>(() => BootTemplates.Read(f, file));
+        Assert.Contains("corrupt", e.Message);
+    }
+
+    [Fact]
     public async Task ATemplatedMachineRunsTheBlockJit()
     {
         var config = Config();
