@@ -181,4 +181,8 @@ docker run --rm alpine echo hello
 docker run -d --name web -p 8080:80 nginx
 ```
 
+A container's program runs under an init of the engine's, as with
+`docker run --init`. `--init=false` makes the program process 1 itself,
+which an image whose program is a system's init (systemd) needs.
+
 What it serves is in the README's [With the docker command](../README.md#with-the-docker-command).

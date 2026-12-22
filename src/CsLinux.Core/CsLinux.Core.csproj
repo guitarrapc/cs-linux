@@ -44,7 +44,7 @@
   </Target>
   <ItemGroup>
     <!-- Embedded deflated (Assets.cs reads them back): the guest's end alone is 2.6 MiB, 1 MiB deflated.
-         go-linux's internal/hostprog/guest.linux-arm64 (MIT), see THIRD-PARTY.md. -->
+         go-linux's internal/hostprog/guest (MIT) with scripts/hostprog/first.patch, see THIRD-PARTY.md. -->
     <CompressedAsset Include="Resources/hostprog.linux-arm64" LogicalName="hostprog" />
     <!-- The first program of an engine process, from Sandbox/launcher.c (Sandbox/build-launcher.sh). -->
     <CompressedAsset Include="Resources/launcher.linux-x64" LogicalName="launcher.x64" />

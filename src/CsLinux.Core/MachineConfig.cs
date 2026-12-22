@@ -482,6 +482,15 @@ public sealed class MachineConfig
     public DisplaySize? Display { get; set; }
 
     /// <summary>
+    /// The TCP port of a VNC server that runs in the guest (5900, say; no password): while the
+    /// host is connected to it, <see cref="Machine.Display"/> is that server's picture, of its own
+    /// size, and gets the keys and the pointer. For guests that draw for such a server and not on
+    /// <c>/dev/fb0</c>. The host connects as soon as something listens there, inside the guest:
+    /// no network is needed. Null (the default): none. Needs a <see cref="Display"/>.
+    /// </summary>
+    public int? DisplayVncPort { get; set; }
+
+    /// <summary>
     /// Gives the guest a sound card (ALSA <c>hw:0,0</c>, playback), as unkernel's <c>--sound</c>
     /// does; the host gets what it plays from <see cref="Machine.Sound"/>.
     /// </summary>
@@ -577,6 +586,9 @@ public sealed class MachineConfig
     /// </summary>
     public string? BootTemplateDirectory { get; set; }
 
+    /// <summary>A bundle's own template, which a machine of its kind (<see cref="BootTemplates.Key"/>) starts from.</summary>
+    internal BundledTemplate? BundledTemplate { get; set; }
+
     /// <summary>
     /// How long <see cref="Machine.ExecAsync(GuestCommand, CancellationToken)"/> lets a program
     /// run before it kills it; null for no limit.
@@ -617,3 +629,6 @@ public enum ExitKind
 
 /// <summary>How a machine's run ended.</summary>
 public sealed record MachineExit(ExitKind Kind, int Code = 0, string? Message = null);
+
+/// <summary>A boot template carried by a bundle: the kind of machine it is of, and how to read it.</summary>
+internal sealed record BundledTemplate(string Key, Func<MachineSnapshot> Open);

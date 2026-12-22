@@ -49,6 +49,8 @@ internal sealed class CreateRequest
     public Dictionary<string, List<PortBinding>> PortBindings = [];
     public JsonNode? PortBindingsJson;
     public bool PublishAllPorts, AutoRemove;
+    /// <summary>HostConfig.Init given as false (docker run --init=false): the program is process 1 itself, without the engine's init over it.</summary>
+    public bool NoInit;
     public long Memory;
     public List<MountRequest> Mounts = [];
     /// <summary>The networks of NetworkingConfig.EndpointsConfig, with the aliases the container has there.</summary>
@@ -71,6 +73,7 @@ internal sealed class CreateRequest
             r.NetworkMode = Str(h, "NetworkMode");
             r.PublishAllPorts = Bool(h, "PublishAllPorts");
             r.AutoRemove = Bool(h, "AutoRemove");
+            r.NoInit = h["Init"] is JsonValue init && init.TryGetValue(out bool wanted) && !wanted;
             r.Memory = h["Memory"] is JsonValue m && m.TryGetValue(out long mem) ? mem : 0;
             if (h["PortBindings"] is JsonObject pb)
             {
@@ -543,6 +546,7 @@ public sealed partial class DockerEngine
                 User = request.User == "" ? null : request.User,
                 Dir = request.WorkingDir == "" ? null : request.WorkingDir,
                 Terminal = request.Tty ? new GuestTerminal() : null,
+                AsInit = request.NoInit,
             };
             InputPipe? input = null;
             if (request.OpenStdin)

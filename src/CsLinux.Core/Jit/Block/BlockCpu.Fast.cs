@@ -126,7 +126,9 @@ internal sealed unsafe partial class BlockCpu
             // MRS of TPIDR_EL0; SIMD loads of one or two Q or D registers (as VLd and VLdp).
             LdarX = 211, LdarW = 212, StlrX = 213, StlrW = 214, LdxrX = 215, LdxrW = 216, StxrX = 217, StxrW = 218,
             LdLitX = 219, LdLitW = 220, MrsTpidr = 221,
-            VLdQ = 222, VLdpQ = 223, VLdD = 224, VLdpD = 225;
+            VLdQ = 222, VLdpQ = 223, VLdD = 224, VLdpD = 225,
+            // ADDS (immediate, or a register not shifted) with the B.cond after it, as SubsIBc.
+            AddsIBc = 226, AddsI32Bc = 227, AddsRBc = 228, AddsR32Bc = 229;
     }
 
     /// <summary>The form of word w, from its decoding (which says what is a valid instruction).</summary>

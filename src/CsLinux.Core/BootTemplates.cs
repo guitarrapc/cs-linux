@@ -48,6 +48,18 @@ internal static class BootTemplates
     {
         string? kind = Key(config);
         if (kind is null) return null;
+        if (config.BundledTemplate is { } bundled && bundled.Key == kind)
+        {
+            try
+            {
+                return bundled.Open();
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException)
+            {
+                // A damaged one: the machine starts as one without it does.
+                Trace($"cannot read the bundle's template: {e.Message}");
+            }
+        }
         string dir = config.BootTemplateDirectory ?? DefaultDirectory;
         string path = Path.Combine(dir, kind + ".tmpl");
         // The process's templates are those of a directory: one the config names afresh starts empty.
@@ -141,6 +153,9 @@ internal static class BootTemplates
         }
         return h.ToString("x32");
     }
+
+    /// <summary>A new template of the config's kind, for a bundle to carry (<see cref="Bundles.BundleWriter"/>); the directory is not used.</summary>
+    internal static MachineSnapshot Make(MachineConfig config) => Task.Run(() => MakeAsync(config)).GetAwaiter().GetResult();
 
     /// <summary>Boots a machine of the config's kind, with nothing of its own, and saves it once its base system is up.</summary>
     private static async Task<MachineSnapshot> MakeAsync(MachineConfig c)
@@ -328,8 +343,28 @@ internal static class BootTemplates
     private const ulong Align = 65536;
 
     /// <summary>Reads what <see cref="Write"/> wrote, and checks that this kernel build can resume it.</summary>
-    internal static MachineSnapshot Read(FileStream input, string path)
+    internal static MachineSnapshot Read(FileStream input, string path) => Read(input, path, 0, input.Length);
+
+    /// <summary>
+    /// Reads the template that is <paramref name="length"/> bytes of a file from
+    /// <paramref name="start"/>, a multiple of <see cref="Align"/> (a bundle's).
+    /// </summary>
+    internal static MachineSnapshot Read(FileStream input, string path, long start, long length)
     {
+        try
+        {
+            return ReadAt(input, path, start, length);
+        }
+        catch (FormatException e)
+        {
+            // A string's length that is none.
+            throw new InvalidDataException("the template's header is corrupt", e);
+        }
+    }
+
+    private static MachineSnapshot ReadAt(FileStream input, string path, long start, long length)
+    {
+        input.Position = start;
         using var r = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
         if (Encoding.ASCII.GetString(r.ReadBytes(Magic.Length)) != Magic) throw new InvalidDataException("not a cs-linux template");
         if (r.ReadInt32() != Format) throw new InvalidDataException("a template of another format");
@@ -364,7 +399,7 @@ internal static class BootTemplates
         }
         long dataStart = (input.Position + (long)Align - 1) / (long)Align * (long)Align;
         // Mapped: a file shorter than its chunks would fault where the guest reads.
-        if (stored > memory || input.Length < dataStart + (long)stored) throw new InvalidDataException("the template is cut short");
+        if (stored > memory || stored > long.MaxValue || start + length - dataStart < (long)stored) throw new InvalidDataException("the template is cut short");
         var s = new MachineSnapshot(kernel, memory, [], monotonic, vsock, network, image, [], [], guestEnd, cpus, balloon)
         {
             Stored = new MachineSnapshot.StoredMemory(path, input, dataStart, chunks),

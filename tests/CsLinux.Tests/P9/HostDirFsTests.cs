@@ -355,4 +355,84 @@ public sealed class HostDirFsTests : IDisposable
         dir.SetAttr("/f", new P9SetAttr(null, null, laterA, null));
         Assert.Equal((laterA, laterM), (File.GetLastAccessTimeUtc(P("f")), File.GetLastWriteTimeUtc(P("f"))));
     }
+
+    /// <summary>
+    /// A directory component that is a symbolic link out of the share is never followed, so no
+    /// operation reaches outside through it, however the names change under the guest.
+    /// </summary>
+    [Fact]
+    public void NoOperationFollowsALinkedComponentOutOfTheShare()
+    {
+        if (!s_unix) return;
+        string outside = Directory.CreateTempSubdirectory("hostfs-out").FullName;
+        try
+        {
+            File.WriteAllText(Path.Join(outside, "victim"), "secret");
+            WriteHostFile("src", "payload");
+            var dir = Dir();
+            // A static link where a directory component is: every operation through it refuses.
+            Directory.CreateSymbolicLink(P("d"), outside);
+            Assert.Equal(P9Errno.ELOOP, Errno(() => dir.Stat("/d/victim")));
+            Assert.Equal(P9Errno.ELOOP, Errno(() => dir.ReadDir("/d/sub")));  // the link is an intermediate component
+            Assert.Equal(P9Errno.ENOTDIR, Errno(() => dir.ReadDir("/d")));    // reading the link itself is not a directory
+            Assert.Equal(P9Errno.ELOOP, Errno(() => dir.Open("/d/victim", new P9OpenFlags(true, false, false, false))));
+            Assert.Equal(P9Errno.ELOOP, Errno(() => dir.Rename("/src", "/d/pwned")));
+            Assert.Equal(P9Errno.ELOOP, Errno(() => dir.Mkdir("/d/pwned", 0x1ff)));
+            Assert.Equal(P9Errno.ELOOP, Errno(() => dir.Symlink("/d/pwned", "x")));
+            Assert.Equal(P9Errno.ELOOP, Errno(() => dir.Remove("/d/victim", false)));
+            Assert.Equal(P9Errno.ELOOP, Errno(() => dir.SetAttr("/d/victim", new P9SetAttr(0, null, null, null))));
+            Assert.Equal(new[] { "victim" }, Directory.GetFileSystemEntries(outside).Select(Path.GetFileName));
+            Assert.Equal("payload", File.ReadAllText(P("src")));
+        }
+        finally
+        {
+            Directory.Delete(outside, true);
+        }
+    }
+
+    /// <summary>
+    /// Racing a second mount cannot win the swap between the check of a path and the operation:
+    /// a component flipped to a link out of the share while renames run never leads one out. On the
+    /// path-based walk this escaped in tens of thousands of rounds; the openat walk closes it.
+    /// </summary>
+    [Fact]
+    public void ARacedComponentSwapNeverLeadsOutOfTheShare()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        string outside = Directory.CreateTempSubdirectory("hostfs-race").FullName;
+        try
+        {
+            string dpath = P("d");
+            var dir = Dir();
+            using var stop = new ManualResetEventSlim();
+            var swapper = new Thread(() =>
+            {
+                while (!stop.IsSet)
+                {
+                    try { if (Directory.Exists(dpath) && new DirectoryInfo(dpath).LinkTarget is null) Directory.Delete(dpath, true); } catch { }
+                    try { Directory.CreateDirectory(dpath); } catch { }
+                    Thread.Yield();
+                    try { if (new DirectoryInfo(dpath).LinkTarget is null) Directory.Delete(dpath, true); } catch { }
+                    try { Directory.CreateSymbolicLink(dpath, outside); } catch { }
+                    Thread.Yield();
+                    try { if (new FileInfo(dpath).LinkTarget is not null) File.Delete(dpath); } catch { }
+                }
+            }) { IsBackground = true };
+            swapper.Start();
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            for (int i = 0; i < 300_000 && DateTime.UtcNow < deadline; i++)
+            {
+                if (!File.Exists(P("src"))) { try { File.WriteAllText(P("src"), "payload"); } catch { } }
+                try { dir.Rename("/src", "/d/pwned"); } catch { }
+                Assert.False(File.Exists(Path.Join(outside, "pwned")), "a raced component swap led a rename out of the share");
+            }
+            stop.Set();
+            swapper.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            try { if (new FileInfo(P("d")).LinkTarget is not null) File.Delete(P("d")); } catch { }
+            Directory.Delete(outside, true);
+        }
+    }
 }
