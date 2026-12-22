@@ -25,6 +25,10 @@ jobs:
   cslinux:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -43,7 +47,7 @@ jobs:
         run: dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out-aot
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: cslinux-kvm
+          name: cslinux-kvm-${{ matrix.n }}
           path: out-aot/cslinux
           retention-days: 3
       - name: Programs in the machine (guest region, KVM=2)
