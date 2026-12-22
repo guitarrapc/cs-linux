@@ -61,9 +61,14 @@ public sealed class ReviewFixesTests
     private static WeakReference MakeAndDrop(CancellationToken token)
     {
         var m = new Machine(new MachineConfig { BootTemplate = false });
-        _ = m.RunAsync(token);
+        var run = m.RunAsync(token);
         m.ExecAsync("true").GetAwaiter().GetResult();
         m.Dispose();
+        // Let RunAsync finish and its async state machine be torn down, so the only thing that
+        // could still root the machine is the token's registration, which is what this checks.
+        // (An unobserved run task kept the machine alive and made the collection check flaky under
+        // a loaded parallel run.)
+        run.Wait(TimeSpan.FromSeconds(30));
         return new WeakReference(m);
     }
 
