@@ -48,9 +48,13 @@ jobs:
       - run: |
           uname -r; lscpu | grep -E "Model name|^CPU\(s\)"; chmod +x bin/cslinux
           tools/direct-proto/run.sh "$PWD/bin/cslinux" ${{ matrix.what }}
-  tests:
+  repeats:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        direct: ["0", "1"]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -59,11 +63,7 @@ jobs:
         with:
           dotnet-version: "11.0.x"
       - run: dotnet build tests/CsLinux.Tests -c Release -v q 2>&1 | tail -n 2
-      - name: Repeats of what failed once
-        run: |
+      - run: |
           for i in $(seq 12); do
-            CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DistroImage|FullyQualifiedName~ADisposedMachine" 2>&1 | grep -vE "warning|^$" | tail -n +5 | cut -c1-500
+            CSLINUX_DIRECT=${{ matrix.direct }} dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DistroImage|FullyQualifiedName~ADisposedMachine|FullyQualifiedName~ProcessRefusesMisuse" 2>&1 | grep -E "^  Failed|^Passed|^Failed|Message" -A1 | cut -c1-300
           done
-      - name: The suite
-        if: always()
-        run: CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build 2>&1 | grep -vE "warning|JIT 0|^$" | tail -n 200 | cut -c1-500
