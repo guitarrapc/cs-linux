@@ -262,6 +262,28 @@ jobs:
         # tests/CsLinux.Tests/Guest/fuzz.c: random instruction sequences, translated against kwemu; a
         # failure prints the case and how to rerun it. About 10 s.
         run: scripts/jit-fuzz.sh out-aot/cslinux 1 4 3000
+      - name: TEMP SMP boot loop
+        run: |
+          curl -sSfL -o /tmp/v010.tgz https://github.com/guitarrapc/cs-linux/releases/download/v0.1.0/cslinux_v0.1.0_linux_arm64.tar.gz
+          mkdir -p /tmp/v010 && tar xzf /tmp/v010.tgz -C /tmp/v010
+          old=$(find /tmp/v010 -name cslinux -type f | head -1); echo "old=$old"
+          probe='s=$(cat /proc/uptime); i=0; while [ "$(nproc)" != 4 ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; echo "nproc=$(nproc) waits=$i up0=${s%% *} up=$(cut -d" " -f1 /proc/uptime)"'
+          for bin in out-aot/cslinux $old; do
+            for jit in none block; do
+              echo "== $bin --jit=$jit alone"
+              for k in $(seq 15); do timeout 200 $bin --jit=$jit --cpus 4 --timeout 150 -c "$probe" 2>&1 | tail -1; done
+              echo "== $bin --jit=$jit 4 at once"
+              for k in $(seq 5); do
+                for p in 1 2 3 4; do (timeout 200 $bin --jit=$jit --cpus 4 --timeout 150 -c "$probe" 2>&1 | tail -1) & done; wait
+              done
+            done
+          done
+      - name: TEMP SMP test loop
+        if: always()
+        run: |
+          dotnet build tests/CsLinux.Tests -c Release > /dev/null
+          for k in $(seq 15); do dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~SmpTests" 2>&1 | grep -E "Passed!|Failed!|\[FAIL\]|Error Message" -A1 | head -4; done
+          for k in $(seq 4); do dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests|FullyQualifiedName~MessagePumpTests" 2>&1 | grep -E "Passed!|Failed!|\[FAIL\]"; done
       - name: Test (JIT, and the engine in a process of its own)
         run: |
           dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests|FullyQualifiedName~MessagePumpTests"
