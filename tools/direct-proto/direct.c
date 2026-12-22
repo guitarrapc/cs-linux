@@ -31,6 +31,7 @@ struct mail {
   _Atomic u32 turn;  // 0: the guest runs, 1: the parent's
   u32 kind;          // 1 system call, 2 fault, 3 done
   u32 mode, nmaps;
+  _Atomic u32 ready; u32 pad;
   u64 addr, ret, regs[34];
   struct { u64 va, off, len; u32 prot; } maps[64];
 };
@@ -136,11 +137,11 @@ static double run(int mode, int child_cpu, int parent_cpu, u64 premap, u64 what,
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p)) die("seccomp");
     u64 entry = CODE_VA + ((u64)g_main - (u64)__start_guestcode), sp = STACK_VA + 65536;
     register u64 x0 asm("x0") = what, x1 asm("x1") = a, x2 asm("x2") = b, x3 asm("x3") = c;
-    atomic_store(&mb->turn, 0);
+    atomic_store(&mb->turn, 0); atomic_store(&mb->ready, 1);
     asm volatile("mov sp, %0\n br %1" :: "r"(sp), "r"(entry), "r"(x0), "r"(x1), "r"(x2), "r"(x3)); __builtin_unreachable();
   }
   pin(parent_cpu);
-  while (atomic_load(&mb->turn) != 0) { int st; if (waitpid(pid, &st, WNOHANG) == pid) { printf("(child gone: %x) ", st); return 0; } usleep(50); }
+  while (!atomic_load(&mb->ready)) { int st; if (waitpid(pid, &st, WNOHANG) == pid) { printf("(child gone: %x) ", st); return 0; } usleep(50); }
   double t0 = now();
   for (;;) {
     u64 spins = 0;
@@ -180,7 +181,7 @@ int main(void) {
   for (int sh = 47; sh <= 48; sh++) { u64 top = (1ull << sh) - 65536; void *p = mmap((void *)top, 65536, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0); printf("map at %llx: %s\n", (unsigned long long)top, p == (void *)top ? "ok" : strerror(errno)); if (p != MAP_FAILED) munmap(p, 65536); }
 
   u64 n = 100000000;
-  for (int r = 0; r < 2; r++) for (u64 kb = 256; kb <= 65536; kb *= 16) {
+  for (u64 kb = 256; kb <= 65536; kb *= 16) {
     double t = now(); volatile u64 s = g_loop((u64 *)(ram + 0x200000), kb * 128 - 1, n); (void)s; double host = now() - t;
     double in = run(SPIN, 1, 2, 1, 0, data_va, kb * 128 - 1, n);
     printf("loop, %llu KiB: host %.3f s, stub %.3f s (one mapping)\n", (unsigned long long)kb, host, in);

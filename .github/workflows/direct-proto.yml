@@ -18,4 +18,4 @@ jobs:
           uname -a; lscpu | grep -E "Model name|^CPU\(s\)|L1i|L2"; cat /proc/sys/vm/max_map_count; getconf PAGE_SIZE
           cd tools/direct-proto
           gcc -O2 -fno-stack-protector -fno-builtin -fno-tree-loop-distribute-patterns -mno-outline-atomics -Wall -o direct direct.c
-          timeout 300 ./direct
+          timeout 90 ./direct
