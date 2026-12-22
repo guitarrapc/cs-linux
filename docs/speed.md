@@ -69,7 +69,10 @@ and goes to a process, for good, once its time there is used up. It starts with
 2 ms, and each event that ends a run adds what the hand-over would have cost a
 process (4 us for a system call, 40 us for a page fault), up to 10 ms. So small
 programs end on the JIT, and a shell that mostly starts others stays there, as
-each fork makes it fault on its pages again. With one CPU, on the V3:
+each fork makes it fault on its pages again. While as many guest CPUs are at
+work as the host has cores, each event adds 80 us, as both sides of a hand-over
+then sleep and are woken: pipelines that fill the machine stay on the JIT. With
+one CPU, on the V3:
 
 | | block JIT | all in processes after 2 ms | as above |
 |---|---|---|---|
@@ -84,21 +87,21 @@ there goes on in a process. Before a process gets a translated page for
 writing, every CPU's JIT is told to drop it. An IC IVAU always runs in a
 process, where it reaches every core, and the JITs then compare what they
 translated with memory. On N2 runners with four cores and `--cpus 4`, medians
-of 12 to 24 runs:
+of 12 to 24 runs (the pipelines four at a time: means of 12):
 
 | | block JIT | all in processes | as above |
 |---|---|---|---|
 | 1,000 processes | 1.2 s | 2.7 s | 1.3 s |
 | 4 x 500 processes | 0.77 s | 3.3 s | 0.77 s |
 | `head`, `cat`, `wc` (128 MiB) | 2.6 s | 2.2 s | 1.6 s |
-| 4 x `head`, `sha256sum` (64 MiB) | 2.5 s | 7.4 s | 7.3 s |
-| 4 x `gzip`, `gunzip` (32 MiB) | 6.0 s | 7.8 s | 8.0 s |
+| 4 x `head`, `sha256sum` (64 MiB) | 2.5 s | 7.4 s | 2.9 s |
+| 4 x `gzip`, `gunzip` (32 MiB) | 6.0 s | 7.8 s | 4.5 s |
 | `dotnet new console`, `build`, run | 48 s | 11.9 s | 11.5 s |
 
 Work that is only computing gains fully from the CPUs (four shell loops at a
 time, on the N2: 6.6 s with one, 1.8 s with four). Work that is mostly system
 calls gains less, as a hand-over takes two cores to be fast: with all four busy
-the block JIT is ahead there. A small `dotnet build` does one thing at a time,
+the block JIT is ahead there, and such programs stay on it. A small `dotnet build` does one thing at a time,
 in Docker too, and is a little slower with more CPUs.
 
 Limits:
