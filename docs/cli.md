@@ -66,7 +66,9 @@ available      symbolic links in shared directories (-v)
 
 The answers come from the checks that the features make when a machine asks
 for them: `info` makes the memory for machine code and an empty virtual
-machine, and gives them back. An option may still not go with another one
+machine, and gives them back. For the process sandbox and direct execution
+it asks the system for what they need without starting a process, so a start
+can still fail for a reason that only a start finds. An option may also not go with another
 (`--sandbox` with `--display`, say); the table below tells. In a program of
 your own, `HostFeatures.CheckAll()` and `HostFeatures.Check(kind)` give the
 same answers, for that program.
