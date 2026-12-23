@@ -226,8 +226,8 @@ binary (NativeAOT) in an archive with the licenses and notices of what
 it carries ([THIRD-PARTY.md](THIRD-PARTY.md)); or
 `dotnet tool install -g CsLinux.Cli`, the same native binary as a .NET
 tool. `cslinux version` tells which it is, and `cslinux info` which
-features this host has (the hypervisor, the JITs, the process sandbox),
-and why it lacks the others. Nightly builds, attestations
+features can be used on this host, and why the others cannot (the
+hypervisor, say). Nightly builds, attestations
 and every option are in [docs/cli.md](docs/cli.md); [docs/usage.md](docs/usage.md)
 shows the common commands with clips of what they print.
 

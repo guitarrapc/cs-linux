@@ -85,6 +85,7 @@ public class HostFeaturesTests(ITestOutputHelper output)
         using var cli = new CliRun();
         var (code, stdout, stderr) = cli.Run("", "info");
         Assert.True(code == 0 && stderr == "" && stdout.StartsWith("cslinux ", StringComparison.Ordinal), $"{code} {stdout} {stderr}");
+        Assert.Contains("available      display, keyboard and pointer (--display)\n", stdout);
         foreach (var kind in Enum.GetValues<HostFeatureKind>())
         {
             var (name, option) = HostInfo.Describe(kind);

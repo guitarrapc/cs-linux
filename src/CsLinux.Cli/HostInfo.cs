@@ -10,8 +10,22 @@ internal static class HostInfo
         HostFeatureKind.RegionJit => ("region JIT", "--jit=region"),
         HostFeatureKind.Hypervisor => ("hypervisor", "--hypervisor"),
         HostFeatureKind.DirectExecution => ("direct execution", "CSLINUX_DIRECT=1"),
+        HostFeatureKind.SeveralCpus => ("several CPUs", "--cpus"),
+        HostFeatureKind.Deterministic => ("repeatable runs", "--deterministic, --record, --replay"),
         HostFeatureKind.ProcessSandbox => ("process sandbox", "--sandbox"),
+        HostFeatureKind.Images => ("container images and distributions", "run, --image, --distro"),
+        HostFeatureKind.DockerApi => ("Docker Engine API", "dockerd"),
+        HostFeatureKind.Network => ("network and published ports", "--allow, -p"),
+        HostFeatureKind.SharedDirectories => ("shared directories", "-v"),
         HostFeatureKind.SharedSymbolicLinks => ("symbolic links in shared directories", "-v"),
+        HostFeatureKind.Volumes => ("volumes and disks", "-v, --data, --disk"),
+        HostFeatureKind.Snapshots => ("snapshots", "--save-snapshot, --restore"),
+        HostFeatureKind.MemoryReturn => ("giving free memory back", "on by default, --trim"),
+        HostFeatureKind.Display => ("display, keyboard and pointer", "--display"),
+        HostFeatureKind.Sound => ("sound", "--sound"),
+        HostFeatureKind.Gpu => ("GPU device", "--gpu"),
+        HostFeatureKind.Gl => ("3D graphics", "--gl"),
+        HostFeatureKind.Va => ("video decoding", "--va"),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "no name for the feature"),
     };
 
@@ -33,7 +47,6 @@ internal static class HostInfo
             if (f.Fix is { } fix) yield return $"{indent}to fix it: {fix}";
         }
         yield return "";
-        yield return "Options not listed do not depend on this host. --gl and --va depend on the browser that";
-        yield return "shows the display's page (WebGL2, WebCodecs).";
+        yield return "Some options do not go together, such as --sandbox and --display: cslinux --help says which.";
     }
 }

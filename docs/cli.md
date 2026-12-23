@@ -37,9 +37,10 @@ cslinux version
 
 ## What this host has
 
-Some options depend on the host: its system, its processor, its setup and
-how `cslinux` was built. `cslinux info` lists them, with what does the work
-here, or why the option cannot be used:
+Some features depend on the host: its system, its processor, its setup and
+how `cslinux` was built. `cslinux info` lists `cslinux`'s features, each with
+whether it can be used here, what does the work or limits it on this host,
+or why it cannot be used:
 
 ```console
 $ cslinux info
@@ -53,8 +54,28 @@ not supported  hypervisor (--hypervisor)
                it needs an arm64 host; this one is x64 (the guest is arm64, and KVM runs its code on the host's processor)
 not supported  direct execution (CSLINUX_DIRECT=1)
                it needs an arm64 Linux host
+available      several CPUs (--cpus)
+               up to 16, each with the block JIT; this process has 4 of the host's
+available      repeatable runs (--deterministic, --record, --replay)
 available      process sandbox (--sandbox)
+available      container images and distributions (run, --image, --distro)
+               linux/arm64 images only
+available      Docker Engine API (dockerd)
+available      network and published ports (--allow, -p)
+available      shared directories (-v)
 available      symbolic links in shared directories (-v)
+available      volumes and disks (-v, --data, --disk)
+available      snapshots (--save-snapshot, --restore)
+available      giving free memory back (on by default, --trim)
+available      display, keyboard and pointer (--display)
+available      sound (--sound)
+available      GPU device (--gpu)
+available      3D graphics (--gl)
+               if the browser that shows the display has WebGL2
+available      video decoding (--va)
+               if the browser that shows the display has WebCodecs
+
+Some options do not go together, such as --sandbox and --display: cslinux --help says which.
 ```
 
 - **available**: it can be used here.
@@ -64,7 +85,9 @@ available      symbolic links in shared directories (-v)
   line says how to fix it where that is known.
 - **not supported**: this system, processor or build cannot have it.
 
-The answers come from the checks that the features make when a machine asks
+Most features work on every host and are always available. For those that do
+not (the JITs, the hypervisor, direct execution, the process sandbox and
+symbolic links), the answers come from the checks that the features make when a machine asks
 for them: `info` makes the memory for machine code and an empty virtual
 machine, and gives them back. For the process sandbox and direct execution
 it asks the system for what they need without starting a process, so a start

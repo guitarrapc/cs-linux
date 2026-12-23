@@ -149,8 +149,8 @@ const string Usage = """
       dockerd   serve the Docker Engine API, for the docker command and its libraries: each
                 container is a machine of this process. -H is tcp://HOST:PORT or unix://PATH
                 (default tcp://127.0.0.1:2375); use it with DOCKER_HOST set to the same
-      info      list the features that depend on the host (its system, processor and setup):
-                which can be used here, and why the others cannot
+      info      list cslinux's features: which can be used on this host (its system, processor
+                and setup), and why the others cannot
       version   print cslinux's version
     """;
 

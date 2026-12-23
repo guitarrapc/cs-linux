@@ -1,6 +1,6 @@
 namespace CsLinux;
 
-/// <summary>A feature that not every host has (<see cref="HostFeatures"/>).</summary>
+/// <summary>A feature of cs-linux that <see cref="HostFeatures"/> answers for. The ones marked "every host" work wherever cs-linux does.</summary>
 public enum HostFeatureKind
 {
     /// <summary><see cref="GuestJit.BasicBlock"/>: the guest's code translated to the host's.</summary>
@@ -15,11 +15,53 @@ public enum HostFeatureKind
     /// <summary>CSLINUX_DIRECT=1: the guest's code in processes of the host (docs/speed.md).</summary>
     DirectExecution,
 
+    /// <summary><see cref="MachineConfig.Cpus"/> above 1. Every host; whether the CPUs have the block JIT depends on it.</summary>
+    SeveralCpus,
+
+    /// <summary><see cref="MachineConfig.Deterministic"/>: runs that repeat, recorded and replayed. Every host.</summary>
+    Deterministic,
+
     /// <summary><see cref="MachineSandbox.Process"/>: the machine's engine in a locked process of its own.</summary>
     ProcessSandbox,
 
+    /// <summary><see cref="MachineConfig.Image"/>: OCI images for linux/arm64, and distributions. Every host.</summary>
+    Images,
+
+    /// <summary><see cref="Engine.DockerDaemon"/>: the Docker Engine API. Every host.</summary>
+    DockerApi,
+
+    /// <summary><see cref="MachineConfig.Network"/> and published ports. Every host.</summary>
+    Network,
+
+    /// <summary><see cref="MachineConfig.Mounts"/>: host directories in the guest. Every host, with limits on Windows.</summary>
+    SharedDirectories,
+
     /// <summary>Symbolic links that the guest makes in a host directory (<see cref="MachineConfig.Mounts"/>).</summary>
     SharedSymbolicLinks,
+
+    /// <summary><see cref="MachineConfig.Disks"/> and <see cref="MachineConfig.Volumes"/>. Every host.</summary>
+    Volumes,
+
+    /// <summary><see cref="MachineSnapshot"/>, in memory or in a file. Every host.</summary>
+    Snapshots,
+
+    /// <summary><see cref="MachineConfig.FreePageReporting"/> and <see cref="MachineConfig.TrimInterval"/>: the guest's free memory given back. Every host.</summary>
+    MemoryReturn,
+
+    /// <summary><see cref="MachineConfig.Display"/>, with a keyboard and a pointer. Every host.</summary>
+    Display,
+
+    /// <summary><see cref="MachineConfig.Sound"/>. Every host.</summary>
+    Sound,
+
+    /// <summary><see cref="MachineConfig.Gpu"/>: a virtio-gpu, 2D by itself. Every host.</summary>
+    Gpu,
+
+    /// <summary><see cref="MachineConfig.Gl"/>: the guest's GL on the browser's GPU. Every host; the browser that shows the display must have WebGL2.</summary>
+    Gl,
+
+    /// <summary><see cref="MachineConfig.Va"/>: the guest's video decoded by the browser. Every host; the browser that shows the display must have WebCodecs.</summary>
+    Va,
 }
 
 /// <summary>Whether this host has a feature (<see cref="HostFeature.Status"/>).</summary>
@@ -65,13 +107,13 @@ internal sealed record HostFeatureLack(HostFeatureStatus Status, string Reason, 
 }
 
 /// <summary>
-/// Which features that depend on the host (its system, its processor, its setup, and how the
-/// program is built) can be used by this process. <c>cslinux info</c> prints it.
+/// Which of cs-linux's features can be used by this process on this host (its system, its processor,
+/// its setup, and how the program is built). <c>cslinux info</c> prints it.
 /// </summary>
 /// <remarks>
 /// Each answer comes from the check the feature makes when a machine asks for it, and makes and
 /// gives back what it needs where that is cheap (memory for code, a virtual machine), so a call can
-/// take some milliseconds. It says nothing about options that rule each other out: those are the
+/// take some milliseconds. A feature that needs nothing of the host is available without a check. It says nothing about options that rule each other out: those are the
 /// machine's to refuse.
 /// </remarks>
 public static class HostFeatures
@@ -83,7 +125,7 @@ public static class HostFeatures
     public static HostFeature Check(HostFeatureKind kind)
     {
         string? detail = null;
-        var lack = kind switch
+        HostFeatureLack? lack = kind switch
         {
             HostFeatureKind.BlockJit => Jit.Block.BlockCpu.WhyNot(out detail),
             HostFeatureKind.RegionJit => Jit.JitHost.WhyNot(),
@@ -91,7 +133,20 @@ public static class HostFeatures
             HostFeatureKind.DirectExecution => Jit.Direct.DirectCpu.WhyNot(),
             HostFeatureKind.ProcessSandbox => Sandbox.EngineProcess.WhyNot(),
             HostFeatureKind.SharedSymbolicLinks => HostDirFs.WhyNoSymlinks(),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "not a HostFeatureKind"),
+            _ when !Enum.IsDefined(kind) => throw new ArgumentOutOfRangeException(nameof(kind), kind, "not a HostFeatureKind"),
+            // Managed code and the guest's kernel do these: they ask nothing special of the host.
+            _ => null,
+        };
+        detail ??= kind switch
+        {
+            HostFeatureKind.SeveralCpus => $"up to {Machine.MaxCpus}, "
+                + (Jit.Block.NativeCode.Supported ? "each with the block JIT" : "interpreted: the block JIT makes no machine code here")
+                + $"; this process has {Environment.ProcessorCount} of the host's",
+            HostFeatureKind.Images => "linux/arm64 images only",
+            HostFeatureKind.SharedDirectories when OperatingSystem.IsWindows() => "without Linux permissions, and names are case-insensitive",
+            HostFeatureKind.Gl => "if the browser that shows the display has WebGL2",
+            HostFeatureKind.Va => "if the browser that shows the display has WebCodecs",
+            _ => null,
         };
         return new HostFeature(kind, detail, lack);
     }
