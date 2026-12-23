@@ -87,6 +87,34 @@ internal sealed unsafe class Hvf : Hypervisor
     }
 
     public override string Name => "hvf";
+    public override string Title => "Hypervisor.framework";
+
+    public override HostFeatureLack? TryVm()
+    {
+        int r;
+        try
+        {
+            r = HvfNative.hv_vm_create(null);
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return HostFeatureLack.Unsupported("this macOS has no Hypervisor.framework");
+        }
+        switch (r)
+        {
+            case HvfNative.Success:
+                HvfNative.hv_vm_destroy();
+                return null;
+            case HvfNative.Denied:
+                return HostFeatureLack.NeedsSetup("the executable is not signed with the com.apple.security.hypervisor entitlement",
+                    "codesign --force --sign - --entitlements hypervisor.entitlements <executable>, with cs-linux's src/CsLinux.Cli/hypervisor.entitlements");
+            case HvfNative.Busy:
+                return HostFeatureLack.NeedsSetup("this process runs another virtual machine", null);
+            default:
+                return HostFeatureLack.Unsupported($"this Mac makes no virtual machine (hv_vm_create: {HvfNative.Error(r)})");
+        }
+    }
+
     public override ulong PageSize => 1 << 14;
     public override bool LeavesByHvc => true;
 

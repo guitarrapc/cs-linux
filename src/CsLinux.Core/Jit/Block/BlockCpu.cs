@@ -428,6 +428,34 @@ internal sealed unsafe partial class BlockCpu
     }
 
     /// <summary>
+    /// Why <see cref="Install(Machine)"/> would leave the guest's code to the interpreter on this host, or null:
+    /// asked by making the memory for code and giving it back. <paramref name="detail"/>: what is made of the guest's code.
+    /// </summary>
+    public static HostFeatureLack? WhyNot(out string? detail)
+    {
+        detail = null;
+        if (NativeCode.WhyNot() is { } lack)
+        {
+            if (!RuntimeFeature.IsDynamicCodeSupported) return lack;
+            detail = $"through .NET's JIT, for machines with one CPU (with more, the guest CPU interprets): {lack.Reason}";
+            return null;
+        }
+        try
+        {
+            new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative).Dispose();
+        }
+        catch (InvalidOperationException e) when (e.Message.StartsWith("bbjit:", StringComparison.Ordinal))
+        {
+            return HostFeatureLack.NeedsSetup($"the system refuses memory for machine code ({e.Message})",
+                OperatingSystem.IsMacOS() ? "sign the executable with the com.apple.security.cs.allow-jit entitlement"
+                : OperatingSystem.IsWindows() ? "let the process make code (Arbitrary Code Guard forbids it), and give it 1 GiB of address space"
+                : "let the process map executable memory (SELinux's execmem, vm.memfd_noexec) and 1 GiB of address space (ulimit -v)");
+        }
+        detail = NativeCode.IsArm64 ? "arm64 machine code" : "x64 machine code";
+        return null;
+    }
+
+    /// <summary>
     /// Puts the CPU in the kernel's table, in place of kwemu's functions; null where this runtime
     /// cannot generate code. Throws when the kernel has no such functions at its slots.
     /// </summary>

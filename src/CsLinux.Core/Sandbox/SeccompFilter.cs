@@ -189,6 +189,22 @@ internal static unsafe class SeccompFilter
         }
     }
 
+    /// <summary>What this system lacks of the engine process's wall (Linux, Landlock, seccomp filters), asked without making one; null when it has all.</summary>
+    public static string? Missing()
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)) return "it needs Linux on x64 or arm64";
+        const long LandlockCreateRuleset = 444;
+        const uint LandlockVersion = 1, SECCOMP_GET_ACTION_AVAIL = 2;
+        // Asked with no ruleset, the call answers with Landlock's version.
+        if (landlock_version(LandlockCreateRuleset, 0, 0, LandlockVersion) < 1) return "this kernel or container has no Landlock";
+        uint action = RetErrno;
+        long nr = RuntimeInformation.ProcessArchitecture == Architecture.X64 ? 317 : 277;
+        return syscall(nr, SECCOMP_GET_ACTION_AVAIL, 0, (Prog*)&action) == 0 ? null : "this kernel or container has no seccomp filters";
+    }
+
+    [DllImport("libc", EntryPoint = "syscall", SetLastError = true)]
+    private static extern long landlock_version(long nr, nint attributes, nuint size, uint flags);
+
     [DllImport("libc", SetLastError = true)]
     private static extern int prctl(int option, nuint a, nuint b, nuint c, nuint d);
 

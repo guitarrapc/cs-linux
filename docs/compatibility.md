@@ -38,6 +38,9 @@ from it where the host allows them:
   case-insensitive names, and symbolic links in them need Developer Mode
   ([README](../README.md#host-systems)).
 
+`cslinux info`, or `HostFeatures` in the library, says which of these the host it runs on has
+([cli.md](cli.md#what-this-host-has)).
+
 What the block JIT runs as machine code, and what it leaves to kwemu:
 
 | Instructions | x64 host | arm64 host |

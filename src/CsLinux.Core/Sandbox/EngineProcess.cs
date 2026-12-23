@@ -53,6 +53,30 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         if (EngineMain.IsEngine) throw new SandboxException("an engine process cannot have one of its own");
     }
 
+    /// <summary>Why this program cannot have an engine process here, or null (its start may still fail): what the start needs, asked without one.</summary>
+    public static HostFeatureLack? WhyNot()
+    {
+        if (SeccompFilter.Missing() is { } missing)
+            return OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
+                ? HostFeatureLack.NeedsSetup(missing, "Linux 5.13 or later with Landlock turned on (lsm= on the kernel's command line), and in a container a seccomp profile that lets both be used")
+                : HostFeatureLack.Unsupported(missing);
+        string? settings = null;
+        try
+        {
+            CheckPlatform();
+            EngineCommand(out settings);
+            return null;
+        }
+        catch (Exception e) when (e is SandboxException or IOException or UnauthorizedAccessException)
+        {
+            return HostFeatureLack.NeedsSetup(e.Message, null);
+        }
+        finally
+        {
+            if (settings is not null) File.Delete(settings);
+        }
+    }
+
     public EngineProcess(Machine machine, MachineConfig config, MachineSnapshot? snapshot, IReadOnlyList<Disk> disks, ulong memoryBytes, int cpus, bool network)
     {
         CheckPlatform();

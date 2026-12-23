@@ -17,6 +17,13 @@ fi
 out=$("$bin" --timeout 120 -c 'uname -m')
 [ "$out" = aarch64 ] || fail "uname -m: got '$out'"
 
+# What this host has, for the log; every feature has its line.
+out=$("$bin" info) || fail "info: exit code $?"
+echo "$out"
+for f in "block JIT" "region JIT" hypervisor "direct execution" "process sandbox" "symbolic links"; do
+  case "$out" in *"$f"*) ;; *) fail "info says nothing of the $f" ;; esac
+done
+
 set +e
 out=$("$bin" --timeout 120 -c 'echo out; echo err >&2; exit 3' 2>/tmp/smoke-stderr.$$)
 code=$?

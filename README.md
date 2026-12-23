@@ -225,7 +225,9 @@ has it built for Linux, macOS and Windows on amd64 and arm64, one native
 binary (NativeAOT) in an archive with the licenses and notices of what
 it carries ([THIRD-PARTY.md](THIRD-PARTY.md)); or
 `dotnet tool install -g CsLinux.Cli`, the same native binary as a .NET
-tool. `cslinux version` tells which it is. Nightly builds, attestations
+tool. `cslinux version` tells which it is, and `cslinux info` which
+features this host has (the hypervisor, the JITs, the process sandbox),
+and why it lacks the others. Nightly builds, attestations
 and every option are in [docs/cli.md](docs/cli.md); [docs/usage.md](docs/usage.md)
 shows the common commands with clips of what they print.
 
@@ -308,6 +310,16 @@ itself. Each property gives it one thing:
 | `Shm` | `/dev/kwshm` (unkernel's kwshm): `Machine.Shm` reads and writes the guest's shmem files (`/dev/shm`, memfds a guest program exports) in place, by name or by export id |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 | `BootTemplate`, `BootTemplateDirectory` | a start from a saved boot of the same kind of machine instead of a boot (on by default; see [Time to the first result](docs/speed.md#time-to-the-first-result)) |
+
+Some of them depend on the host. `HostFeatures` says which can be used
+here, and why the others cannot:
+
+```csharp
+foreach (var f in HostFeatures.CheckAll())
+    Console.WriteLine($"{f.Kind}: {f.Status} {f.Reason ?? f.Detail}");   // Hypervisor: Unsupported it needs an arm64 host; ...
+
+config.Hypervisor = HostFeatures.Check(HostFeatureKind.Hypervisor).IsAvailable;
+```
 
 `Mounts`, `Disks`, `Network` and `Programs` are the only ways a machine
 reaches outside itself, each as far as it is given. A host directory

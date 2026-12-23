@@ -57,9 +57,32 @@ internal sealed unsafe class NativeCode : IDisposable
     /// say they cannot, and there the arena would be writable and executable at once; the guest
     /// CPU interprets instead (go-linux's BasicBlockJIT keeps mprotect there).
     /// </summary>
-    public static bool Supported => (IsArm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled && MacJitWriteProtectSupported
-            : (OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) && RuntimeInformation.ProcessArchitecture == Architecture.X64 && HasLzcnt)
-        && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") != "0";
+    public static bool Supported => WhyNot() is null;
+
+    /// <summary>Why this host does not run the code (<see cref="Supported"/>), or null where it does.</summary>
+    public static HostFeatureLack? WhyNot()
+    {
+        if (IsArm64)
+        {
+            if (OperatingSystem.IsMacOS())
+            {
+                if (System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled) return s_macRuntime;
+                if (!MacJitWriteProtectSupported) return s_macVm;
+            }
+            else if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) return s_noBackEnd;
+        }
+        else if (!(OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) || RuntimeInformation.ProcessArchitecture != Architecture.X64) return s_noBackEnd;
+        else if (!HasLzcnt) return s_noLzcnt;
+        return Environment.GetEnvironmentVariable("CSLINUX_BBJIT_NATIVE") == "0" ? s_turnedOff : null;
+    }
+
+    private static readonly HostFeatureLack
+        s_macRuntime = HostFeatureLack.Unsupported("on macOS machine code needs a NativeAOT build (the .NET runtime keeps its own code in the same kind of memory)"),
+        s_macVm = HostFeatureLack.Unsupported("this Mac's threads cannot switch memory between writable and executable (macOS virtual machines cannot)"),
+        s_noBackEnd = HostFeatureLack.Unsupported("machine code is written on Linux and Windows on x64 and arm64, and on macOS on arm64; this host is "
+            + $"{(OperatingSystem.IsMacOS() ? "macOS" : RuntimeInformation.OSDescription)} on {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}"),
+        s_noLzcnt = HostFeatureLack.Unsupported("the processor has no LZCNT instruction, which the machine code uses"),
+        s_turnedOff = HostFeatureLack.NeedsSetup("CSLINUX_BBJIT_NATIVE=0 turns machine code off", "unset CSLINUX_BBJIT_NATIVE");
 
     /// <summary>
     /// macOS: this machine's threads can switch MAP_JIT memory between writable and executable

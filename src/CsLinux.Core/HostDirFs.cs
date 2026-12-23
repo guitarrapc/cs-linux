@@ -53,6 +53,31 @@ internal sealed partial class HostDirFs : IP9FileSystem
 
     public string Root => _root;
 
+    /// <summary>
+    /// Why a guest cannot make symbolic links in a share of this host, or null: on Windows, which gives
+    /// the right to only some users, asked by making one in the directory for temporary files.
+    /// </summary>
+    internal static HostFeatureLack? WhyNoSymlinks()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var share = new HostDirFs(Path.GetTempPath());
+            string link = $"cslinux-{Guid.NewGuid():N}";
+            share.Symlink(link, "target");
+            share.Remove(link, dir: false);
+            return null;
+        }
+        catch (P9Exception e)
+        {
+            return HostFeatureLack.NeedsSetup($"Windows lets this user make no symbolic links ({e.Message})", "turn on Developer Mode, or run as an administrator");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return HostFeatureLack.NeedsSetup($"no symbolic link could be made to try it ({e.Message})", null);
+        }
+    }
+
     /// <summary>A path with every symbolic link in it resolved.</summary>
     private static string RealPath(string full)
     {

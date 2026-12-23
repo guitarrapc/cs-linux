@@ -35,6 +35,42 @@ dotnet tool install -g CsLinux.Cli
 cslinux version
 ```
 
+## What this host has
+
+Some options depend on the host: its system, its processor, its setup and
+how `cslinux` was built. `cslinux info` lists them, with what does the work
+here, or why the option cannot be used:
+
+```console
+$ cslinux info
+cslinux (devel) on Ubuntu 24.04.5 LTS (x64), 4 CPUs
+
+available      block JIT (--jit=block, the default)
+               x64 machine code
+not supported  region JIT (--jit=region)
+               it needs .NET's JIT, and this program is built without it (NativeAOT)
+not supported  hypervisor (--hypervisor)
+               it needs an arm64 host; this one is x64 (the guest is arm64, and KVM runs its code on the host's processor)
+not supported  direct execution (CSLINUX_DIRECT=1)
+               it needs an arm64 Linux host
+available      process sandbox (--sandbox)
+available      symbolic links in shared directories (-v)
+```
+
+- **available**: it can be used here.
+- **needs setup**: this system and processor can have it, but something is
+  in the way, such as a user who may not open `/dev/kvm`, a container
+  without Landlock or an executable without the hypervisor entitlement. A
+  line says how to fix it where that is known.
+- **not supported**: this system, processor or build cannot have it.
+
+The answers come from the checks that the features make when a machine asks
+for them: `info` makes the memory for machine code and an empty virtual
+machine, and gives them back. An option may still not go with another one
+(`--sandbox` with `--display`, say); the table below tells. In a program of
+your own, `HostFeatures.CheckAll()` and `HostFeatures.Check(kind)` give the
+same answers, for that program.
+
 ## Running
 
 ```sh
