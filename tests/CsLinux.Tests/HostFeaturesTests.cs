@@ -14,7 +14,9 @@ public class HostFeaturesTests(ITestOutputHelper output)
     {
         var all = HostFeatures.CheckAll();
         foreach (var line in HostInfo.Lines(all)) output.WriteLine(line);
-        Assert.Equal(Enum.GetValues<HostFeatureKind>(), all.Select(f => f.Kind));
+        // All but those cs-linux does not have for this system.
+        Assert.Equal(Enum.GetValues<HostFeatureKind>().Where(k => HostFeatures.Check(k).Status != HostFeatureStatus.NotImplemented), all.Select(f => f.Kind));
+        foreach (var kind in Enum.GetValues<HostFeatureKind>()) Assert.NotEmpty(HostInfo.Describe(kind).Option);
         foreach (var f in all)
         {
             Assert.Equal(f.IsAvailable, f.Reason is null);
@@ -43,7 +45,7 @@ public class HostFeaturesTests(ITestOutputHelper output)
         // Asking does not disturb the machine that has it.
         Assert.Equal(before.Status, HostFeatures.Check(HostFeatureKind.Hypervisor).Status);
         await RunsAProgram(vm);
-        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64) Assert.Equal(HostFeatureStatus.Unsupported, before.Status);
+        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64) Assert.Equal(HostFeatureStatus.Unavailable, before.Status);
     }
 
     private static async Task RunsAProgram(Machine vm)
@@ -84,15 +86,14 @@ public class HostFeaturesTests(ITestOutputHelper output)
     {
         using var cli = new CliRun();
         var (code, stdout, stderr) = cli.Run("", "info");
-        Assert.True(code == 0 && stderr == "" && stdout.StartsWith("cslinux ", StringComparison.Ordinal), $"{code} {stdout} {stderr}");
-        Assert.Contains("available      display, keyboard and pointer (--display)\n", stdout);
-        foreach (var kind in Enum.GetValues<HostFeatureKind>())
-        {
-            var (name, option) = HostInfo.Describe(kind);
-            Assert.Contains($"{name} ({option})\n", stdout);
-        }
+        var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.True(code == 0 && stderr == "" && lines[0] == "FEATURE         STATUS            OPTION OR REASON", $"{code} {stdout} {stderr}");
+        // A line for each feature, in order.
+        Assert.Equal(HostFeatures.CheckAll().Select(f => HostInfo.Describe(f.Kind).Name), lines[1..].Select(l => l.Split(' ')[0]));
+        Assert.Contains("network         needs permission  --allow <host>", lines);
+        Assert.Contains("display         available         --display", lines);
         // The CLI is built for NativeAOT, so with dynamic code off, whatever runs it.
-        Assert.Contains("not supported  region JIT", stdout);
+        Assert.Contains(lines, l => l.StartsWith("region-jit      unavailable       needs .NET's JIT", StringComparison.Ordinal));
         (code, _, stderr) = cli.Run("", "info", "more");
         Assert.True(code == 2 && stderr.Contains("unexpected argument more", StringComparison.Ordinal), $"{code} {stderr}");
     }
@@ -105,6 +106,6 @@ public class HostFeaturesTests(ITestOutputHelper output)
         info.Environment["CSLINUX_BBJIT_NATIVE"] = "0";
         var (code, stdout, _) = CliRun.Run(info);
         Assert.Equal(0, code);
-        if (Jit.Block.NativeCode.Supported) Assert.Contains("needs setup    block JIT (--jit=block, the default)\n               CSLINUX_BBJIT_NATIVE=0", stdout);
+        if (Jit.Block.NativeCode.Supported) Assert.Contains("block-jit       needs setup       CSLINUX_BBJIT_NATIVE=0", stdout);
     }
 }

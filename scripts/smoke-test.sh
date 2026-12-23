@@ -17,10 +17,10 @@ fi
 out=$("$bin" --timeout 120 -c 'uname -m')
 [ "$out" = aarch64 ] || fail "uname -m: got '$out'"
 
-# What this host has, for the log; every feature has its line.
+# What this host has, for the log.
 out=$("$bin" info) || fail "info: exit code $?"
 echo "$out"
-for f in "block JIT" "region JIT" hypervisor "direct execution" "process sandbox" "symbolic links"; do
+for f in region-jit pull network share-symlinks display; do
   case "$out" in *"$f"*) ;; *) fail "info says nothing of the $f" ;; esac
 done
 

@@ -149,8 +149,8 @@ const string Usage = """
       dockerd   serve the Docker Engine API, for the docker command and its libraries: each
                 container is a machine of this process. -H is tcp://HOST:PORT or unix://PATH
                 (default tcp://127.0.0.1:2375); use it with DOCKER_HOST set to the same
-      info      list cslinux's features: which can be used on this host (its system, processor
-                and setup), and why the others cannot
+      info      list cslinux's features: whether each can be used on this host, and the option
+                that uses it or the reason why it cannot be
       version   print cslinux's version
     """;
 
@@ -168,9 +168,6 @@ if (args.Length > 0 && args[0] == "info")
         (help ? Console.Out : Console.Error).WriteLine(Usage);
         return help ? 0 : 2;
     }
-    Console.WriteLine($"cslinux {Version()} on {System.Runtime.InteropServices.RuntimeInformation.OSDescription.Trim()} "
-        + $"({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}), {Environment.ProcessorCount} CPUs");
-    Console.WriteLine();
     foreach (var line in HostInfo.Lines(HostFeatures.CheckAll())) Console.WriteLine(line);
     return 0;
 }

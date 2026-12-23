@@ -99,26 +99,16 @@ internal abstract unsafe class Hypervisor
 
     private static Hypervisor? Find(out HostFeatureLack? why)
     {
-        if (OperatingSystem.IsMacOS())
+        why = null;
+        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
         {
-            if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
-            {
-                why = HostFeatureLack.Unsupported("it needs Apple silicon on macOS (the guest is arm64, and the hypervisor runs its code on the host's processor)");
-                return null;
-            }
-            why = null;
-            return Hvf.Instance;
+            // The hypervisor runs the guest's code on the host's processor.
+            why = HostFeatureLack.Unavailable($"needs an arm64 host, as the guest is arm64; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}");
+            return null;
         }
-        if (OperatingSystem.IsLinux())
-        {
-            if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
-            {
-                why = HostFeatureLack.Unsupported($"it needs an arm64 host; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()} (the guest is arm64, and KVM runs its code on the host's processor)");
-                return null;
-            }
-            return Kvm.Open(out why);
-        }
-        why = HostFeatureLack.Unsupported("it needs macOS on Apple silicon or Linux on arm64 with KVM");
+        if (OperatingSystem.IsMacOS()) return Hvf.Instance;
+        if (OperatingSystem.IsLinux()) return Kvm.Open(out why);
+        why = HostFeatureLack.NotImplemented("cs-linux uses the hypervisors of macOS and Linux only");
         return null;
     }
 

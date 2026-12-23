@@ -316,7 +316,7 @@ here, and why the others cannot:
 
 ```csharp
 foreach (var f in HostFeatures.CheckAll())
-    Console.WriteLine($"{f.Kind}: {f.Status} {f.Reason ?? f.Detail}");   // Hypervisor: Unsupported it needs an arm64 host; ...
+    Console.WriteLine($"{f.Kind}: {f.Status} {f.Reason ?? f.Detail}");   // Hypervisor: Unavailable needs an arm64 host, ...
 
 config.Hypervisor = HostFeatures.Check(HostFeatureKind.Hypervisor).IsAvailable;
 ```

@@ -98,7 +98,7 @@ internal sealed unsafe class Hvf : Hypervisor
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
         {
-            return HostFeatureLack.Unsupported("this macOS has no Hypervisor.framework");
+            return HostFeatureLack.Unavailable("this macOS has no Hypervisor.framework");
         }
         switch (r)
         {
@@ -111,7 +111,7 @@ internal sealed unsafe class Hvf : Hypervisor
             case HvfNative.Busy:
                 return HostFeatureLack.NeedsSetup("this process runs another virtual machine", null);
             default:
-                return HostFeatureLack.Unsupported($"this Mac makes no virtual machine (hv_vm_create: {HvfNative.Error(r)})");
+                return HostFeatureLack.Unavailable($"this Mac makes no virtual machine (hv_vm_create: {HvfNative.Error(r)})");
         }
     }
 

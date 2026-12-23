@@ -50,10 +50,10 @@ internal sealed unsafe class Kvm : Hypervisor
             int e = Marshal.GetLastPInvokeError();
             why = e switch
             {
-                ENOENT => HostFeatureLack.NeedsSetup("it needs KVM, and this host has no /dev/kvm",
-                    "KVM is not in its kernel, or this is a virtual machine without nested virtualization or a container started without --device /dev/kvm"),
-                EACCES or EPERM => HostFeatureLack.NeedsSetup("it needs KVM, and this user may not open /dev/kvm", "add it to the kvm group: sudo usermod -aG kvm $USER, then log in again"),
-                _ => HostFeatureLack.NeedsSetup($"it needs KVM, and /dev/kvm did not open (errno {e})", null),
+                ENOENT => HostFeatureLack.NeedsSetup("this host has no /dev/kvm",
+                    "a kernel with KVM; in a virtual machine nested virtualization, in a container --device /dev/kvm"),
+                EACCES or EPERM => HostFeatureLack.NeedsSetup("this user may not open /dev/kvm", "add it to the kvm group: sudo usermod -aG kvm $USER, then log in again"),
+                _ => HostFeatureLack.NeedsSetup($"/dev/kvm did not open (errno {e})", null),
             };
             return null;
         }
@@ -68,7 +68,7 @@ internal sealed unsafe class Kvm : Hypervisor
         if (missing != null)
         {
             close(fd);
-            why = HostFeatureLack.Unsupported("this host's KVM cannot run the guest: " + missing);
+            why = HostFeatureLack.Unavailable("this host's KVM cannot run the guest: " + missing);
             return null;
         }
         why = null;

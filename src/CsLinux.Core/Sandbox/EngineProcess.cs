@@ -56,10 +56,10 @@ internal sealed unsafe partial class EngineProcess : IDisposable
     /// <summary>Why this program cannot have an engine process here, or null (its start may still fail): what the start needs, asked without one.</summary>
     public static HostFeatureLack? WhyNot()
     {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+            return HostFeatureLack.NotImplemented("cs-linux has it on Linux only");
         if (SeccompFilter.Missing() is { } missing)
-            return OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
-                ? HostFeatureLack.NeedsSetup(missing, "Linux 5.13 or later with Landlock turned on (lsm= on the kernel's command line), and in a container a seccomp profile that lets both be used")
-                : HostFeatureLack.Unsupported(missing);
+            return HostFeatureLack.NeedsSetup(missing, "turn Landlock on (Linux 5.13 or later, lsm= on its command line); in a container, a seccomp profile that allows both");
         string? settings = null;
         try
         {

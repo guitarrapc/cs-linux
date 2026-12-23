@@ -27,11 +27,17 @@ public enum HostFeatureKind
     /// <summary><see cref="MachineConfig.Image"/>: OCI images for linux/arm64, and distributions. Every host.</summary>
     Images,
 
+    /// <summary><see cref="Oci.OciImage.PullAsync"/>: images from a registry, over HTTPS. Every host.</summary>
+    Pull,
+
     /// <summary><see cref="Engine.DockerDaemon"/>: the Docker Engine API. Every host.</summary>
     DockerApi,
 
-    /// <summary><see cref="MachineConfig.Network"/> and published ports. Every host.</summary>
+    /// <summary><see cref="MachineConfig.Network"/>: what the guest may reach, nothing until a rule allows it. Every host.</summary>
     Network,
+
+    /// <summary><see cref="Machine.Publish(System.Net.IPEndPoint, string, string)"/>: ports of the guest on the host. Every host.</summary>
+    Ports,
 
     /// <summary><see cref="MachineConfig.Mounts"/>: host directories in the guest. Every host, with limits on Windows.</summary>
     SharedDirectories,
@@ -70,22 +76,30 @@ public enum HostFeatureStatus
     /// <summary>It can be used here.</summary>
     Available,
 
+    /// <summary>It can be used here, and a machine refuses it to the guest until its configuration allows it (<see cref="MachineConfig.Network"/>'s rules).</summary>
+    NeedsPermission,
+
     /// <summary>This system and processor can have it, but something of their setup is in the way: see <see cref="HostFeature.Fix"/>.</summary>
     NeedsSetup,
 
     /// <summary>This system, processor or build of the program cannot have it.</summary>
-    Unsupported,
+    Unavailable,
+
+    /// <summary>cs-linux does not have it for this system. <see cref="HostFeatures.CheckAll"/> leaves such a feature out.</summary>
+    NotImplemented,
 }
 
 /// <summary>What this host says of one feature.</summary>
 public sealed record HostFeature
 {
     internal HostFeature(HostFeatureKind kind, string? detail, HostFeatureLack? lack)
-        => (Kind, Status, Detail, Reason, Fix) = (kind, lack?.Status ?? HostFeatureStatus.Available, lack is null ? detail : null, lack?.Reason, lack?.Fix);
+        => (Kind, Status, Detail, Reason, Fix) = (kind, lack?.Status ?? (kind == HostFeatureKind.Network ? HostFeatureStatus.NeedsPermission : HostFeatureStatus.Available), lack is null ? detail : null, lack?.Reason, lack?.Fix);
 
     public HostFeatureKind Kind { get; }
     public HostFeatureStatus Status { get; }
-    public bool IsAvailable => Status == HostFeatureStatus.Available;
+
+    /// <summary>Whether nothing of the host is in the way: a machine that asks for it, or allows it, has it.</summary>
+    public bool IsAvailable => Status is HostFeatureStatus.Available or HostFeatureStatus.NeedsPermission;
 
     /// <summary>Where it is available: what does it here, and its limits on this host; null when there is nothing to say.</summary>
     public string? Detail { get; }
@@ -100,7 +114,8 @@ public sealed record HostFeature
 /// <summary>Why a feature cannot be used on this host: what the feature itself finds before it starts.</summary>
 internal sealed record HostFeatureLack(HostFeatureStatus Status, string Reason, string? Fix = null)
 {
-    public static HostFeatureLack Unsupported(string reason) => new(HostFeatureStatus.Unsupported, reason);
+    public static HostFeatureLack Unavailable(string reason) => new(HostFeatureStatus.Unavailable, reason);
+    public static HostFeatureLack NotImplemented(string reason) => new(HostFeatureStatus.NotImplemented, reason);
     public static HostFeatureLack NeedsSetup(string reason, string? fix) => new(HostFeatureStatus.NeedsSetup, reason, fix);
 
     public override string ToString() => Fix is null ? Reason : $"{Reason} ({Fix})";
@@ -118,8 +133,12 @@ internal sealed record HostFeatureLack(HostFeatureStatus Status, string Reason, 
 /// </remarks>
 public static class HostFeatures
 {
-    /// <summary>Asks about every feature, in the order of <see cref="HostFeatureKind"/>.</summary>
-    public static IReadOnlyList<HostFeature> CheckAll() => [.. Enum.GetValues<HostFeatureKind>().Select(Check)];
+    /// <summary>
+    /// Asks about every feature that cs-linux has for this system, in the order of <see cref="HostFeatureKind"/>:
+    /// one that is <see cref="HostFeatureStatus.NotImplemented"/> is left out.
+    /// </summary>
+    public static IReadOnlyList<HostFeature> CheckAll()
+        => [.. Enum.GetValues<HostFeatureKind>().Select(Check).Where(f => f.Status != HostFeatureStatus.NotImplemented)];
 
     /// <summary>Asks about one feature.</summary>
     public static HostFeature Check(HostFeatureKind kind)
@@ -137,17 +156,34 @@ public static class HostFeatures
             // Managed code and the guest's kernel do these: they ask nothing special of the host.
             _ => null,
         };
+        // Not a deterministic machine, whose random numbers are its own.
+        if (kind != HostFeatureKind.Deterministic) lack ??= NoOpenSsl();
         detail ??= kind switch
         {
-            HostFeatureKind.SeveralCpus => $"up to {Machine.MaxCpus}, "
-                + (Jit.Block.NativeCode.Supported ? "each with the block JIT" : "interpreted: the block JIT makes no machine code here")
-                + $"; this process has {Environment.ProcessorCount} of the host's",
+            HostFeatureKind.SeveralCpus => $"up to {Machine.MaxCpus}" + (Jit.Block.NativeCode.Supported ? "" : ", interpreted: the block JIT makes no machine code here"),
             HostFeatureKind.Images => "linux/arm64 images only",
-            HostFeatureKind.SharedDirectories when OperatingSystem.IsWindows() => "without Linux permissions, and names are case-insensitive",
-            HostFeatureKind.Gl => "if the browser that shows the display has WebGL2",
-            HostFeatureKind.Va => "if the browser that shows the display has WebCodecs",
+            HostFeatureKind.SharedDirectories when OperatingSystem.IsWindows() => "no Linux permissions, case-insensitive names",
+            HostFeatureKind.Gl => "needs WebGL2 in the browser that shows the display",
+            HostFeatureKind.Va => "needs WebCodecs in the browser that shows the display",
             _ => null,
         };
         return new HostFeature(kind, detail, lack);
+    }
+
+    /// <summary>
+    /// On Linux, .NET's random numbers (a guest's too), SHA-256 and HTTPS are OpenSSL's, and the runtime ends
+    /// the process at the first use where it finds none: why, or null. Asked by the names the runtime looks for.
+    /// </summary>
+    private static HostFeatureLack? NoOpenSsl()
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        string?[] versions = [Environment.GetEnvironmentVariable("CLR_OPENSSL_VERSION_OVERRIDE"), "4", "3", "1.1"];
+        foreach (var version in versions)
+        {
+            if (string.IsNullOrEmpty(version) || !System.Runtime.InteropServices.NativeLibrary.TryLoad("libssl.so." + version, out nint library)) continue;
+            System.Runtime.InteropServices.NativeLibrary.Free(library);
+            return null;
+        }
+        return HostFeatureLack.NeedsSetup("OpenSSL (libssl) is not installed", null);
     }
 }

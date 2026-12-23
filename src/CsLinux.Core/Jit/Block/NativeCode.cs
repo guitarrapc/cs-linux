@@ -77,11 +77,10 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     private static readonly HostFeatureLack
-        s_macRuntime = HostFeatureLack.Unsupported("on macOS machine code needs a NativeAOT build (the .NET runtime keeps its own code in the same kind of memory)"),
-        s_macVm = HostFeatureLack.Unsupported("this Mac's threads cannot switch memory between writable and executable (macOS virtual machines cannot)"),
-        s_noBackEnd = HostFeatureLack.Unsupported("machine code is written on Linux and Windows on x64 and arm64, and on macOS on arm64; this host is "
-            + $"{(OperatingSystem.IsMacOS() ? "macOS" : RuntimeInformation.OSDescription)} on {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}"),
-        s_noLzcnt = HostFeatureLack.Unsupported("the processor has no LZCNT instruction, which the machine code uses"),
+        s_macRuntime = HostFeatureLack.Unavailable("machine code needs a NativeAOT build on macOS"),
+        s_macVm = HostFeatureLack.Unavailable("this Mac cannot switch memory between writable and executable (a virtual machine?)"),
+        s_noBackEnd = HostFeatureLack.NotImplemented($"cs-linux makes no machine code on {(OperatingSystem.IsMacOS() ? "macOS" : RuntimeInformation.OSDescription)} on {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}"),
+        s_noLzcnt = HostFeatureLack.Unavailable("the processor has no LZCNT instruction"),
         s_turnedOff = HostFeatureLack.NeedsSetup("CSLINUX_BBJIT_NATIVE=0 turns machine code off", "unset CSLINUX_BBJIT_NATIVE");
 
     /// <summary>

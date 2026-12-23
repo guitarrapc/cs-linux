@@ -143,12 +143,14 @@ internal sealed unsafe class DirectCpu
     /// <summary>Why this host cannot run the guest's code in processes, or null (starting the stub may still fail).</summary>
     public static HostFeatureLack? WhyNot()
     {
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64) return HostFeatureLack.Unsupported("it needs an arm64 Linux host");
-        if (Environment.SystemPageSize != 4096) return HostFeatureLack.Unsupported($"it needs a kernel with 4 KiB pages; this one's have {Environment.SystemPageSize >> 10} KiB");
+        if (!OperatingSystem.IsLinux()) return HostFeatureLack.NotImplemented("cs-linux has it on Linux only");
+        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
+            return HostFeatureLack.Unavailable($"needs an arm64 host, as the guest is arm64; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}");
+        if (Environment.SystemPageSize != 4096) return HostFeatureLack.Unavailable($"needs a kernel with 4 KiB pages; this one's have {Environment.SystemPageSize >> 10} KiB");
         // What stub.c sets, asked for: the guest's reads of the counter must trap.
         const int PR_GET_TSC = 25;
         int tsc;
-        return prctl(PR_GET_TSC, &tsc, 0, 0, 0) == 0 ? null : HostFeatureLack.NeedsSetup("it needs Linux 6.12 or later", "boot a newer kernel");
+        return prctl(PR_GET_TSC, &tsc, 0, 0, 0) == 0 ? null : HostFeatureLack.NeedsSetup("needs Linux 6.12 or later", "boot a newer kernel");
     }
 
     public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";

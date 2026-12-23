@@ -37,64 +37,58 @@ cslinux version
 
 ## What this host has
 
-Some features depend on the host: its system, its processor, its setup and
-how `cslinux` was built. `cslinux info` lists `cslinux`'s features, each with
-whether it can be used here, what does the work or limits it on this host,
-or why it cannot be used:
+`cslinux info` lists `cslinux`'s features, one line each: whether it can be
+used on this host, and the option that uses it or the reason why it cannot
+be used. On Linux on x64:
 
 ```console
 $ cslinux info
-cslinux (devel) on Ubuntu 24.04.5 LTS (x64), 4 CPUs
-
-available      block JIT (--jit=block, the default)
-               x64 machine code
-not supported  region JIT (--jit=region)
-               it needs .NET's JIT, and this program is built without it (NativeAOT)
-not supported  hypervisor (--hypervisor)
-               it needs an arm64 host; this one is x64 (the guest is arm64, and KVM runs its code on the host's processor)
-not supported  direct execution (CSLINUX_DIRECT=1)
-               it needs an arm64 Linux host
-available      several CPUs (--cpus)
-               up to 16, each with the block JIT; this process has 4 of the host's
-available      repeatable runs (--deterministic, --record, --replay)
-available      process sandbox (--sandbox)
-available      container images and distributions (run, --image, --distro)
-               linux/arm64 images only
-available      Docker Engine API (dockerd)
-available      network and published ports (--allow, -p)
-available      shared directories (-v)
-available      symbolic links in shared directories (-v)
-available      volumes and disks (-v, --data, --disk)
-available      snapshots (--save-snapshot, --restore)
-available      giving free memory back (on by default, --trim)
-available      display, keyboard and pointer (--display)
-available      sound (--sound)
-available      GPU device (--gpu)
-available      3D graphics (--gl)
-               if the browser that shows the display has WebGL2
-available      video decoding (--va)
-               if the browser that shows the display has WebCodecs
-
-Some options do not go together, such as --sandbox and --display: cslinux --help says which.
+FEATURE         STATUS            OPTION OR REASON
+block-jit       available         --jit=block (the default); x64 machine code
+region-jit      unavailable       needs .NET's JIT, and this build has none (NativeAOT)
+hypervisor      unavailable       needs an arm64 host, as the guest is arm64; this one is x64
+direct          unavailable       needs an arm64 host, as the guest is arm64; this one is x64
+cpus            available         --cpus <n>; up to 16
+deterministic   available         --deterministic, --record, --replay
+sandbox         available         --sandbox
+images          available         cslinux run, --image, --distro; linux/arm64 images only
+pull            available         cslinux pull <image>
+dockerd         available         cslinux dockerd
+network         needs permission  --allow <host>
+ports           available         -p <host port>:<guest port>
+shares          available         -v <host>:<guest>
+share-symlinks  available         -v <host>:<guest>
+volumes         available         -v <name>:<guest>, --data, --disk
+snapshots       available         --save-snapshot, --restore
+memory-return   available         on by default, --trim
+display         available         --display
+sound           available         --sound
+gpu             available         --gpu
+gl              available         --gl; needs WebGL2 in the browser that shows the display
+video-decode    available         --va; needs WebCodecs in the browser that shows the display
 ```
 
-- **available**: it can be used here.
-- **needs setup**: this system and processor can have it, but something is
-  in the way, such as a user who may not open `/dev/kvm`, a container
-  without Landlock or an executable without the hypervisor entitlement. A
-  line says how to fix it where that is known.
-- **not supported**: this system, processor or build cannot have it.
+| status | meaning |
+| --- | --- |
+| available | it can be used here, with the option named |
+| needs permission | it can be used here, but the guest is refused it until the option allows it |
+| needs setup | this system and processor can have it, but something is in the way, such as a user who may not open `/dev/kvm`, a container without Landlock, an executable without the hypervisor entitlement or a Linux without OpenSSL, which .NET needs to run almost any machine. The line says how to fix it where that is known |
+| unavailable | this system, processor or build of `cslinux` cannot have it |
 
-Most features work on every host and are always available. For those that do
-not (the JITs, the hypervisor, direct execution, the process sandbox and
-symbolic links), the answers come from the checks that the features make when a machine asks
+A feature that cs-linux does not have for the system is not listed (the
+process sandbox on macOS, say).
+
+Most features work on every host. For those that do not (the JITs, the
+hypervisor, direct execution, the process sandbox and symbolic links in
+shares) the answers come from the checks that they make when a machine asks
 for them: `info` makes the memory for machine code and an empty virtual
 machine, and gives them back. For the process sandbox and direct execution
 it asks the system for what they need without starting a process, so a start
 can still fail for a reason that only a start finds. An option may also not go with another
 (`--sandbox` with `--display`, say); the table below tells. In a program of
 your own, `HostFeatures.CheckAll()` and `HostFeatures.Check(kind)` give the
-same answers, for that program.
+same answers, for that program; `Check` also answers
+`HostFeatureStatus.NotImplemented` for a feature that the list leaves out.
 
 ## Running
 
