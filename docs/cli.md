@@ -74,9 +74,10 @@ video-decode    available         --va; needs WebCodecs in the browser that show
 | needs permission | it can be used here, but the guest is refused it until the option allows it |
 | needs setup | this system and processor can have it, but something is in the way, such as a user who may not open `/dev/kvm`, a container without Landlock, an executable without the hypervisor entitlement or a Linux without OpenSSL, which .NET needs to run almost any machine. The line says how to fix it where that is known |
 | unavailable | this system, processor or build of `cslinux` cannot have it |
+| not implemented | cs-linux does not have it for this system. Only `block-jit` is listed so, on a Mac with an Intel processor: the guest's CPU is interpreted there, which is slower |
 
-A feature that cs-linux does not have for the system is not listed (the
-process sandbox on macOS, say).
+Other features that cs-linux does not have for the system are not listed
+(the process sandbox on macOS, say).
 
 Most features work on every host. For those that do not (the JITs, the
 hypervisor, direct execution, the process sandbox and symbolic links in

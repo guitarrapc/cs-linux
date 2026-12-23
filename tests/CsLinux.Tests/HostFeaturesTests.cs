@@ -14,8 +14,8 @@ public class HostFeaturesTests(ITestOutputHelper output)
     {
         var all = HostFeatures.CheckAll();
         foreach (var line in HostInfo.Lines(all)) output.WriteLine(line);
-        // All but those cs-linux does not have for this system.
-        Assert.Equal(Enum.GetValues<HostFeatureKind>().Where(k => HostFeatures.Check(k).Status != HostFeatureStatus.NotImplemented), all.Select(f => f.Kind));
+        // All but those cs-linux does not have for this system; the block JIT is listed even then.
+        Assert.Equal(Enum.GetValues<HostFeatureKind>().Where(k => k == HostFeatureKind.BlockJit || HostFeatures.Check(k).Status != HostFeatureStatus.NotImplemented), all.Select(f => f.Kind));
         foreach (var kind in Enum.GetValues<HostFeatureKind>()) Assert.NotEmpty(HostInfo.Describe(kind).Option);
         foreach (var f in all)
         {
@@ -96,6 +96,24 @@ public class HostFeaturesTests(ITestOutputHelper output)
         Assert.Contains(lines, l => l.StartsWith("region-jit      unavailable       needs .NET's JIT", StringComparison.Ordinal));
         (code, _, stderr) = cli.Run("", "info", "more");
         Assert.True(code == 2 && stderr.Contains("unexpected argument more", StringComparison.Ordinal), $"{code} {stderr}");
+    }
+
+    [Fact]
+    public void OfWhatIsNotImplementedOnlyTheBlockJitIsListed()
+    {
+        var listed = Enum.GetValues<HostFeatureKind>()
+            .Select(k => new HostFeature(k, null, HostFeatureLack.NotImplemented("no such code"))).Where(HostFeatures.IsListed);
+        Assert.Equal(["block-jit       not implemented   no such code"], HostInfo.Lines(listed).Skip(1));
+    }
+
+    [Fact]
+    public void InfoSaysThatAnIntelMacInterprets()
+    {
+        if (!OperatingSystem.IsMacOS() || RuntimeInformation.ProcessArchitecture != Architecture.X64) return;
+        using var cli = new CliRun();
+        var (code, stdout, _) = cli.Run("", "info");
+        Assert.Equal(0, code);
+        Assert.Contains("block-jit       not implemented   cs-linux makes no machine code on macOS on x64, so the guest's CPU is interpreted, which is slower", stdout);
     }
 
     [Fact]

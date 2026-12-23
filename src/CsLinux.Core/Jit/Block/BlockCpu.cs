@@ -436,7 +436,8 @@ internal sealed unsafe partial class BlockCpu
         detail = null;
         if (NativeCode.WhyNot() is { } lack)
         {
-            if (!RuntimeFeature.IsDynamicCodeSupported) return lack;
+            if (!RuntimeFeature.IsDynamicCodeSupported)
+                return lack.Status == HostFeatureStatus.NotImplemented ? lack with { Reason = lack.Reason + ", so the guest's CPU is interpreted, which is slower" } : lack;
             detail = $"through .NET's JIT, with one guest CPU only: {lack.Reason}";
             return null;
         }

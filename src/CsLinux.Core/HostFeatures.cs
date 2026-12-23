@@ -85,7 +85,7 @@ public enum HostFeatureStatus
     /// <summary>This system, processor or build of the program cannot have it.</summary>
     Unavailable,
 
-    /// <summary>cs-linux does not have it for this system. <see cref="HostFeatures.CheckAll"/> leaves such a feature out.</summary>
+    /// <summary>cs-linux does not have it for this system. <see cref="HostFeatures.CheckAll"/> leaves such a feature out, except <see cref="HostFeatureKind.BlockJit"/>.</summary>
     NotImplemented,
 }
 
@@ -135,10 +135,13 @@ public static class HostFeatures
 {
     /// <summary>
     /// Asks about every feature that cs-linux has for this system, in the order of <see cref="HostFeatureKind"/>:
-    /// one that is <see cref="HostFeatureStatus.NotImplemented"/> is left out.
+    /// one that is <see cref="HostFeatureStatus.NotImplemented"/> is left out, except <see cref="HostFeatureKind.BlockJit"/>,
+    /// whose absence makes every machine slower.
     /// </summary>
     public static IReadOnlyList<HostFeature> CheckAll()
-        => [.. Enum.GetValues<HostFeatureKind>().Select(Check).Where(f => f.Status != HostFeatureStatus.NotImplemented)];
+        => [.. Enum.GetValues<HostFeatureKind>().Select(Check).Where(IsListed)];
+
+    internal static bool IsListed(HostFeature f) => f.Status != HostFeatureStatus.NotImplemented || f.Kind == HostFeatureKind.BlockJit;
 
     /// <summary>Asks about one feature.</summary>
     public static HostFeature Check(HostFeatureKind kind)
