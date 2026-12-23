@@ -632,16 +632,7 @@ static async Task SaveSnapshot(Machine machine, string path, CancellationToken c
         {
         }
     }
-    string full = Path.GetFullPath(path), temp = full + ".tmp" + Environment.ProcessId;
-    try
-    {
-        using (var f = File.Create(temp)) snapshot.WriteTo(f);
-        File.Move(temp, full, overwrite: true);
-    }
-    finally
-    {
-        File.Delete(temp);
-    }
+    CsLinux.Cli.OutputFile.Write(path, snapshot.WriteTo);
 }
 
 static void Signal(GuestProcess p, string name)
@@ -726,9 +717,7 @@ static int ImageCommand(string name, string[] args)
             }
             if (output == null || reference == null) throw new ArgumentException("save needs -o <file> and an image");
             using var image = OpenImage(reference);
-            string temp = output + ".tmp";
-            using (var f = File.Create(temp)) image.WriteTo(f);
-            File.Move(temp, output, overwrite: true);
+            CsLinux.Cli.OutputFile.Write(output, image.WriteTo);
             return 0;
         }
         case "images":
