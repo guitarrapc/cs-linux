@@ -15,6 +15,7 @@ const string Usage = """
            cslinux images
            cslinux rmi <image>...
            cslinux dockerd [-H <address>]
+           cslinux info
            cslinux version
            cslinux [options]
            cslinux [options] -c <command>
@@ -150,16 +151,26 @@ const string Usage = """
       dockerd   serve the Docker Engine API, for the docker command and its libraries: each
                 container is a machine of this process. -H is tcp://HOST:PORT or unix://PATH
                 (default tcp://127.0.0.1:2375); use it with DOCKER_HOST set to the same
+      info      list cslinux's features: whether each can be used on this host, and the option
+                that uses it or the reason why it cannot be
       version   print cslinux's version
     """;
 
 if (args.Length == 1 && args[0] == "version")
 {
-    // The release's version, or "(devel)" for a build of a checkout.
-    string? version = null;
-    foreach (var m in System.Reflection.CustomAttributeExtensions.GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(Program).Assembly))
-        if (m.Key == "CslinuxVersion") version = "v" + m.Value;
-    Console.WriteLine("cslinux " + (version ?? "(devel)"));
+    Console.WriteLine("cslinux " + Version());
+    return 0;
+}
+if (args.Length > 0 && args[0] == "info")
+{
+    if (args.Length > 1)
+    {
+        bool help = args[1] is "-h" or "--help";
+        if (!help) Console.Error.WriteLine($"cslinux: info: unexpected argument {args[1]}");
+        (help ? Console.Out : Console.Error).WriteLine(Usage);
+        return help ? 0 : 2;
+    }
+    foreach (var line in HostInfo.Lines(HostFeatures.CheckAll())) Console.WriteLine(line);
     return 0;
 }
 
@@ -645,16 +656,7 @@ static async Task SaveSnapshot(Machine machine, string path, CancellationToken c
         {
         }
     }
-    string full = Path.GetFullPath(path), temp = full + ".tmp" + Environment.ProcessId;
-    try
-    {
-        using (var f = File.Create(temp)) snapshot.WriteTo(f);
-        File.Move(temp, full, overwrite: true);
-    }
-    finally
-    {
-        File.Delete(temp);
-    }
+    CsLinux.Cli.OutputFile.Write(path, snapshot.WriteTo);
 }
 
 static void Signal(GuestProcess p, string name)
@@ -739,9 +741,7 @@ static int ImageCommand(string name, string[] args)
             }
             if (output == null || reference == null) throw new ArgumentException("save needs -o <file> and an image");
             using var image = OpenImage(reference);
-            string temp = output + ".tmp";
-            using (var f = File.Create(temp)) image.WriteTo(f);
-            File.Move(temp, output, overwrite: true);
+            CsLinux.Cli.OutputFile.Write(output, image.WriteTo);
             return 0;
         }
         case "images":
@@ -772,6 +772,14 @@ static int ImageCommand(string name, string[] args)
             }
             return status;
     }
+}
+
+/// <summary>The release's version, or "(devel)" for a build of a checkout.</summary>
+static string Version()
+{
+    foreach (var m in System.Reflection.CustomAttributeExtensions.GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(Program).Assembly))
+        if (m.Key == "CslinuxVersion") return "v" + m.Value;
+    return "(devel)";
 }
 
 /// <summary>Tells of loaded images as docker load does.</summary>

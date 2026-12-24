@@ -302,6 +302,22 @@ internal sealed unsafe class HvCpu
     }
 
     /// <summary>
+    /// Why the host gives this process no virtual machine, or null: asked by making an empty one, unless a
+    /// machine of the process has one now. <paramref name="detail"/>: the hypervisor.
+    /// </summary>
+    public static HostFeatureLack? WhyNot(out string? detail)
+    {
+        detail = null;
+        var hyp = Hypervisor.ForHost(out var why);
+        if (hyp == null) return why;
+        lock (s_vmLock)
+        {
+            detail = hyp.Title + (s_vmOwner == null ? "" : ", in use by a machine of this process (one at a time)");
+            return s_vmOwner == null ? hyp.TryVm() : null;
+        }
+    }
+
+    /// <summary>
     /// Takes the UP kernel's kw_run and TLB hooks for a virtual machine of the host's hypervisor, or
     /// says why it cannot on stderr and returns null (another engine then runs the guest's code).
     /// </summary>
@@ -314,10 +330,10 @@ internal sealed unsafe class HvCpu
     /// </summary>
     public static HvCpu? Install(Machine machine, Table table, uint slot, int number, bool smp)
     {
-        var hyp = Hypervisor.ForHost(out string why);
+        var hyp = Hypervisor.ForHost(out var why);
         if (hyp == null)
         {
-            if (number == 0) Console.Error.WriteLine($"cslinux: {why}; the guest's code runs as without it");
+            if (number == 0) Console.Error.WriteLine($"cslinux: --hypervisor: {why}; the guest's code runs as without it");
             return null;
         }
         if (number > MaxCpus)

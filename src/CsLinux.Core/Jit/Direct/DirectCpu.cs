@@ -140,6 +140,19 @@ internal sealed unsafe class DirectCpu
     private readonly long[] _kindRuns = new long[8], _kindTime = new long[8], _kindOps = new long[8];
     private long _takeTime;
 
+    /// <summary>Why this host cannot run the guest's code in processes, or null (starting the stub may still fail).</summary>
+    public static HostFeatureLack? WhyNot()
+    {
+        if (!OperatingSystem.IsLinux()) return HostFeatureLack.NotImplemented("cs-linux has it on Linux only");
+        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
+            return HostFeatureLack.Unavailable($"needs an arm64 host, as the guest is arm64; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}");
+        if (Environment.SystemPageSize != 4096) return HostFeatureLack.Unavailable($"needs a kernel with 4 KiB pages; this one's have {Environment.SystemPageSize >> 10} KiB");
+        // What stub.c sets, asked for: the guest's reads of the counter must trap.
+        const int PR_GET_TSC = 25;
+        int tsc;
+        return prctl(PR_GET_TSC, &tsc, 0, 0, 0) == 0 ? null : HostFeatureLack.NeedsSetup("needs Linux 6.12 or later", "boot a newer kernel");
+    }
+
     public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
 
     /// <summary>
@@ -162,9 +175,9 @@ internal sealed unsafe class DirectCpu
     private static DirectCpu? Install(Machine machine, Table table, uint slot, int number, DirectCpu? first, bool smp, bool jit, out Block.BlockCpu? blocks, Block.SharedCode? shared = null)
     {
         blocks = null;
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64 || Environment.SystemPageSize != 4096)
+        if (WhyNot() is { } why)
         {
-            Console.Error.WriteLine("cslinux: CSLINUX_DIRECT needs an arm64 Linux host with 4 KiB pages; the guest's code runs as without it");
+            Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {why}; the guest's code runs as without it");
             return null;
         }
         FuncRef Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : throw new InvalidOperationException($"the kernel's table has no {name} at slot {s}");
@@ -1298,6 +1311,7 @@ internal sealed unsafe class DirectCpu
     }
 
     [DllImport("libc", SetLastError = true)] private static extern int memfd_create([MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint flags);
+    [DllImport("libc")] private static extern int prctl(int option, void* a, nuint b, nuint c, nuint d);
     [DllImport("libc", SetLastError = true)] private static extern int ftruncate(int fd, nint length);
     [DllImport("libc", SetLastError = true)] private static extern int fallocate(int fd, int mode, nint offset, nint length);
     [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);
