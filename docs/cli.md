@@ -152,7 +152,9 @@ directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches`
 on macOS, `%LOCALAPPDATA%` on Windows). It holds each image converted
 (one EROFS file system and the image's configuration, go-linux's form),
 not its layers, so no other engine can read it, and `cslinux save`
-writes that converted form, for `--image` and go-linux.
+writes that converted form, for `--image` and go-linux. The file gets its
+name once it is complete, so a save that fails keeps the image that was
+there; `-o /dev/stdout` and pipes work too.
 
 Images another engine has come in two ways, both for their linux/arm64
 variant only (on an x64 host, pull it with `--platform linux/arm64`):
