@@ -19,13 +19,14 @@ Where it differs from go-linux, in short: the `cslinux` command runs
 the guest's code on a JIT of its own by default (`--jit=block`, which
 translates hot basic blocks to x64 or arm64 machine code and
 interprets the rest itself; kwemu, the kernel's emulated processor,
-still runs a command's first 30 million instructions and each
+still runs a command's first 5 million instructions and each
 instruction the JIT does not take), and that JIT works on x64 hosts
 too, where go-linux's JITs are for arm64 hosts only. A machine can have
 up to 16 CPUs (go-linux: one), and on arm64 hosts `--hypervisor`
 runs the guest's programs unchanged in a Hypervisor.framework (macOS) or
-KVM (Linux) virtual machine (opt-in). The library's default, like go-linux's, is kwemu with
-no JIT.
+KVM (Linux) virtual machine (opt-in). `cslinux --jit=none` on one CPU runs
+an interpreter of its own (about twice kwemu's speed; `CSLINUX_INTERP=kwemu` for kwemu's).
+The library's default, like go-linux's, is kwemu with no JIT.
 
 ## Features
 
@@ -471,7 +472,7 @@ the block JIT on.
   while a workload runs, and a disagreement is kept as a bundle that
   reproduces it. Until then a block runs on the JIT's own interpreter,
   and kwemu runs each instruction neither takes; `cslinux` also leaves
-  each command's first 30 million instructions to kwemu
+  each command's first 5 million instructions to kwemu
   (`MachineConfig.JitWarmup`), since a short command ends before
   translating would pay for itself.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a block

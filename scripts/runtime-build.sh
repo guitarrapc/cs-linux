@@ -6,6 +6,7 @@
 # (sparse, 60 GB) if it is missing; an existing one is reused, so a second run continues the build.
 # CSLINUX_RUNTIME_PROXY / CSLINUX_RUNTIME_CA: a proxy and a CA bundle for the guest, as in
 # scripts/compat-test.sh. CSLINUX_RUNTIME_CPUS (default 4) and CSLINUX_RUNTIME_TIMEOUT (seconds).
+# CSLINUX_RUNTIME_JIT: cslinux's --jit (default: the CLI's, block), e.g. none for an interpreter.
 # CSLINUX_RUNTIME_TESTS: library names (e.g. "System.Collections System.Text.Json") whose tests run
 # in the guest after a successful build (their tests/*.Tests.csproj with /t:Test; needs libs built).
 set -euo pipefail
@@ -28,7 +29,7 @@ net=(--allow '*')
 if [ -n "${CSLINUX_RUNTIME_PROXY:-}" ]; then net+=(--proxy "$CSLINUX_RUNTIME_PROXY"); fi
 # Host-side watchdog: cslinux's CPU time every 10 minutes, so a hang shows whether the process
 # spins (CPU time grows) or sleeps; at the end, per-thread CPU and state.
-"$bin" --distro debian -u root -m 4000 --cpus "${CSLINUX_RUNTIME_CPUS:-4}" --disk "$img" "${net[@]}" \
+"$bin" ${CSLINUX_RUNTIME_JIT:+--jit="$CSLINUX_RUNTIME_JIT"} --distro debian -u root -m 4000 --cpus "${CSLINUX_RUNTIME_CPUS:-4}" --disk "$img" "${net[@]}" \
   --timeout "${CSLINUX_RUNTIME_TIMEOUT:-20000}" --put "$work:/root" \
   -- sh "/root/$(basename "$work")/guest.sh" "$ref" "$subsets" -c Release "$@" &
 pid=$!
