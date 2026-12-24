@@ -105,6 +105,41 @@ public class DirectCpuTests
         Assert.True(m.Directs.Sum(d => d.JitUse.Moved) > 8);
     }
 
+    /// <summary>An address space that goes back and forth, on four CPUs: never on the JIT and in a process at once.</summary>
+    [Fact]
+    public void AnAddressSpaceRunsInOneWayAtATime()
+    {
+        var time = new JitTime(1);
+        int onJit = 0, inProcess = 0, wrong = 0, moves = 0;
+        var cpus = Enumerable.Range(0, 4).Select(n => new Thread(() =>
+        {
+            var random = new Random(n);
+            for (int i = 0; i < 100_000; i++)
+            {
+                if (time.EnterJit())
+                {
+                    Interlocked.Increment(ref onJit);
+                    if (Volatile.Read(ref inProcess) != 0) Interlocked.Increment(ref wrong);
+                    if (random.Next(4) == 0) Volatile.Write(ref time.Left, 0);
+                    Interlocked.Decrement(ref onJit);
+                    time.LeaveJit();
+                }
+                else if (time.EnterProcess(() => false))
+                {
+                    Interlocked.Increment(ref inProcess);
+                    if (Volatile.Read(ref onJit) != 0) Interlocked.Increment(ref wrong);
+                    Interlocked.Decrement(ref inProcess);
+                    if (random.Next(4) == 0 && time.ToJit(1)) Interlocked.Increment(ref moves);
+                    time.LeaveProcess();
+                }
+            }
+        })).ToArray();
+        foreach (var t in cpus) t.Start();
+        foreach (var t in cpus) t.Join();
+        Assert.Equal(0, wrong);
+        Assert.True(moves > 100, $"{moves} times back to the JIT");
+    }
+
     /// <summary>Guest/directattack.c: jumps to each of the stub's system calls with registers of its choice.</summary>
     [Theory]
     [InlineData(1, GuestJit.None)]

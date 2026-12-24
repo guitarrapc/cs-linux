@@ -456,6 +456,83 @@ public class CliTests
         Assert.False(File.Exists(missing));
     }
 
+    /// <summary>A save that fails while it writes leaves the image that was there, and nothing beside it.</summary>
+    [Fact]
+    public void AFailedSaveKeepsTheExistingImage()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliRun();
+        string layout = cli.TestImage(), dir = Directory.CreateDirectory(Path.Combine(cli.Home, "out")).FullName;
+        string saved = Path.Combine(dir, "image.erofs");
+        Assert.Equal((0, "", ""), cli.Run("", "save", "-o", saved, layout));
+        byte[] before = File.ReadAllBytes(saved);
+        Assert.True(before.Length > 1024);
+
+        // No file can grow past 1 KiB, and the write that would gets an error instead of a signal.
+        var info = Shell(cli, "ulimit -f 1; trap '' XFSZ; exec \"$@\"", "save", "-o", saved, layout);
+        info.Environment["DOTNET_EnableWriteXorExecute"] = "0"; // (its memory file has a size too)
+        var (code, stdout, stderr) = CliRun.Run(info);
+        Assert.True(code == 1 && stdout == "" && stderr.StartsWith("cslinux: ", StringComparison.Ordinal), $"save past the limit: exit code {code}, stdout {stdout}, stderr {stderr}");
+        Assert.Equal(before, File.ReadAllBytes(saved));
+        Assert.Equal([saved], Directory.GetFileSystemEntries(dir));
+    }
+
+    /// <summary>A file that is replaced keeps its permissions, and a link the file it names.</summary>
+    [Fact]
+    public void SaveKeepsPermissionsAndLinks()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliRun();
+        string layout = cli.TestImage(), target = Path.Combine(cli.Home, "target"), link = Path.Combine(cli.Home, "image.erofs");
+        const UnixFileMode Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
+        File.WriteAllText(target, "old");
+        File.SetUnixFileMode(target, Mode);
+        File.CreateSymbolicLink(link, target);
+        Assert.Equal((0, "", ""), cli.Run("", "save", "-o", link, layout));
+        Assert.Equal(target, new FileInfo(link).LinkTarget);
+        Assert.Equal(Mode, File.GetUnixFileMode(target));
+        using (CsLinux.Oci.OciImage.Read(File.OpenRead(target))) { }
+
+        // A file nobody may write is not replaced (root may write it).
+        if (Environment.UserName == "root") return;
+        File.WriteAllText(link, "keep");
+        File.SetUnixFileMode(target, UnixFileMode.UserRead);
+        var (code, _, stderr) = cli.Run("", "save", "-o", link, layout);
+        Assert.True(code == 1 && stderr != "", $"save to a read-only file: exit code {code}, stderr {stderr}");
+        Assert.Equal("keep", File.ReadAllText(target));
+    }
+
+    /// <summary>Standard output and a pipe get the image, and stay what they are.</summary>
+    [Fact]
+    public void SaveWritesToWhatIsNotAFile()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliRun();
+        string layout = cli.TestImage(), saved = Path.Combine(cli.Home, "image.erofs");
+        Assert.Equal((0, "", ""), cli.Run("", "save", "-o", saved, layout));
+        byte[] want = File.ReadAllBytes(saved);
+
+        // After what the shell wrote there.
+        string redirected = Path.Combine(cli.Home, "stdout");
+        Assert.Equal((0, "", ""), CliRun.Run(Shell(cli, $"{{ printf before; \"$@\"; }} > '{redirected}'", "save", "-o", "/dev/stdout", layout)));
+        Assert.Equal([.. "before"u8, .. want], File.ReadAllBytes(redirected));
+
+        string pipe = Path.Combine(cli.Home, "pipe"), read = Path.Combine(cli.Home, "read");
+        Assert.Equal((0, "", ""), CliRun.Run(Shell(cli, $"mkfifo '{pipe}'; cat '{pipe}' > '{read}' & \"$@\" || exit; wait; test -p '{pipe}'", "save", "-o", pipe, layout)));
+        Assert.Equal(want, File.ReadAllBytes(read));
+    }
+
+    /// <summary>The command run by a shell script, as its <c>"$@"</c>.</summary>
+    private static ProcessStartInfo Shell(CliRun cli, string script, params string[] args)
+    {
+        var info = cli.StartInfo(args);
+        string[] command = [info.FileName, .. info.ArgumentList];
+        info.FileName = "/bin/bash";
+        info.ArgumentList.Clear();
+        foreach (string a in new[] { "-c", script, "sh" }.Concat(command)) info.ArgumentList.Add(a);
+        return info;
+    }
+
     /// <summary>Without a cache directory it can make, the command has no images to list, pull or remove.</summary>
     [Fact]
     public void ImagesNeedACacheDirectory()

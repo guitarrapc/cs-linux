@@ -8,8 +8,8 @@ cs-linux is a port of go-linux: where a row says "the same", the C# follows the 
 
 | | go-linux | cs-linux |
 | --- | --- | --- |
-| Source | unkernel `unkernel-up.wasm` (pinned by SHA-256) | unkernel's UP and SMP `vmlinux`, built from source as wasm64 in linuxwasm2cs (since LinuxWasm2Cs 0.20.0, #271; before, the release's `unkernel-up.wasm` and `unkernel-smp.wasm`) |
-| Translated by | wasm2go, in linux-wasm's CI → Go module `linuxwasm2go` (~480 MB of Go) | wasm2cs, in linuxwasm2cs → NuGet package `LinuxWasm2Cs` (66 MB of C# UP, 72 MB SMP) |
+| Source | unkernel's SMP `vmlinux`, built from source as wasm64 by linux-wasm (since `#34`; the UP kernel before) | unkernel's UP and SMP `vmlinux`, built from source as wasm64 in linuxwasm2cs (since LinuxWasm2Cs 0.20.0, #271; before, the release's `unkernel-up.wasm` and `unkernel-smp.wasm`) |
+| Translated by | wasm2go, in linux-wasm's CI → Go module `linuxwasm2go` (426 MiB of Go and assembly in v0.4.0) | wasm2cs, in linuxwasm2cs → NuGet package `LinuxWasm2Cs` (66 MB of C# UP, 72 MB SMP) |
 | Hooks for the JIT | linux-wasm's `kwslots` rewrites the wasm: `kw_run` and the TLB flushes go through table slots | no rewrite: wasm2cs's `--table-calls` makes the same slots while translating |
 | What the app fetches | Go source, compiled by the app's `go build` | compiled IL (107 MB package with ReadyToRun for linux-x64 and linux-arm64 inside), so cs-linux builds in seconds |
 | initramfs, command line | custom sections, embedded | the same |
@@ -46,7 +46,7 @@ Both run the guest's arm64 code with kwemu, the kernel's built-in interpreter, u
 | --- | --- | --- |
 | Interpreter | kwemu, compiled by Go (assembly through gcasm) | kwemu, compiled by NativeAOT or ReadyToRun (with plain JIT, MinOpts makes it ~1.6× slower) |
 | RegionJIT (kwemu's wasm regions) | compiled to arm64 | compiled to IL (`DynamicMethod`); needs a runtime with dynamic code, so not under NativeAOT |
-| BasicBlockJIT | guest arm64 blocks → host arm64; arm64 Linux and macOS hosts only | guest arm64 regions (up to 32 blocks, a loop taken into the region of the block that ends it, #272) → host x64 or arm64 machine code, a first tier running the decoded instructions until it is ready (#241); Linux and Windows x64, Linux, Windows and macOS arm64; IL where the runtime has dynamic code |
+| BasicBlockJIT | guest arm64 blocks → host arm64; arm64 Linux and macOS hosts only. With several CPUs (`#34`): a translator per CPU, exclusives as compare-and-swap in Go, the pages of IC IVAU in a log each CPU catches up on at ISB and `kw_run` | guest arm64 regions (up to 32 blocks, a loop taken into the region of the block that ends it, #272) → host x64 or arm64 machine code, a first tier running the decoded instructions until it is ready (#241); Linux and Windows x64, Linux, Windows and macOS arm64; IL where the runtime has dynamic code |
 | Translated | integers, loads/stores, scalar FP, logical SIMD; vector arithmetic, LSE atomics and the like are interpreted | integers, loads/stores, scalar FP, most AdvSIMD, AES/SHA, atomics; system instructions are interpreted |
 | Memory accesses | software TLB, per-register page cache | software TLB inline, per-register page cache in loops, grouped accesses |
 | Linking | link slots, undone through a ring on flushes | slots checked against a per-page generation (no unlinking) |

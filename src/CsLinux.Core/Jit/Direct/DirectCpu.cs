@@ -140,6 +140,19 @@ internal sealed unsafe class DirectCpu
     private readonly long[] _kindRuns = new long[8], _kindTime = new long[8], _kindOps = new long[8];
     private long _takeTime;
 
+    /// <summary>Why this host cannot run the guest's code in processes, or null (starting the stub may still fail).</summary>
+    public static HostFeatureLack? WhyNot()
+    {
+        if (!OperatingSystem.IsLinux()) return HostFeatureLack.NotImplemented("cs-linux has it on Linux only");
+        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
+            return HostFeatureLack.Unavailable($"needs an arm64 host, as the guest is arm64; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}");
+        if (Environment.SystemPageSize != 4096) return HostFeatureLack.Unavailable($"needs a kernel with 4 KiB pages; this one's have {Environment.SystemPageSize >> 10} KiB");
+        // What stub.c sets, asked for: the guest's reads of the counter must trap.
+        const int PR_GET_TSC = 25;
+        int tsc;
+        return prctl(PR_GET_TSC, &tsc, 0, 0, 0) == 0 ? null : HostFeatureLack.NeedsSetup("needs Linux 6.12 or later", "boot a newer kernel");
+    }
+
     public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
 
     /// <summary>
@@ -162,9 +175,9 @@ internal sealed unsafe class DirectCpu
     private static DirectCpu? Install(Machine machine, Table table, uint slot, int number, DirectCpu? first, bool smp, bool jit, out Block.BlockCpu? blocks, Block.SharedCode? shared = null)
     {
         blocks = null;
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64 || Environment.SystemPageSize != 4096)
+        if (WhyNot() is { } why)
         {
-            Console.Error.WriteLine("cslinux: CSLINUX_DIRECT needs an arm64 Linux host with 4 KiB pages; the guest's code runs as without it");
+            Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {why}; the guest's code runs as without it");
             return null;
         }
         FuncRef Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : throw new InvalidOperationException($"the kernel's table has no {name} at slot {s}");
@@ -205,6 +218,7 @@ internal sealed unsafe class DirectCpu
     private DirectCpu(Machine machine, int number, bool smp, DirectCpu? first, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange)
     {
         _machine = machine;
+        _ended = () => machine.Exited;
         (_number, _smp, _ownsRam) = (number, smp, first == null);
         _base = machine.Memory.Base;
         _size = machine.Memory.Size;
@@ -298,7 +312,7 @@ internal sealed unsafe class DirectCpu
         lock (s_cpusLock) s_cpus = [.. s_cpus.Where(c => c != this)];
         if (s_trace)
         {
-            Console.Error.WriteLine($"direct: {(_smp ? $"cpu {_number} " : "")}runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} crowded {_crowdedRuns} violations {_violations} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} jit-runs {_jitRuns} {Stopwatch.GetElapsedTime(0, _jitTime).TotalSeconds:F2} s moved {_moved} refused {_refused} stale-looks {_staleLooks} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
+            Console.Error.WriteLine($"direct: {(_smp ? $"cpu {_number} " : "")}runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} crowded {_crowdedRuns} violations {_violations} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} jit-runs {_jitRuns} {Stopwatch.GetElapsedTime(0, _jitTime).TotalSeconds:F2} s moved {_moved} refused {_refused} stale-looks {_staleLooks} back {_back} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
             Console.Error.WriteLine($"direct:   finding address spaces {Stopwatch.GetElapsedTime(0, _takeTime).TotalMilliseconds:F0} ms");
             for (int k = 0; k < 8; k++)
                 if (_kindRuns[k] != 0) Console.Error.WriteLine($"direct:   {((k & 1) != 0 ? "asleep" : "awake"),-6} {((k & 2) != 0 ? "maps" : "no maps"),-7} to {((k & 4) != 0 ? "a fault" : "a call"),-7} {_kindRuns[k]} runs, {_kindOps[k]} ops, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMilliseconds:F0} ms, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMicroseconds / _kindRuns[k]:F1} us each");
@@ -444,12 +458,27 @@ internal sealed unsafe class DirectCpu
     /// <summary>All CPUs' (an address space is on the JIT or in processes on all of them).</summary>
     private JitTimes _jitTimes = new();
     private ulong _timePgd = ulong.MaxValue;
-    private StrongBox<long>? _time;
+    private JitTime? _time;
+    private readonly Func<bool> _ended;
 
-    private ref long TimeLeft(ulong pgd)
+    private JitTime TimeOf(ulong pgd)
     {
         if (_timePgd != pgd) (_timePgd, _time) = (pgd, _jitTimes.Of(pgd, JitUs * 1000));
-        return ref _time!.Value;
+        return _time!;
+    }
+
+    /// <summary>
+    /// With no core to spare, a program in a process that makes a system call after <paramref name="ns"/>, the
+    /// hand-over included: one that mostly asks the kernel goes back to the JIT once that would have
+    /// saved it MostUs. Its balance counts down from 0 for that.
+    /// </summary>
+    private void TowardsJit(JitTime time, long ns)
+    {
+        long had = Volatile.Read(ref time.Left);
+        if (had > 0 || had is JitTime.ForGood or JitTime.Undecided) return;
+        long now = Math.Min(had - CrowdedNs + ns, 0);
+        if (now > -MostUs * 1000) Interlocked.CompareExchange(ref time.Left, now, had);
+        else if (time.ToJit(MostUs * 1000)) _back++;
     }
 
     // ---- pages that a process kept --------------------------------------------------
@@ -497,7 +526,7 @@ internal sealed unsafe class DirectCpu
 
     /// <summary>A process ran last, not the JIT (one CPU).</summary>
     private bool _inProcess;
-    private long _jitRuns, _jitTime, _moved, _refused, _staleLooks;
+    private long _jitRuns, _jitTime, _moved, _refused, _staleLooks, _back;
 
     /// <summary>For tests: runs on the JIT, and address spaces that went on in a process.</summary>
     internal (long Runs, long Moved) JitUse => (_jitRuns, _moved);
@@ -506,13 +535,19 @@ internal sealed unsafe class DirectCpu
     private bool OnJit(ulong cpu, ulong regs, out uint ev)
     {
         ev = 0;
-        ref long time = ref TimeLeft(Le64(cpu + CpuPgd));
-        long had = Volatile.Read(ref time);
-        if (had == 0)
+        var time = TimeOf(Le64(cpu + CpuPgd));
+        if (!time.EnterJit())
         {
             _inProcess = true;
             return false;
         }
+        try { return OnJit(time, cpu, regs, out ev); }
+        finally { time.LeaveJit(); }
+    }
+
+    private bool OnJit(JitTime time, ulong cpu, ulong regs, out uint ev)
+    {
+        long had = Volatile.Read(ref time.Left);
         // The JIT did not see what code the guest changed in a process: after a flush it compares before it runs any.
         // (Several CPUs: CodePages.)
         if (_inProcess && _codePages == null) ((delegate*<object, void>)_flushAll.Fn)(_flushAll.Instance);
@@ -531,21 +566,22 @@ internal sealed unsafe class DirectCpu
         bool goOn = refused && ev == EvBudget && Le64(cpu + CpuBudget) != 0;
         if (refused)
         {
-            Volatile.Write(ref time, 0);
+            Volatile.Write(ref time.Left, JitTime.ForGood);
             if (!goOn && _codePages != null)
             {
                 _refused++;
                 DropAllStale();
             }
         }
-        else if (ev == EvSyscall && Exits(regs)) Volatile.Write(ref time, JitUs * 1000);
+        else if (had <= 0) { } // Another CPU moved it just now.
+        else if (ev == EvSyscall && Exits(regs)) Interlocked.CompareExchange(ref time.Left, JitUs * 1000, had);
         else
         {
             long events = crowded ? CrowdedNs : ev == EvFault ? FaultNs : SyscallNs;
             // (Unless another CPU changed it meanwhile, most of all to 0.)
-            Interlocked.CompareExchange(ref time, Math.Clamp(had + events - (long)(took * (1_000_000_000.0 / Stopwatch.Frequency)), 0, MostUs * 1000), had);
+            Interlocked.CompareExchange(ref time.Left, Math.Clamp(had + events - (long)(took * (1_000_000_000.0 / Stopwatch.Frequency)), 0, MostUs * 1000), had);
         }
-        if (Volatile.Read(ref time) == 0)
+        if (Volatile.Read(ref time.Left) <= 0)
         {
             // Code it wrote here may be made known by an IC IVAU in a process, which the JITs do not see.
             _moved++;
@@ -574,12 +610,23 @@ internal sealed unsafe class DirectCpu
         int zero = 0;
         int* irq = irqAt == 0 || irqAt > _size - 4 || (irqAt & 3) != 0 ? &zero : (int*)(_base + irqAt);
         if (Volatile.Read(ref *irq) != 0) return Event(cpu, EvInterrupt, left);
-        uint ev;
-        if (_jit != null)
+        if (_jit == null) return RunInProcess(cpu, regs, irq, left);
+        while (true)
         {
-            if (OnJit(cpu, regs, out ev)) return ev;
-            left = Le64(cpu + CpuBudget);
+            if (OnJit(cpu, regs, out uint ev)) return ev;
+            var time = TimeOf(Le64(cpu + CpuPgd));
+            if (time.EnterProcess(_ended))
+            {
+                try { return RunInProcess(cpu, regs, irq, Le64(cpu + CpuBudget)); }
+                finally { time.LeaveProcess(); }
+            }
+            if (_machine.Exited) throw StackDropped.Instance;
         }
+    }
+
+    private uint RunInProcess(ulong cpu, ulong regs, int* irq, ulong left)
+    {
+        uint ev;
         if (left < ExactBudget && Exact(cpu, regs, ref left, out ev)) return ev;
         _runs++;
         long taking = s_trace ? Stopwatch.GetTimestamp() : 0;
@@ -650,7 +697,11 @@ internal sealed unsafe class DirectCpu
                 _syscalls++;
                 _lastFaultPc = ulong.MaxValue;
                 TakeRegs(sp, g);
-                if (_jit != null && Exits(regs)) Volatile.Write(ref TimeLeft(sp.Pgd), JitUs * 1000);
+                if (_jit != null)
+                {
+                    if (Exits(regs)) TimeOf(sp.Pgd).ToJit(JitUs * 1000);
+                    else if (crowded) TowardsJit(TimeOf(sp.Pgd), (long)ns);
+                }
                 return Event(cpu, EvSyscall, left);
             }
             ulong esr = 0, far = Block.A64.Untag(*(ulong*)(uc + UcFault));
@@ -1260,6 +1311,7 @@ internal sealed unsafe class DirectCpu
     }
 
     [DllImport("libc", SetLastError = true)] private static extern int memfd_create([MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint flags);
+    [DllImport("libc")] private static extern int prctl(int option, void* a, nuint b, nuint c, nuint d);
     [DllImport("libc", SetLastError = true)] private static extern int ftruncate(int fd, nint length);
     [DllImport("libc", SetLastError = true)] private static extern int fallocate(int fd, int mode, nint offset, nint length);
     [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);

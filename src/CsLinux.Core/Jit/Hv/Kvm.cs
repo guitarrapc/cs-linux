@@ -42,7 +42,7 @@ internal sealed unsafe class Kvm : Hypervisor
     private Kvm(int kvm, int runSize) => (_kvm, _runSize) = (kvm, runSize);
 
     /// <summary>Opens /dev/kvm, or says why it cannot.</summary>
-    public static Kvm? Open(out string why)
+    public static Kvm? Open(out HostFeatureLack? why)
     {
         int fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
         if (fd < 0)
@@ -50,9 +50,10 @@ internal sealed unsafe class Kvm : Hypervisor
             int e = Marshal.GetLastPInvokeError();
             why = e switch
             {
-                ENOENT => "--hypervisor needs KVM, and this host has no /dev/kvm (KVM is not in its kernel, or this is a virtual machine without nested virtualization)",
-                EACCES or EPERM => "--hypervisor needs KVM, and this user may not open /dev/kvm (add it to the kvm group: sudo usermod -aG kvm $USER, then log in again)",
-                _ => $"--hypervisor needs KVM, and /dev/kvm did not open (errno {e})",
+                ENOENT => HostFeatureLack.NeedsSetup("this host has no /dev/kvm",
+                    "a kernel with KVM; in a virtual machine nested virtualization, in a container --device /dev/kvm"),
+                EACCES or EPERM => HostFeatureLack.NeedsSetup("this user may not open /dev/kvm", "add it to the kvm group: sudo usermod -aG kvm $USER, then log in again"),
+                _ => HostFeatureLack.NeedsSetup($"/dev/kvm did not open (errno {e})", null),
             };
             return null;
         }
@@ -67,16 +68,26 @@ internal sealed unsafe class Kvm : Hypervisor
         if (missing != null)
         {
             close(fd);
-            why = "--hypervisor: this host's KVM cannot run the guest: " + missing;
+            why = HostFeatureLack.Unavailable("this host's KVM cannot run the guest: " + missing);
             return null;
         }
-        why = "";
+        why = null;
         return new Kvm(fd, runSize);
     }
 
     private const ulong Huge = 2 << 20;
 
     public override string Name => "kvm";
+    public override string Title => "KVM";
+
+    public override HostFeatureLack? TryVm()
+    {
+        int vm = ioctl(_kvm, KvmCreateVm, 0);
+        if (vm < 0) return HostFeatureLack.NeedsSetup($"KVM makes no virtual machine (KVM_CREATE_VM: errno {Marshal.GetLastPInvokeError()})", null);
+        close(vm);
+        return null;
+    }
+
     public override ulong PageSize => _pageSize;
     public override bool LeavesByHvc => false;
 

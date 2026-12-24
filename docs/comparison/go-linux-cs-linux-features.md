@@ -6,10 +6,11 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 
 | Feature | go-linux | cs-linux | Notes |
 | --- | --- | --- | --- |
-| Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | unkernel v0.3.0-261207-8a09fc1's release kernel (go-linux); cs-linux: v0.3.0-261211-8c60aa6's kernel built from source as wasm64 by linuxwasm2cs (since LinuxWasm2Cs 0.20.0, #271) |
+| Booting and stopping the kernel | ✅ `linux.New` / `Close` | ✅ `Machine` / `RunAsync` / `Dispose` | go-linux: linuxwasm2go v0.4.0's SMP kernel (wasm64, built from source); cs-linux: v0.3.0-261211-8c60aa6's kernel built from source as wasm64 by linuxwasm2cs (since LinuxWasm2Cs 0.20.0, #271) |
 | Default system | BusyBox initramfs | BusyBox initramfs | |
-| Memory size | ✅ `Limits.MemoryBytes` (256 MiB by default; up to 64 GiB with linuxwasm2go v0.3.1's wasm64 kernel, `#31`; less than 2 GiB on a 32-bit host) | ✅ `MachineConfig.MemoryBytes` (256 MiB by default, up to 64 GiB: LinuxWasm2Cs 0.20.0's wasm64 kernel) | |
-| Several guest CPUs | ― one CPU | ✅ `MachineConfig.Cpus` / `--cpus` (up to 16): unkernel's SMP kernel, an instance per CPU; `--jit=block` translates on every CPU, the CPUs sharing one code arena | |
+| Memory size | ✅ `Limits.MemoryBytes` (256 MiB by default; up to 64 GiB with linuxwasm2go's wasm64 kernel, `#31`; less than 2 GiB on a 32-bit host) | ✅ `MachineConfig.MemoryBytes` (256 MiB by default, up to 64 GiB: LinuxWasm2Cs 0.20.0's wasm64 kernel) | |
+| Several guest CPUs | ✅ `CPU.Count` (up to 16, `#34`): unkernel's SMP kernel, which a machine of one CPU runs too; BasicBlockJIT translates on every CPU (RegionJIT is off beside it) | ✅ `MachineConfig.Cpus` / `--cpus` (up to 16): unkernel's SMP kernel, an instance per CPU; `--jit=block` translates on every CPU, the CPUs sharing one code arena | |
+| Limiting the processor time | ✅ `Limits.CPUs`, `golinux run --cpus 1.5`, `docker run --cpus` (`#38`): the CPUs' threads are charged for their time, and a guest that has used more than it may is stopped at its next entry to user code | ❌ `--cpus` takes whole guest CPUs, `docker run --cpus` has no effect (#375) | |
 | Giving freed guest memory back | ― | ✅ `TrimMemoryAsync`, `MachineConfig.TrimInterval` / `--trim` (the pages free at a park point are discarded) | |
 | Starting from a boot template | ― (each `linux.New` boots; snapshots are the app's) | ✅ by default in the library and the CLI (#244): the first machine of a kind boots and is saved once its base system is up, later ones resume it copy-on-write (#247). `new Machine()` to the first `ExecAsync` result about 13 ms with NativeAOT (80 ms when it boots; go-linux 68 ms); `CSLINUX_TEMPLATE=0` boots each time | |
 | Kernel command line | ✅ (CLI `console -append`) | ✅ `Cmdline` / `--cmdline` | |
@@ -48,7 +49,7 @@ What each can do. How each does it is in [go-linux-cs-linux-implementation.md](g
 | Running the image's entrypoint | ✅ `Entrypoint` | ✅ `EntrypointCommand(args)` (Cmd when no arguments); the CLI runs it when given `--image` alone |
 | Health checks and waits | ✅ `WaitFor` / `WaitHealthy` | ✅ `WaitForAsync` (waits until a guest port takes connections), `WaitHealthyAsync` (runs the image's `CMD`/`CMD-SHELL` every 50 ms until it succeeds) |
 | Docker Engine API server | ✅ the `engine` package, `golinux dockerd` | ✅ `CsLinux.Engine` (`DockerEngine`, `DockerDaemon.Listen`), `cslinux dockerd` (TCP and unix sockets). The same range of the same API 1.47 (images, containers, attach, exec, `docker cp`, networks). Containers on a user-defined network reach each other by name and alias. UDP ports can be published too |
-| docker-like CLI | ✅ `golinux run/pull/save/images/rmi` | ✅ `cslinux run/pull/save/images/rmi` (`run` takes `-p -v -e -w -u -m --allow --entrypoint -t -i`, 512 MiB by default; Ctrl-C sends the image's stop signal, and KILL 10 seconds later; the programs left are stopped at the end). The older option form still works |
+| docker-like CLI | ✅ `golinux run/pull/save/images/rmi`; `save` replaces its file only once the new one is complete (`#18`) | ✅ `cslinux run/pull/save/images/rmi` (`run` takes `-p -v -e -w -u -m --allow --entrypoint -t -i`, 512 MiB by default; Ctrl-C sends the image's stop signal, and KILL 10 seconds later; the programs left are stopped at the end); `save` replaces its file only once the new one is complete too. The older option form still works |
 
 ## Network
 
