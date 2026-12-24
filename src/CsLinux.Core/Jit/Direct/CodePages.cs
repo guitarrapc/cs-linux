@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using CsLinux.Jit.Block;
 
@@ -79,10 +78,71 @@ internal sealed unsafe class CodePages(SharedCode shared, ulong size) : IDisposa
     }
 }
 
-/// <summary>The time each address space (by its page table) has left on the block JIT, in nanoseconds; 0: it runs in processes.</summary>
+/// <summary>
+/// Where one address space runs, on all CPUs: on the block JIT while it has time left there, else in
+/// processes, and never on both at once. Code that one of its threads wrote on the JIT, and another makes known by
+/// an IC IVAU in a process, would otherwise be missed by the JITs (<see cref="CodePages.Recheck"/> comes at the end of a
+/// JIT's run).
+/// </summary>
+internal sealed class JitTime(long left)
+{
+    /// <summary>In <see cref="Left"/>: it met what only a process can run, and does not go back to the JIT.</summary>
+    public const long ForGood = long.MinValue;
+    /// <summary>In <see cref="Left"/>: another CPU is in <see cref="ToJit"/>.</summary>
+    public const long Undecided = long.MinValue + 1;
+
+    /// <summary>The time left on the JIT, in nanoseconds; 0 or less: it runs in processes.</summary>
+    public long Left = left;
+    private int _onJit, _inProcesses;
+
+    /// <summary>A run on the JIT begins; false if the address space runs in processes.</summary>
+    public bool EnterJit()
+    {
+        if (Volatile.Read(ref Left) <= 0) return false;
+        Interlocked.Increment(ref _onJit);
+        if (Volatile.Read(ref Left) > 0) return true;
+        LeaveJit();
+        return false;
+    }
+
+    /// <summary>The run on the JIT is over, and the JITs know what it may have changed.</summary>
+    public void LeaveJit() => Interlocked.Decrement(ref _onJit);
+
+    /// <summary>
+    /// A run in a process begins, once the runs on the JIT of other CPUs are over (they are short, and no new
+    /// one begins); false if the address space has gone back to the JIT, or <paramref name="ended"/>.
+    /// </summary>
+    public bool EnterProcess(Func<bool> ended)
+    {
+        Interlocked.Increment(ref _inProcesses);
+        for (var wait = new SpinWait(); ; wait.SpinOnce(sleep1Threshold: -1))
+        {
+            long left = Volatile.Read(ref Left);
+            if (left > 0 || ended()) break;
+            if (left != Undecided && Volatile.Read(ref _onJit) == 0) return true;
+        }
+        LeaveProcess();
+        return false;
+    }
+
+    public void LeaveProcess() => Interlocked.Decrement(ref _inProcesses);
+
+    /// <summary>From a run in a process: the address space goes to the JIT with that much time, unless another CPU runs it in one too.</summary>
+    public bool ToJit(long time)
+    {
+        long had = Volatile.Read(ref Left);
+        // This before a look at the others, and EnterProcess the other way round: one of the two sees both.
+        if (had > 0 || had == Undecided || Interlocked.CompareExchange(ref Left, Undecided, had) != had) return false;
+        bool alone = Volatile.Read(ref _inProcesses) == 1;
+        Interlocked.Exchange(ref Left, alone ? time : had);
+        return alone;
+    }
+}
+
+/// <summary>A machine's address spaces, by their page tables.</summary>
 internal sealed class JitTimes
 {
-    private readonly ConcurrentDictionary<ulong, StrongBox<long>> _left = new();
+    private readonly ConcurrentDictionary<ulong, JitTime> _of = new();
 
-    public StrongBox<long> Of(ulong pgd, long start) => _left.GetOrAdd(pgd, static (_, s) => new StrongBox<long>(s), start);
+    public JitTime Of(ulong pgd, long start) => _of.GetOrAdd(pgd, static (_, s) => new JitTime(s), start);
 }
