@@ -119,10 +119,12 @@ arguments, and has none of cslinux's memory. The guest's code can jump into the
 code around those calls: `tests/CsLinux.Tests/Guest/directattack.c` does so at
 every one of them, and `DirectCpuTests` checks that nothing comes of it.
 
-### The decoded-form interpreter (opt-in)
+### The decoded-form interpreter
 
-`CSLINUX_INTERP=decoded` with `--jit=none` (one CPU, not `--deterministic`)
-runs the guest's code on cslinux's own interpreter instead of kwemu's: the
+`cslinux --jit=none` on one CPU (not `--deterministic`) runs the guest's code
+on cslinux's own interpreter instead of kwemu's (`CSLINUX_INTERP=kwemu` for
+kwemu's; the library takes it with `CSLINUX_INTERP=decoded`, its default being
+kwemu's): the
 block JIT's first-tier forms (16 bytes an instruction, decoded the first time
 it runs) in pages of 1,024, run by one loop that goes from form to form and
 page to page without going back to the kernel's `kw_run`, each form ending in
@@ -131,8 +133,7 @@ made by `scripts/gen-interp-loop.py`, `CSLINUX_INTERP_THREADED=0` runs the
 plain switch to compare). No code is made, so it runs where the block JIT
 cannot. It takes over kw_run, kw_set_pgd and the TLB flushes, as the block JIT
 does; the kernel is unchanged, and kwemu runs every instruction it has no form
-for (FP and SIMD arithmetic, system instructions, faults) and stays the
-default. A form is not compared with its word again: stores into a page with
+for (FP and SIMD arithmetic, system instructions, faults). A form is not compared with its word again: stores into a page with
 forms (the page has no write entry in the TLB) unmake the forms they write
 over, an IC IVAU those of its page, and after a TLB flush a page's forms are
 compared with its words before they run again (the slot keeps the words its
@@ -181,6 +182,10 @@ whole command, best of three (node: of two) (Dec 21):
 | `dd 32M \| sha256sum` | 4.5 s | 2.3 s | 5.9 s |
 | `seq 1000000 \| gzip \| gunzip` | 17.6 s | 8.6 s | 23.4 s |
 | node: 300k objects to JSON and back | 11.5 s | 7.8 s | 13.6 s |
+
+Large programs that run most of their code only a few times gain little:
+`dotnet new console` in the .NET SDK image takes about as long with either
+interpreter (95 s and 93 s), since most of its time goes to making forms.
 
 The NativeAOT binary is compiled with a profile of the CLI running shell
 commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
