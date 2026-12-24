@@ -68,6 +68,32 @@ public sealed class OciImageFileTests : OciTestBase
         }
     }
 
+    // An extended header that says it is larger than .NET's reader takes, in a layer and in an image's
+    // archive: an InvalidDataException too, not the reader's InvalidOperationException (found by tests/CsLinux.Fuzz).
+    [Theory]
+    [InlineData('x')]
+    [InlineData('g')]
+    [InlineData('L')]
+    public void ATarHeaderOfAnImpossibleSizeIsADamagedImage(char type)
+    {
+        var header = new byte[1024];
+        Encoding.ASCII.GetBytes("header").CopyTo(header, 0);
+        Encoding.ASCII.GetBytes("0000644\00000000\00000000\077777777777\000000000000\0").CopyTo(header, 100);
+        header[156] = (byte)type;
+        Encoding.ASCII.GetBytes(type == 'L' ? "ustar  \0" : "ustar\000").CopyTo(header, 257);
+        header.AsSpan(148, 8).Fill((byte)' ');
+        int sum = 0;
+        foreach (byte b in header.AsSpan(0, 512)) sum += b;
+        Encoding.ASCII.GetBytes(Convert.ToString(sum, 8).PadLeft(6, '0') + "\0 ").CopyTo(header, 148);
+
+        using var output = new FileStream(Path.Combine(Dir, "tree"), FileMode.Create, FileAccess.ReadWrite);
+        using var tree = new RootFsTree(output.SafeFileHandle);
+        Assert.Throws<InvalidDataException>(() => OciImage.ApplyLayer(tree, new MemoryStream(header)));
+        string archive = Path.Combine(Dir, "image.tar");
+        System.IO.File.WriteAllBytes(archive, header);
+        Assert.Throws<InvalidDataException>(() => Load(archive, NewOptions()));
+    }
+
     /// <summary>A stream with room for so many bytes, which fails once they are taken.</summary>
     private sealed class RoomFor(int room) : Stream
     {

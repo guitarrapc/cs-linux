@@ -729,7 +729,7 @@ internal abstract class ImageFiles : IDisposable
             _path = path;
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             using var reader = new TarReader(file, leaveOpen: true);
-            while (reader.GetNextEntry(copyData: false) is { } entry)
+            while (reader.NextEntry() is { } entry)
             {
                 if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)) continue;
                 // Where the entry's data starts in the archive (the reader may have moved past it).
