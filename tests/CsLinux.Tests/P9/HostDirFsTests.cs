@@ -248,6 +248,27 @@ public sealed class HostDirFsTests : IDisposable
         Assert.False(File.Exists(P("moved")));
     }
 
+    /// <summary>A directory renames like a file, in place and across directories (Windows needs the
+    /// POSIX-semantics rename for a directory source, so this guards that backend).</summary>
+    [Fact]
+    public void RenamesADirectory()
+    {
+        var dir = Dir();
+        dir.Mkdir("/a", 0x1c0);
+        WriteHostFile("a/inner", "x");
+        // In place, same parent.
+        dir.Rename("/a", "/b");
+        Assert.Equal(P9FileType.Dir, dir.Stat("/b").Type);
+        Assert.Equal("x", File.ReadAllText(P("b/inner")));
+        Assert.False(Directory.Exists(P("a")));
+        // Across directories.
+        dir.Mkdir("/sub", 0x1c0);
+        dir.Rename("/b", "/sub/c");
+        Assert.Equal(P9FileType.Dir, dir.Stat("/sub/c").Type);
+        Assert.Equal("x", File.ReadAllText(P("sub/c/inner")));
+        Assert.False(Directory.Exists(P("b")));
+    }
+
     [DllImport("libc", EntryPoint = "symlink", SetLastError = true)]
     private static extern int SymlinkBytes(byte[] target, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
 

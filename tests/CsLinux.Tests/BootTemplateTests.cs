@@ -184,4 +184,28 @@ public sealed class BootTemplateTests : IDisposable
             BootTemplates.MapFiles = true;
         }
     }
+
+    /// <summary>
+    /// Machines that start at the same time from one template use one open file, whose stream still has what was
+    /// read ahead of its header: a FileStream asked for its handle seeks back over that, and not for two at once.
+    /// </summary>
+    [Fact]
+    public void MachinesThatStartTogetherShareATemplatesFile()
+    {
+        string path = Path.Combine(_dir, "shared");
+        File.WriteAllBytes(path, new byte[1 << 16]);
+        for (int i = 0; i < 300; i++)
+        {
+            using var f = File.OpenRead(path);
+            f.ReadByte();
+            var stored = new MachineSnapshot.StoredMemory(path, f, 0, []);
+            using var together = new Barrier(4);
+            var threads = Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(() =>
+            {
+                together.SignalAndWait();
+                return stored.Handle.IsInvalid;
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+            Assert.All(threads, t => Assert.False(t.Result));
+        }
+    }
 }
