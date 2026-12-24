@@ -50,6 +50,29 @@ internal sealed class VsockHost(Action<byte[]> deliver)
 
     internal Action<byte[]> Deliver => deliver;
 
+    /// <summary>Where the guest's packets come from when its engine is another process; null when the guest hands them over itself.</summary>
+    internal Sandbox.MessagePump? Pump { get; set; }
+
+    /// <summary>Takes a guest's packet from <see cref="Pump"/> for a thread that waits on a connection; other messages are the reader thread's.</summary>
+    internal bool TakePacket(uint op, ReadOnlySpan<byte> body)
+    {
+        if (op != Sandbox.EngineWire.GuestPacket || body.Length > Sandbox.EngineWire.MaxPacket) return false;
+        HandlePacket(body);
+        return true;
+    }
+
+    /// <summary>Whether a packet handled since the last call was for a thread that waits on its connection without reading <see cref="Pump"/>. Only the thread that reads the pump uses it.</summary>
+    internal bool TakeWokeBlocked()
+    {
+        bool woke = WokeBlocked;
+        WokeBlocked = false;
+        return woke;
+    }
+
+    internal bool WokeBlocked;
+
+    internal Sandbox.MessagePump.Handler PacketTaker => field ??= TakePacket;
+
     /// <summary>What the kernel's driver announced at its start, and the port the host connects from next, for a snapshot.</summary>
     public (bool Ready, ulong GuestCid, int MaxPacket, uint NextPort) Announced()
     {
@@ -256,6 +279,11 @@ public sealed class VsockConnection : Stream
     private bool _connected;
     /// <summary>Wakes async readers and writers, as Monitor.PulseAll wakes the others.</summary>
     private AsyncSignal _changed;
+    /// <summary>Counts the changes, for a waiter that reads <see cref="VsockHost.Pump"/> meanwhile, without the lock.</summary>
+    private uint _changes;
+    private readonly Func<uint> _changesNow;
+    /// <summary>Threads in Monitor.Wait although there is a pump.</summary>
+    private int _blocked;
 
     // Receiving: what the guest sent and Read has not taken.
     private readonly Queue<byte[]> _rx = new();
@@ -272,6 +300,7 @@ public sealed class VsockConnection : Stream
     internal VsockConnection(VsockHost host, uint hostPort, uint guestPort, ulong guestCid, int maxPayload, bool connected, uint bufAlloc, uint fwdCnt)
     {
         _host = host;
+        _changesNow = () => Volatile.Read(ref _changes);
         HostPort = hostPort;
         GuestPort = guestPort;
         _guestCid = guestCid;
@@ -326,8 +355,56 @@ public sealed class VsockConnection : Stream
             _connected = true;
             _established.TrySetException(_error);
         }
+        Changed();
+    }
+
+    /// <summary>Wakes every waiter. The lock is held.</summary>
+    private void Changed()
+    {
+        Volatile.Write(ref _changes, _changes + 1);
         Monitor.PulseAll(_lock);
         _changed.Set();
+        _host.Pump?.Wake();
+    }
+
+    /// <summary>
+    /// Waits for a change or the time. The lock is held, once, and left meanwhile. With an engine
+    /// in a process of its own, this thread reads what the engine sends while no other does.
+    /// </summary>
+    private void WaitForChange(TimeSpan timeout)
+    {
+        if (_host.Pump is not { } pump)
+        {
+            Monitor.Wait(_lock, timeout);
+            return;
+        }
+        uint seen = _changes;
+        long start = Environment.TickCount64;
+        var left = timeout;
+        while (true)
+        {
+            bool waited;
+            Monitor.Exit(_lock);
+            try
+            {
+                waited = pump.WaitFor(_changesNow, seen, _host.PacketTaker, left < TimeSpan.Zero ? -1 : left.Ticks * 100);
+            }
+            finally
+            {
+                Monitor.Enter(_lock);
+            }
+            if (_changes != seen) return;
+            if (timeout >= TimeSpan.Zero)
+            {
+                left = timeout - TimeSpan.FromMilliseconds(Environment.TickCount64 - start);
+                if (left <= TimeSpan.Zero) return;
+            }
+            if (waited) continue;
+            _blocked++;
+            Monitor.Wait(_lock, left);
+            _blocked--;
+            return;
+        }
     }
 
     /// <summary>Takes one packet of the connection; returns whether the connection is over.</summary>
@@ -335,6 +412,7 @@ public sealed class VsockConnection : Stream
     {
         lock (_lock)
         {
+            if (_blocked > 0) _host.WokeBlocked = true;
             _peerBufAlloc = h.BufAlloc;
             _peerFwdCnt = h.FwdCnt;
             switch (h.Op)
@@ -379,8 +457,7 @@ public sealed class VsockConnection : Stream
                     Send(VsockHost.OpCreditUpdate, 0, []);
                     break;
             }
-            Monitor.PulseAll(_lock);
-            _changed.Set();
+            Changed();
             return false;
         }
     }
@@ -392,7 +469,7 @@ public sealed class VsockConnection : Stream
         lock (_lock)
         {
             int n;
-            while (!TryRead(buffer, out n)) Monitor.Wait(_lock);
+            while (!TryRead(buffer, out n)) WaitForChange(Timeout.InfiniteTimeSpan);
             return n;
         }
     }
@@ -457,7 +534,7 @@ public sealed class VsockConnection : Stream
                 int n = TrySend(buffer);
                 if (n == 0)
                 {
-                    Monitor.Wait(_lock, CreditRetry);
+                    WaitForChange(CreditRetry);
                     continue;
                 }
                 buffer = buffer[n..];
@@ -518,8 +595,7 @@ public sealed class VsockConnection : Stream
             if (_closed || _sendDone) return;
             _sendDone = true;
             if (_error is null) Send(VsockHost.OpShutdown, VsockHost.ShutdownSend, []);
-            Monitor.PulseAll(_lock);
-            _changed.Set();
+            Changed();
         }
     }
 
@@ -554,8 +630,7 @@ public sealed class VsockConnection : Stream
                 _unanswered = new Timer(static c => ((VsockConnection)c!).Unanswered(), this, VsockHost.CloseTimeout, Timeout.InfiniteTimeSpan);
                 Send(VsockHost.OpShutdown, VsockHost.ShutdownReceive | VsockHost.ShutdownSend, []);
             }
-            Monitor.PulseAll(_lock);
-            _changed.Set();
+            Changed();
         }
         if (!alive) _host.Forget(this);
     }

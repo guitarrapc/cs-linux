@@ -538,11 +538,13 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         foreach (var (host, guest) in puts) await Copy.PutAsync(machine, host, guest, ct);
         raw = tty && !Console.IsInputRedirected && Terminal.TryEnterRaw();
         await using var p = await machine.StartProcessAsync(command, ct);
-        var stdout = Task.Run(() => p.Stdout.CopyTo(Console.OpenStandardOutput()));
-        var stderr = Task.Run(() => p.Stderr.CopyTo(Console.OpenStandardError()));
+        // No thread of the pool may wait for the program: on a host of one or two processors the pool
+        // has no other, and all else queued there (the 9P server's connection) waits for its new one.
+        var stdout = p.Stdout.CopyToAsync(Console.OpenStandardOutput());
+        var stderr = p.Stderr.CopyToAsync(Console.OpenStandardError());
         if (Console.IsInputRedirected || tty)
         {
-            _ = Task.Run(() =>
+            _ = Task.Factory.StartNew(() =>
             {
                 var stdin = Console.OpenStandardInput();
                 var buf = new byte[16384];
@@ -568,7 +570,7 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
                     try { p.WriteStdin(lineStart ? "\x04"u8 : "\n\x04"u8); } catch (IOException) { }
                 }
                 p.CloseStdin();
-            });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
         else
         {

@@ -56,32 +56,66 @@ public sealed partial class Machine
 
     internal bool HasNetwork => _net != null || Port is { HasNetwork: true };
 
-    internal void EnginePacket(byte[] packet) => ReleaseVsock(packet);
-    internal void EngineFrame(byte[] frame) => ReleaseFrames([frame]);
+    /// <summary>In an engine: whether the kernel idles while another thread reads what the machine's process sends.</summary>
+    internal volatile bool IdleBlocked;
 
-    internal void EngineSnapshot() => _ = AnswerAsync(LocalSnapshotAsync(_done.Token), trim: false, s =>
+    private Func<uint>? _idleChanges;
+    private MessagePump.Handler? _idleTake;
+
+    /// <summary>In an engine: takes a message that only queues something for the guest; false for any other.</summary>
+    internal bool EngineTake(uint op, ReadOnlySpan<byte> body)
     {
-        var at = new byte[8];
+        switch (op)
+        {
+            case EngineWire.Packet: ReleaseVsock(body.ToArray()); return true;
+            case EngineWire.Frame: ReleaseFrames([body.ToArray()]); return true;
+            case EngineWire.Input: Input(body); return true;
+            default: return false;
+        }
+    }
+
+    /// <summary>The idle of an engine's kernel: it reads what the machine's process sends itself, unless another thread does now (false).</summary>
+    private bool IdleOnPump(MessagePump pump, long waitNs)
+    {
+        _idleChanges ??= () => _wake.CurrentCount > 0 || _done.IsCancellationRequested ? 1u : 0;
+        if (!pump.WaitFor(_idleChanges, 0, _idleTake ??= EngineTake, waitNs)) return false;
+        _wake.Wait(0);
+        _done.Token.ThrowIfCancellationRequested();
+        return true;
+    }
+
+    /// <summary>In an engine: takes a snapshot and sends it. Every reply starts with the request's <paramref name="number"/>: the machine's process may have given it up, and asked again.</summary>
+    internal void EngineSnapshot(ulong number) => _ = AnswerAsync(LocalSnapshotAsync(_done.Token), number, s =>
+    {
+        var at = new byte[EngineWire.PieceBytes];
+        BinaryPrimitives.WriteUInt64LittleEndian(at, number);
         foreach (var run in s.Pages)
             for (int done = 0; done < run.Data.Length; done += EngineWire.MemoryPiece)
             {
-                BinaryPrimitives.WriteUInt64LittleEndian(at, run.Offset + (ulong)done);
+                BinaryPrimitives.WriteUInt64LittleEndian(at.AsSpan(EngineWire.NumberBytes), run.Offset + (ulong)done);
                 Port!.Send(EngineWire.SnapshotMemory, at, run.Data.AsSpan(done, Math.Min(EngineWire.MemoryPiece, run.Data.Length - done)));
             }
         Port!.Send(EngineWire.Message(EngineWire.SnapshotDone, w =>
         {
+            w.Write(number);
             w.Write(s.MonotonicNs);
             EngineWire.Write(w, s.Balloon);
         }));
     });
 
-    internal void EngineTrim() => _ = AnswerAsync(LocalTrimAsync(_done.Token), trim: true, t => Port!.Send(EngineWire.Message(EngineWire.TrimDone, w =>
+    internal void EngineTrim(ulong number)
     {
-        w.Write(t.FreeBytes);
-        w.Write(t.DiscardedBytes);
-    })));
+        // The machine's process asks for one thing at a time: a snapshot still waiting was given up, and must not take the trim's cycle.
+        Volatile.Write(ref _snapshotRequest, null);
+        _ = AnswerAsync(LocalTrimAsync(_done.Token), number, t => Port!.Send(EngineWire.Message(EngineWire.TrimDone, w =>
+        {
+            w.Write(number);
+            w.Write(t.FreeBytes);
+            w.Write(t.DiscardedBytes);
+        })));
+    }
 
-    private async Task AnswerAsync<T>(Task<T> work, bool trim, Action<T> answer)
+    private async Task AnswerAsync<T>(Task<T> work, ulong number, Action<T> answer)
     {
         try
         {
@@ -91,9 +125,9 @@ public sealed partial class Machine
         {
             Port!.Send(EngineWire.Message(EngineWire.SnapshotFailed, w =>
             {
+                w.Write(number);
                 w.Write(e is SnapshotBlockedException);
                 w.Write(e.Message);
-                w.Write(trim);
             }));
         }
     }

@@ -262,14 +262,14 @@ public sealed class OciMachineTests : OciTestBase
     [Fact]
     public async Task ImagesConfigurationOfItsProgram()
     {
-        // An image whose program takes a moment to be ready, says how to find that out, and wants
+        // An image whose program is not ready before /tmp/go is there, says how to find that out, and wants
         // SIGINT to end.
         var section = new JsonObject
         {
             ["Env"] = new JsonArray("PATH=/bin"),
             ["Entrypoint"] = new JsonArray("/bin/sh", "-c", """
                 trap 'echo stopped by INT > /tmp/stopped; exit 0' INT
-                sleep 0.5; touch /tmp/ready; nc -lk -p 9000 -e echo served &
+                while [ ! -e /tmp/go ]; do sleep 0.05; done; touch /tmp/ready; nc -lk -p 9000 -e echo served &
                 while :; do sleep 0.1; done
                 """),
             ["ExposedPorts"] = new JsonObject { ["9000/tcp"] = new JsonObject(), ["53/udp"] = new JsonObject() },
@@ -289,6 +289,7 @@ public sealed class OciMachineTests : OciTestBase
         // Not ready at once: the check fails until the program is.
         using (var early = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => vm.WaitHealthyAsync(early.Token));
+        await Sh(vm, "touch /tmp/go");
         await vm.WaitHealthyAsync(cts.Token);
         await vm.WaitForAsync("tcp", "127.0.0.1:9000", cts.Token);
         await using (var conn = await vm.DialAsync("tcp", "127.0.0.1:9000", cts.Token))

@@ -58,9 +58,9 @@ namespace CsLinux.Sandbox
 
         private static void Run(int control, int disks, int memory)
         {
-            var port = new EnginePort(control, disks);
+            var port = new EnginePort(control, disks) { Pump = new MessagePump(control) };
             Machine machine;
-            var reader = new MessageReader(control);
+            var reader = port.Pump.Reader;
             try
             {
                 Preload();
@@ -79,7 +79,11 @@ namespace CsLinux.Sandbox
                 return;
             }
             port.Send(EngineWire.Message(EngineWire.Ready, []));
-            while (reader.Next(out uint op, out var body)) Take(machine, port, op, body);
+            port.Pump.Run((op, body) =>
+            {
+                if (!machine.EngineTake(op, body)) Take(machine, port, op, body);
+                return machine.IdleBlocked;
+            });
         }
 
         private static Machine Make(EnginePort port, MessageReader reader, ReadOnlySpan<byte> start, FileStream? stored)
@@ -139,11 +143,8 @@ namespace CsLinux.Sandbox
                 case EngineWire.Run:
                     machine.RunAsync().ContinueWith(t => Ended(machine, port, t), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     break;
-                case EngineWire.Packet: machine.EnginePacket(body.ToArray()); break;
-                case EngineWire.Frame: machine.EngineFrame(body.ToArray()); break;
-                case EngineWire.Input: machine.Input(body); break;
-                case EngineWire.Snapshot: machine.EngineSnapshot(); break;
-                case EngineWire.Trim: machine.EngineTrim(); break;
+                case EngineWire.Snapshot: machine.EngineSnapshot(BinaryPrimitives.ReadUInt64LittleEndian(body)); break;
+                case EngineWire.Trim: machine.EngineTrim(BinaryPrimitives.ReadUInt64LittleEndian(body)); break;
                 case EngineWire.Stats: port.Send(EngineWire.Message(EngineWire.StatsReply, w => WriteStats(w, machine))); break;
                 default: throw new InvalidDataException($"operation {op}");
             }
@@ -243,6 +244,9 @@ namespace CsLinux.Sandbox
     {
         private readonly object _lock = new(), _diskLock = new();
         private byte[] _message = new byte[EngineWire.HeaderBytes + EngineWire.MaxPacket];
+
+        /// <summary>What the machine's process sends; null in a test that has none.</summary>
+        public MessagePump? Pump { get; init; }
 
         /// <summary>Whether the guest has a network device.</summary>
         public bool HasNetwork { get; set; }

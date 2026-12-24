@@ -72,18 +72,18 @@ internal sealed class EngineTarget : ITarget
             .. Message(EngineWire.GuestFrame, [.. eth, 8, 0, .. ip, 0xc0, 0, 0, 53, 0, 24, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
             .. Message(EngineWire.GuestFrame, [.. eth, 8, 0, .. ip[..9], 6, .. ip[10..], 0xc0, 1, 0, 80, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 2, 0xff, 0xff, 0, 0, 0, 0]),
         ];
-        var page = new byte[8 + 4096];
-        page[9] = 4;
+        var page = new byte[EngineWire.PieceBytes + 4096];
+        page[9] = 16;
         yield return [
             .. Message(EngineWire.Console, "text\x1b[2J"u8.ToArray()),
             .. Message(EngineWire.GuestReady, Body(w => { w.Write(3UL); w.Write(65580); })),
             .. Message(AskSnapshot),
             .. Message(EngineWire.SnapshotMemory, page),
-            .. Message(EngineWire.SnapshotDone, Body(w => { w.Write(5UL); w.Write(true); w.Write(0); w.Write(15); w.Write(1UL << 32); w.Write(0u); w.Write(1); w.Write(0); w.Write(64); w.Write(4096UL); w.Write(8192UL); w.Write(12288UL); w.Write((ushort)0); })),
+            .. Message(EngineWire.SnapshotDone, Body(w => { w.Write(0UL); w.Write(5UL); w.Write(true); w.Write(0); w.Write(15); w.Write(1UL << 32); w.Write(0u); w.Write(1); w.Write(0); w.Write(64); w.Write(4096UL); w.Write(8192UL); w.Write(12288UL); w.Write((ushort)0); })),
             .. Message(AskTrim),
-            .. Message(EngineWire.TrimDone, Body(w => { w.Write(1L); w.Write(2L); })),
+            .. Message(EngineWire.TrimDone, Body(w => { w.Write(0UL); w.Write(1L); w.Write(2L); })),
             .. Message(AskSnapshot),
-            .. Message(EngineWire.SnapshotFailed, Body(w => { w.Write(true); w.Write("a task"); w.Write(false); })),
+            .. Message(EngineWire.SnapshotFailed, Body(w => { w.Write(0UL); w.Write(true); w.Write("a task"); })),
             .. Message(EngineWire.StatsReply, Body(w => { EngineWire.Write(w, new GuestJitStats(true, 1, 2, 3, 4, 5, TimeSpan.Zero)); w.Write(1L); w.Write(2L); w.Write(3L); })),
             .. Message(Disk, Body(w => { w.Write(EngineWire.DiskRead); w.Write(0); w.Write(4096UL); w.Write(512); })),
             .. Message(Disk, Body(w => { w.Write(EngineWire.DiskWrite); w.Write(0); w.Write((1UL << 20) - 512); w.Write(512); })),
@@ -112,6 +112,12 @@ internal sealed class EngineTarget : ITarget
                     if (body.Length < 20) break;
                     engine.DiskRequest(BinaryPrimitives.ReadUInt32LittleEndian(body), BinaryPrimitives.ReadUInt32LittleEndian(body[4..]), BinaryPrimitives.ReadUInt64LittleEndian(body[8..]),
                         new byte[BinaryPrimitives.ReadUInt32LittleEndian(body[16..]) % (EngineWire.MaxDiskTransfer + 1)]);
+                    break;
+                case EngineWire.SnapshotMemory or EngineWire.SnapshotDone or EngineWire.SnapshotFailed or EngineWire.TrimDone when body.Length >= EngineWire.NumberBytes:
+                    // The number counts back from the last request's: the machine is every input's.
+                    var reply = body.ToArray();
+                    BinaryPrimitives.WriteUInt64LittleEndian(reply, engine.LastNumber - BinaryPrimitives.ReadUInt64LittleEndian(reply));
+                    engine.Take(op, reply);
                     break;
                 default: engine.Take(op, body); break;
             }
