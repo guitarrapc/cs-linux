@@ -223,8 +223,9 @@ public sealed unsafe partial class Machine : IDisposable
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
             _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
         }
+        // (All but the kernel's image is still zeros, and with a snapshot that is replaced.)
+        _direct?.TakeMemory(snapshot != null ? 0 : imagePages * PageSize);
         if (snapshot != null) ApplySnapshot(snapshot);
-        _direct?.TakeMemory();
         }
         catch
         {
