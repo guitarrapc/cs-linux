@@ -37,9 +37,11 @@ public sealed class SmpTests
         _ = m.RunAsync();
         await WaitForCpusAsync(m, 4);
         Assert.Equal("0-3\n", await ShAsync(m, "cat /sys/devices/system/cpu/online"));
-        // Four busy processes, then each CPU has run user code.
+        // Four busy processes until each CPU has run user code. Not a fixed amount of work: a fast
+        // host does it before the kernel has moved a process to the last CPU, or sampled one there.
         string stat = await ShAsync(m,
-            "for i in 1 2 3 4; do (i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done) & done; wait; grep '^cpu[0-9]' /proc/stat");
+            "for i in 1 2 3 4; do (while :; do :; done) & p=\"$p $!\"; done; i=0; "
+            + "while [ $(grep -c '^cpu[0-9]* [1-9]' /proc/stat) -lt 4 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; kill $p; grep '^cpu[0-9]' /proc/stat");
         var lines = stat.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(4, lines.Length);
         foreach (var line in lines)
