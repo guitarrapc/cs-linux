@@ -206,8 +206,8 @@ go in, and is written to `templates` in the cache directory
 last kept). Every later machine of that kind, in this process or the
 next, resumes it as `Machine.Restore` does and then puts its own mounts,
 programs and network rules in place. A kind is the kernel and cs-linux
-builds, the memory size, command line, initramfs, image and whether
-there is a network; a machine with more than one CPU, disks or volumes,
+builds, the number of CPUs, the memory size, command line, initramfs,
+image and whether there is a network; a machine with disks or volumes,
 a display or other devices, a console stream or `Deterministic` boots
 each time. `Machine.StartedFromTemplate` says which happened. A machine
 from a template has the template's kernel log and
@@ -244,7 +244,9 @@ first calls into the kernel's ReadyToRun code (each method's entry is bound when
 
 The cslinux CLI (wall clock of the whole process): `cslinux -- true` 102-116 ms → 33-44 ms, and
 `cslinux run alpine:3.22 true` 170-185 ms → 53-60 ms. The first machine of a kind costs its
-boot plus the save, about 100 ms more, once.
+boot plus the save, about 100 ms more, once. A machine of several CPUs, whose boot takes longer,
+gains more: `cslinux --cpus 4 -- true` 274 ms → 72 ms, `--cpus 2` 247 ms → 53 ms (NativeAOT, x64
+cloud container, 4 cores, 2026-12-24).
 
 ## The JITs
 
