@@ -389,8 +389,8 @@ else if (runMode && OperatingSystem.IsLinux() && string.IsNullOrEmpty(Environmen
     else Console.Error.WriteLine($"cslinux: running without the process sandbox: {why} (--sandbox=none leaves this line out)");
 }
 
-// Where a package manager would not work, say why once (on stderr, before the machine starts).
-string? hint = CliArgs.Hint(config.Image is null, allow.Count > 0, program);
+// Where Android or a package manager would not work, say why once (on stderr, before the machine starts).
+string? hint = CliArgs.AndroidHint(asInit, config.Cpus, program) ?? CliArgs.Hint(config.Image is null, allow.Count > 0, program);
 if (hint != null) Console.Error.WriteLine("cslinux: " + hint);
 
 // The console's shell on the base system: exit and Ctrl-D stop the machine instead of respawning it

@@ -15,6 +15,7 @@
     <None Include="Guest/simd2" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/flags" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/tbi" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/tbidata" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/fjcvtzs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/group" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/excl" CopyToOutputDirectory="PreserveNewest" />

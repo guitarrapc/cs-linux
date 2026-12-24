@@ -991,6 +991,7 @@ internal sealed unsafe partial class BlockCpu
     private bool Walk(ulong cpu, ulong va, int access, out ulong lin)
     {
         lin = 0;
+        va = A64.Untag(va);
         if (va >> 48 != 0) return false;
         ulong physBase = Le64(cpu + CpuPhysBase), table = Le64(cpu + CpuPgd), pte = 0;
         for (int level = 3; ; level--)
@@ -1261,12 +1262,13 @@ internal sealed unsafe partial class BlockCpu
     {
         // The kernel flushes each page it maps (fault-around maps many): most hold no line.
         if (last - first < 256 && !LinesMayHold(first, last)) return;
-        ulong stack = *(ulong*)(_s + L.StackVa) >> 12;
+        ulong stack = PageOf(*(ulong*)(_s + L.StackVa));
         if (stack >= first && stack <= last) *(ulong*)(_s + L.StackVa) = InvalidTag;
         for (int i = 0; i < L.PageLines; i++)
         {
             ulong* line = (ulong*)(_s + L.Pages + 16 * i);
-            if (line[0] >> 12 >= first && line[0] >> 12 <= last) line[0] = InvalidTag;
+            ulong vpn = PageOf(line[0]);
+            if (vpn >= first && vpn <= last) line[0] = InvalidTag;
         }
     }
 
@@ -1300,6 +1302,13 @@ internal sealed unsafe partial class BlockCpu
 
     private void SetLineBit(ulong vpn) => _lineBits[(vpn >> 6) & 3] |= 1UL << (int)(vpn & 63);
 
+    /// <summary>
+    /// The page number of a data address without its tag (TBI, <see cref="A64.Untag"/>). The TLB's
+    /// entries and the pages' lines keep the tag of the access that filled them, so tagged pointers
+    /// (Android's whole heap) hit them as others do, and what flushes them takes it off.
+    /// </summary>
+    private static ulong PageOf(ulong va) => A64.Untag(va) >> 12;
+
     /// <summary>Follows kw_flush_tlb_range(start, end).</summary>
     private void FlushRange(ulong start, ulong end)
     {
@@ -1320,8 +1329,8 @@ internal sealed unsafe partial class BlockCpu
             foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
             {
                 ulong* e = (ulong*)(_s + way + set * L.TlbEntry);
-                if (e[0] == vpn) (e[0], e[1]) = (InvalidTag, 0);
-                if (e[2] == vpn) (e[2], e[3]) = (InvalidTag, 0);
+                if (PageOf(e[0] << 12) == vpn) (e[0], e[1]) = (InvalidTag, 0);
+                if (PageOf(e[2] << 12) == vpn) (e[2], e[3]) = (InvalidTag, 0);
             }
             if (vpn == last) break;
         }
@@ -2940,7 +2949,7 @@ internal sealed unsafe partial class BlockCpu
                 _shared?.Publish(page, this);
                 if (_interp) DropOps(page);
                 if (_pages.ContainsKey(page)) DropPage(page);
-                ForgetUntranslated(X[g] >> 12, page);
+                ForgetUntranslated(PageOf(X[g]), page);
             }
             return;
         }

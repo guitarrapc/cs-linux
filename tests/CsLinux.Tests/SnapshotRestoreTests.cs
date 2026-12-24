@@ -40,7 +40,23 @@ public sealed class SnapshotRestoreTests : IDisposable
         return vm;
     }
 
-    private static Task<MachineSnapshot> Snap(Machine vm) => vm.SnapshotAsync(Deadline());
+    /// <summary>
+    /// A snapshot of the machine. The kernel refuses one while a kernel thread waits for longer than two seconds
+    /// (about 1 in 500 with directories mounted), and the machine runs on: it is asked again, as the CLI does.
+    /// </summary>
+    private static async Task<MachineSnapshot> Snap(Machine vm)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await vm.SnapshotAsync(Deadline());
+            }
+            catch (SnapshotBlockedException) when (attempt < 3)
+            {
+            }
+        }
+    }
 
     /// <summary>Runs a script as root and returns what it printed.</summary>
     private static async Task<string> Output(Machine vm, string script)
