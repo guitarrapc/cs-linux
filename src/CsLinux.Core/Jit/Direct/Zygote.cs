@@ -111,7 +111,7 @@ internal sealed unsafe class Zygote
             // Not System.Diagnostics.Process: it asks for the state of every child as one ends, which a
             // locked process may not, and takes the answer for a fault of its own.
             string path = $"/proc/self/fd/{exe}";
-            nint[] args = [.. new[] { path, $"{Ram}", $"{Mail}", $"{Attest}", _locked ? "1" : "0" }.Select(Marshal.StringToCoTaskMemUTF8), 0];
+            nint[] args = [.. new[] { path, $"{Ram}", $"{Mail}", $"{Attest}", _locked ? "1" : "0", $"{Environment.ProcessId}" }.Select(Marshal.StringToCoTaskMemUTF8), 0];
             nint none = 0;
             int error;
             fixed (nint* a = args) error = posix_spawn(&pid, (byte*)a[0], null, null, a, &none);

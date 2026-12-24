@@ -12,12 +12,16 @@
 //   just one instruction here can write. The code after it waits for DirectCpu and then does what
 //   the list says before anything else runs, with registers and read-only memory alone. So a page
 //   taken from the guest while it is stopped is gone before its code goes on.
+// - A signal frame is in the mailbox, so who writes one decides where the process goes on. No signal
+//   is handled before the system call rules are on (space()): an engine that a guest has taken over
+//   gets no more from such a process than the guest's code does.
 // So the guest's code gets no page that its page tables do not give it, and keeps none that they
 // took. The process has two files open: the guest's memory and the attest words.
 //
 // Build: scripts/build-direct-stub.sh (the result, stub.elf, is embedded in CsLinux.Core).
-// argv: the fds of the guest's memory, the mailboxes and the attest words, and 1 when no other process may
-// look into these (an engine's, MachineSandbox.Process). DirectCpu.cs has the same layouts.
+// argv: the fds of the guest's memory, the mailboxes and the attest words, 1 when no other process may
+// look into these (an engine's, MachineSandbox.Process), and the id of the process that starts it.
+// DirectCpu.cs has the same layouts.
 typedef unsigned long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -32,7 +36,7 @@ typedef unsigned char u8;
 #define ALTSTACK 24576ul
 
 enum { NR_dup3 = 24, NR_fcntl = 25, NR_close = 57, NR_pwrite = 68, NR_exit_group = 94, NR_futex = 98, NR_sigaltstack = 132, NR_sigaction = 134, NR_sigprocmask = 135, NR_sigreturn = 139,
-       NR_prctl = 167, NR_munmap = 215, NR_clone = 220, NR_mmap = 222, NR_mprotect = 226, NR_close_range = 436 };
+       NR_prctl = 167, NR_getpid = 172, NR_getppid = 173, NR_munmap = 215, NR_clone = 220, NR_mmap = 222, NR_mprotect = 226, NR_close_range = 436 };
 // The files' numbers here.
 #define RAM_FD 100
 #define ATTEST_FD 101
@@ -181,19 +185,38 @@ static void rules(struct prog *p, u32 attest) {
   ret(p, TRAP);
 }
 
+// The kernel's stack goes with everything else that is not the program's: a stack of its own.
+static u8 stack[32768] __attribute__((aligned(16)));
+
+// A signal frame of this process's own, as the kernel makes them (arm64): siginfo, ucontext, one record.
+static struct {
+  u8 info[128];
+  u64 flags, link;
+  struct { u64 sp; int flags; u64 size; } stack;
+  u64 mask;
+  u8 pad[120];
+  u64 pad1, fault, x[31], sp, pc, pstate, pad2; // (the context and its records are at multiples of 16)
+  struct { u32 magic, size, fpsr, fpcr; u8 v[512]; } fpsimd;
+  u8 end[4096 - 528];
+} first __attribute__((aligned(16)));
+_Static_assert(__builtin_offsetof(__typeof__(first), fault) == 128 + 176 && __builtin_offsetof(__typeof__(first), fpsimd) == 128 + 464, "the kernel's layout");
+static int zygote;
+
 static __attribute__((noreturn)) void space(u32 slot) {
   if (sys(NR_mmap, MAIL, SLOT, 3, 0x11, MAIL_FD, slot * SLOT) != (long)MAIL) die(10);
   if (sys(NR_mmap, ATTEST, ATTEST_SIZE, 1, 0x11, ATTEST_FD, 0) != (long)ATTEST) die(18);
   if (sys(NR_close, MAIL_FD, 0, 0, 0, 0, 0)) die(16);
   if (sys(NR_mprotect, MAIL + OPS, ALTSTACK - OPS, 1 /* PROT_READ */, 0, 0, 0)) die(17);
   sys(NR_prctl, 1 /* PR_SET_PDEATHSIG */, 9, 0, 0, 0, 0);
+  if (sys(NR_getppid, 0, 0, 0, 0, 0, 0) != zygote) die(19); // it had ended before that
   // The guest is not told of pointer authentication: its hint-space instructions do nothing.
   sys(NR_prctl, 60 /* PR_PAC_SET_ENABLED_KEYS */, 15, 0, 0, 0, 0);
   // The counter the guest sees is its CPU's (kwemu's): reads trap. Linux 6.12 and later.
   if (sys(NR_prctl, 26 /* PR_SET_TSC */, 2 /* PR_TSC_SIGSEGV */, 0, 0, 0, 0)) die(11);
   struct { u64 sp; int flags; u64 size; } ss = { MAIL + ALTSTACK, 0, SLOT - ALTSTACK };
   if (sys(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0)) die(12);
-  // SA_SIGINFO | SA_ONSTACK | SA_RESTORER, every signal held while the handler runs.
+  // SA_SIGINFO | SA_ONSTACK | SA_RESTORER, every signal held while the handler runs. They are held now
+  // too (start()): a frame before the rules below are on would let its writer make any system call.
   struct { void *h; u64 flags; const void *r; u64 mask; } sa = { on_signal, 4 | 0x08000000 | 0x04000000, restorer, ~0ul };
   static const u8 sigs[] = { 4 /* ILL */, 5 /* TRAP */, 7 /* BUS */, 8 /* FPE */, 11 /* SEGV */, 23 /* URG */, 31 /* SYS */ };
   for (u32 i = 0; i < sizeof sigs; i++) if (sys(NR_sigaction, sigs[i], (long)&sa, 0, 8, 0, 0)) die(13);
@@ -203,11 +226,19 @@ static __attribute__((noreturn)) void space(u32 slot) {
   if (sys(NR_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0, 0)) die(14);
   if (sys(NR_prctl, 22 /* PR_SET_SECCOMP */, 2, (long)&prog, 0, 0, 0)) die(15);
   // The first stop: DirectCpu gets a signal frame to put the guest's registers in.
-  asm volatile("udf #0");
+  // The signals are let in by the return from one that never was: the rules have a call for no other way.
+  extern const char stop_first[];
+  first.stack.sp = ss.sp;
+  first.stack.size = ss.size;
+  first.sp = (u64)(stack + sizeof stack);
+  first.pc = (u64)stop_first;
+  first.fpsimd.magic = 0x46508001;
+  first.fpsimd.size = 528;
+  asm volatile("mov sp, %0\n b restorer\nstop_first: udf #0" :: "r"(&first) : "memory");
   __builtin_unreachable();
 }
 
-static __attribute__((noreturn, used)) void start(int ram, int mail, int attest, int closed) {
+static __attribute__((noreturn, used)) void start(int ram, int mail, int attest, int closed, int parent) {
   struct mail *m = M;
   // No file of cslinux's but the three it gave: not its standard streams either.
   // First to numbers that are none of those they get.
@@ -220,8 +251,11 @@ static __attribute__((noreturn, used)) void start(int ram, int mail, int attest,
   // A host with fewer address bits has no such range.
   if (sys(NR_munmap, 0, BASE, 0, 0, 0, 0) || sys(NR_munmap, END, TOP - END, 0, 0, 0, 0)) die(21);
   sys(NR_prctl, 1, 9, 0, 0, 0, 0);
+  if (sys(NR_getppid, 0, 0, 0, 0, 0, 0) != parent) die(25); // it had ended before that
+  zygote = sys(NR_getpid, 0, 0, 0, 0, 0, 0);
   if (closed && sys(NR_prctl, 4 /* PR_SET_DUMPABLE */, 0, 0, 0, 0, 0)) die(24);
-  u64 mask = 0;
+  // It handles no signal, and nor do its processes until they are ready (space()).
+  u64 mask = ~0ul;
   sys(NR_sigprocmask, 2 /* SIG_SETMASK */, (long)&mask, 0, 8, 0, 0);
   struct { u64 h, flags, r, mask; } ign = { 1 /* SIG_IGN: no zombies */, 0, 0, 0 };
   sys(NR_sigaction, 17, (long)&ign, 0, 8, 0, 0);
@@ -235,13 +269,11 @@ static __attribute__((noreturn, used)) void start(int ram, int mail, int attest,
   }
 }
 
-// The kernel's stack goes with everything else that is not the program's: a stack of its own.
-static u8 stack[32768] __attribute__((aligned(16)));
 static __attribute__((used)) int number(const char *s) { int n = 0; while (*s) n = n * 10 + (*s++ - '0'); return n; }
 __attribute__((used)) static void args(u64 *sp) {
-  int r = number((const char *)sp[2]), l = number((const char *)sp[3]), a = number((const char *)sp[4]), c = number((const char *)sp[5]);
-  register long x0 asm("x0") = r, x1 asm("x1") = l, x2 asm("x2") = a, x3 asm("x3") = c;
-  asm volatile("mov sp, %4\n b start" :: "r"(x0), "r"(x1), "r"(x2), "r"(x3), "r"(stack + sizeof stack));
+  int r = number((const char *)sp[2]), l = number((const char *)sp[3]), a = number((const char *)sp[4]), c = number((const char *)sp[5]), p = number((const char *)sp[6]);
+  register long x0 asm("x0") = r, x1 asm("x1") = l, x2 asm("x2") = a, x3 asm("x3") = c, x4 asm("x4") = p;
+  asm volatile("mov sp, %5\n b start" :: "r"(x0), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(stack + sizeof stack));
   __builtin_unreachable();
 }
 asm(".text\n.globl _start\n_start: mov x0, sp\n b args");

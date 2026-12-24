@@ -201,6 +201,82 @@ public class DirectCpuTests
         Assert.DoesNotContain(zygotes.Concat(guests), p => Directory.Exists($"/proc/{p}"));
     }
 
+    /// <summary>
+    /// An engine that a guest has taken over, against a process as it starts: whoever stops it at a signal has
+    /// its registers, which are in memory the engine writes. It must have its system call rules by then.
+    /// </summary>
+    [Fact]
+    public unsafe void AProcessIsStoppedOnlyUnderItsRules()
+    {
+        if (!DirectCpu.Enabled || DirectCpu.WhyNot() != null) return;
+        var zygote = Zygote.Take(-1);
+        byte* mail = (byte*)mmap(null, DirectCpu.MailSize, 3, 1, zygote.Mail, 0), attests = (byte*)mmap(null, DirectCpu.AttestSize, 1, 1, zygote.Attest, 0);
+        Assert.True(mail != (byte*)-1 && attests != (byte*)-1);
+        // The stub's rt_sigreturn: mov x8, #139; svc #0; udf #0.
+        using var elf = new MemoryStream();
+        typeof(DirectCpu).Assembly.GetManifestResourceStream("CsLinux.direct-stub")!.CopyTo(elf);
+        int at = elf.ToArray().AsSpan().IndexOf(stackalloc byte[] { 0x68, 0x11, 0x80, 0xd2, 0x01, 0, 0, 0xd4, 0, 0, 0, 0 });
+        Assert.True(at > 0);
+
+        static void Until(Func<bool> done)
+        {
+            var end = System.Diagnostics.Stopwatch.StartNew();
+            while (!done()) Assert.True(end.Elapsed < TimeSpan.FromSeconds(20), "the process does not answer");
+        }
+        var stops = new Dictionary<string, int>();
+        try
+        {
+            Until(() => Volatile.Read(ref *(int*)(mail + DirectCpu.MailTurn)) == 1);
+            for (int slot = 1; slot < DirectCpu.Slots; slot++)
+            {
+                byte* m = mail + slot * DirectCpu.SlotSize;
+                int* attest = (int*)(attests + slot * DirectCpu.AttestStride), number = (int*)(m + DirectCpu.ListNumber);
+                *number = 1;
+                *(int*)(m + DirectCpu.ListAttest) = slot * DirectCpu.AttestStride;
+                *(int*)(mail + DirectCpu.MailSig) = slot;
+                Volatile.Write(ref *(int*)(mail + DirectCpu.MailTurn), 0);
+                syscall(98 /* futex */, (nint)(mail + DirectCpu.MailTurn), 1, 1, 0);
+                Until(() => Volatile.Read(ref *(int*)(mail + DirectCpu.MailTurn)) == 1);
+                int process = (int)syscall(434 /* pidfd_open */, *(int*)(mail + DirectCpu.MailPid), 0, 0, 0);
+                Assert.True(process >= 0);
+                Until(() =>
+                {
+                    syscall(424 /* pidfd_send_signal */, process, 23 /* SIGURG */, 0, 0);
+                    return Volatile.Read(ref *attest) == 1;
+                });
+
+                // It goes on at its own SVC, with another call: getppid.
+                int first = *(int*)(m + DirectCpu.MailSig);
+                byte* frame = m + (*(ulong*)(m + DirectCpu.MailFrame) - DirectCpu.StubMail);
+                *(ulong*)(frame + DirectCpu.UcX + 8 * 8) = 173;
+                *(ulong*)(frame + DirectCpu.UcPc) = DirectCpu.StubBase + (ulong)at + 4;
+                int then;
+                do
+                {
+                    int next = ++*number;
+                    syscall(98, (nint)number, 1, 1, 0);
+                    Until(() => Volatile.Read(ref *attest) == next);
+                    then = *(int*)(m + DirectCpu.MailSig);
+                }
+                while (then == 23); // a signal sent before the first stop
+                string stop = $"{first}, then {then}";
+                stops[stop] = stops.GetValueOrDefault(stop) + 1;
+                syscall(424, process, 9, 0, 0);
+                close(process);
+            }
+        }
+        finally
+        {
+            zygote.Kill();
+        }
+        // SIGSYS: refused. SIGILL would be the instruction after the call.
+        Assert.True(stops.Keys.All(s => s.EndsWith("then 31", StringComparison.Ordinal)), string.Join("; ", stops));
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc")] private static extern unsafe void* mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
+    [System.Runtime.InteropServices.DllImport("libc")] private static extern int close(int fd);
+    [System.Runtime.InteropServices.DllImport("libc")] private static extern nint syscall(nint n, nint a, nint b, nint c, nint d);
+
     private static int[] Children(int pid) => [.. Directory.GetDirectories($"/proc/{pid}/task").SelectMany(t =>
     {
         try { return File.ReadAllText(t + "/children").Split(' ', StringSplitOptions.RemoveEmptyEntries); }

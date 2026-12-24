@@ -35,21 +35,21 @@ internal sealed unsafe class DirectCpu
     private const int AccRead = 0, AccWrite = 1, AccExec = 2;
 
     // struct mail and struct list (stub.c) and the layout of a mailbox.
-    private const int SlotSize = 65536, ListOff = 4096, OpsOff = ListOff + 64, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32, Slots = 65;
-    private const int MailTurn = 0, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailFailed = 24, MailPid = 28, MailError = 32, MailTpidr = 40;
-    private const int ListNumber = ListOff, ListCount = ListOff + 8, ListAgain = ListOff + 16, ListSpin = ListOff + 24, ListAttest = ListOff + 28, ListHostWaits = ListOff + 32;
+    internal const int SlotSize = 65536, ListOff = 4096, OpsOff = ListOff + 64, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32, Slots = 65;
+    internal const int MailTurn = 0, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailFailed = 24, MailPid = 28, MailError = 32, MailTpidr = 40;
+    internal const int ListNumber = ListOff, ListCount = ListOff + 8, ListAgain = ListOff + 16, ListSpin = ListOff + 24, ListAttest = ListOff + 28, ListHostWaits = ListOff + 32;
     /// <summary>The attest words: one of each slot, a cache line apart.</summary>
-    private const int AttestStride = 64;
+    internal const int AttestStride = 64;
     /// <summary>The files' sizes.</summary>
     internal const int AttestSize = 8192, MailSize = SlotSize * Slots;
     /// <summary>Where the stub has its mailbox, and the addresses it keeps for itself.</summary>
-    private const ulong StubBase = 0x5a5a_0000_0000, StubMail = StubBase + 0x10_0000, StubEnd = StubBase + 0x20_0000;
+    internal const ulong StubBase = 0x5a5a_0000_0000, StubMail = StubBase + 0x10_0000, StubEnd = StubBase + 0x20_0000;
     /// <summary>The addresses no guest page is mapped at (seccomp refuses it): the stub's 4 GiB and the 4 GiB before.</summary>
     private const ulong KeepBase = StubBase - (1UL << 32), KeepSize = 2UL << 32;
     private const int SIGILL = 4, SIGSEGV = 11, SIGKILL = 9, SIGURG = 23, SIGSYS = 31;
 
     // The signal frame's ucontext on arm64: fault_address, x0-x30, sp, pc, pstate, then records.
-    private const int UcFault = 176, UcX = 184, UcSp = 432, UcPc = 440, UcPstate = 448, UcRecords = 464, UcEnd = UcRecords + 4096;
+    internal const int UcFault = 176, UcX = 184, UcSp = 432, UcPc = 440, UcPstate = 448, UcRecords = 464, UcEnd = UcRecords + 4096;
     private const uint FpsimdMagic = 0x46508001, EsrMagic = 0x45535201;
 
     // struct kw_regs.

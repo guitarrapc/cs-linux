@@ -1,8 +1,8 @@
 # The engine in a process of its own
 
 A machine's engine is the translated kernel, the guest's CPUs (the block
-JIT's code included) and the guest's memory. By default it runs in your
-process, and what keeps the guest in is the correctness of that engine:
+JIT's code included) and the guest's memory. In a program of yours it runs
+in your process by default, and what keeps the guest in is the correctness of that engine:
 see [the block JIT's threat model](speed.md#threat-model-of-the-block-jit).
 With `--sandbox`, or `MachineConfig.Sandbox = MachineSandbox.Process`, it
 runs in a process of its own that the Linux kernel keeps from everything
@@ -17,10 +17,16 @@ cslinux --sandbox --image alpine -- sh
 using var vm = new Machine(new MachineConfig { Sandbox = MachineSandbox.Process });
 ```
 
-It is off by default, works on Linux on x64 and arm64, and changes
-nothing for machines that do not ask for it. `CSLINUX_SANDBOX=process` in
-the environment turns it on for every machine whose program does not set
-`Sandbox` itself.
+It works on Linux on x64 and arm64. `cslinux run` has it by default there;
+`--sandbox=none` turns it off. Where such a run cannot have it, because of
+an option that does not work with it (below) or a kernel or container
+without Landlock or seccomp filters, cslinux says so on stderr and runs the
+image without. With `--sandbox` given it fails instead.
+
+Everywhere else it is off by default: the other forms of the `cslinux`
+command, `cslinux dockerd` and the library. `CSLINUX_SANDBOX=process` in the
+environment turns it on for every machine whose program does not set
+`Sandbox` itself, and `CSLINUX_SANDBOX=none` turns `cslinux run`'s off.
 
 ## What is where
 
