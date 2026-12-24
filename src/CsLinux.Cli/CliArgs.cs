@@ -30,6 +30,18 @@ internal static class CliArgs
         }
     }
 
+    /// <summary>Why a machine that did not ask for the process sandbox cannot have it: an option that does not work with it, or what this system lacks. Null when it can.</summary>
+    internal static string? NoSandbox(CsLinux.MachineConfig config)
+        => CsLinux.Machine.SandboxConflict(config, CsLinux.Machine.IsDeterministic(config)) switch
+        {
+            null => CsLinux.Sandbox.SeccompFilter.Missing(),
+            nameof(CsLinux.MachineConfig.Hypervisor) => "--hypervisor does not work with it",
+            nameof(CsLinux.MachineConfig.Deterministic) => "--deterministic does not work with it",
+            var name when name.StartsWith("CSLINUX_", StringComparison.Ordinal) => name + " does not work with it",
+            // Sound, the GPU and the rest need a display too.
+            _ => "--display does not work with it",
+        };
+
     /// <summary>An HTTP proxy's URL: http://[user:password@]host[:port].</summary>
     internal static Uri ParseProxy(string spec)
     {
