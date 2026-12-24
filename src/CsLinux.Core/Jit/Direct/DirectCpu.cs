@@ -238,23 +238,44 @@ internal sealed unsafe class DirectCpu
     private static InvalidOperationException Failed(string what) => new($"{what}: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
 
     /// <summary>
-    /// Puts the guest's memory in the memfd: called once, when the machine's memory has what it
-    /// starts with and before its kernel runs.
+    /// Puts the memfd in the place of the guest's memory: called once, before anything but the kernel's
+    /// image is in it. Its first <paramref name="used"/> bytes are kept, the rest is zeros.
     /// </summary>
-    public void TakeMemory()
+    public void TakeMemory(ulong used)
     {
         const ulong Chunk = 65536;
-        byte* view = (byte*)mmap(null, (nuint)_size, PROT_READ | PROT_WRITE, MAP_SHARED, _ram, 0);
+        byte* view = used == 0 ? null : (byte*)mmap(null, (nuint)used, PROT_READ | PROT_WRITE, MAP_SHARED, _ram, 0);
         if (view == (byte*)-1) throw Failed("mmap");
-        for (ulong a = 0; a < _size; a += Chunk)
+        for (ulong a = 0; a < used; a += Chunk)
         {
-            var from = new ReadOnlySpan<byte>(_base + a, (int)Math.Min(Chunk, _size - a));
+            var from = new ReadOnlySpan<byte>(_base + a, (int)Math.Min(Chunk, used - a));
             if (from.ContainsAnyExcept((byte)0)) from.CopyTo(new Span<byte>(view + a, from.Length));
         }
-        munmap(view, (nuint)_size);
+        if (used != 0) munmap(view, (nuint)used);
         if (mmap(_base, (nuint)_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, _ram, 0) != _base) throw Failed("mmap");
         // MADV_DONTNEED does not zero a shared mapping: the runtime must write large zero fills.
         SetFromImage(_machine.Memory, true);
+    }
+
+    /// <summary>
+    /// Copies [at, at + length) of a file to the guest's memory at <paramref name="offset"/>; false when it cannot
+    /// (the caller then writes the memory). Written to the memfd, it takes no fault for each page, and half the time.
+    /// </summary>
+    public bool Load(int file, long at, ulong offset, ulong length)
+    {
+        long skip = at & 4095;
+        nuint size = (nuint)length + (nuint)skip;
+        byte* from = (byte*)mmap(null, size, PROT_READ, MAP_PRIVATE, file, (nint)(at - skip));
+        if (from == (byte*)-1) return false;
+        bool done = lseek(_ram, (nint)offset, 0) == (nint)offset;
+        for (ulong n = 0; done && n < length;)
+        {
+            nint wrote = write(_ram, from + skip + n, (nuint)(length - n));
+            if (wrote <= 0) done = false;
+            else n += (ulong)wrote;
+        }
+        munmap(from, size);
+        return done;
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_FromImage")]
@@ -1265,7 +1286,7 @@ internal sealed unsafe class DirectCpu
 
     // ---- libc ----------------------------------------------------------------------
 
-    private const int PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1, MAP_FIXED = 0x10, FUTEX_WAIT = 0, FUTEX_WAKE = 1;
+    private const int PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 0x10, FUTEX_WAIT = 0, FUTEX_WAKE = 1;
     private const nint NR_futex = 98, NR_pidfd_send_signal = 424, NR_pidfd_open = 434;
 
     private struct Timespec
@@ -1277,6 +1298,8 @@ internal sealed unsafe class DirectCpu
     [DllImport("libc", SetLastError = true)] private static extern int ftruncate(int fd, nint length);
     [DllImport("libc", SetLastError = true)] private static extern int madvise(void* addr, nuint length, int advice);
     [DllImport("libc")] private static extern int close(int fd);
+    [DllImport("libc")] private static extern nint lseek(int fd, nint offset, int from);
+    [DllImport("libc")] private static extern nint write(int fd, byte* from, nuint length);
     [DllImport("libc", SetLastError = true)] private static extern void* mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
     [DllImport("libc")] private static extern int munmap(void* addr, nuint length);
     [DllImport("libc")] private static extern nint syscall(nint n, nint a, nint b, nint c, nint d, nint e, nint f);
