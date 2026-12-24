@@ -173,7 +173,8 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [Fact]
     public void TheHypervisorSaysWhyAHostHasNone()
     {
-        var hv = CsLinux.Jit.Hv.Hypervisor.ForHost(out string why);
+        var hv = CsLinux.Jit.Hv.Hypervisor.ForHost(out var lack);
+        string why = lack?.ToString() ?? "";
         output.WriteLine(hv?.Name ?? why);
         if (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.Arm64)
         {

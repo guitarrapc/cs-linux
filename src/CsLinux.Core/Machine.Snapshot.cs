@@ -51,7 +51,7 @@ public sealed partial class Machine
     /// <summary>The kernel's part of a snapshot, by this process's kernel or by the engine's process.</summary>
     private async Task<MachineSnapshot> LocalSnapshotAsync(CancellationToken cancellationToken)
     {
-        if (_engine != null) return await _engine.SnapshotAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_engine != null) return await _engine.SnapshotAsync(cancellationToken).ConfigureAwait(false);
         var request = new TaskCompletionSource<MachineSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         Volatile.Write(ref _snapshotRequest, request);
         RaiseIrqs((1 << IrqSnapshot) | (1 << IrqDropCaches));

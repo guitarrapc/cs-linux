@@ -86,7 +86,7 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
                 throw new InvalidOperationException($"CPU {cpu}: the kernel's data-segment flag is not 2: a new instance would initialise the memory again");
             var k = c.Instantiate(machine.Memory);
             if (_hv) c.InstallHv(_shared);
-            else if (_direct) c.InstallDirect(_cpus[0].Direct);
+            else if (_direct) c.InstallDirect(_cpus[0].Direct, _shared);
             else if (_shared != null) c.InstallBlocks(_shared);
             if (machine.Exited) throw StackDropped.Instance;
             if (resume) k.kw_secondary_resume(idle);
@@ -124,7 +124,8 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
     public void InstallBlocks(int cpu)
     {
         _shared ??= new SharedCode();
-        _cpus[cpu].InstallBlocks(_shared);
+        // (There already if direct execution was to have it and could not start.)
+        if (_cpus[cpu].Blocks == null) _cpus[cpu].InstallBlocks(_shared);
     }
 
     private bool _hv;
@@ -148,7 +149,12 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
     /// Runs the guest's code of every CPU in host processes (<see cref="Jit.Direct.DirectCpu"/>): CPU 0's from
     /// now on, the others' as they start; false if CPU 0 cannot. CPU 0's then takes the guest's memory.
     /// </summary>
-    public bool InstallDirect() => _direct = _cpus[0].InstallDirect(null);
+    /// <remarks>With <paramref name="blocks"/> each CPU has a block JIT too, for what is new.</remarks>
+    public bool InstallDirect(bool blocks)
+    {
+        if (blocks) _shared ??= new SharedCode();
+        return _direct = _cpus[0].InstallDirect(null, _shared);
+    }
 
     /// <summary>CPU 0's, which has the file of the guest's memory, or null.</summary>
     public Jit.Direct.DirectCpu? Direct => _cpus[0].Direct;
@@ -272,9 +278,10 @@ internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, i
     /// <summary>What runs this CPU's guest code in host processes, or null.</summary>
     public Jit.Direct.DirectCpu? Direct { get; private set; }
 
-    public bool InstallDirect(Jit.Direct.DirectCpu? first)
+    public bool InstallDirect(Jit.Direct.DirectCpu? first, SharedCode? shared)
     {
-        Direct = Jit.Direct.DirectCpu.InstallSmp(machine, Kernel!.__indirect_function_table, (uint)KernelSmp.KwRunSlot, number, first);
+        Direct = Jit.Direct.DirectCpu.InstallSmp(machine, Kernel!.__indirect_function_table, (uint)KernelSmp.KwRunSlot, number, first, shared, out var blocks);
+        Blocks = blocks;
         return Direct != null;
     }
 

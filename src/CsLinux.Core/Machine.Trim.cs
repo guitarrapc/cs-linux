@@ -53,7 +53,7 @@ public sealed partial class Machine
     {
         if (_engine != null)
         {
-            var trim = await _engine.TrimAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            var trim = await _engine.TrimAsync(cancellationToken).ConfigureAwait(false);
             Interlocked.Increment(ref _trims);
             Interlocked.Add(ref _trimmedBytes, trim.DiscardedBytes);
             return trim;

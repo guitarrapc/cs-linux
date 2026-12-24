@@ -136,7 +136,8 @@ public sealed class MachineSnapshot
     /// </remarks>
     internal sealed record StoredMemory(string Path, Stream File, long DataStart, IReadOnlyList<(ulong Offset, ulong Length)> Runs)
     {
-        public Microsoft.Win32.SafeHandles.SafeFileHandle Handle => ((FileStream)File).SafeFileHandle;
+        /// <summary>Taken once, here: the stream seeks back over what it read ahead when it is asked, which it cannot do for two machines at once.</summary>
+        public Microsoft.Win32.SafeHandles.SafeFileHandle Handle { get; } = ((FileStream)File).SafeFileHandle;
     }
 
     internal readonly record struct VsockState(bool Ready, ulong GuestCid, int MaxPacket, uint NextPort);

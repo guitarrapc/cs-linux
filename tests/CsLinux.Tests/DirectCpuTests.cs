@@ -68,10 +68,76 @@ public class DirectCpuTests
         var (runs, moved) = m.Direct!.JitUse;
         Assert.True(runs > 1000, $"{runs} runs on the JIT");
         Assert.True(moved < 50, $"{moved} address spaces moved");
+        // Nor does a shell that mostly starts programs, however long it runs. The first ones may: their time is
+        // that of cslinux's own code being compiled and theirs translated.
+        int stayed = 0;
+        for (int i = 0; i < 60 && stayed < 5; i++)
+        {
+            moved = m.Direct.JitUse.Moved;
+            await m.ExecAsync(new GuestCommand("sh", "-c", "i=0; while [ $i -lt 100 ]; do /bin/true; i=$((i+1)); done"), cts.Token);
+            stayed = m.Direct.JitUse.Moved == moved ? stayed + 1 : 0;
+        }
+        Assert.Equal(5, stayed);
         // Rewrites its own code, on the JIT and then in a process.
         Assert.Equal(string.Concat(Enumerable.Repeat("3e25cf3b340a2260\n", 3)), (await m.ExecAsync(new GuestCommand("sh", "-c", "/g/smc; /g/smc; /g/smc"), cts.Token)).Stdout);
         await m.ExecAsync(new GuestCommand("sh", "-c", "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"), cts.Token);
         Assert.True(m.Direct.JitUse.Moved > 0);
+    }
+
+    /// <summary>
+    /// Several CPUs, new programs on the JIT and older ones in processes: Guest/smp.c rewrites code that
+    /// another CPU runs, Guest/smc.c its own, among programs that start and end.
+    /// </summary>
+    [Fact]
+    public async Task CodeChangedInAProcessIsSeenByTheJits()
+    {
+        using var m = Start(4, GuestJit.BasicBlock);
+        if (m == null) return;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c", """
+            (while :; do /bin/true; done) & a=$!
+            (while :; do echo x | cat >/dev/null; done) & b=$!
+            for i in 1 2 3 4 5 6 7 8; do /g/smp; /g/smc & /g/smc; wait $!; done | sort | uniq -c | sed 's/^ *//'
+            kill $a $b
+            """), cts.Token);
+        Assert.Equal("8 200000 200000 0 0\n16 3e25cf3b340a2260\n", r.Stdout);
+        Assert.True(m.Directs.Sum(d => d.JitUse.Runs) > 1000);
+        Assert.True(m.Directs.Sum(d => d.JitUse.Moved) > 8);
+    }
+
+    /// <summary>An address space that goes back and forth, on four CPUs: never on the JIT and in a process at once.</summary>
+    [Fact]
+    public void AnAddressSpaceRunsInOneWayAtATime()
+    {
+        var time = new JitTime(1);
+        int onJit = 0, inProcess = 0, wrong = 0, moves = 0;
+        var cpus = Enumerable.Range(0, 4).Select(n => new Thread(() =>
+        {
+            var random = new Random(n);
+            for (int i = 0; i < 100_000; i++)
+            {
+                if (time.EnterJit())
+                {
+                    Interlocked.Increment(ref onJit);
+                    if (Volatile.Read(ref inProcess) != 0) Interlocked.Increment(ref wrong);
+                    if (random.Next(4) == 0) Volatile.Write(ref time.Left, 0);
+                    Interlocked.Decrement(ref onJit);
+                    time.LeaveJit();
+                }
+                else if (time.EnterProcess(() => false))
+                {
+                    Interlocked.Increment(ref inProcess);
+                    if (Volatile.Read(ref onJit) != 0) Interlocked.Increment(ref wrong);
+                    Interlocked.Decrement(ref inProcess);
+                    if (random.Next(4) == 0 && time.ToJit(1)) Interlocked.Increment(ref moves);
+                    time.LeaveProcess();
+                }
+            }
+        })).ToArray();
+        foreach (var t in cpus) t.Start();
+        foreach (var t in cpus) t.Join();
+        Assert.Equal(0, wrong);
+        Assert.True(moves > 100, $"{moves} times back to the JIT");
     }
 
     /// <summary>Guest/directattack.c: jumps to each of the stub's system calls with registers of its choice.</summary>
@@ -79,6 +145,7 @@ public class DirectCpuTests
     [InlineData(1, GuestJit.None)]
     [InlineData(1, GuestJit.BasicBlock)]
     [InlineData(2, GuestJit.None)]
+    [InlineData(2, GuestJit.BasicBlock)]
     public async Task AGuestCannotUseTheStubsSystemCalls(int cpus, GuestJit jit)
     {
         using var m = Start(cpus, jit);

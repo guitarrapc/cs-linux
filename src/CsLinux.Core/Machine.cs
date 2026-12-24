@@ -210,7 +210,7 @@ public sealed unsafe partial class Machine : IDisposable
         else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !_config.Deterministic)
         {
             if (!smp) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this, _config.Jit == GuestJit.BasicBlock, out _blocks);
-            else if (_smp!.InstallDirect()) _direct = _smp.Direct;
+            else if (_smp!.InstallDirect(_config.Jit == GuestJit.BasicBlock)) _direct = _smp.Direct;
         }
         if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv && _direct == null && _blocks == null)
         {

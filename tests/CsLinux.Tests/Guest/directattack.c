@@ -60,8 +60,8 @@ __attribute__((noreturn, used)) void start(void) {
     TRY("the list made writable", { jump(svc[i], 226, LIST, 4096, 3, 0, 0, 0); *(volatile long *)LIST = 1; });
     TRY("a file of the host's", jump(svc[i], 56, -100, (long)"/etc/passwd", 0, 0, 0, 0));
     // The word that says that the guest is stopped: another process's, another value, another length.
-    // A process has a word on each
-    // guest CPU it runs on; its own on this one it may write, and goes on when its turn comes.
+    // A process has a word on each guest CPU it runs on. The one of the CPU it is on it may write:
+    // it goes on when its turn comes.
     for (long other = 0; other < 256; other += 64)
       TRY("another process's stop", { if (own_word() == other) die(); jump(svc[i], 68, 101, LIST, 4, other, 0, 0); if (own_word() == other) { die(); } });
     TRY("a stop with a value of ours", jump(svc[i], 68, 101, MAIL, 4, mine, 0, 0));
