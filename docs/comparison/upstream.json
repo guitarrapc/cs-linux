@@ -3,7 +3,7 @@
     {
       "repository": "goccy/go-linux",
       "branch": "main",
-      "commit": "951bb753f7bc1a135b711eb5d50cd08bb3d398e6"
+      "commit": "cc773b77b229061c84f7f67659b3261e5a1771c9"
     },
     {
       "repository": "nwtgck/kakuji",
@@ -16,7 +16,7 @@
     {
       "repository": "pithings/unkernel",
       "branch": "main",
-      "commit": "dcefafe5b79f7ff42bcbfc7070e9f1704fe301bb",
+      "commit": "5c62e135ccf8a176fc003bb63af22331f11aef23",
       "kind": "kernel"
     }
   ],

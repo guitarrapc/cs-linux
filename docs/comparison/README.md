@@ -18,7 +18,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 
 | Project | Version |
 | --- | --- |
-| goccy/go-linux | 951bb75 (2026-12-23, v0.2.0 + 5), linuxwasm2go v0.4.0 (the wasm64 SMP kernel) |
+| goccy/go-linux | cc773b7 (2026-12-24, v0.3.0), linuxwasm2go v0.4.0 (the wasm64 SMP kernel) |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
 | mayuki/Rulidot | 4bce5e9 (2026-12-22, release v0.3.0) for [rulidot-cs-linux.md](rulidot-cs-linux.md), which is not kept up with newer versions; [speed.md](speed.md) names the version each measurement used |
 | nwtgck/kakuji | 6dc4b85 (`develop`, 2026-12-21, v0.2.0 + 1; release v0.2.0 = 5be7ca0) for [kakuji-cs-linux.md](kakuji-cs-linux.md); [speed.md](speed.md) names the version each measurement used |
@@ -36,5 +36,5 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 - A change that adds or changes a feature updates its rows in the same PR.
 - Moving to a newer version of the other project updates "Versions compared" above.
 - A scheduled review, twice a week, reads the pull requests merged into this repository since `reviewed.commit` in `upstream.json`, fixes the rows they made stale (and rows for features no table has yet) in one pull request, and moves `reviewed` on to the commit it checked.
-- `upstream.json` records the commit of goccy/go-linux and nwtgck/kakuji these documents were last checked against. When one moves, the `upstream-sync` workflow opens an issue labelled `upstream-sync` with the new commits; the pull request that closes it updates the rows they affect, `upstream.json` and "Versions compared" (see [docs/github-actions.md](../github-actions.md#following-upstream)). kakuji's entry (its default branch, `develop`) is `"kind": "competitor"`: its issue asks for the rows in [kakuji-cs-linux.md](kakuji-cs-linux.md) and, when its commits can change speed, for the workloads in [speed.md](speed.md) to be run again on both, side by side. `upstream.json` also follows pithings/unkernel's `main` (`"kind": "kernel"`, the kernel and reference host) so its changes reach the host and the block JIT between releases; that entry is not a comparison target.
+- `upstream.json` records the commit of goccy/go-linux and nwtgck/kakuji these documents were last checked against. When one moves, the `upstream-sync` workflow opens an issue labelled `upstream-sync` with the new commits; the pull request that closes it updates the rows they affect, `upstream.json` and "Versions compared" (see [docs/github-actions.md](../github-actions.md#following-upstream)). The issue asks for a record only: no upstream change is implemented unless the maintainer decides so. `upstream.json` also follows pithings/unkernel's `main` (`"kind": "kernel"`, the kernel and reference host) so its changes are read between releases; that entry is not a comparison target.
 - Rulidot is not in `upstream.json`: its changes open no issue, and the scheduled review does not read them. [rulidot-cs-linux.md](rulidot-cs-linux.md) stays at the version above, with only cs-linux's side of it kept current; [speed.md](speed.md) measures the Rulidot of the day it is run.
