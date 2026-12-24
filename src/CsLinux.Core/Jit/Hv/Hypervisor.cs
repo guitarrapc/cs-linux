@@ -74,10 +74,16 @@ internal abstract unsafe class Hypervisor
     private static readonly object s_lock = new();
     private static bool s_looked;
     private static Hypervisor? s_host;
-    private static string s_why = "";
+    private static HostFeatureLack? s_why;
+
+    /// <summary>What it is to people ("KVM").</summary>
+    public abstract string Title { get; }
+
+    /// <summary>Makes a virtual machine with nothing in it and gives it back: why the host refuses one, or null. Not while the process has one.</summary>
+    public abstract HostFeatureLack? TryVm();
 
     /// <summary>The hypervisor of this host (looked for once), or null with why there is none.</summary>
-    public static Hypervisor? ForHost(out string why)
+    public static Hypervisor? ForHost(out HostFeatureLack? why)
     {
         lock (s_lock)
         {
@@ -91,28 +97,18 @@ internal abstract unsafe class Hypervisor
         }
     }
 
-    private static Hypervisor? Find(out string why)
+    private static Hypervisor? Find(out HostFeatureLack? why)
     {
-        if (OperatingSystem.IsMacOS())
+        why = null;
+        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
         {
-            if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
-            {
-                why = "--hypervisor needs Apple silicon on macOS (the guest is arm64, and the hypervisor runs its code on the host's processor)";
-                return null;
-            }
-            why = "";
-            return Hvf.Instance;
+            // The hypervisor runs the guest's code on the host's processor.
+            why = HostFeatureLack.Unavailable($"needs an arm64 host, as the guest is arm64; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}");
+            return null;
         }
-        if (OperatingSystem.IsLinux())
-        {
-            if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
-            {
-                why = $"--hypervisor needs an arm64 host; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()} (the guest is arm64, and KVM runs its code on the host's processor)";
-                return null;
-            }
-            return Kvm.Open(out why);
-        }
-        why = "--hypervisor needs macOS on Apple silicon or Linux on arm64 with KVM";
+        if (OperatingSystem.IsMacOS()) return Hvf.Instance;
+        if (OperatingSystem.IsLinux()) return Kvm.Open(out why);
+        why = HostFeatureLack.NotImplemented("cs-linux uses the hypervisors of macOS and Linux only");
         return null;
     }
 

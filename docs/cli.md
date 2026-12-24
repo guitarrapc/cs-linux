@@ -35,6 +35,62 @@ dotnet tool install -g CsLinux.Cli
 cslinux version
 ```
 
+## What this host has
+
+`cslinux info` lists `cslinux`'s features, one line each: whether it can be
+used on this host, and the option that uses it or the reason why it cannot
+be used. On Linux on x64:
+
+```console
+$ cslinux info
+FEATURE         STATUS            OPTION OR REASON
+block-jit       available         --jit=block (the default); x64 machine code
+region-jit      unavailable       needs .NET's JIT, and this build has none (NativeAOT)
+hypervisor      unavailable       needs an arm64 host, as the guest is arm64; this one is x64
+direct          unavailable       needs an arm64 host, as the guest is arm64; this one is x64
+cpus            available         --cpus <n>; up to 16
+deterministic   available         --deterministic, --record, --replay
+sandbox         available         --sandbox
+images          available         cslinux run, --image, --distro; linux/arm64 images only
+pull            available         cslinux pull <image>
+dockerd         available         cslinux dockerd
+network         needs permission  --allow <host>
+ports           available         -p <host port>:<guest port>
+shares          available         -v <host>:<guest>
+share-symlinks  available         -v <host>:<guest>
+volumes         available         -v <name>:<guest>, --data, --disk
+snapshots       available         --save-snapshot, --restore
+memory-return   available         on by default, --trim
+display         available         --display
+sound           available         --sound
+gpu             available         --gpu
+gl              available         --gl; needs WebGL2 in the browser that shows the display
+video-decode    available         --va; needs WebCodecs in the browser that shows the display
+```
+
+| status | meaning |
+| --- | --- |
+| available | it can be used here, with the option named |
+| needs permission | it can be used here, but the guest is refused it until the option allows it |
+| needs setup | this system and processor can have it, but something is in the way, such as a user who may not open `/dev/kvm`, a container without Landlock, an executable without the hypervisor entitlement or a Linux without OpenSSL, which .NET needs to run almost any machine. The line says how to fix it where that is known |
+| unavailable | this system, processor or build of `cslinux` cannot have it |
+| not implemented | cs-linux does not have it for this system. Only `block-jit` is listed so, on a Mac with an Intel processor: the guest's CPU is interpreted there, which is slower |
+
+Other features that cs-linux does not have for the system are not listed
+(the process sandbox on macOS, say).
+
+Most features work on every host. For those that do not (the JITs, the
+hypervisor, direct execution, the process sandbox and symbolic links in
+shares) the answers come from the checks that they make when a machine asks
+for them: `info` makes the memory for machine code and an empty virtual
+machine, and gives them back. For the process sandbox and direct execution
+it asks the system for what they need without starting a process, so a start
+can still fail for a reason that only a start finds. An option may also not go with another
+(`--sandbox` with `--display`, say); the table below tells. In a program of
+your own, `HostFeatures.CheckAll()` and `HostFeatures.Check(kind)` give the
+same answers, for that program; `Check` also answers
+`HostFeatureStatus.NotImplemented` for a feature that the list leaves out.
+
 ## Running
 
 ```sh
