@@ -45,7 +45,7 @@ namespace CsLinux.Sandbox
             try
             {
                 var p = fds.Split(',');
-                Run(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]));
+                Run(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]));
                 code = 0;
             }
             catch (Exception e)
@@ -56,7 +56,7 @@ namespace CsLinux.Sandbox
             _exit(code);
         }
 
-        private static void Run(int control, int disks, int memory)
+        private static void Run(int control, int disks, int memory, int direct)
         {
             var port = new EnginePort(control, disks) { Pump = new MessagePump(control) };
             Machine machine;
@@ -66,7 +66,9 @@ namespace CsLinux.Sandbox
                 Preload();
                 SafeFileHandle? file = memory < 0 ? null : new SafeFileHandle(memory, ownsHandle: true);
                 FileStream? stored = file is null ? null : new FileStream(file, FileAccess.Read, 1);
-                SeccompFilter.Install();
+                // The last programs it starts: those that run the guest's code for it.
+                if (direct > 0) Jit.Direct.Zygote.Prepare(direct);
+                SeccompFilter.Install(signals: direct > 0 && Jit.Direct.Zygote.PreparedError == null);
                 // Nothing that came from outside has been read before this line.
                 if (!reader.Next(out uint op, out var body, EngineWire.MaxStart)) return;
                 if (op != EngineWire.Start) throw new InvalidDataException("no start");

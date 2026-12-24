@@ -18,8 +18,8 @@ internal static class StartupHook
     public static void Initialize()
     {
         if (Environment.GetEnvironmentVariable(EngineWire.Variable) is not { } fds) return;
-        int control = int.Parse(fds.Split(',')[0]);
-        CsLinux.Tests.CapturedEngine.Run(control);
+        string[] f = fds.Split(',');
+        CsLinux.Tests.CapturedEngine.Run(int.Parse(f[0]), int.Parse(f[3]));
     }
 }
 
@@ -35,7 +35,11 @@ namespace CsLinux.Tests
 
         private const int EACCES = 13, EPERM = 1;
 
-        public static void Run(int control)
+        private static bool s_signals;
+
+        /// <param name="control">Where the answer goes.</param>
+        /// <param name="direct">Not 0: an engine that has processes for the guest's code.</param>
+        public static void Run(int control, int direct)
         {
             var answer = new StringBuilder();
             void Managed(string name, Action act)
@@ -56,7 +60,13 @@ namespace CsLinux.Tests
             Managed("landlock: connect", () => { using var c = new TcpClient(); c.Connect(IPAddress.Loopback, port); });
 
             EngineMain.Preload();
-            SeccompFilter.Install();
+            s_signals = direct > 0;
+            if (s_signals && CsLinux.Jit.Direct.DirectCpu.WhyNot() == null)
+            {
+                CsLinux.Jit.Direct.Zygote.Prepare(direct);
+                if (CsLinux.Jit.Direct.Zygote.PreparedError is { } error) answer.Append("engine: ").Append(error).Append('\n');
+            }
+            SeccompFilter.Install(s_signals);
 
             Raw(answer, "", victim);
             // A thread made after the filter, and the pool's made before it, have it too.
@@ -144,7 +154,18 @@ namespace CsLinux.Tests
             Try("tkill", 200, 130, parent, 0);
             Try("tgkill of another process", 234, 131, parent, parent, 0);
             Try("rt_sigqueueinfo", 129, 138, parent, 0, zeros);
-            Try("pidfd_open", 434, 434, parent, 0);
+            if (!s_signals) Try("pidfd_open", 434, 434, parent, 0);
+            else
+            {
+                // It may name a process, but signal only those it started: Landlock refuses the rest.
+                long process = syscall(434, parent, 0, 0, 0, 0);
+                if (process < 0) answer.Append(prefix).Append("pidfd_open: errno ").Append(Marshal.GetLastPInvokeError()).Append('\n');
+                Try("pidfd_send_signal, none", 424, 424, process, 0);
+                Try("pidfd_send_signal, SIGURG", 424, 424, process, 23);
+                Try("pidfd_send_signal, SIGWINCH", 424, 424, process, 28);
+                Try("pidfd_send_signal with its data", 424, 424, process, 0, zeros);
+                Try("pidfd_open of a thread", 434, 434, parent, 0x80);
+            }
             Try("pidfd_getfd", 438, 438, 0, 0, 0);
             Try("prlimit64 of another process", 302, 261, parent, 7, 0, zeros + 64);
             Try("prlimit64, setting", 302, 261, 0, 7, zeros, 0);
@@ -172,7 +193,7 @@ namespace CsLinux.Tests
             Try("kcmp", 312, 272, parent, parent, 0);
             Try("clone3", 435, 435, zeros, 88);
             // Every number the kernel may have that the filter does not name, whatever it is.
-            var named = SeccompFilter.Rules(Environment.ProcessId).Select(r => (long)(x64 ? r.X64 : r.Arm64)).ToHashSet();
+            var named = SeccompFilter.Rules(Environment.ProcessId, s_signals).Select(r => (long)(x64 ? r.X64 : r.Arm64)).ToHashSet();
             var let = new List<long>();
             for (long nr = 0; nr < 1024; nr++)
             {
@@ -208,10 +229,12 @@ namespace CsLinux.Tests
         }
 
         /// <summary>An attacker's code in an engine's process reaches no file, no network, no other process and no new system call.</summary>
-        [Fact]
-        public void CodeInTheEngineReachesNothing()
+        [Theory]
+        [InlineData(0)]
+        [InlineData(2)] // with processes for the guest's code (CSLINUX_DIRECT=1), and the signals that takes
+        public void CodeInTheEngineReachesNothing(int direct)
         {
-            if (!Supported) return;
+            if (!Supported || direct > 0 && SeccompFilter.LandlockVersion() < 6) return;
             string victim = Path.Combine(Path.GetTempPath(), $"cslinux-victim-{Guid.NewGuid():N}");
             File.WriteAllText(victim, "secret");
             var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -226,7 +249,7 @@ namespace CsLinux.Tests
                 var (mine, theirs) = EngineProcess.SocketPair();
                 using var launcher = EngineProcess.LauncherFile();
                 SafeFileHandle.CreateAnonymousPipe(out var errors, out var errorsEnd, false, false);
-                using var process = EngineProcess.StartEngine(launcher, theirs, null, null, errorsEnd, out string? settings, hook: typeof(SandboxTests).Assembly.Location);
+                using var process = EngineProcess.StartEngine(launcher, theirs, null, null, errorsEnd, out string? settings, hook: typeof(SandboxTests).Assembly.Location, direct: direct);
                 theirs.Dispose();
                 errorsEnd.Dispose();
                 string answer = new StreamReader(new FileStream(mine, FileAccess.Read)).ReadToEnd();

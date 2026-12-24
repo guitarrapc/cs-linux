@@ -42,15 +42,13 @@ public sealed partial class Machine
     private static void CheckSandbox(MachineConfig c, bool deterministic)
     {
         EngineProcess.CheckPlatform();
-        if (SandboxConflict(c, deterministic) is { } no) throw new ArgumentException($"{(no.StartsWith("CSLINUX_", StringComparison.Ordinal) ? no : "MachineConfig." + no)} does not work with MachineSandbox.Process");
+        if (SandboxConflict(c, deterministic) is { } no) throw new ArgumentException($"MachineConfig.{no} does not work with MachineSandbox.Process");
     }
 
-    /// <summary>What of a machine's configuration keeps its engine in this process: a property's name, or a variable's of the environment. Null: nothing.</summary>
+    /// <summary>What of a machine's configuration keeps its engine in this process: a property's name, or null.</summary>
     internal static string? SandboxConflict(MachineConfig c, bool deterministic)
         => c.Display is not null ? nameof(c.Display) : c.Sound ? nameof(c.Sound) : c.Shm ? nameof(c.Shm) : c.Wayland ? nameof(c.Wayland)
-            : c.Gpu ? nameof(c.Gpu) : c.Hypervisor ? nameof(c.Hypervisor) : deterministic ? nameof(c.Deterministic)
-            // It runs the guest's code in host processes, which the engine's process may not start.
-            : CsLinux.Jit.Direct.DirectCpu.Enabled ? "CSLINUX_DIRECT" : null;
+            : c.Gpu ? nameof(c.Gpu) : c.Hypervisor ? nameof(c.Hypervisor) : deterministic ? nameof(c.Deterministic) : null;
 
     /// <summary>As the constructor decides it.</summary>
     internal static bool IsDeterministic(MachineConfig c) => c.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1";
