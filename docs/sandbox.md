@@ -52,6 +52,16 @@ which it can only read.
   take. Opening a file, making a socket, starting a program, a new
   namespace, `ptrace`, `io_uring`, `bpf` and everything not on the list
   fail; calls of another architecture end the process.
+- With `CSLINUX_DIRECT=1` on an arm64 host, the guest's user code runs in
+  processes of its own, each with system call rules of a few lines
+  (`src/CsLinux.Core/Jit/Direct/stub.c`). The engine starts the one that
+  forks them before its filter is on, so it still can start no program
+  after that. They are behind the same Landlock rules and end with the
+  engine. The filter then lets two more calls through, `pidfd_open` and
+  `pidfd_send_signal` (nothing but SIGKILL, SIGURG and the question whether
+  a process is there), and Landlock keeps those signals among the engine
+  and these processes; a kernel whose Landlock cannot (before version 6)
+  runs the guest without them.
 - `no_new_privs`, no core dumps, and an environment with only the
   `DOTNET_*` and `CSLINUX_*` settings and `LD_LIBRARY_PATH`, without
   registry credentials.
@@ -71,7 +81,8 @@ says why. It never runs without the wall instead.
   is not behind the wall, and what you grant the guest (a shared
   directory, a network destination, a host program) stays granted.
 - Side channels between processes of one host, such as the CPU's caches.
-- Load: the engine can still use CPU time and memory. Use cgroups to bound them.
+- Load: the engine can still use CPU time and memory, and with
+  `CSLINUX_DIRECT=1` have processes forked. Use cgroups to bound them.
 - `sched_setaffinity` is permitted for every thread the user owns,
   because the engine places its own threads with it: a captured engine
   could move your other processes between CPUs, nothing more.
@@ -79,9 +90,9 @@ says why. It never runs without the wall instead.
 ## What it does not work with
 
 `Display`, `Sound`, `Gpu`, `Shm`, `Wayland` (their host side reads the
-guest's memory in place), `Hypervisor`, `Deterministic` and
-`CSLINUX_DIRECT=1`. A machine that asks for one of these with `Sandbox`
-throws an `ArgumentException`.
+guest's memory in place), `Hypervisor` and `Deterministic`. A
+machine that asks for one of these with `Sandbox` throws an
+`ArgumentException`.
 
 ## In your own program
 

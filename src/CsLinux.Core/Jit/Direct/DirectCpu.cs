@@ -39,7 +39,9 @@ internal sealed unsafe class DirectCpu
     private const int MailTurn = 0, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailFailed = 24, MailPid = 28, MailError = 32, MailTpidr = 40;
     private const int ListNumber = ListOff, ListCount = ListOff + 8, ListAgain = ListOff + 16, ListSpin = ListOff + 24, ListAttest = ListOff + 28, ListHostWaits = ListOff + 32;
     /// <summary>The attest words: one of each slot, a cache line apart.</summary>
-    private const int AttestStride = 64, AttestSize = 8192;
+    private const int AttestStride = 64;
+    /// <summary>The files' sizes.</summary>
+    internal const int AttestSize = 8192, MailSize = SlotSize * Slots;
     /// <summary>Where the stub has its mailbox, and the addresses it keeps for itself.</summary>
     private const ulong StubBase = 0x5a5a_0000_0000, StubMail = StubBase + 0x10_0000, StubEnd = StubBase + 0x20_0000;
     /// <summary>The addresses no guest page is mapped at (seccomp refuses it): the stub's 4 GiB and the 4 GiB before.</summary>
@@ -97,7 +99,7 @@ internal sealed unsafe class DirectCpu
     private readonly int[] _dying = new int[Slots];
     /// <summary>The last list number used in each slot.</summary>
     private readonly int[] _numbers = new int[Slots];
-    private readonly Starter _zygote;
+    private readonly Zygote _zygote;
     private Space? _cur;
     private long _seq, _useClock;
     /// <summary>Where the guest's memory begins in the machine's.</summary>
@@ -175,7 +177,7 @@ internal sealed unsafe class DirectCpu
     private static DirectCpu? Install(Machine machine, Table table, uint slot, int number, DirectCpu? first, bool smp, bool jit, out Block.BlockCpu? blocks, Block.SharedCode? shared = null)
     {
         blocks = null;
-        if (WhyNot() is { } why)
+        if ((Zygote.Prepared ? Zygote.PreparedError : WhyNot()?.ToString()) is { } why)
         {
             Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {why}; the guest's code runs as without it");
             return null;
@@ -224,56 +226,16 @@ internal sealed unsafe class DirectCpu
         _size = machine.Memory.Size;
         (_run, _setPgd, _flushAll, _flushRange) = (run, setPgd, flushAll, flushRange);
         Array.Fill(_dying, -1);
-        // Not close-on-exec: the zygote takes them.
-        _ram = first?._ram ?? memfd_create("cslinux-ram", 0);
-        _mailFd = memfd_create("cslinux-mail", 0);
-        _attestFd = memfd_create("cslinux-attest", 0);
-        if (_ram < 0 || _mailFd < 0 || _attestFd < 0 || _ownsRam && ftruncate(_ram, (nint)_size) != 0 || ftruncate(_mailFd, SlotSize * Slots) != 0 || ftruncate(_attestFd, AttestSize) != 0) throw Failed("memfd");
-        _mail = (byte*)mmap(null, SlotSize * Slots, PROT_READ | PROT_WRITE, MAP_SHARED, _mailFd, 0);
+        _zygote = Zygote.Take(first?._ram ?? -1);
+        (_ram, _mailFd, _attestFd) = (_zygote.Ram, _zygote.Mail, _zygote.Attest);
+        if (_ownsRam && ftruncate(_ram, (nint)_size) != 0) throw Failed("memfd");
+        _mail = (byte*)mmap(null, MailSize, PROT_READ | PROT_WRITE, MAP_SHARED, _mailFd, 0);
         _attest = (byte*)mmap(null, AttestSize, PROT_READ, MAP_SHARED, _attestFd, 0);
         if (_mail == (byte*)-1 || _attest == (byte*)-1) throw Failed("mmap");
-        // The zygote is killed when the thread that started it ends (PR_SET_PDEATHSIG): this one waits for it.
-        _zygote = new Starter(_ram, _mailFd, _attestFd);
-        new Thread(_zygote.Run, 1 << 20) { IsBackground = true, Name = "direct-zygote" }.Start();
-        _zygote.Started.Wait();
-        if (_zygote.Error is { } error) throw new InvalidOperationException($"cannot start the stub ({error.Message})", error);
         if (!WaitTurn(_mail)) throw new InvalidOperationException("the stub did not start");
     }
 
     private static InvalidOperationException Failed(string what) => new($"{what}: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
-
-    /// <summary>Starts the zygote and waits for its end, on a thread that does not hold the machine.</summary>
-    private sealed class Starter(int ram, int mail, int attest)
-    {
-        public readonly ManualResetEventSlim Started = new();
-        public Exception? Error;
-        public Process? Process;
-
-        public void Run()
-        {
-            int exe = -1;
-            try
-            {
-                using var elf = typeof(DirectCpu).Assembly.GetManifestResourceStream("CsLinux.direct-stub") ?? throw new InvalidOperationException("no stub in this build");
-                byte[] bytes = new byte[elf.Length];
-                elf.ReadExactly(bytes);
-                exe = memfd_create("cslinux-guest", 0);
-                fixed (byte* p = bytes)
-                    if (exe < 0 || write(exe, p, (nuint)bytes.Length) != bytes.Length || fchmod(exe, 0x1ed) != 0) throw Failed("memfd");
-                Process = Process.Start(new ProcessStartInfo($"/proc/self/fd/{exe}", [ram.ToString(), mail.ToString(), attest.ToString()]) { UseShellExecute = false })!;
-            }
-            catch (Exception e)
-            {
-                Error = e;
-            }
-            finally
-            {
-                if (exe >= 0) close(exe);
-                Started.Set();
-            }
-            Process?.WaitForExit();
-        }
-    }
 
     /// <summary>
     /// Puts the guest's memory in the memfd: called once, when the machine's memory has what it
@@ -302,7 +264,8 @@ internal sealed unsafe class DirectCpu
     public void Discarded(ulong addr, ulong length)
     {
         ulong start = (addr + 4095) & ~4095UL, end = Math.Min(addr + length, _size) & ~4095UL;
-        if (end > start) fallocate(_ram, 1 | 2 /* FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE */, (nint)start, (nint)(end - start));
+        // (As fallocate's FALLOC_FL_PUNCH_HOLE, which an engine's process may not call.)
+        if (end > start) madvise(_base + start, (nuint)(end - start), 9 /* MADV_REMOVE */);
     }
 
     public void Free()
@@ -325,8 +288,8 @@ internal sealed unsafe class DirectCpu
                 close(s.Process);
             }
         foreach (int process in _dying) if (process >= 0) close(process);
-        try { _zygote.Process?.Kill(); } catch (InvalidOperationException) { }
-        munmap(_mail, SlotSize * Slots);
+        _zygote.Kill();
+        munmap(_mail, MailSize);
         munmap(_attest, AttestSize);
         close(_mailFd);
         close(_attestFd);
@@ -1310,12 +1273,9 @@ internal sealed unsafe class DirectCpu
         public long Sec, Nsec;
     }
 
-    [DllImport("libc", SetLastError = true)] private static extern int memfd_create([MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint flags);
     [DllImport("libc")] private static extern int prctl(int option, void* a, nuint b, nuint c, nuint d);
     [DllImport("libc", SetLastError = true)] private static extern int ftruncate(int fd, nint length);
-    [DllImport("libc", SetLastError = true)] private static extern int fallocate(int fd, int mode, nint offset, nint length);
-    [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);
-    [DllImport("libc", SetLastError = true)] private static extern nint write(int fd, byte* p, nuint length);
+    [DllImport("libc", SetLastError = true)] private static extern int madvise(void* addr, nuint length, int advice);
     [DllImport("libc")] private static extern int close(int fd);
     [DllImport("libc", SetLastError = true)] private static extern void* mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
     [DllImport("libc")] private static extern int munmap(void* addr, nuint length);

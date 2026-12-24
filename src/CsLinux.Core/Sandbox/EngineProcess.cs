@@ -94,7 +94,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             if (stored is not null) memory = OpenReadOnly(stored.Handle);
             launcher = LauncherFile();
             SafeFileHandle.CreateAnonymousPipe(out errors, out errorsEnd, false, false);
-            process = StartEngine(launcher, engineControl, engineDisks, memory, errorsEnd, out settings);
+            process = StartEngine(launcher, engineControl, engineDisks, memory, errorsEnd, out settings, direct: Jit.Direct.DirectCpu.Enabled ? cpus : 0);
             _process = process;
             _control = control;
             _diskSocket = diskSocket;
@@ -137,7 +137,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
 
     // ------------------------------------------------------------------ starting
 
-    internal static SafeProcessHandle StartEngine(SafeFileHandle launcher, SafeFileHandle control, SafeFileHandle? disks, SafeFileHandle? memory, SafeFileHandle errors, out string? settings, string? hook = null)
+    internal static SafeProcessHandle StartEngine(SafeFileHandle launcher, SafeFileHandle control, SafeFileHandle? disks, SafeFileHandle? memory, SafeFileHandle errors, out string? settings, string? hook = null, int direct = 0)
     {
         var (program, args) = EngineCommand(out settings);
         using var nothingIn = File.OpenNullHandle();
@@ -173,7 +173,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         env.Remove("CSLINUX_REGISTRY_USER");
         env.Remove("CSLINUX_REGISTRY_PASSWORD");
         env["DOTNET_EnableDiagnostics"] = "0";
-        env[EngineWire.Variable] = $"{Descriptor(control)},{(disks is null ? -1 : Descriptor(disks))},{(memory is null ? -1 : Descriptor(memory))}";
+        env[EngineWire.Variable] = $"{Descriptor(control)},{(disks is null ? -1 : Descriptor(disks))},{(memory is null ? -1 : Descriptor(memory))},{direct}";
         if (EngineMain.UnderJit) env["DOTNET_STARTUP_HOOKS"] = hook ?? HookAssembly();
         else env.Remove("DOTNET_STARTUP_HOOKS");
         psi.Environment.Clear();

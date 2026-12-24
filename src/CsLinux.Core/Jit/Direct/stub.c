@@ -16,7 +16,8 @@
 // took. The process has two files open: the guest's memory and the attest words.
 //
 // Build: scripts/build-direct-stub.sh (the result, stub.elf, is embedded in CsLinux.Core).
-// argv: the fds of the guest's memory, the mailboxes and the attest words. DirectCpu.cs has the same layouts.
+// argv: the fds of the guest's memory, the mailboxes and the attest words, and 1 when no other process may
+// look into these (an engine's, MachineSandbox.Process). DirectCpu.cs has the same layouts.
 typedef unsigned long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -30,7 +31,7 @@ typedef unsigned char u8;
 #define OPS 4096ul
 #define ALTSTACK 24576ul
 
-enum { NR_dup3 = 24, NR_close = 57, NR_pwrite = 68, NR_exit_group = 94, NR_futex = 98, NR_sigaltstack = 132, NR_sigaction = 134, NR_sigreturn = 139,
+enum { NR_dup3 = 24, NR_fcntl = 25, NR_close = 57, NR_pwrite = 68, NR_exit_group = 94, NR_futex = 98, NR_sigaltstack = 132, NR_sigaction = 134, NR_sigprocmask = 135, NR_sigreturn = 139,
        NR_prctl = 167, NR_munmap = 215, NR_clone = 220, NR_mmap = 222, NR_mprotect = 226, NR_close_range = 436 };
 // The files' numbers here.
 #define RAM_FD 100
@@ -206,15 +207,22 @@ static __attribute__((noreturn)) void space(u32 slot) {
   __builtin_unreachable();
 }
 
-static __attribute__((noreturn, used)) void start(int ram, int mail, int attest) {
+static __attribute__((noreturn, used)) void start(int ram, int mail, int attest, int closed) {
   struct mail *m = M;
   // No file of cslinux's but the three it gave: not its standard streams either.
+  // First to numbers that are none of those they get.
+  ram = sys(NR_fcntl, ram, 0 /* F_DUPFD */, MAIL_FD + 1, 0, 0, 0);
+  mail = sys(NR_fcntl, mail, 0, MAIL_FD + 1, 0, 0, 0);
+  attest = sys(NR_fcntl, attest, 0, MAIL_FD + 1, 0, 0, 0);
   if (sys(NR_dup3, ram, RAM_FD, 0, 0, 0, 0) < 0 || sys(NR_dup3, mail, MAIL_FD, 0, 0, 0, 0) < 0 || sys(NR_dup3, attest, ATTEST_FD, 0, 0, 0, 0) < 0) die(23);
   if (sys(NR_close_range, 0, RAM_FD - 1, 0, 0, 0, 0) || sys(NR_close_range, MAIL_FD + 1, ~0u, 0, 0, 0, 0)) die(22);
   if (sys(NR_mmap, MAIL, SLOT, 3, 0x11, MAIL_FD, 0) != (long)MAIL) die(20);
   // A host with fewer address bits has no such range.
   if (sys(NR_munmap, 0, BASE, 0, 0, 0, 0) || sys(NR_munmap, END, TOP - END, 0, 0, 0, 0)) die(21);
   sys(NR_prctl, 1, 9, 0, 0, 0, 0);
+  if (closed && sys(NR_prctl, 4 /* PR_SET_DUMPABLE */, 0, 0, 0, 0, 0)) die(24);
+  u64 mask = 0;
+  sys(NR_sigprocmask, 2 /* SIG_SETMASK */, (long)&mask, 0, 8, 0, 0);
   struct { u64 h, flags, r, mask; } ign = { 1 /* SIG_IGN: no zombies */, 0, 0, 0 };
   sys(NR_sigaction, 17, (long)&ign, 0, 8, 0, 0);
   for (;;) {
@@ -231,9 +239,9 @@ static __attribute__((noreturn, used)) void start(int ram, int mail, int attest)
 static u8 stack[32768] __attribute__((aligned(16)));
 static __attribute__((used)) int number(const char *s) { int n = 0; while (*s) n = n * 10 + (*s++ - '0'); return n; }
 __attribute__((used)) static void args(u64 *sp) {
-  int r = number((const char *)sp[2]), l = number((const char *)sp[3]), a = number((const char *)sp[4]);
-  register long x0 asm("x0") = r, x1 asm("x1") = l, x2 asm("x2") = a;
-  asm volatile("mov sp, %3\n b start" :: "r"(x0), "r"(x1), "r"(x2), "r"(stack + sizeof stack));
+  int r = number((const char *)sp[2]), l = number((const char *)sp[3]), a = number((const char *)sp[4]), c = number((const char *)sp[5]);
+  register long x0 asm("x0") = r, x1 asm("x1") = l, x2 asm("x2") = a, x3 asm("x3") = c;
+  asm volatile("mov sp, %4\n b start" :: "r"(x0), "r"(x1), "r"(x2), "r"(x3), "r"(stack + sizeof stack));
   __builtin_unreachable();
 }
 asm(".text\n.globl _start\n_start: mov x0, sp\n b args");

@@ -162,4 +162,48 @@ public class DirectCpuTests
         Assert.Matches(@"^calls [1-9][0-9]*\ntries [1-9][0-9]{2,} lived 0\n$", r.Stdout);
         Assert.Equal("Linux\n", (await m.ExecAsync(new GuestCommand("uname"), cts.Token)).Stdout);
     }
+
+    /// <summary>With the engine in a process of its own too (docs/sandbox.md): its processes are behind the same wall, and end with it.</summary>
+    [Theory]
+    [InlineData(1, GuestJit.None)]
+    [InlineData(4, GuestJit.BasicBlock)]
+    public async Task AnEnginesProcessRunsTheGuestInProcesses(int cpus, GuestJit jit)
+    {
+        if (!DirectCpu.Enabled || DirectCpu.WhyNot() != null || Sandbox.EngineProcess.WhyNot() != null || Sandbox.SeccompFilter.LandlockVersion() < 6) return;
+        var config = new MachineConfig { Cpus = cpus, Jit = jit, Sandbox = MachineSandbox.Process };
+        config.Mounts.Add(new Mount(Path.Combine(AppContext.BaseDirectory, "Guest"), "/g", readOnly: true));
+        int[] zygotes, guests;
+        using (var m = new Machine(config))
+        {
+            _ = m.RunAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+            Assert.Equal("ok\n", (await m.ExecAsync(new GuestCommand("sh", "-c", "for n in 1 2; do (while :; do :; done) >/dev/null 2>&1 & done; sleep 2; echo ok"), cts.Token)).Stdout);
+            zygotes = Children(m.EngineProcessId!.Value);
+            Assert.Equal(cpus, zygotes.Length);
+            guests = [.. zygotes.SelectMany(Children)];
+            Assert.NotEmpty(guests);
+            foreach (int pid in guests)
+            {
+                string[] status = File.ReadAllLines($"/proc/{pid}/status");
+                Assert.Contains("Seccomp:\t2", status);
+                Assert.Contains("NoNewPrivs:\t1", status);
+            }
+            // The user's other processes cannot look into the guest's memory (root can).
+            if (!Environment.IsPrivilegedProcess)
+                foreach (int pid in zygotes.Concat(guests)) Assert.ThrowsAny<UnauthorizedAccessException>(() => File.ReadAllText($"/proc/{pid}/maps"));
+
+            var r = await m.ExecAsync(new GuestCommand("sh", "-c", "for i in 1 2 3; do /g/smp; /g/smc; done | sort | uniq -c | sed 's/^ *//'"), cts.Token);
+            if (cpus > 1) Assert.Equal("3 200000 200000 0 0\n3 3e25cf3b340a2260\n", r.Stdout);
+            Assert.True((await m.TrimMemoryAsync(cts.Token)).FreeBytes > 0);
+            Assert.Equal("Linux\n", (await m.ExecAsync(new GuestCommand("uname"), cts.Token)).Stdout);
+        }
+        for (int i = 0; i < 100 && zygotes.Concat(guests).Any(p => Directory.Exists($"/proc/{p}")); i++) await Task.Delay(100);
+        Assert.DoesNotContain(zygotes.Concat(guests), p => Directory.Exists($"/proc/{p}"));
+    }
+
+    private static int[] Children(int pid) => [.. Directory.GetDirectories($"/proc/{pid}/task").SelectMany(t =>
+    {
+        try { return File.ReadAllText(t + "/children").Split(' ', StringSplitOptions.RemoveEmptyEntries); }
+        catch (IOException) { return []; } // a thread that has ended
+    }).Select(int.Parse)];
 }
