@@ -85,6 +85,24 @@ public class DirectCpuTests
     }
 
     /// <summary>
+    /// What is undefined is the processor's to say, on the JIT too: an instruction the emulators do not
+    /// have and the processor has (Guest/undef.c) runs from the start, and one no processor has is a
+    /// SIGILL each time.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task TheProcessorSaysWhatIsUndefined(int cpus)
+    {
+        using var m = Start(cpus, GuestJit.BasicBlock);
+        if (m == null) return;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        string want = System.Runtime.Intrinsics.Arm.Rdm.IsSupported ? "undef 1 1 1\n" : "undef 1 2 3\n";
+        var r = await m.ExecAsync(new GuestCommand("sh", "-c", "for i in 1 2 3 4 5 6 7 8; do /g/undef; done"), cts.Token);
+        Assert.Equal(string.Concat(Enumerable.Repeat(want, 8)), r.Stdout);
+    }
+
+    /// <summary>
     /// Several CPUs, new programs on the JIT and older ones in processes: Guest/smp.c rewrites code that
     /// another CPU runs, Guest/smc.c its own, among programs that start and end.
     /// </summary>

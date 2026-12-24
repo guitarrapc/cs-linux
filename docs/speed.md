@@ -112,6 +112,20 @@ Limits:
 - Not `--deterministic`: time is the host's, not a count of instructions.
 - The guest's memory is a file in memory of its own, so machines restored from
   one snapshot do not share its pages.
+- The instructions are the host CPU's. The guest's kernel tells programs of the
+  features the emulators have (HWCAP), fewer than most CPUs: one instruction in
+  70 of a random sample runs on a Neoverse N2 or V3 and is undefined to the
+  emulators (half-precision arithmetic, SQRDMLAH, complex-number, SM3 and SM4,
+  matrix-multiply and BFloat16 instructions, FlagM, memory tags, PACGA). A
+  program that tries an instruction rather than asking finds it to work, so an
+  address space that meets such an instruction on the JIT goes on in a process
+  for good: what is undefined is the CPU's to say, wherever the program is
+  running. Everything both have gives the same results: `fuzz <seed> <cases> -r`
+  (`tests/CsLinux.Tests/Guest/fuzz.c`) prints a line for each one-instruction
+  case, the same cases wherever it runs, and 240,000 of them run on the CPUs
+  themselves, on kwemu, on the decoded-form interpreter and on the block JIT
+  differ in nothing else. Not kept apart for the guest's threads: SVE's
+  registers beyond the 128 bits of V0 to V31, which the guest is not told of.
 
 Such a process has two files open (the guest's memory and a small one of counters),
 can make six system calls, each at one instruction and with checked

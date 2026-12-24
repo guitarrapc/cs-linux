@@ -29,7 +29,7 @@ namespace CsLinux.Jit.Direct;
 internal sealed unsafe class DirectCpu
 {
     private const ulong CpuPhysBase = 0, CpuPgd = 8, CpuIrq = 16, CpuBudget = 24, CpuICount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;
-    private const uint EvBudget = 0, EvSyscall = 1, EvFault = 2, EvInterrupt = 6;
+    private const uint EvBudget = 0, EvSyscall = 1, EvFault = 2, EvUndefined = 3, EvInterrupt = 6;
     private const ulong ExactBudget = 256, MinSlice = 1_000_000, MaxSlice = 2_000_000;
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128;
     private const int AccRead = 0, AccWrite = 1, AccExec = 2;
@@ -510,7 +510,7 @@ internal sealed unsafe class DirectCpu
 
     /// <summary>A process ran last, not the JIT (one CPU).</summary>
     private bool _inProcess;
-    private long _jitRuns, _jitTime, _moved, _refused, _staleLooks, _back;
+    private long _jitRuns, _jitTime, _moved, _refused, _staleLooks, _back, _undefined;
 
     /// <summary>For tests: runs on the JIT, and address spaces that went on in a process.</summary>
     internal (long Runs, long Moved) JitUse => (_jitRuns, _moved);
@@ -546,12 +546,22 @@ internal sealed unsafe class DirectCpu
         bool crowded = Crowded(end);
         bool refused = _blocks!.Refused;
         _blocks.Refused = false;
-        // Before an IC IVAU it goes on in a process at once.
-        bool goOn = refused && ev == EvBudget && Le64(cpu + CpuBudget) != 0;
-        if (refused)
+        // An instruction the emulators do not have may be one the processor has (they tell the guest of
+        // fewer features than most hosts have): the processor says what is undefined, here as in a
+        // process, or a program that had found such an instruction to work in a process would lose it
+        // on the JIT. The address space stays in processes, where kwemu raises what the processor refuses.
+        bool undefined = ev == EvUndefined;
+        if (undefined)
+        {
+            _undefined++;
+            if (Le64(cpu + CpuBudget) == 0) ev = Event(cpu, EvBudget, 0);
+        }
+        // Before an IC IVAU, and at such an instruction, it goes on in a process at once.
+        bool goOn = (refused && ev == EvBudget || undefined) && Le64(cpu + CpuBudget) != 0;
+        if (refused || undefined)
         {
             Volatile.Write(ref time.Left, JitTime.ForGood);
-            if (!goOn && _codePages != null)
+            if (refused && !goOn && _codePages != null)
             {
                 _refused++;
                 DropAllStale();
