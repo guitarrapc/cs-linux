@@ -18,7 +18,7 @@ cs-linux is a port of go-linux: where a row says "the same", the C# follows the 
 
 | | go-linux | cs-linux |
 | --- | --- | --- |
-| Kernel tasks | a coroutine (`iter.Pull`) per kernel stack | an OS thread per kernel stack, handed the right to run by a semaphore (pooled, pinned to the waker's CPU on Linux) |
+| Kernel tasks | a coroutine (`iter.Pull`) per kernel stack | an OS thread per kernel stack, handed the right to run by a semaphore (pooled, idle ones exit after 2 s (#305); pinned to the waker's CPU on Linux) |
 | Stopping | stacks unwound by a panic; a step limit interrupts loops | threads unwound by an exception; the kernel's loop-header interrupt check stops busy loops |
 | IRQs | atomic word copied in at clock, poll and yield | the same idea |
 | Guest memory | reserved, grown, guard pages turn faults into traps | reserved, grown, bounds checks off behind a guard region (a fault ends the process) |
@@ -28,10 +28,10 @@ cs-linux is a port of go-linux: where a row says "the same", the C# follows the 
 | Network | user-mode TCP/IP stack (10.0.2.0/24, DHCP, DNS) with egress rules | a port of it (async tasks instead of goroutines) |
 | vsock | virtio-vsock packets with credit control | a port |
 | Host ↔ guest ports | `Dial` / `Publish` through a forwarding helper on vsock 1018 | the same, with the same helper |
-| Shared folders | 9P2000.L server on vsock 564, confined by `os.Root` | a port; confinement by walking paths and refusing symlinks; qids are path hashes |
-| Guest file API | a helper process answering file calls over vsock | BusyBox commands run through the session (no helper) |
+| Shared folders | 9P2000.L server on vsock 564, confined by `os.Root` | a port; confinement by walking from a descriptor of the root one name at a time and refusing symlinks (`openat` and the `*at` calls on Linux #343 and macOS #351, `NtCreateFile` relative to a handle on Windows #368); qids are path hashes |
+| Guest file API | a helper process answering file calls over vsock | BusyBox commands run through the session; moves, symbolic links and hard links are system calls of the host-program helper, kept running in the guest from their first use (#332) |
 | Copying files | the helper's `copy` role; `docker cp` from a container streams the archive as it is made (`#11`), flushing each write (`#29`) | the guest's `tar` and `cat`; `docker cp` from a container streams the archive as it is made too, flushing each write |
-| Host programs | arm64 Go helper registered with binfmt_misc, served over vsock 1019 | the same helper binary and wire protocol |
+| Host programs | arm64 Go helper registered with binfmt_misc, served over vsock 1019 | the same wire protocol; the helper is go-linux's source with `scripts/hostprog/first.patch` (`GuestCommand.AsInit`), built by `scripts/hostprog/build.sh` (#341) |
 | Snapshots | stop by IRQ, save only pages in use, resume at `kw_resume`; a restore maps a fresh reservation and instantiates with `NewFromSnapshot`, without the kernel's data segments (`#16`); the first restore writes the memory to an image file that every restore maps copy-on-write (`#31`) | the same (also for the SMP kernel); own file format checked against the kernel's digest; a restore of the UP kernel instantiates with `InstanceInit.Resume`, without the data segments (the SMP kernel's CPU 0 still initialises its image, which the snapshot then replaces); from the second restore of a snapshot on, its pages are an unlinked temporary file in 64 KiB-aligned chunks (a boot template's form) that each machine maps privately |
 | OCI images | registry client, layers flattened to uncompressed EROFS, overlay root, PID namespace by the helper's `init` | a port (System.Formats.Tar, .NET's zstd); byte-for-byte the same EROFS |
 | Distribution images | the image is the first disk; the initramfs pivots into it | the same |
@@ -53,4 +53,7 @@ Both run the guest's arm64 code with kwemu, the kernel's built-in interpreter, u
 | Safety | the machine code is verified before it runs | the same (an x64 and an arm64 verifier); W^X arena |
 | Default | off (library option only) | CLI: `--jit=block`; library: off |
 | Hypervisor | ― | `--hypervisor` (arm64 hosts, up to 15 CPUs, #219): guest user code runs unchanged in a Hypervisor.framework (macOS) or KVM (Linux, `/dev/kvm` ioctls, no in-kernel interrupt controller) vCPU, one code path above both; the kernel stays in wasm |
+| Host processes | ― | opt-in `CSLINUX_DIRECT=1` (arm64 Linux, #345): `DirectCpu` in `kw_run`'s slot; a process per guest address space (and guest CPU, #358) with a small stub, whose system calls (seccomp) and page faults arrive as signals; code pages kept apart from the JIT's (#366) |
+| Own interpreter for `--jit=none` | ― | opt-in `CSLINUX_INTERP=decoded` (#306): the block JIT's 16-byte decoded forms, each ending in a jump of its own to the next (#324); kwemu runs what has no form |
+| Engine process | ― | opt-in `--sandbox` (Linux, #339): the engine in a second process of the same executable, locked by Landlock (applied by a small launcher) and seccomp; vsock packets, Ethernet frames, console output and disk sectors go over a socket, which the threads that wait read themselves (#354) |
 | Snapshots | JIT code not saved | the same |
