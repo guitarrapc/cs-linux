@@ -97,7 +97,7 @@ internal sealed class RootFsTree : IDisposable
     {
         _layer++;
         using var archive = new TarReader(layer, leaveOpen: true);
-        while (archive.GetNextEntry() is { } entry) ApplyEntry(entry);
+        while (archive.NextEntry() is { } entry) ApplyEntry(entry);
     }
 
     private void ApplyEntry(TarEntry header)
