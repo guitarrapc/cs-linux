@@ -237,7 +237,8 @@ internal sealed unsafe class NativeCode : IDisposable
         var a = new X64();
         foreach (var r in saved) a.Push(r);
         a.AluImm(X64.Sub, R.Rsp, 8);
-        a.Mov(R.R15, s_win64 ? R.Rcx : R.Rdi);
+        // r15 points StateLayout.Bias bytes into the state (X64.ModRM).
+        a.Lea(R.R15, new Mem(s_win64 ? R.Rcx : R.Rdi, L.Bias));
         a.Mov(R.R11, s_win64 ? R.Rdx : R.Rsi);
         // The bottom frame of guest calls (NativeEmitter.CallOut): a return address no guest
         // return matches, and a host one that leaves.
@@ -1146,11 +1147,11 @@ internal sealed unsafe class NativeCode : IDisposable
         {
             a.Mov(R.R8, R.R11, false);
             a.Mov(R.Rdx, R.Rax);
-            a.Mov(R.Rcx, R.R15);
+            a.Lea(R.Rcx, new Mem(R.R15, 0));
         }
         else
         {
-            a.Mov(R.Rdi, R.R15);
+            a.Lea(R.Rdi, new Mem(R.R15, 0));
             a.Mov(R.Rsi, R.Rax);
             a.Mov(R.Rdx, R.R11, false);
         }
@@ -1180,11 +1181,11 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Mov(R.R8, R.R11);
             a.Shift(X64.Shr, R.R8, 32);
             a.Mov(R.Rdx, R.R11, false);
-            a.Mov(R.Rcx, R.R15);
+            a.Lea(R.Rcx, new Mem(R.R15, 0));
         }
         else
         {
-            a.Mov(R.Rdi, R.R15);
+            a.Lea(R.Rdi, new Mem(R.R15, 0));
             a.Mov(R.Rsi, R.R11, false);
             a.Mov(R.Rdx, R.R11);
             a.Shift(X64.Shr, R.Rdx, 32);

@@ -623,6 +623,8 @@ internal sealed class X64Verifier
                     d.Disp = BitConverter.ToInt32(c.Slice(p, 4));
                     p += 4;
                 }
+                // r15 points L.Bias bytes into the state (X64.ModRM): offsets from the state's start.
+                if (d.Base == R15) d.Disp += L.Bias;
             }
         }
         if (op == 0xf7 && (d.Reg & 7) == 0) imm = d.P66 ? 2 : 4;
