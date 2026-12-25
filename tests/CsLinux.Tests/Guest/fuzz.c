@@ -8,7 +8,7 @@
 // first; an instruction that is undefined or faults ends the case at its RET (SIGILL/SIGSEGV), in
 // every run alike. A case that differs is printed with its words and inputs, enough to replay it.
 // The seed and the count come from the arguments, so a failure reproduces from its seed:
-//   /g/fuzz <seed> <cases> [-v]      (prints FUZZ seed=... cases=... hash=... mismatches=...)
+//   /g/fuzz <seed> <cases> [-v|-r]    (prints FUZZ seed=... cases=... hash=... mismatches=...)
 // The hash covers every run's result, so the interpreter and the JIT print the same.
 // Built (no libc) with:
 //   clang --target=aarch64-linux-gnu -march=armv8.2-a+crypto -O2 -ffreestanding -nostdlib -static \
@@ -125,7 +125,8 @@ static u64 val(void){
 }
 
 static u64 fnv = 1469598103934665603UL;
-static void mix(u64 v){ fnv = (fnv ^ v) * 1099511628211UL; }
+static u64 cfnv;
+static void mix(u64 v){ fnv = (fnv ^ v) * 1099511628211UL; cfnv = (cfnv ^ v) * 1099511628211UL; }
 
 static void show(const char *what, u64 cs, int n, const struct st *in){
   puts_(what); puts_(" case "); dec(cs); puts_(" words");
@@ -156,6 +157,11 @@ void start(u64 *sp){
   long argc = (long)sp[0]; char **argv = (char **)(sp + 1);
   u64 s0 = argc > 1 ? atou(argv[1]) : 1, cases = argc > 2 ? atou(argv[2]) : 1000;
   int verbose = argc > 3;
+  // -r: one instruction a case, not drawn again when it faults, and a line a case (its word, the
+  // faults of its first run and a hash of that run's result): the same cases wherever it runs, to
+  // compare two runs case by case (kwemu, a translator, a real CPU).
+  int raw = verbose && argv[3][0] == '-' && argv[3][1] == 'r';
+  if (raw) verbose = 0;
   struct { void *h; u64 flags; void *restorer; u64 mask; } sa = { (void *)handler, 0x4 | 0x04000000 | 0x40000000, (void *)restorer, 0 };
   int sigs[] = { 4, 7, 8, 11 };
   for (int k = 0; k < 4; k++) sys6(134, sigs[k], (long)&sa, 0, 8, 0, 0);
@@ -168,6 +174,8 @@ void start(u64 *sp){
     seed = (s0 * 0x9e3779b97f4a7c15UL) ^ (cs + 1) * 0xbf58476d1ce4e5b9UL; if (!seed) seed = 1;
     for (int i = 0; i < 4; i++) rnd();
     int n = 1 + (int)(rnd() % 12);
+    if (raw) n = 1;
+    cfnv = 1469598103934665603UL;
     for (int r = 0; r < 28; r++) in.x[r] = val();
     in.x[28] = (u64)buf + 4096;
     in.nzcv = (rnd() & 0xf) << 28;
@@ -178,7 +186,7 @@ void start(u64 *sp){
     // Each instruction tried alone first (on kwemu: a new page each time): one that is undefined
     // or faults is drawn again (a few tries), so that most cases run to their end.
     for (int i = 0; i < n; i++) {
-      for (int t = 0; t < 8; t++) {
+      for (int t = 0; t < (raw ? 1 : 8); t++) {
         code[0] = gen(); code[1] = 0xd65f03c0;
         sync_code(2);
         out = in; memcpy(buf, buf0, BUF); faults = 0;
@@ -198,11 +206,13 @@ void start(u64 *sp){
       enter(&out, code);
       total_faults += faults;
       if (run == 0) {
+        if (raw) { puts_("R "); dec(cs); puts_(" "); hex(code[0], 8); puts_(" f="); dec(faults); }
         first = out; memcpy(firstbuf, buf, BUF);
         for (int r = 0; r < 28; r++) mix(out.x[r]);
         mix(out.nzcv); mix(out.fpsr & (1u << 27));
         for (int v = 0; v < 32; v++) { mix(out.v[v][0]); mix(out.v[v][1]); }
         for (int i = 0; i < BUF; i += 8) mix(*(u64 *)(buf + i));
+        if (raw) { puts_(" h="); hex(cfnv, 16); puts_("\n"); }
         continue;
       }
       if (!bad && (!same(&out, &first) || !bufsame(buf, firstbuf))) {
