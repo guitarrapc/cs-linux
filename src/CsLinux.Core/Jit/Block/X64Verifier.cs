@@ -88,7 +88,7 @@ internal sealed class X64Verifier
     }
 
     private readonly long _slots, _slotsEnd;
-    private long _jump, _exit, _stale, _flagsStub, _helper, _missR, _missW;
+    private long _jump, _exit, _stale, _flagsStub, _helper, _missR, _missW, _lookups;
 
     // The current state: the registers, which XMM registers hold guest data, and whether the host
     // flags were set from guest data only.
@@ -122,7 +122,7 @@ internal sealed class X64Verifier
     private int _next;
 
     /// <summary>The runtime's stubs code may jump or call to.</summary>
-    public readonly record struct Stubs(long Exit, long Stale, long Flags, long Helper, long MissRead, long MissWrite);
+    public readonly record struct Stubs(long Exit, long Stale, long Flags, long Helper, long MissRead, long MissWrite, long Lookups = 0);
 
     public X64Verifier(long slots, long slotsEnd, long zeroCell = 0)
     {
@@ -140,7 +140,7 @@ internal sealed class X64Verifier
     /// </summary>
     public string? Verify(ReadOnlySpan<byte> code, ReadOnlySpan<(int At, long Target)> abs, in Stubs stubs, long jump)
     {
-        (_jump, _exit, _stale, _flagsStub, _helper, _missR, _missW) = (jump, stubs.Exit, stubs.Stale, stubs.Flags, stubs.Helper, stubs.MissRead, stubs.MissWrite);
+        (_jump, _exit, _stale, _flagsStub, _helper, _missR, _missW, _lookups) = (jump, stubs.Exit, stubs.Stale, stubs.Flags, stubs.Helper, stubs.MissRead, stubs.MissWrite, stubs.Lookups);
         int n = code.Length;
         if (n == 0) return "empty";
         // Decode once: the instruction starts, and the leaders.
@@ -1013,6 +1013,20 @@ internal sealed class X64Verifier
                     _r[R11] = Secret;
                     _r[Rcx] = new V(K.Bits, 12);
                     _r[Rdx] = new V(K.Page, d.Abs == _missW ? 1 : 0);
+                }
+                else if (_lookups != 0 && d.Abs >= _lookups && d.Abs < _lookups + NativeCode.LookupStride * 4 * NativeCode.LookupSizes.Length
+                    && (d.Abs - _lookups) % NativeCode.LookupStride == 0)
+                {
+                    // A TLB look-up stub (NativeCode.LookupStub): the address in rax, or in rcx
+                    // (then copied to rax); gives what the miss stub gives.
+                    long k = (d.Abs - _lookups) / NativeCode.LookupStride;
+                    bool write = (k & 1) != 0, inRcx = (k & 2) != 0;
+                    var addr = inRcx ? _r[Rcx] : _r[Rax];
+                    if (IsSecret(addr)) return Fail("look-up stub with a secret address");
+                    _r[Rax] = addr;
+                    _r[R11] = Secret;
+                    _r[Rcx] = new V(K.Bits, 12);
+                    _r[Rdx] = new V(K.Page, write ? 1 : 0);
                 }
                 else if (d.Abs == _helper)
                 {

@@ -266,11 +266,27 @@ internal sealed unsafe class NativeCode : IDisposable
         int flags = a.Length;
         EmitFlagsStub(a);
         Span<int> missAt = stackalloc int[2];
+        Span<int> missLabel = stackalloc int[2];
         for (int w = 0; w < 2; w++)
         {
+            missLabel[w] = a.NewLabel();
+            a.Bind(missLabel[w]);
             missAt[w] = a.Length;
             EmitMissStub(a, w == 1, miss);
         }
+        // The TLB look-ups translated code calls (NativeEmitter.Access): one per size, write and
+        // address register, LookupStride bytes apart.
+        while ((a.Length & (LookupStride - 1)) != 0) a.Byte(0xcc);
+        int lookupAt = a.Length;
+        for (int k = 0; k < LookupSizes.Length; k++)
+            for (int inRcx = 0; inRcx < 2; inRcx++)
+                for (int w = 0; w < 2; w++)
+                {
+                    int at = a.Length;
+                    EmitLookupStub(a, w == 1, LookupSizes[k], inRcx == 1, missLabel[w]);
+                    if (a.Length - at > LookupStride) throw new InvalidOperationException("bbjit: TLB look-up stub too long");
+                    while (a.Length - at < LookupStride) a.Byte(0xcc);
+                }
         int helperAt = a.Length;
         EmitHelperStub(a, helper);
         // SERIALIZE (CPUID.7.0:EDX[14]) where the CPU has it: unlike CPUID it does not leave a
@@ -290,6 +306,7 @@ internal sealed unsafe class NativeCode : IDisposable
         Flags = (long)_arena + flags;
         for (int w = 0; w < 2; w++) MissStub[w] = (long)_arena + missAt[w];
         HelperStub = (long)_arena + helperAt;
+        LookupStubs = (long)_arena + lookupAt;
         _used = _stubsEnd = (a.Length + 63) & ~63;
     }
 
@@ -1121,6 +1138,57 @@ internal sealed unsafe class NativeCode : IDisposable
     /// last byte); gives rdx the guest page's host address (0: none), rcx the offset in it, as a hit
     /// leaves them.
     /// </summary>
+    /// <summary>The sizes of accesses that have look-up stubs (<see cref="LookupStub"/>).</summary>
+    internal static ReadOnlySpan<int> LookupSizes => [1, 2, 4, 8, 16, 32, 64];
+
+    /// <summary>The bytes between look-up stubs.</summary>
+    internal const int LookupStride = 128;
+
+    /// <summary>x64: the first of the TLB look-up stubs (<see cref="LookupStub"/>).</summary>
+    public long LookupStubs { get; private set; }
+
+    /// <summary>
+    /// x64: the stub that looks up an access of bytes (one of <see cref="LookupSizes"/>, else 0) at
+    /// the guest address in rax (inRcx: in rcx, and rax is lost) as the inline sequence does, and
+    /// on a miss goes on into the miss stub: rdx the guest page's host address (0: none), rcx the
+    /// offset in it, r11 lost. Translated code then keeps a call instead of the whole sequence.
+    /// </summary>
+    public long LookupStub(int bytes, bool write, bool inRcx)
+    {
+        int k = LookupSizes.IndexOf(bytes);
+        return k < 0 || LookupStubs == 0 ? 0 : LookupStubs + LookupStride * (4 * k + 2 * (inRcx ? 1 : 0) + (write ? 1 : 0));
+    }
+
+    private static void EmitLookupStub(X64 a, bool write, int bytes, bool inRcx, int missLabel)
+    {
+        int h = write ? 16 : 0;
+        var miss = a.NewLabel();
+        if (inRcx) a.Mov(R.Rax, R.Rcx);
+        if (System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported)
+        {
+            a.Rorx(R.Rcx, R.Rax, 12 - 5);
+        }
+        else
+        {
+            a.Mov(R.Rcx, R.Rax);
+            a.Shift(X64.Shr, R.Rcx, 12 - 5);
+        }
+        a.AluImm(X64.And, R.Rcx, (L.TlbSets - 1) << 5, false);
+        if (bytes > 1) a.Lea(R.Rdx, new Mem(R.Rax, bytes - 1));
+        else a.Mov(R.Rdx, R.Rax);
+        a.Shift(X64.Shr, R.Rdx, 12);
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb + h, R.Rcx));
+        a.J(CC.NE, miss);
+        a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
+        a.Mov(R.Rcx, R.Rax, false);
+        a.AluImm(X64.And, R.Rcx, 0xfff, false);
+        a.Ret();
+        a.Bind(miss);
+        // The miss stub's inputs: rax the address, rdx the tag, r11 the size and whether it writes.
+        a.MovImm(R.R11, (ulong)(bytes | (write ? 1 << 16 : 0)));
+        a.Jmp(missLabel);
+    }
+
     private static void EmitMissStub(X64 a, bool write, long miss)
     {
         int h = write ? 16 : 0;
