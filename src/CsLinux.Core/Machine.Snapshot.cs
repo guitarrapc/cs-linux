@@ -51,7 +51,7 @@ public sealed partial class Machine
     /// <summary>The kernel's part of a snapshot, by this process's kernel or by the engine's process.</summary>
     private async Task<MachineSnapshot> LocalSnapshotAsync(CancellationToken cancellationToken)
     {
-        if (_engine != null) return await _engine.SnapshotAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_engine != null) return await _engine.SnapshotAsync(cancellationToken).ConfigureAwait(false);
         var request = new TaskCompletionSource<MachineSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         Volatile.Write(ref _snapshotRequest, request);
         RaiseIrqs((1 << IrqSnapshot) | (1 << IrqDropCaches));
@@ -157,11 +157,11 @@ public sealed partial class Machine
     /// Puts a snapshot's memory and host state in place of the new instance's. The UP kernel's
     /// instance was made without its data segments (<c>InstanceInit.Resume</c>), so its memory is
     /// still the fresh reservation's zeros; the SMP kernel's CPU 0 initialised its image, which is
-    /// cleared first.
+    /// cleared first. Under direct execution both have a new file's zeros (<c>DirectCpu.TakeMemory</c>).
     /// </summary>
     private unsafe void ApplySnapshot(MachineSnapshot s)
     {
-        if (s.Cpus > 1) new Span<byte>(_memory.Base, checked((int)KernelImageBytesFor(s.Cpus))).Clear();
+        if (s.Cpus > 1 && _direct == null) new Span<byte>(_memory.Base, checked((int)KernelImageBytesFor(s.Cpus))).Clear();
         if (s.Stored is { } stored) LoadStored(stored);
         else if (s.SharedImage() is { } image) LoadStored(image);
         else foreach (var run in s.Pages) run.Data.CopyTo(new Span<byte>(_memory.Base + run.Offset, run.Data.Length));
@@ -177,13 +177,13 @@ public sealed partial class Machine
     /// Puts a boot template's memory (or a snapshot's shared image) in place: on Linux and macOS its file is mapped privately over
     /// the memory (pages are read from it as the guest first touches them, and copied as it first
     /// writes them; a page given back to the host reads the template's again, which only free pages
-    /// are), elsewhere its runs are read into the memory.
+    /// are), elsewhere, and where the memory is a file itself (direct execution), its runs are read into the memory.
     /// </summary>
     private unsafe void LoadStored(MachineSnapshot.StoredMemory stored)
     {
         // The snapshot's own handle: the file may be gone from its directory since it was read.
         var file = stored.Handle;
-        bool map = BootTemplates.MapFiles && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS());
+        bool map = _direct == null && BootTemplates.MapFiles && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS());
         long at = stored.DataStart;
         foreach (var (offset, length) in stored.Runs)
         {
@@ -199,6 +199,11 @@ public sealed partial class Machine
                 }
                 // A file system that cannot map: read it, as elsewhere.
                 map = false;
+            }
+            if (_direct != null && _direct.Load((int)file.DangerousGetHandle(), at, offset, length))
+            {
+                at += (long)length;
+                continue;
             }
             for (ulong done = 0; done < length;)
             {

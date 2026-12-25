@@ -26,6 +26,10 @@ static __attribute__((noinline)) long jump(u64 to, long n, long a, long b, long 
   return x0;
 }
 
+// Where this process's word is, on the guest CPU it is on now.
+static long own_word(void) { return *(volatile u32 *)(LIST + 28); }
+static void die(void) { *(volatile int *)0 = 0; }
+
 static int tries, lived;
 #define TRY(what, body) do { \
     long p = spawn(); \
@@ -37,9 +41,14 @@ __attribute__((noreturn, used)) void start(void) {
   static u64 svc[64];
   static const int fds[] = { 0, 1, 2, 3, 100, 101, 102 };
   int n = 0;
+  // A new program runs on the block JIT first, where the stub is not to be found: run until it is in a process.
+  u64 now, end, hz;
+  asm volatile("mrs %0, cntfrq_el0\n isb\n mrs %1, cntvct_el0" : "=r"(hz), "=r"(end));
+  end += hz / 50;
+  do asm volatile("isb\n mrs %0, cntvct_el0" : "=r"(now)); while (now < end);
   for (u32 *p = (u32 *)(BASE + 0xb0), *e = (u32 *)(BASE + 0x1000); p < e && n < 64; p++) if (*p == 0xd4000001) svc[n++] = (u64)p;
   put("calls "); num(n); put("\n");
-  long at = 0x700000000000, mine = *(volatile u32 *)(LIST + 28);
+  long at = 0x700000000000, mine = own_word();
   for (int i = 0; i < n; i++) {
     for (u32 k = 0; k < sizeof fds / sizeof *fds; k++) {
       TRY("a file mapped", { long r = jump(svc[i], 222, at, 65536, 3, 0x11, fds[k], 0); if (r == at) *(volatile long *)at; });
@@ -51,7 +60,10 @@ __attribute__((noreturn, used)) void start(void) {
     TRY("the list made writable", { jump(svc[i], 226, LIST, 4096, 3, 0, 0, 0); *(volatile long *)LIST = 1; });
     TRY("a file of the host's", jump(svc[i], 56, -100, (long)"/etc/passwd", 0, 0, 0, 0));
     // The word that says that the guest is stopped: another process's, another value, another length.
-    for (long other = 0; other < 256; other += 64) if (other != mine) TRY("another process's stop", jump(svc[i], 68, 101, LIST, 4, other, 0, 0));
+    // A process has a word on each guest CPU it runs on. The one of the CPU it is on it may write:
+    // it goes on when its turn comes.
+    for (long other = 0; other < 256; other += 64)
+      TRY("another process's stop", { if (own_word() == other) die(); jump(svc[i], 68, 101, LIST, 4, other, 0, 0); if (own_word() == other) { die(); } });
     TRY("a stop with a value of ours", jump(svc[i], 68, 101, MAIL, 4, mine, 0, 0));
     TRY("a longer stop", jump(svc[i], 68, 101, LIST, 128, mine, 0, 0));
   }

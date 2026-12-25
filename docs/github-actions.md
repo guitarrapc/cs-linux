@@ -22,25 +22,19 @@ Each repository follows a goccy project: wasm2cs follows
 [goccy/linuxwasm2go](https://github.com/goccy/linuxwasm2go), and cs-linux
 follows [goccy/go-linux](https://github.com/goccy/go-linux). cs-linux also
 watches [nwtgck/kakuji](https://github.com/nwtgck/kakuji), a project it is compared
-with: its entry in `upstream.json` has `"kind": "competitor"` (with
-`doc` and `speed`, the comparison page and the speed page), so its issue asks
-for the comparison rows and, when the new commits can change speed (CPU engine,
-JIT, hypervisor, start-up, a release), for the speed workloads to be run again on
-both, instead of for a port. It also watches
+with (`"kind": "competitor"` in `upstream.json`, with its comparison page as `doc`), and
 [pithings/unkernel](https://github.com/pithings/unkernel)'s `main`, the kernel
-and reference host (`"kind": "kernel"`), between releases: its issue asks for
-host-side changes to follow and for JIT or emulator ideas to try for speed, and,
-once a new release has reached the LinuxWasm2Cs package (linuxwasm2cs's own
-`upstream-sync` issue translates it), for moving the package, the distro images
-and the viewer assets to it together.
+and reference host (`"kind": "kernel"`), between releases.
 `docs/comparison/upstream.json` records the upstream commit the comparison
 documents were last checked against. `upstream-sync.yml` checks upstream every
 6 hours; when it has new commits, it opens an issue labelled `upstream-sync`
-(or updates the open one in place) that lists them. The issue is the work item:
-port what applies, update the rows in `docs/comparison/` the commits affect,
-then move `commit` in `upstream.json` and "Versions compared" in
-`docs/comparison/README.md` to the reviewed upstream commit in the pull request
-that closes the issue.
+(or updates the open one in place) that lists them.
+
+Upstream changes are not implemented on our own. The issue asks for a record:
+what upstream added and how this repository differs, for the maintainer to decide
+what to implement and how. The pull request that closes it changes no code: it
+updates the rows in `docs/comparison/` the commits affect, `commit` in
+`upstream.json` and "Versions compared" in `docs/comparison/README.md`.
 
 To check by hand without touching issues: `scripts/upstream-sync.sh --dry-run`
 (needs `gh` signed in and `jq`).

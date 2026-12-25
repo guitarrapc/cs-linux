@@ -103,11 +103,13 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [InlineData("simd2", "229b4e7d94307c97\n")]
     [InlineData("flags", "a5e5697c693a8756\n")]
     [InlineData("tbi", "tbi ok 6000\n")]
+    [InlineData("tbidata", "tbidata ok 16008\n")]
     [InlineData("fjcvtzs", "80898e86cb7e8627\n")]
     [InlineData("group", "fb7bba389a4979e6\n")]
     [InlineData("excl", "e368035954c2cb91\n")]
     [InlineData("spaces", "722d7a0163c57960\n")]
     [InlineData("smc", "3e25cf3b340a2260\n")]
+    [InlineData("badpc", "badpc ok 122880\n")]
     public async Task BasicBlocksRunGuestProgramsAsTheInterpreterDoes(string program, string want)
     {
         // Guest/<program> (from <program>.c): each run's loop is hot enough to be translated, and
@@ -127,6 +129,25 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         }
         Assert.Equal(want, outputs[0]);
         Assert.Equal(outputs[0], outputs[1]);
+    }
+
+    /// <summary>
+    /// An empty entry of the jump caches has the tag 0 and a block's is its pc XOR the epoch, so no
+    /// untagged pc may equal an epoch: a jump there would take the empty entry for a block's.
+    /// </summary>
+    [Fact]
+    public void NoProgramCounterEqualsAnEpoch()
+    {
+        int n = 0;
+        var seen = new HashSet<ulong>();
+        for (ulong e = CsLinux.Jit.Block.BlockCpu.FirstEpoch; e != 0; e = CsLinux.Jit.Block.BlockCpu.NextEpoch(e), n++)
+        {
+            Assert.True(seen.Add(e));
+            Assert.Equal(0UL, e & (1UL << 48) - 1);
+            // What a branch to e goes to is e without its tag, never e.
+            Assert.NotEqual(e, CsLinux.Jit.Block.A64.Untag(e));
+        }
+        Assert.Equal(255 * 128, n);
     }
 
     [Fact]
@@ -172,7 +193,8 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [Fact]
     public void TheHypervisorSaysWhyAHostHasNone()
     {
-        var hv = CsLinux.Jit.Hv.Hypervisor.ForHost(out string why);
+        var hv = CsLinux.Jit.Hv.Hypervisor.ForHost(out var lack);
+        string why = lack?.ToString() ?? "";
         output.WriteLine(hv?.Name ?? why);
         if (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.Arm64)
         {

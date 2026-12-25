@@ -39,9 +39,9 @@ takes over kw_run and the TLB flushes, as the block JIT does; kwemu runs what
 the host's CPU cannot run in such a process.
 
 What takes long in the guest's own code gains the most, and starting many small
-processes loses. A GitHub arm64 runner (Neoverse N2), December 2026, medians of
-three runs (Docker: two); the shell loop has 1,000,000 rounds, the processes are
-`/bin/true`:
+processes the least. A GitHub arm64 runner (Neoverse N2), December 2026, with
+everything in processes (see below), medians of three runs (Docker: two); the
+shell loop has 1,000,000 rounds, the processes are `/bin/true`:
 
 | | block JIT | `CSLINUX_DIRECT=1` | Docker |
 |---|---|---|---|
@@ -50,25 +50,95 @@ three runs (Docker: two); the shell loop has 1,000,000 rounds, the processes are
 | shell loop | 9.1 s | 1.6 s | 1.4 s |
 | 500 processes | 0.31 s | 0.79 s | 0.23 s |
 
+With `--cpus` each guest CPU has processes of its own for the address spaces it
+runs, all with the same memory. Each side of a hand-over between cslinux and
+such a process spins a little for the other before it sleeps, unless as many
+guest CPUs are at work as the host has cores. Another runner (Neoverse V3, four
+cores), means of two or three runs, also
+with everything in processes; the lower rows are four such commands at a time:
+
+| | block JIT, 1 CPU | 4 CPUs | `CSLINUX_DIRECT=1`, 1 CPU | 4 CPUs | Docker |
+|---|---|---|---|---|---|
+| `dotnet new console`, `build`, run | 27.1 s | 27.2 s | 5.0 s | 5.6 s | 2.2 s |
+| 4 x `head`, `sha256sum` (64 MiB) | 4.6 s | 1.7 s | 3.5 s | 2.5 s | 0.5 s |
+| 4 x `gzip`, `gunzip` (32 MiB) | 15.6 s | 4.3 s | 7.8 s | 5.1 s | 1.4 s |
+| 4 x 500 processes | 0.50 s | 0.35 s | 2.1 s | 2.0 s | 0.16 s |
+
+With the block JIT on, a new address space runs on the JIT first
+and goes to a process once its time there is used up. It starts with
+2 ms, and each event that ends a run adds what the hand-over would have cost a
+process (4 us for a system call, 40 us for a page fault), up to 10 ms. So small
+programs end on the JIT, and a shell that mostly starts others stays there, as
+each fork makes it fault on its pages again. While as many guest CPUs are at
+work as the host has cores, each event adds 80 us, as both sides of a hand-over
+then sleep and are woken: pipelines that fill the machine stay on the JIT. One
+that is in a process by then goes back when its hand-overs have cost it 10 ms
+more than the JIT would have. With one CPU, on the V3:
+
+| | block JIT | all in processes after 2 ms | as above |
+|---|---|---|---|
+| 1,000 processes | 0.24 s | 0.64 s | 0.26 s |
+| 4 x 500 processes | 0.50 s | 1.06 s | 0.53 s |
+| `head`, `cat`, `wc` (128 MiB) | 3.3 s | 2.2 s | 2.2 s |
+
+With several CPUs, a CPU's JIT is not told of code that another CPU's process
+changes, so the two are kept apart by page (`Jit/Direct/CodePages.cs`). The JIT
+translates no page that some process has mapped for writing: a program with code
+there goes on in a process. Before a process gets a translated page for
+writing, every CPU's JIT is told to drop it. An IC IVAU always runs in a
+process, where it reaches every core, and the JITs then compare what they
+translated with memory. On N2 runners with four cores and `--cpus 4`, medians
+of 12 to 24 runs (the pipelines four at a time: means of 12):
+
+| | block JIT | all in processes | as above |
+|---|---|---|---|
+| 1,000 processes | 1.2 s | 2.7 s | 1.3 s |
+| 4 x 500 processes | 0.77 s | 3.3 s | 0.77 s |
+| `head`, `cat`, `wc` (128 MiB) | 2.6 s | 2.2 s | 1.6 s |
+| 4 x `head`, `sha256sum` (64 MiB) | 2.5 s | 7.4 s | 2.5 s |
+| 4 x `gzip`, `gunzip` (32 MiB) | 6.0 s | 7.8 s | 3.8 s |
+| `dotnet new console`, `build`, run | 48 s | 11.9 s | 11.5 s |
+
+Work that is only computing gains fully from the CPUs (four shell loops at a
+time, on the N2: 6.6 s with one, 1.8 s with four). Work that is mostly system
+calls gains less, as a hand-over takes two cores to be fast: with all four busy
+the block JIT is ahead there, and such programs stay on it. A small `dotnet build` does one thing at a time,
+in Docker too, and is a little slower with more CPUs.
+
 Limits:
 
 - arm64 Linux 6.12 or later (reads of the counter must trap) with 4 KiB pages,
   and seccomp. Elsewhere cslinux says so and runs as without it.
-- One CPU, and not `--deterministic`: time is the host's, not a count of
-  instructions. With `--cpus` 2 or more it is not used.
+- Not `--deterministic`: time is the host's, not a count of instructions.
 - The guest's memory is a file in memory of its own, so machines restored from
   one snapshot do not share its pages.
+- The instructions are the host CPU's. The guest's kernel tells programs of the
+  features the emulators have (HWCAP), fewer than most CPUs: one instruction in
+  70 of a random sample runs on a Neoverse N2 or V3 and is undefined to the
+  emulators (half-precision arithmetic, SQRDMLAH, complex-number, SM3 and SM4,
+  matrix-multiply and BFloat16 instructions, FlagM, memory tags, PACGA). A
+  program that tries an instruction rather than asking finds it to work, so an
+  address space that meets such an instruction on the JIT goes on in a process
+  for good: what is undefined is the CPU's to say, wherever the program is
+  running. Everything both have gives the same results: `fuzz <seed> <cases> -r`
+  (`tests/CsLinux.Tests/Guest/fuzz.c`) prints a line for each one-instruction
+  case, the same cases wherever it runs, and 240,000 of them run on the CPUs
+  themselves, on kwemu, on the decoded-form interpreter and on the block JIT
+  differ in nothing else. Not kept apart for the guest's threads: SVE's
+  registers beyond the 128 bits of V0 to V31, which the guest is not told of.
 
 Such a process has two files open (the guest's memory and a small one of counters),
-can make seven system calls, each at one instruction and with checked
+can make six system calls, each at one instruction and with checked
 arguments, and has none of cslinux's memory. The guest's code can jump into the
 code around those calls: `tests/CsLinux.Tests/Guest/directattack.c` does so at
 every one of them, and `DirectCpuTests` checks that nothing comes of it.
 
-### The decoded-form interpreter (opt-in)
+### The decoded-form interpreter
 
-`CSLINUX_INTERP=decoded` with `--jit=none` (one CPU, not `--deterministic`)
-runs the guest's code on cslinux's own interpreter instead of kwemu's: the
+`cslinux --jit=none` on one CPU (not `--deterministic`) runs the guest's code
+on cslinux's own interpreter instead of kwemu's (`CSLINUX_INTERP=kwemu` for
+kwemu's; the library takes it with `CSLINUX_INTERP=decoded`, its default being
+kwemu's): the
 block JIT's first-tier forms (16 bytes an instruction, decoded the first time
 it runs) in pages of 1,024, run by one loop that goes from form to form and
 page to page without going back to the kernel's `kw_run`, each form ending in
@@ -77,8 +147,7 @@ made by `scripts/gen-interp-loop.py`, `CSLINUX_INTERP_THREADED=0` runs the
 plain switch to compare). No code is made, so it runs where the block JIT
 cannot. It takes over kw_run, kw_set_pgd and the TLB flushes, as the block JIT
 does; the kernel is unchanged, and kwemu runs every instruction it has no form
-for (FP and SIMD arithmetic, system instructions, faults) and stays the
-default. A form is not compared with its word again: stores into a page with
+for (FP and SIMD arithmetic, system instructions, faults). A form is not compared with its word again: stores into a page with
 forms (the page has no write entry in the TLB) unmake the forms they write
 over, an IC IVAU those of its page, and after a TLB flush a page's forms are
 compared with its words before they run again (the slot keeps the words its
@@ -128,6 +197,10 @@ whole command, best of three (node: of two) (Dec 21):
 | `seq 1000000 \| gzip \| gunzip` | 17.6 s | 8.6 s | 23.4 s |
 | node: 300k objects to JSON and back | 11.5 s | 7.8 s | 13.6 s |
 
+Large programs that run most of their code only a few times gain little:
+`dotnet new console` in the .NET SDK image takes about as long with either
+interpreter (95 s and 93 s), since most of its time goes to making forms.
+
 The NativeAOT binary is compiled with a profile of the CLI running shell
 commands (static PGO; `src/CsLinux.Cli/pgo`, made by `scripts/pgo.sh`):
 process creation is 15-17% faster with it, `find` 4-7%. `-p:CslinuxPgo=false`
@@ -147,8 +220,8 @@ go in, and is written to `templates` in the cache directory
 last kept). Every later machine of that kind, in this process or the
 next, resumes it as `Machine.Restore` does and then puts its own mounts,
 programs and network rules in place. A kind is the kernel and cs-linux
-builds, the memory size, command line, initramfs, image and whether
-there is a network; a machine with more than one CPU, disks or volumes,
+builds, the number of CPUs, the memory size, command line, initramfs,
+image and whether there is a network; a machine with disks or volumes,
 a display or other devices, a console stream or `Deterministic` boots
 each time. `Machine.StartedFromTemplate` says which happened. A machine
 from a template has the template's kernel log and
@@ -185,7 +258,9 @@ first calls into the kernel's ReadyToRun code (each method's entry is bound when
 
 The cslinux CLI (wall clock of the whole process): `cslinux -- true` 102-116 ms → 33-44 ms, and
 `cslinux run alpine:3.22 true` 170-185 ms → 53-60 ms. The first machine of a kind costs its
-boot plus the save, about 100 ms more, once.
+boot plus the save, about 100 ms more, once. A machine of several CPUs, whose boot takes longer,
+gains more: `cslinux --cpus 4 -- true` 274 ms → 72 ms, `--cpus 2` 247 ms → 53 ms (NativeAOT, x64
+cloud container, 4 cores, 2026-12-24).
 
 ## The JITs
 
@@ -547,9 +622,10 @@ of a run after one divergence.
   compat suites check this, and bundles and the repro make any
   disagreement reproducible.
 - **What is left**: a bug in the verifier itself could let host-reaching
-  code run, and by default there is no second wall. For guests you do not
-  trust, use `--sandbox` (Linux: the engine in a process of its own under
-  Landlock and seccomp, see [sandbox.md](sandbox.md)), run cslinux
+  code run. `cslinux run` has a second wall on Linux (the engine in a
+  process of its own under Landlock and seccomp, see
+  [sandbox.md](sandbox.md)); everything else has none by default. For guests
+  you do not trust, use that wall (`--sandbox`), run cslinux
   under the operating system's own sandbox (a container, seccomp,
   AppArmor), or use `--jit=none`, which makes no code from what the guest
   runs. Windows and macOS have no crash handler and no arena guard pages

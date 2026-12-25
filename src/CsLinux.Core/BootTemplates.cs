@@ -102,7 +102,7 @@ internal static class BootTemplates
     internal static string? Key(MachineConfig c)
     {
         if (!c.BootTemplate || Environment.GetEnvironmentVariable("CSLINUX_TEMPLATE") == "0") return null;
-        if (c.Cpus != 1 || c.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1"
+        if (c.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1"
             || c.DeterministicRecord != null || c.DeterministicReplay != null || c.Hypervisor
             || c.Display != null || c.Sound || c.Shm || c.Wayland || c.Gpu || c.Gl || c.Va
             || c.Console != null || c.Disks.Count > 0 || c.Volumes.Count > 0
@@ -113,6 +113,7 @@ internal static class BootTemplates
         // The host's side of the guest's devices is this build's: another build may speak to them otherwise.
         s.Append("host=").Append(typeof(BootTemplates).Assembly.ManifestModule.ModuleVersionId).Append('\n');
         s.Append("kernel=").Append(MachineSnapshot.KernelDigestFor(c.Cpus)).Append('\n');
+        s.Append("cpus=").Append(c.Cpus).Append('\n');
         s.Append("memory=").Append(c.MemoryBytes).Append('\n');
         s.Append("cmdline=").Append(c.Cmdline ?? "").Append('\n');
         s.Append("aslr=").Append(c.RandomizeAddresses).Append('\n');
@@ -147,6 +148,7 @@ internal static class BootTemplates
     {
         var config = new MachineConfig
         {
+            Cpus = c.Cpus,
             MemoryBytes = c.MemoryBytes,
             Cmdline = c.Cmdline,
             RandomizeAddresses = c.RandomizeAddresses,

@@ -22,6 +22,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
     private readonly Machine _machine;
     private readonly IReadOnlyList<Disk> _disks;
     private readonly SafeFileHandle _control;
+    private readonly MessagePump? _pump;
     private readonly SafeFileHandle? _diskSocket;
     private readonly SafeProcessHandle _process;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -35,9 +36,6 @@ internal sealed unsafe partial class EngineProcess : IDisposable
     private bool _closed;
     private int _disposed;
 
-    private TaskCompletionSource<MachineSnapshot>? _snapshot;
-    private List<MachineSnapshot.PageRun>? _snapshotRuns;
-    private TaskCompletionSource<MemoryTrim>? _trim;
     private readonly object _statsLock = new();
     private TaskCompletionSource? _statsAsked;
     private GuestJitStats _jitStats;
@@ -53,6 +51,30 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             throw new SandboxException("MachineSandbox.Process needs Linux on x64 or arm64");
         // An app that was run again and came to its own Main: it must not start another.
         if (EngineMain.IsEngine) throw new SandboxException("an engine process cannot have one of its own");
+    }
+
+    /// <summary>Why this program cannot have an engine process here, or null (its start may still fail): what the start needs, asked without one.</summary>
+    public static HostFeatureLack? WhyNot()
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+            return HostFeatureLack.NotImplemented("cs-linux has it on Linux only");
+        if (SeccompFilter.Missing() is { } missing)
+            return HostFeatureLack.NeedsSetup(missing, "turn Landlock on (Linux 5.13 or later, lsm= on its command line); in a container, a seccomp profile that allows both");
+        string? settings = null;
+        try
+        {
+            CheckPlatform();
+            EngineCommand(out settings);
+            return null;
+        }
+        catch (Exception e) when (e is SandboxException or IOException or UnauthorizedAccessException)
+        {
+            return HostFeatureLack.NeedsSetup(e.Message, null);
+        }
+        finally
+        {
+            if (settings is not null) File.Delete(settings);
+        }
     }
 
     public EngineProcess(Machine machine, MachineConfig config, MachineSnapshot? snapshot, IReadOnlyList<Disk> disks, ulong memoryBytes, int cpus, bool network)
@@ -72,7 +94,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             if (stored is not null) memory = OpenReadOnly(stored.Handle);
             launcher = LauncherFile();
             SafeFileHandle.CreateAnonymousPipe(out errors, out errorsEnd, false, false);
-            process = StartEngine(launcher, engineControl, engineDisks, memory, errorsEnd, out settings);
+            process = StartEngine(launcher, engineControl, engineDisks, memory, errorsEnd, out settings, direct: Jit.Direct.DirectCpu.Enabled ? cpus : 0);
             _process = process;
             _control = control;
             _diskSocket = diskSocket;
@@ -80,6 +102,8 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             engineControl.Dispose();
             engineDisks?.Dispose();
             StartThread("engine-stderr", () => ForwardErrors(errors));
+            _pump = new MessagePump(Descriptor(control));
+            machine.Vsock.Pump = _pump;
             _reader = StartThread("engine-reader", ReadMessages);
             if (diskSocket is not null) _diskThread = StartThread("engine-disks", ServeDisks);
 
@@ -113,7 +137,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
 
     // ------------------------------------------------------------------ starting
 
-    internal static SafeProcessHandle StartEngine(SafeFileHandle launcher, SafeFileHandle control, SafeFileHandle? disks, SafeFileHandle? memory, SafeFileHandle errors, out string? settings, string? hook = null)
+    internal static SafeProcessHandle StartEngine(SafeFileHandle launcher, SafeFileHandle control, SafeFileHandle? disks, SafeFileHandle? memory, SafeFileHandle errors, out string? settings, string? hook = null, int direct = 0)
     {
         var (program, args) = EngineCommand(out settings);
         using var nothingIn = File.OpenNullHandle();
@@ -149,7 +173,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         env.Remove("CSLINUX_REGISTRY_USER");
         env.Remove("CSLINUX_REGISTRY_PASSWORD");
         env["DOTNET_EnableDiagnostics"] = "0";
-        env[EngineWire.Variable] = $"{Descriptor(control)},{(disks is null ? -1 : Descriptor(disks))},{(memory is null ? -1 : Descriptor(memory))}";
+        env[EngineWire.Variable] = $"{Descriptor(control)},{(disks is null ? -1 : Descriptor(disks))},{(memory is null ? -1 : Descriptor(memory))},{direct}";
         if (EngineMain.UnderJit) env["DOTNET_STARTUP_HOOKS"] = hook ?? HookAssembly();
         else env.Remove("DOTNET_STARTUP_HOOKS");
         psi.Environment.Clear();
@@ -422,23 +446,6 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         }
     }
 
-    /// <summary>One at a time (the machine's gate). A new request supersedes one whose caller gave up.</summary>
-    public Task<MachineSnapshot> SnapshotAsync()
-    {
-        var t = new TaskCompletionSource<MachineSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Volatile.Write(ref _snapshot, t);
-        Send(EngineWire.Message(EngineWire.Snapshot, []));
-        return t.Task;
-    }
-
-    public Task<MemoryTrim> TrimAsync()
-    {
-        var t = new TaskCompletionSource<MemoryTrim>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Volatile.Write(ref _trim, t);
-        Send(EngineWire.Message(EngineWire.Trim, []));
-        return t.Task;
-    }
-
     /// <summary>The engine's counters: asked for now while it runs, else the last it sent.</summary>
     public (GuestJitStats Jit, FreePageReportingStatistics Reporting) Stats()
     {
@@ -464,8 +471,11 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         string why = "the engine process ended";
         try
         {
-            var reader = new MessageReader(Descriptor(_control));
-            while (reader.Next(out uint op, out var body)) Take(op, body);
+            _pump!.Run((op, body) =>
+            {
+                Take(op, body);
+                return _machine.Vsock.TakeWokeBlocked();
+            });
         }
         catch (Exception e)
         {
@@ -534,12 +544,12 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             }
             case EngineWire.SnapshotMemory:
             {
-                // Only while a snapshot is asked for, and never more than the machine has.
-                if (_snapshot is null) break;
+                // Only for the snapshot asked for, and never more than the machine has.
+                if (Replied<MachineSnapshot>(ref body) is not { } request) break;
                 // Whole pages: pieces of a byte each would take many times the memory they hold.
                 const int page = (int)MachineSnapshot.GuestPageSize;
                 if (body.Length < 8 + page || (body.Length - 8) % page != 0 || BinaryPrimitives.ReadUInt64LittleEndian(body) % page != 0) throw new InvalidDataException("a snapshot's piece that is no pages");
-                var runs = _snapshotRuns ??= [];
+                var runs = request.Runs;
                 ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(body);
                 var data = body[8..].ToArray();
                 ulong end = runs.Count == 0 ? 0 : runs[^1].Offset + (ulong)runs[^1].Data.Length;
@@ -550,32 +560,36 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             }
             case EngineWire.SnapshotDone:
             {
-                var runs = Interlocked.Exchange(ref _snapshotRuns, null) ?? [];
+                if (Replied<MachineSnapshot>(ref body) is not { } request) break;
                 using var r = EngineWire.Reader(body);
                 ulong monotonic = r.ReadUInt64();
                 var balloon = EngineWire.ReadBalloon(r);
                 var (ready, cid, maxPacket, nextPort) = _machine.Vsock.Announced();
-                var s = new MachineSnapshot(MachineSnapshot.KernelDigestFor(_machine.Cpus), _machine.SandboxMemoryBytes, runs, monotonic,
+                var s = new MachineSnapshot(MachineSnapshot.KernelDigestFor(_machine.Cpus), _machine.SandboxMemoryBytes, request.Runs, monotonic,
                     new MachineSnapshot.VsockState(ready, cid, maxPacket, nextPort), _machine.Net is not null, null, [], [], false, _machine.Cpus, balloon);
                 s.Validate();
-                Interlocked.Exchange(ref _snapshot, null)?.TrySetResult(s);
+                // Nothing more is taken for it: the memory is the caller's now.
+                Interlocked.CompareExchange(ref _request, null, request);
+                request.Done.TrySetResult(s);
                 break;
             }
             case EngineWire.SnapshotFailed:
             {
-                _snapshotRuns = null;
+                if (Replied(ref body) is not { } request) break;
                 using var r = EngineWire.Reader(body);
                 bool blocked = r.ReadBoolean();
                 string text = Clean(EngineWire.ReadText(r));
-                Exception e = blocked ? new SnapshotBlockedException(text) : new InvalidOperationException(text);
-                if (r.ReadBoolean()) Interlocked.Exchange(ref _trim, null)?.TrySetException(e);
-                else Interlocked.Exchange(ref _snapshot, null)?.TrySetException(e);
+                Interlocked.CompareExchange(ref _request, null, request);
+                request.Fail(blocked ? new SnapshotBlockedException(text) : new InvalidOperationException(text));
                 break;
             }
             case EngineWire.TrimDone:
             {
+                if (Replied<MemoryTrim>(ref body) is not { } request) break;
                 using var r = EngineWire.Reader(body);
-                Interlocked.Exchange(ref _trim, null)?.TrySetResult(new MemoryTrim(r.ReadInt64(), r.ReadInt64()));
+                var trim = new MemoryTrim(r.ReadInt64(), r.ReadInt64());
+                Interlocked.CompareExchange(ref _request, null, request);
+                request.Done.TrySetResult(trim);
                 break;
             }
             case EngineWire.StatsReply:
@@ -610,8 +624,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         lock (_lastErrors) said = _lastErrors.ToString().Trim();
         var e = new SandboxException(said.Length > 0 ? $"{why}: {said}" : why);
         if (!_ready.TrySetException(e)) _machine.Fail(e);
-        Interlocked.Exchange(ref _snapshot, null)?.TrySetException(e);
-        Interlocked.Exchange(ref _trim, null)?.TrySetException(e);
+        Interlocked.Exchange(ref _request, null)?.Fail(e);
         lock (_statsLock) _statsAsked?.TrySetResult();
     }
 
@@ -757,6 +770,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
         // A thread still in a call keeps its descriptor's number from being anyone else's.
         if (!ended) return;
         _control.Dispose();
+        _pump?.Dispose();
         _diskSocket?.Dispose();
     }
 

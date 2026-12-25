@@ -159,7 +159,11 @@ internal sealed unsafe class JitHost(Machine machine, bool requested)
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only where dynamic code runs.")]
     private JitCode Bind(DynamicMethod method) => new(method, machine);
 
-    private GuestJitStats _stats = new(requested && RuntimeFeature.IsDynamicCodeSupported, 0, 0, 0, 0, 0, TimeSpan.Zero);
+    /// <summary>Why this program cannot compile the guest's regions, or null where it can.</summary>
+    public static HostFeatureLack? WhyNot() => RuntimeFeature.IsDynamicCodeSupported ? null
+        : HostFeatureLack.Unavailable("needs .NET's JIT, and this build has none (NativeAOT)");
+
+    private GuestJitStats _stats = new(requested && WhyNot() is null, 0, 0, 0, 0, 0, TimeSpan.Zero);
 
     public GuestJitStats Stats => _stats with
     {

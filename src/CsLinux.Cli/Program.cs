@@ -4,6 +4,10 @@ using CsLinux;
 
 // The CLI's own lines end with "\n" on every platform, as go-linux's do, so its output is the
 // same on Windows as on Linux. Guest output, copied through raw, keeps whatever bytes it carries.
+// --jit=none runs on cslinux's own decoded-form interpreter in the CLI (one CPU; docs/speed.md);
+// CSLINUX_INTERP=kwemu runs kwemu's instead. The library's default stays kwemu's. Before any
+// machine is made: the library reads the variable once.
+if (Environment.GetEnvironmentVariable("CSLINUX_INTERP") is null or "") Environment.SetEnvironmentVariable("CSLINUX_INTERP", "decoded");
 Console.Out.NewLine = "\n";
 Console.Error.NewLine = "\n";
 
@@ -15,6 +19,7 @@ const string Usage = """
            cslinux images
            cslinux rmi <image>...
            cslinux dockerd [-H <address>]
+           cslinux info
            cslinux version
            cslinux [options]
            cslinux [options] -c <command>
@@ -56,7 +61,8 @@ const string Usage = """
                               basic block to machine code, where this host can run code it writes
                               (else the guest CPU interprets); region (also plain --jit) compiles
                               hot regions through the guest CPU's JIT to .NET code; none: the
-                              guest CPU interprets everything
+                              guest CPU interprets everything (on one CPU, cslinux's own
+                              interpreter; CSLINUX_INTERP=kwemu for kwemu's)
           --hypervisor        run the guest's code unchanged in a virtual machine (up to 15 CPUs):
                               macOS on Apple silicon (the executable needs the hypervisor
                               entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
@@ -64,7 +70,9 @@ const string Usage = """
           --sandbox           run the machine's engine in a process of its own that can open no file,
                               make no connection and start no program (Linux, seccomp and Landlock),
                               a second wall around the guest. Fails where there is no such wall.
-                              Not with --display, --hypervisor or --deterministic
+                              Not with --display, --hypervisor or --deterministic. On Linux it is
+                              the default of cslinux run, which says so where it runs without;
+                              --sandbox=none turns it off
           --deterministic     run on virtual time with seeded randomness, one CPU at a time, so a
                               run repeats exactly (for reproducing failures)
           --record <file>     --deterministic, and write which idle took each host event to <file>
@@ -148,16 +156,26 @@ const string Usage = """
       dockerd   serve the Docker Engine API, for the docker command and its libraries: each
                 container is a machine of this process. -H is tcp://HOST:PORT or unix://PATH
                 (default tcp://127.0.0.1:2375); use it with DOCKER_HOST set to the same
+      info      list cslinux's features: whether each can be used on this host, and the option
+                that uses it or the reason why it cannot be
       version   print cslinux's version
     """;
 
 if (args.Length == 1 && args[0] == "version")
 {
-    // The release's version, or "(devel)" for a build of a checkout.
-    string? version = null;
-    foreach (var m in System.Reflection.CustomAttributeExtensions.GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(Program).Assembly))
-        if (m.Key == "CslinuxVersion") version = "v" + m.Value;
-    Console.WriteLine("cslinux " + (version ?? "(devel)"));
+    Console.WriteLine("cslinux " + Version());
+    return 0;
+}
+if (args.Length > 0 && args[0] == "info")
+{
+    if (args.Length > 1)
+    {
+        bool help = args[1] is "-h" or "--help";
+        if (!help) Console.Error.WriteLine($"cslinux: info: unexpected argument {args[1]}");
+        (help ? Console.Out : Console.Error).WriteLine(Usage);
+        return help ? 0 : 2;
+    }
+    foreach (var line in HostInfo.Lines(HostFeatures.CheckAll())) Console.WriteLine(line);
     return 0;
 }
 
@@ -233,6 +251,8 @@ string? saveSnapshot = null;
 MachineSnapshot? restore = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 bool displayWait = false;
+MachineSandbox? sandbox = null;
+bool sandboxByDefault = false;
 try
 {
     if (runMode) config.MemoryBytes = 512UL << 20;
@@ -255,8 +275,8 @@ try
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
-            case "--sandbox" or "--sandbox=process": config.Sandbox = MachineSandbox.Process; break;
-            case "--sandbox=none": config.Sandbox = MachineSandbox.None; break;
+            case "--sandbox" or "--sandbox=process": sandbox = MachineSandbox.Process; break;
+            case "--sandbox=none": sandbox = MachineSandbox.None; break;
             case "--hypervisor": config.Hypervisor = true; break;
             case "--deterministic": config.Deterministic = true; break;
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
@@ -360,8 +380,17 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     return e is ArgumentException or FormatException ? 2 : 1;
 }
 
-// Where a package manager would not work, say why once (on stderr, before the machine starts).
-string? hint = CliArgs.Hint(config.Image is null, allow.Count > 0, program);
+// An image's program runs behind the process wall where the system has one, unless told otherwise.
+if (sandbox is { } wall) config.Sandbox = wall;
+else if (runMode && OperatingSystem.IsLinux() && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CSLINUX_SANDBOX")))
+{
+    string? why = CliArgs.NoSandbox(config);
+    if (why is null) (config.Sandbox, sandboxByDefault) = (MachineSandbox.Process, true);
+    else Console.Error.WriteLine($"cslinux: running without the process sandbox: {why} (--sandbox=none leaves this line out)");
+}
+
+// Where Android or a package manager would not work, say why once (on stderr, before the machine starts).
+string? hint = CliArgs.AndroidHint(asInit, config.Cpus, program) ?? CliArgs.Hint(config.Image is null, allow.Count > 0, program);
 if (hint != null) Console.Error.WriteLine("cslinux: " + hint);
 
 // The console's shell on the base system: exit and Ctrl-D stop the machine instead of respawning it
@@ -385,7 +414,7 @@ catch (ArgumentException e) when (restore != null)
 catch (Exception e) when (e is ArgumentException or SandboxException)
 {
     // A configuration the machine cannot have (too little memory for the kernel): told, not a crash.
-    Console.Error.WriteLine("cslinux: " + e.Message);
+    Console.Error.WriteLine("cslinux: " + e.Message + (e is SandboxException && sandboxByDefault ? " (--sandbox=none runs the image without the process sandbox)" : ""));
     return 1;
 }
 using var _machine = machine;
@@ -533,11 +562,13 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         foreach (var (host, guest) in puts) await Copy.PutAsync(machine, host, guest, ct);
         raw = tty && !Console.IsInputRedirected && Terminal.TryEnterRaw();
         await using var p = await machine.StartProcessAsync(command, ct);
-        var stdout = Task.Run(() => p.Stdout.CopyTo(Console.OpenStandardOutput()));
-        var stderr = Task.Run(() => p.Stderr.CopyTo(Console.OpenStandardError()));
+        // No thread of the pool may wait for the program: on a host of one or two processors the pool
+        // has no other, and all else queued there (the 9P server's connection) waits for its new one.
+        var stdout = p.Stdout.CopyToAsync(Console.OpenStandardOutput());
+        var stderr = p.Stderr.CopyToAsync(Console.OpenStandardError());
         if (Console.IsInputRedirected || tty)
         {
-            _ = Task.Run(() =>
+            _ = Task.Factory.StartNew(() =>
             {
                 var stdin = Console.OpenStandardInput();
                 var buf = new byte[16384];
@@ -563,7 +594,7 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
                     try { p.WriteStdin(lineStart ? "\x04"u8 : "\n\x04"u8); } catch (IOException) { }
                 }
                 p.CloseStdin();
-            });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
         else
         {
@@ -630,16 +661,7 @@ static async Task SaveSnapshot(Machine machine, string path, CancellationToken c
         {
         }
     }
-    string full = Path.GetFullPath(path), temp = full + ".tmp" + Environment.ProcessId;
-    try
-    {
-        using (var f = File.Create(temp)) snapshot.WriteTo(f);
-        File.Move(temp, full, overwrite: true);
-    }
-    finally
-    {
-        File.Delete(temp);
-    }
+    CsLinux.Cli.OutputFile.Write(path, snapshot.WriteTo);
 }
 
 static void Signal(GuestProcess p, string name)
@@ -724,9 +746,7 @@ static int ImageCommand(string name, string[] args)
             }
             if (output == null || reference == null) throw new ArgumentException("save needs -o <file> and an image");
             using var image = OpenImage(reference);
-            string temp = output + ".tmp";
-            using (var f = File.Create(temp)) image.WriteTo(f);
-            File.Move(temp, output, overwrite: true);
+            CsLinux.Cli.OutputFile.Write(output, image.WriteTo);
             return 0;
         }
         case "images":
@@ -757,6 +777,14 @@ static int ImageCommand(string name, string[] args)
             }
             return status;
     }
+}
+
+/// <summary>The release's version, or "(devel)" for a build of a checkout.</summary>
+static string Version()
+{
+    foreach (var m in System.Reflection.CustomAttributeExtensions.GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(Program).Assembly))
+        if (m.Key == "CslinuxVersion") return "v" + m.Value;
+    return "(devel)";
 }
 
 /// <summary>Tells of loaded images as docker load does.</summary>

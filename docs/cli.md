@@ -35,6 +35,62 @@ dotnet tool install -g CsLinux.Cli
 cslinux version
 ```
 
+## What this host has
+
+`cslinux info` lists `cslinux`'s features, one line each: whether it can be
+used on this host, and the option that uses it or the reason why it cannot
+be used. On Linux on x64:
+
+```console
+$ cslinux info
+FEATURE         STATUS            OPTION OR REASON
+block-jit       available         --jit=block (the default); x64 machine code
+region-jit      unavailable       needs .NET's JIT, and this build has none (NativeAOT)
+hypervisor      unavailable       needs an arm64 host, as the guest is arm64; this one is x64
+direct          unavailable       needs an arm64 host, as the guest is arm64; this one is x64
+cpus            available         --cpus <n>; up to 16
+deterministic   available         --deterministic, --record, --replay
+sandbox         available         --sandbox
+images          available         cslinux run, --image, --distro; linux/arm64 images only
+pull            available         cslinux pull <image>
+dockerd         available         cslinux dockerd
+network         needs permission  --allow <host>
+ports           available         -p <host port>:<guest port>
+shares          available         -v <host>:<guest>
+share-symlinks  available         -v <host>:<guest>
+volumes         available         -v <name>:<guest>, --data, --disk
+snapshots       available         --save-snapshot, --restore
+memory-return   available         on by default, --trim
+display         available         --display
+sound           available         --sound
+gpu             available         --gpu
+gl              available         --gl; needs WebGL2 in the browser that shows the display
+video-decode    available         --va; needs WebCodecs in the browser that shows the display
+```
+
+| status | meaning |
+| --- | --- |
+| available | it can be used here, with the option named |
+| needs permission | it can be used here, but the guest is refused it until the option allows it |
+| needs setup | this system and processor can have it, but something is in the way, such as a user who may not open `/dev/kvm`, a container without Landlock, an executable without the hypervisor entitlement or a Linux without OpenSSL, which .NET needs to run almost any machine. The line says how to fix it where that is known |
+| unavailable | this system, processor or build of `cslinux` cannot have it |
+| not implemented | cs-linux does not have it for this system. Only `block-jit` is listed so, on a Mac with an Intel processor: the guest's CPU is interpreted there, which is slower |
+
+Other features that cs-linux does not have for the system are not listed
+(the process sandbox on macOS, say).
+
+Most features work on every host. For those that do not (the JITs, the
+hypervisor, direct execution, the process sandbox and symbolic links in
+shares) the answers come from the checks that they make when a machine asks
+for them: `info` makes the memory for machine code and an empty virtual
+machine, and gives them back. For the process sandbox and direct execution
+it asks the system for what they need without starting a process, so a start
+can still fail for a reason that only a start finds. An option may also not go with another
+(`--sandbox` with `--display`, say); the table below tells. In a program of
+your own, `HostFeatures.CheckAll()` and `HostFeatures.Check(kind)` give the
+same answers, for that program; `Check` also answers
+`HostFeatureStatus.NotImplemented` for a feature that the list leaves out.
+
 ## Running
 
 ```sh
@@ -73,9 +129,9 @@ or apt, would find no package manager or no network.
 | `--data <file>` | a persistent data disk, made on first use from the kernel's template (an empty ext4 file system labelled `kwdata`, 4 GiB, sparse): with `--distro`, the distribution's changes go there instead of to memory, so what apt or apk installed is there at the next boot with the same file. cslinux runs `sync` in the guest before it stops the machine |
 | `--distro <name\|file>` | boot a distribution as the root, under an overlay kept in memory: `alpine` or `debian`, downloaded once from unkernel's release, or an image file (an erofs or ext4 file system labelled `kwroot`, as unkernel publishes them) |
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
-| `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 5 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
+| `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 5 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything: on one CPU (not `--deterministic`), cslinux's own decoded-form interpreter ([speed.md](speed.md#the-decoded-form-interpreter)), `CSLINUX_INTERP=kwemu` for kwemu's |
 | `--hypervisor` | run the guest's user code unchanged in a virtual machine of the host's hypervisor, Hypervisor.framework on macOS on Apple silicon or KVM on Linux on arm64 (with `--cpus` up to 15, not with `--deterministic`): nothing is translated, the kernel stays where it is. On Linux the user needs access to `/dev/kvm` (the `kvm` group). On macOS the executable must be signed with the `com.apple.security.hypervisor` entitlement (the release's `osx-arm64` binary is; else `codesign --force --sign - --entitlements src/CsLinux.Cli/hypervisor.entitlements cslinux`; a `dotnet publish -r osx-arm64` on a Mac signs it). Where there is no virtual machine cslinux says why and runs the guest's code by `--jit`. See [Speed](speed.md#the-guests-code-in-a-virtual-machine) |
-| `--sandbox` | run the machine's engine (its kernel, CPUs and memory) in a process of its own that can open no file, make no connection and start no program (Linux; Landlock and seccomp). Where that cannot be set up the machine does not start. Not with `--display`, `--sound`, `--gpu`, `--hypervisor` or `--deterministic`. See [sandbox.md](sandbox.md) |
+| `--sandbox` | run the machine's engine (its kernel, CPUs and memory) in a process of its own that can open no file, make no connection and start no program (Linux; Landlock and seccomp). Where that cannot be set up the machine does not start. On Linux `cslinux run` has it by default, and says so when it has to run without; `--sandbox=none` turns it off. Not with `--display`, `--sound`, `--gpu`, `--hypervisor` or `--deterministic`. See [sandbox.md](sandbox.md) |
 | `--deterministic`, `--record <file>`, `--replay <file>` | run on virtual time with seeded randomness, host events only at the guest's idles, one CPU at a time; `--record` also writes which idle took each host event, and `--replay` repeats that run instruction for instruction (see [Record and replay](speed.md#checking-translations-against-kwemu)) |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
 | `--display=window` | the same page, but each Wayland app of the guest gets a window of its own there instead of one screen: the guest starts wland's relay (`kw.wayland=1`; unkernel's Debian image), whose apps' buffers the page reads in place (kwshm), and with `--gpu --gl` GL apps draw on the page's GPU (see below) |
@@ -83,7 +139,7 @@ or apt, would find no package manager or no network.
 | `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
 | `--gl` | offload the guest's GL to the display page's WebGL2: with `--gpu` the virtio-gpu has virgl 3D, so Mesa's `virgl` driver (X's modesetting with glamor, Wayland compositors, GL programs) renders there; without it, programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`, unkernel's vtest path) do. Either way they render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
 | `--va` | decode the guest's video in the display page's WebCodecs `VideoDecoder` (VA-API: VP9, H.264, AV1; the base's `kw_drv_video.so`, which libva loads for the virtio-gpu device); implies `--gpu` (needs `--display`) |
-| `--display-vnc <port>` | for guests that draw for a VNC server of their own (Android, Xvnc, wayvnc) and not on `/dev/fb0`: once a server without a password listens on that TCP port of the guest, the display's page shows its picture, at its size, and sends it the keys (as a US keyboard's) and the pointer; no `-p` and no network needed. Implies `--display` |
+| `--display-vnc <port>` | for guests that draw for a VNC server of their own (Android, Xvnc, wayvnc) and not on `/dev/fb0`: once a server without a password listens on that TCP port of the guest, the display's page shows its picture, at its size, and sends it the keys (as a US keyboard's) and the pointer; no `-p` and no network needed. Implies `--display` ([Android](android.md)) |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
 | `--display-wait` | boot only once a page shows the display: GL (`--gl`) and video decoding (`--va`) are the page's, so a program that starts with the machine (a compositor, a browser) without a page falls back to the CPU for good |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
@@ -152,7 +208,9 @@ directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches`
 on macOS, `%LOCALAPPDATA%` on Windows). It holds each image converted
 (one EROFS file system and the image's configuration, go-linux's form),
 not its layers, so no other engine can read it, and `cslinux save`
-writes that converted form, for `--image` and go-linux.
+writes that converted form, for `--image` and go-linux. The file gets its
+name once it is complete, so a save that fails keeps the image that was
+there; `-o /dev/stdout` and pipes work too.
 
 Images another engine has come in two ways, both for their linux/arm64
 variant only (on an x64 host, pull it with `--platform linux/arm64`):

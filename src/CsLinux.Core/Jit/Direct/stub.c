@@ -12,11 +12,16 @@
 //   just one instruction here can write. The code after it waits for DirectCpu and then does what
 //   the list says before anything else runs, with registers and read-only memory alone. So a page
 //   taken from the guest while it is stopped is gone before its code goes on.
+// - A signal frame is in the mailbox, so who writes one decides where the process goes on. No signal
+//   is handled before the system call rules are on (space()): an engine that a guest has taken over
+//   gets no more from such a process than the guest's code does.
 // So the guest's code gets no page that its page tables do not give it, and keeps none that they
 // took. The process has two files open: the guest's memory and the attest words.
 //
 // Build: scripts/build-direct-stub.sh (the result, stub.elf, is embedded in CsLinux.Core).
-// argv: the fds of the guest's memory, the mailboxes and the attest words. DirectCpu.cs has the same layouts.
+// argv: the fds of the guest's memory, the mailboxes and the attest words, 1 when no other process may
+// look into these (an engine's, MachineSandbox.Process), and the id of the process that starts it.
+// DirectCpu.cs has the same layouts.
 typedef unsigned long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -30,8 +35,8 @@ typedef unsigned char u8;
 #define OPS 4096ul
 #define ALTSTACK 24576ul
 
-enum { NR_dup3 = 24, NR_close = 57, NR_pwrite = 68, NR_exit_group = 94, NR_futex = 98, NR_sigaltstack = 132, NR_sigaction = 134, NR_sigreturn = 139,
-       NR_prctl = 167, NR_munmap = 215, NR_clone = 220, NR_mmap = 222, NR_mprotect = 226, NR_close_range = 436 };
+enum { NR_dup3 = 24, NR_fcntl = 25, NR_close = 57, NR_pwrite = 68, NR_exit_group = 94, NR_futex = 98, NR_sigaltstack = 132, NR_sigaction = 134, NR_sigprocmask = 135, NR_sigreturn = 139,
+       NR_prctl = 167, NR_getpid = 172, NR_getppid = 173, NR_munmap = 215, NR_clone = 220, NR_mmap = 222, NR_mprotect = 226, NR_close_range = 436 };
 // The files' numbers here.
 #define RAM_FD 100
 #define ATTEST_FD 101
@@ -42,7 +47,7 @@ enum { NR_dup3 = 24, NR_close = 57, NR_pwrite = 68, NR_exit_group = 94, NR_futex
 struct op { u64 va, off, len, prot; }; // prot 0: unmap; len 0: unmap everything
 struct mail {
   u32 turn;       // the zygote's mailbox: 0: the zygote's, 1: DirectCpu's
-  u32 seen;       // the last odd number of the list's this process saw
+  u32 pad0;
   u32 stub_waits; // it is in FUTEX_WAIT (or about to be)
   u32 sig;        // why the guest stopped; for the zygote's mailbox, the slot asked for
   u64 frame;      // the signal frame's ucontext
@@ -52,8 +57,8 @@ struct mail {
   u64 tpidr;
 };
 #define M ((struct mail *)MAIL)
-// Read-only here: only DirectCpu writes it. The number is even while the guest may run, odd while it
-// is stopped, and the attest word gets the even one when it stops.
+// Read-only here: only DirectCpu writes it. The attest word gets the number when the guest
+// stops: it is stopped until DirectCpu writes the next one.
 struct list { u32 number, pad; u64 n; u32 again, pad1, spin, attest, host_waits, pad2[7]; struct op ops[]; };
 #define L ((const struct list *)(MAIL + OPS))
 
@@ -79,13 +84,11 @@ asm(".text\n"
     " ldr w9, [x16, #32]\n cbz w9, 1f\n"
     // DirectCpu sleeps on the attest word.
     " add x0, x17, #0x10, lsl #12\n ldr w9, [x16, #28]\n add x0, x0, x9\n mov x1, #1\n mov x2, #1\n mov x3, #0\n mov x4, #0\n mov x5, #0\n mov x8, #98\n svc #0\nat_wake:\n"
-    // Until it has seen the stop (an odd number), then until the number changes.
+    // Until the number is not the attest word's any more. Both are read each time: they are read-only
+    // here, and a register may be the guest's.
     "1: ldr w10, [x16, #24]\n"
-    "2: ldar w11, [x16]\n tbnz w11, #0, 3f\n cbz w10, 4f\n sub w10, w10, #1\n isb\n b 2b\n"
-    "4: mov w9, #1\n str w9, [x17, #8]\n dmb ish\n mov x0, x16\n mov x1, #0\n mov w2, w11\n mov x3, #0\n mov x4, #0\n mov x5, #0\n mov x8, #98\n svc #0\nat_wait1:\n b 2b\n"
-    "3: str wzr, [x17, #8]\n add x9, x17, #4\n stlr w11, [x9]\n ldr w10, [x16, #24]\n"
-    "5: ldar w12, [x16]\n cmp w12, w11\n b.ne 6f\n cbz w10, 7f\n sub w10, w10, #1\n isb\n b 5b\n"
-    "7: mov w9, #1\n str w9, [x17, #8]\n dmb ish\n mov x0, x16\n mov x1, #0\n mov w2, w11\n mov x3, #0\n mov x4, #0\n mov x5, #0\n mov x8, #98\n svc #0\nat_wait2:\n b 5b\n"
+    "2: ldr w9, [x16, #28]\n add x12, x17, #0x10, lsl #12\n ldr w11, [x12, x9]\n ldar w12, [x16]\n cmp w12, w11\n b.ne 6f\n cbz w10, 4f\n sub w10, w10, #1\n isb\n b 2b\n"
+    "4: mov w9, #1\n str w9, [x17, #8]\n dmb ish\n mov x0, x16\n mov x1, #0\n mov w2, w11\n mov x3, #0\n mov x4, #0\n mov x5, #0\n mov x8, #98\n svc #0\nat_wait:\n b 2b\n"
     // The list: x13 the index, x14 the entry, x15 not 0 in the first half of "unmap everything".
     "6: str wzr, [x17, #8]\n mov x13, #0\n"
     "10: ldr x9, [x16, #8]\n cmp x13, x9\n b.hs 20f\n"
@@ -111,7 +114,7 @@ asm(".text\n"
     "20: str wzr, [x17, #24]\n ldr w9, [x16, #16]\n cbnz w9, stop_call\n ret\n"
     "30: list x17\n sub x17, x17, #0x1000\n neg w0, w0\n str w0, [x17, #24]\n b stop_call\n"
     "40: udf #0\n b 40b\n");
-extern const char restorer[], at_sigreturn[], at_stop[], at_wake[], at_wait1[], at_wait2[], at_map[], at_unmap[];
+extern const char restorer[], at_sigreturn[], at_stop[], at_wake[], at_wait[], at_map[], at_unmap[];
 void stop_call(void);
 
 // The zygote gives the turn to DirectCpu and waits to get it back.
@@ -167,8 +170,7 @@ static void rules(struct prog *p, u32 attest) {
   u32 s = at(p, at_sigreturn, NR_sigreturn); end(p, s);
   s = at(p, at_stop, NR_pwrite); want64(p, 0, ATTEST_FD); want64(p, 1, MAIL + OPS); want64(p, 2, 4); want64(p, 3, attest); end(p, s);
   s = at(p, at_wake, NR_futex); want64(p, 0, ATTEST + attest); want64(p, 1, 1); end(p, s);
-  s = at(p, at_wait1, NR_futex); want64(p, 0, MAIL + OPS); want64(p, 1, 0); end(p, s);
-  s = at(p, at_wait2, NR_futex); want64(p, 0, MAIL + OPS); want64(p, 1, 0); end(p, s);
+  s = at(p, at_wait, NR_futex); want64(p, 0, MAIL + OPS); want64(p, 1, 0); end(p, s);
   s = at(p, at_map, NR_mmap); range(p); want64(p, 3, 0x11 /* MAP_SHARED | MAP_FIXED */); load(p, ARG(4)); want(p, RAM_FD); end(p, s);
   s = at(p, at_unmap, NR_munmap);
   // Everything below the program, everything above it, or a range that cannot reach it.
@@ -183,19 +185,38 @@ static void rules(struct prog *p, u32 attest) {
   ret(p, TRAP);
 }
 
+// The kernel's stack goes with everything else that is not the program's: a stack of its own.
+static u8 stack[32768] __attribute__((aligned(16)));
+
+// A signal frame of this process's own, as the kernel makes them (arm64): siginfo, ucontext, one record.
+static struct {
+  u8 info[128];
+  u64 flags, link;
+  struct { u64 sp; int flags; u64 size; } stack;
+  u64 mask;
+  u8 pad[120];
+  u64 pad1, fault, x[31], sp, pc, pstate, pad2; // (the context and its records are at multiples of 16)
+  struct { u32 magic, size, fpsr, fpcr; u8 v[512]; } fpsimd;
+  u8 end[4096 - 528];
+} first __attribute__((aligned(16)));
+_Static_assert(__builtin_offsetof(__typeof__(first), fault) == 128 + 176 && __builtin_offsetof(__typeof__(first), fpsimd) == 128 + 464, "the kernel's layout");
+static int zygote;
+
 static __attribute__((noreturn)) void space(u32 slot) {
   if (sys(NR_mmap, MAIL, SLOT, 3, 0x11, MAIL_FD, slot * SLOT) != (long)MAIL) die(10);
   if (sys(NR_mmap, ATTEST, ATTEST_SIZE, 1, 0x11, ATTEST_FD, 0) != (long)ATTEST) die(18);
   if (sys(NR_close, MAIL_FD, 0, 0, 0, 0, 0)) die(16);
   if (sys(NR_mprotect, MAIL + OPS, ALTSTACK - OPS, 1 /* PROT_READ */, 0, 0, 0)) die(17);
   sys(NR_prctl, 1 /* PR_SET_PDEATHSIG */, 9, 0, 0, 0, 0);
+  if (sys(NR_getppid, 0, 0, 0, 0, 0, 0) != zygote) die(19); // it had ended before that
   // The guest is not told of pointer authentication: its hint-space instructions do nothing.
   sys(NR_prctl, 60 /* PR_PAC_SET_ENABLED_KEYS */, 15, 0, 0, 0, 0);
   // The counter the guest sees is its CPU's (kwemu's): reads trap. Linux 6.12 and later.
   if (sys(NR_prctl, 26 /* PR_SET_TSC */, 2 /* PR_TSC_SIGSEGV */, 0, 0, 0, 0)) die(11);
   struct { u64 sp; int flags; u64 size; } ss = { MAIL + ALTSTACK, 0, SLOT - ALTSTACK };
   if (sys(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0)) die(12);
-  // SA_SIGINFO | SA_ONSTACK | SA_RESTORER, every signal held while the handler runs.
+  // SA_SIGINFO | SA_ONSTACK | SA_RESTORER, every signal held while the handler runs. They are held now
+  // too (start()): a frame before the rules below are on would let its writer make any system call.
   struct { void *h; u64 flags; const void *r; u64 mask; } sa = { on_signal, 4 | 0x08000000 | 0x04000000, restorer, ~0ul };
   static const u8 sigs[] = { 4 /* ILL */, 5 /* TRAP */, 7 /* BUS */, 8 /* FPE */, 11 /* SEGV */, 23 /* URG */, 31 /* SYS */ };
   for (u32 i = 0; i < sizeof sigs; i++) if (sys(NR_sigaction, sigs[i], (long)&sa, 0, 8, 0, 0)) die(13);
@@ -205,19 +226,37 @@ static __attribute__((noreturn)) void space(u32 slot) {
   if (sys(NR_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0, 0)) die(14);
   if (sys(NR_prctl, 22 /* PR_SET_SECCOMP */, 2, (long)&prog, 0, 0, 0)) die(15);
   // The first stop: DirectCpu gets a signal frame to put the guest's registers in.
-  asm volatile("udf #0");
+  // The signals are let in by the return from one that never was: the rules have a call for no other way.
+  extern const char stop_first[];
+  first.stack.sp = ss.sp;
+  first.stack.size = ss.size;
+  first.sp = (u64)(stack + sizeof stack);
+  first.pc = (u64)stop_first;
+  first.fpsimd.magic = 0x46508001;
+  first.fpsimd.size = 528;
+  asm volatile("mov sp, %0\n b restorer\nstop_first: udf #0" :: "r"(&first) : "memory");
   __builtin_unreachable();
 }
 
-static __attribute__((noreturn, used)) void start(int ram, int mail, int attest) {
+static __attribute__((noreturn, used)) void start(int ram, int mail, int attest, int closed, int parent) {
   struct mail *m = M;
   // No file of cslinux's but the three it gave: not its standard streams either.
+  // First to numbers that are none of those they get.
+  ram = sys(NR_fcntl, ram, 0 /* F_DUPFD */, MAIL_FD + 1, 0, 0, 0);
+  mail = sys(NR_fcntl, mail, 0, MAIL_FD + 1, 0, 0, 0);
+  attest = sys(NR_fcntl, attest, 0, MAIL_FD + 1, 0, 0, 0);
   if (sys(NR_dup3, ram, RAM_FD, 0, 0, 0, 0) < 0 || sys(NR_dup3, mail, MAIL_FD, 0, 0, 0, 0) < 0 || sys(NR_dup3, attest, ATTEST_FD, 0, 0, 0, 0) < 0) die(23);
   if (sys(NR_close_range, 0, RAM_FD - 1, 0, 0, 0, 0) || sys(NR_close_range, MAIL_FD + 1, ~0u, 0, 0, 0, 0)) die(22);
   if (sys(NR_mmap, MAIL, SLOT, 3, 0x11, MAIL_FD, 0) != (long)MAIL) die(20);
   // A host with fewer address bits has no such range.
   if (sys(NR_munmap, 0, BASE, 0, 0, 0, 0) || sys(NR_munmap, END, TOP - END, 0, 0, 0, 0)) die(21);
   sys(NR_prctl, 1, 9, 0, 0, 0, 0);
+  if (sys(NR_getppid, 0, 0, 0, 0, 0, 0) != parent) die(25); // it had ended before that
+  zygote = sys(NR_getpid, 0, 0, 0, 0, 0, 0);
+  if (closed && sys(NR_prctl, 4 /* PR_SET_DUMPABLE */, 0, 0, 0, 0, 0)) die(24);
+  // It handles no signal, and nor do its processes until they are ready (space()).
+  u64 mask = ~0ul;
+  sys(NR_sigprocmask, 2 /* SIG_SETMASK */, (long)&mask, 0, 8, 0, 0);
   struct { u64 h, flags, r, mask; } ign = { 1 /* SIG_IGN: no zombies */, 0, 0, 0 };
   sys(NR_sigaction, 17, (long)&ign, 0, 8, 0, 0);
   for (;;) {
@@ -230,13 +269,11 @@ static __attribute__((noreturn, used)) void start(int ram, int mail, int attest)
   }
 }
 
-// The kernel's stack goes with everything else that is not the program's: a stack of its own.
-static u8 stack[32768] __attribute__((aligned(16)));
 static __attribute__((used)) int number(const char *s) { int n = 0; while (*s) n = n * 10 + (*s++ - '0'); return n; }
 __attribute__((used)) static void args(u64 *sp) {
-  int r = number((const char *)sp[2]), l = number((const char *)sp[3]), a = number((const char *)sp[4]);
-  register long x0 asm("x0") = r, x1 asm("x1") = l, x2 asm("x2") = a;
-  asm volatile("mov sp, %3\n b start" :: "r"(x0), "r"(x1), "r"(x2), "r"(stack + sizeof stack));
+  int r = number((const char *)sp[2]), l = number((const char *)sp[3]), a = number((const char *)sp[4]), c = number((const char *)sp[5]), p = number((const char *)sp[6]);
+  register long x0 asm("x0") = r, x1 asm("x1") = l, x2 asm("x2") = a, x3 asm("x3") = c, x4 asm("x4") = p;
+  asm volatile("mov sp, %5\n b start" :: "r"(x0), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(stack + sizeof stack));
   __builtin_unreachable();
 }
 asm(".text\n.globl _start\n_start: mov x0, sp\n b args");

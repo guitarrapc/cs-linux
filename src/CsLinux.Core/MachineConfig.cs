@@ -571,8 +571,8 @@ public sealed class MachineConfig
     /// each later one, in this process or another, continues the saved one, and skips the kernel's
     /// boot and the base system's start. Its mounts, host programs and network rules are the
     /// config's own, put in place after it resumes, as <see cref="Machine.Restore"/> does. A template
-    /// serves only the same kernel build, cs-linux build, memory size, command line, initramfs, image and
-    /// whether there is a network. Machines with more than one CPU, disks or volumes, a display,
+    /// serves only the same kernel build, cs-linux build, number of CPUs, memory size, command line,
+    /// initramfs, image and whether there is a network. Machines with disks or volumes, a display,
     /// sound, shared memory, GPU, a console stream, a named or joined network, a hypervisor, or
     /// <see cref="Deterministic"/> boot each time. What a machine started from a template sees of
     /// it: the kernel's log and <c>/proc/sys/kernel/random/boot_id</c> are the template's, and its

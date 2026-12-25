@@ -19,13 +19,14 @@ Where it differs from go-linux, in short: the `cslinux` command runs
 the guest's code on a JIT of its own by default (`--jit=block`, which
 translates hot basic blocks to x64 or arm64 machine code and
 interprets the rest itself; kwemu, the kernel's emulated processor,
-still runs a command's first 30 million instructions and each
+still runs a command's first 5 million instructions and each
 instruction the JIT does not take), and that JIT works on x64 hosts
 too, where go-linux's JITs are for arm64 hosts only. A machine can have
 up to 16 CPUs (go-linux: one), and on arm64 hosts `--hypervisor`
 runs the guest's programs unchanged in a Hypervisor.framework (macOS) or
-KVM (Linux) virtual machine (opt-in). The library's default, like go-linux's, is kwemu with
-no JIT.
+KVM (Linux) virtual machine (opt-in). `cslinux --jit=none` on one CPU runs
+an interpreter of its own (about twice kwemu's speed; `CSLINUX_INTERP=kwemu` for kwemu's).
+The library's default, like go-linux's, is kwemu with no JIT.
 
 ## Features
 
@@ -44,8 +45,9 @@ no JIT.
   directory cannot be left through `..` or a symbolic link, and the
   guest's memory lies in a guarded reservation of its own. The guest
   kernel is the isolation boundary and a JIT verifier bug could reach the
-  host; see the [threat model](docs/speed.md#threat-model-of-the-block-jit)
-  for what the sandbox does and does not promise against untrusted guests.
+  host, so on Linux `cslinux run` puts the machine's engine in a
+  [locked process of its own](docs/sandbox.md); see the
+  [threat model](docs/speed.md#threat-model-of-the-block-jit) for what the sandbox does and does not promise against untrusted guests.
 - **Fast to start.** 0.1 s from start to a ready shell with ahead-of-time
   compilation, about 4 ms for one `ExecAsync`; a snapshot of a machine
   just booted is taken in about 30 ms and restores any number of times.
@@ -225,7 +227,9 @@ has it built for Linux, macOS and Windows on amd64 and arm64, one native
 binary (NativeAOT) in an archive with the licenses and notices of what
 it carries ([THIRD-PARTY.md](THIRD-PARTY.md)); or
 `dotnet tool install -g CsLinux.Cli`, the same native binary as a .NET
-tool. `cslinux version` tells which it is. Nightly builds, attestations
+tool. `cslinux version` tells which it is, and `cslinux info` which
+features can be used on this host, and why the others cannot (the
+hypervisor, say). Nightly builds, attestations
 and every option are in [docs/cli.md](docs/cli.md); [docs/usage.md](docs/usage.md)
 shows the common commands with clips of what they print.
 
@@ -246,7 +250,8 @@ The machine has no network unless `--allow` names what it may reach,
 and a published port is on 127.0.0.1 unless the flag names another
 address. With `--display` the guest gets a screen, input, sound, a GPU
 and video decoding, shown by a web page cslinux serves: Wayland and X
-apps and browsers run there ([docs/display.md](docs/display.md)).
+apps and browsers run there ([docs/display.md](docs/display.md)), and
+so does Android from a container image ([docs/android.md](docs/android.md)).
 
 ### With the docker command
 
@@ -308,6 +313,16 @@ itself. Each property gives it one thing:
 | `Shm` | `/dev/kwshm` (unkernel's kwshm): `Machine.Shm` reads and writes the guest's shmem files (`/dev/shm`, memfds a guest program exports) in place, by name or by export id |
 | `Cmdline`, `Initrd`, `Console` | the kernel command line, the initramfs, and where the guest's console goes |
 | `BootTemplate`, `BootTemplateDirectory` | a start from a saved boot of the same kind of machine instead of a boot (on by default; see [Time to the first result](docs/speed.md#time-to-the-first-result)) |
+
+Some of them depend on the host. `HostFeatures` says which can be used
+here, and why the others cannot:
+
+```csharp
+foreach (var f in HostFeatures.CheckAll())
+    Console.WriteLine($"{f.Kind}: {f.Status} {f.Reason ?? f.Detail}");   // Hypervisor: Unavailable needs an arm64 host, ...
+
+config.Hypervisor = HostFeatures.Check(HostFeatureKind.Hypervisor).IsAvailable;
+```
 
 `Mounts`, `Disks`, `Network` and `Programs` are the only ways a machine
 reaches outside itself, each as far as it is given. A host directory
@@ -458,7 +473,7 @@ the block JIT on.
   while a workload runs, and a disagreement is kept as a bundle that
   reproduces it. Until then a block runs on the JIT's own interpreter,
   and kwemu runs each instruction neither takes; `cslinux` also leaves
-  each command's first 30 million instructions to kwemu
+  each command's first 5 million instructions to kwemu
   (`MachineConfig.JitWarmup`), since a short command ends before
   translating would pay for itself.
 - `GuestJit.Region` (`--jit`) compiles regions of hot code: once a block

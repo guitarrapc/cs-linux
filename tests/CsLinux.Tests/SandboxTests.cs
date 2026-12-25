@@ -18,8 +18,8 @@ internal static class StartupHook
     public static void Initialize()
     {
         if (Environment.GetEnvironmentVariable(EngineWire.Variable) is not { } fds) return;
-        int control = int.Parse(fds.Split(',')[0]);
-        CsLinux.Tests.CapturedEngine.Run(control);
+        string[] f = fds.Split(',');
+        CsLinux.Tests.CapturedEngine.Run(int.Parse(f[0]), int.Parse(f[3]));
     }
 }
 
@@ -35,7 +35,11 @@ namespace CsLinux.Tests
 
         private const int EACCES = 13, EPERM = 1;
 
-        public static void Run(int control)
+        private static bool s_signals;
+
+        /// <param name="control">Where the answer goes.</param>
+        /// <param name="direct">Not 0: an engine that has processes for the guest's code.</param>
+        public static void Run(int control, int direct)
         {
             var answer = new StringBuilder();
             void Managed(string name, Action act)
@@ -56,7 +60,13 @@ namespace CsLinux.Tests
             Managed("landlock: connect", () => { using var c = new TcpClient(); c.Connect(IPAddress.Loopback, port); });
 
             EngineMain.Preload();
-            SeccompFilter.Install();
+            s_signals = direct > 0;
+            if (s_signals && CsLinux.Jit.Direct.DirectCpu.WhyNot() == null)
+            {
+                CsLinux.Jit.Direct.Zygote.Prepare(direct);
+                if (CsLinux.Jit.Direct.Zygote.PreparedError is { } error) answer.Append("engine: ").Append(error).Append('\n');
+            }
+            SeccompFilter.Install(s_signals);
 
             Raw(answer, "", victim);
             // A thread made after the filter, and the pool's made before it, have it too.
@@ -144,7 +154,18 @@ namespace CsLinux.Tests
             Try("tkill", 200, 130, parent, 0);
             Try("tgkill of another process", 234, 131, parent, parent, 0);
             Try("rt_sigqueueinfo", 129, 138, parent, 0, zeros);
-            Try("pidfd_open", 434, 434, parent, 0);
+            if (!s_signals) Try("pidfd_open", 434, 434, parent, 0);
+            else
+            {
+                // It may name a process, but signal only those it started: Landlock refuses the rest.
+                long process = syscall(434, parent, 0, 0, 0, 0);
+                if (process < 0) answer.Append(prefix).Append("pidfd_open: errno ").Append(Marshal.GetLastPInvokeError()).Append('\n');
+                Try("pidfd_send_signal, none", 424, 424, process, 0);
+                Try("pidfd_send_signal, SIGURG", 424, 424, process, 23);
+                Try("pidfd_send_signal, SIGWINCH", 424, 424, process, 28);
+                Try("pidfd_send_signal with its data", 424, 424, process, 0, zeros);
+                Try("pidfd_open of a thread", 434, 434, parent, 0x80);
+            }
             Try("pidfd_getfd", 438, 438, 0, 0, 0);
             Try("prlimit64 of another process", 302, 261, parent, 7, 0, zeros + 64);
             Try("prlimit64, setting", 302, 261, 0, 7, zeros, 0);
@@ -172,7 +193,7 @@ namespace CsLinux.Tests
             Try("kcmp", 312, 272, parent, parent, 0);
             Try("clone3", 435, 435, zeros, 88);
             // Every number the kernel may have that the filter does not name, whatever it is.
-            var named = SeccompFilter.Rules(Environment.ProcessId).Select(r => (long)(x64 ? r.X64 : r.Arm64)).ToHashSet();
+            var named = SeccompFilter.Rules(Environment.ProcessId, s_signals).Select(r => (long)(x64 ? r.X64 : r.Arm64)).ToHashSet();
             var let = new List<long>();
             for (long nr = 0; nr < 1024; nr++)
             {
@@ -208,10 +229,12 @@ namespace CsLinux.Tests
         }
 
         /// <summary>An attacker's code in an engine's process reaches no file, no network, no other process and no new system call.</summary>
-        [Fact]
-        public void CodeInTheEngineReachesNothing()
+        [Theory]
+        [InlineData(0)]
+        [InlineData(2)] // with processes for the guest's code (CSLINUX_DIRECT=1), and the signals that takes
+        public void CodeInTheEngineReachesNothing(int direct)
         {
-            if (!Supported) return;
+            if (!Supported || direct > 0 && SeccompFilter.LandlockVersion() < 6) return;
             string victim = Path.Combine(Path.GetTempPath(), $"cslinux-victim-{Guid.NewGuid():N}");
             File.WriteAllText(victim, "secret");
             var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -226,7 +249,7 @@ namespace CsLinux.Tests
                 var (mine, theirs) = EngineProcess.SocketPair();
                 using var launcher = EngineProcess.LauncherFile();
                 SafeFileHandle.CreateAnonymousPipe(out var errors, out var errorsEnd, false, false);
-                using var process = EngineProcess.StartEngine(launcher, theirs, null, null, errorsEnd, out string? settings, hook: typeof(SandboxTests).Assembly.Location);
+                using var process = EngineProcess.StartEngine(launcher, theirs, null, null, errorsEnd, out string? settings, hook: typeof(SandboxTests).Assembly.Location, direct: direct);
                 theirs.Dispose();
                 errorsEnd.Dispose();
                 string answer = new StreamReader(new FileStream(mine, FileAccess.Read)).ReadToEnd();
@@ -347,19 +370,111 @@ namespace CsLinux.Tests
         public void MessagesNoEngineSendsAreRefused()
         {
             if (!Supported) return;
-            using var vm = Boot();
+            // Not started, so its engine answers nothing itself.
+            using var vm = new Machine(new MachineConfig { Sandbox = MachineSandbox.Process });
             var engine = vm.Engine!;
             Assert.Throws<InvalidDataException>(() => engine.Take(9999, []));
             Assert.Throws<InvalidDataException>(() => engine.Take(EngineWire.GuestPacket, new byte[EngineWire.MaxPacket + 1]));
             Assert.Throws<InvalidDataException>(() => engine.Take(EngineWire.GuestFrame, new byte[EngineWire.MaxFrame + 1]));
             Assert.ThrowsAny<Exception>(() => engine.Take(EngineWire.Exit, [255, 255, 255, 255]));
-            // Memory nobody asked for is dropped.
-            engine.Take(EngineWire.SnapshotMemory, new byte[100]);
+            // No request was made: no reply can be to one, and one without a number is none.
+            foreach (uint op in new[] { EngineWire.SnapshotMemory, EngineWire.SnapshotDone, EngineWire.SnapshotFailed, EngineWire.TrimDone })
+            {
+                Assert.Throws<InvalidDataException>(() => engine.Take(op, new byte[7]));
+                Assert.Throws<InvalidDataException>(() => engine.Take(op, new byte[100]));
+                Assert.Throws<InvalidDataException>(() => engine.Take(op, Reply(1)));
+            }
             _ = engine.SnapshotAsync();
-            Assert.Throws<InvalidDataException>(() => engine.Take(EngineWire.SnapshotMemory, new byte[9]));
-            var beyond = new byte[8 + 4096];
-            BitConverter.TryWriteBytes(beyond, vm.SandboxMemoryBytes);
-            Assert.Throws<InvalidDataException>(() => engine.Take(EngineWire.SnapshotMemory, beyond));
+            Assert.Throws<InvalidDataException>(() => engine.Take(EngineWire.SnapshotMemory, Reply(1, new byte[9])));
+            Assert.Throws<InvalidDataException>(() => engine.Take(EngineWire.SnapshotMemory, Piece(1, vm.SandboxMemoryBytes, 0)));
+            Assert.Throws<InvalidDataException>(() => engine.Take(EngineWire.TrimDone, Reply(1, new byte[16])));
+            Assert.Throws<InvalidDataException>(() => engine.Take(EngineWire.SnapshotMemory, Piece(2, 0, 0)));
+        }
+
+        private static byte[] Reply(ulong number, params byte[] rest) => [.. BitConverter.GetBytes(number), .. rest];
+
+        private static byte[] Piece(ulong number, ulong offset, byte fill)
+        {
+            var page = new byte[4096];
+            Array.Fill(page, fill);
+            return Reply(number, [.. BitConverter.GetBytes(offset), .. page]);
+        }
+
+        /// <summary>The engine goes on answering a request whose caller gave up, also after the next was made: none of that is taken for the next one's.</summary>
+        [Fact]
+        public async Task LateRepliesToAnAbandonedRequestAreDropped()
+        {
+            if (!Supported) return;
+            // Not started, so its engine answers nothing itself.
+            using var vm = new Machine(new MachineConfig { Sandbox = MachineSandbox.Process });
+            var engine = vm.Engine!;
+            byte[] done = [.. BitConverter.GetBytes(5UL), 0], failed = [0, 1, (byte)'x'];
+
+            using (var cts = new CancellationTokenSource())
+            {
+                var first = engine.SnapshotAsync(cts.Token);
+                engine.Take(EngineWire.SnapshotMemory, Piece(1, 0, 1));
+                engine.Take(EngineWire.SnapshotMemory, Piece(1, 8192, 1));
+                cts.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+            }
+            // Before the next request, and between the next one's own replies.
+            engine.Take(EngineWire.SnapshotMemory, Piece(1, 12288, 1));
+            var second = engine.SnapshotAsync();
+            engine.Take(EngineWire.SnapshotMemory, Piece(1, 16384, 1));
+            engine.Take(EngineWire.SnapshotMemory, Piece(2, 4096, 2));
+            engine.Take(EngineWire.SnapshotMemory, Piece(1, 20480, 1));
+            engine.Take(EngineWire.SnapshotDone, Reply(1, done));
+            engine.Take(EngineWire.SnapshotFailed, Reply(1, failed));
+            Assert.False(second.IsCompleted);
+            engine.Take(EngineWire.SnapshotMemory, Piece(2, 8192, 2));
+            engine.Take(EngineWire.SnapshotDone, Reply(2, done));
+            // Nor is anything after its end.
+            engine.Take(EngineWire.SnapshotMemory, Piece(2, 12288, 2));
+            var pages = (await second).Pages;
+            Assert.Equal([4096UL, 8192UL], pages.Select(p => p.Offset));
+            Assert.All(pages, p => Assert.Equal(-1, p.Data.AsSpan().IndexOfAnyExcept((byte)2)));
+
+            // A trim given up, then another, then a snapshot.
+            _ = engine.TrimAsync();
+            var trim = engine.TrimAsync();
+            engine.Take(EngineWire.TrimDone, Reply(3, [.. BitConverter.GetBytes(1L), .. BitConverter.GetBytes(1L)]));
+            engine.Take(EngineWire.SnapshotFailed, Reply(3, failed));
+            Assert.False(trim.IsCompleted);
+            engine.Take(EngineWire.TrimDone, Reply(4, [.. BitConverter.GetBytes(7L), .. BitConverter.GetBytes(8L)]));
+            Assert.Equal(new MemoryTrim(7, 8), await trim);
+            var last = engine.SnapshotAsync();
+            engine.Take(EngineWire.TrimDone, Reply(4, new byte[16]));
+            engine.Take(EngineWire.SnapshotFailed, Reply(5, failed));
+            Assert.Equal("x", (await Assert.ThrowsAsync<InvalidOperationException>(() => last)).Message);
+        }
+
+        /// <summary>The same with a running engine: requests given up at every point of their answer, each followed by one that is not.</summary>
+        [Fact]
+        public async Task RequestsAfterAbandonedOnesAreAnswered()
+        {
+            if (!Supported) return;
+            using var vm = Boot();
+            await vm.TrimMemoryAsync();
+            // The engine's own requests: the machine's wait for the guest first, by which time most of the late replies have come.
+            var engine = vm.Engine!;
+            for (int i = 0; i < 40; i++)
+            {
+                using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(i)))
+                {
+                    try
+                    {
+                        if (i % 4 == 3) await engine.TrimAsync(cts.Token);
+                        else await engine.SnapshotAsync(cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                }
+                if (i % 2 == 0) (await engine.SnapshotAsync().WaitAsync(TimeSpan.FromSeconds(30))).Validate();
+                else await engine.TrimAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            Assert.False(vm.Exited);
         }
 
         [Fact]

@@ -46,7 +46,8 @@ internal static unsafe class SeccompFilter
     /// <summary>CLONE_NEWTIME (in the signal's bits), NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET, PTRACE, VFORK, IO.</summary>
     private const ulong CloneNever = 0xff | 0x20000 | 0x2000000 | 0x4000000 | 0x8000000 | 0x10000000 | 0x20000000 | 0x40000000 | 0x2000 | 0x4000 | 0x80000000;
 
-    internal static Rule[] Rules(int pid) =>
+    /// <param name="signals">The engine has processes that run the guest's code (<see cref="Jit.Direct.Zygote"/>).</param>
+    internal static Rule[] Rules(int pid, bool signals = false) =>
     [
         // The most used first: a filter is run from its start at every call.
         new("futex", 202, 98),
@@ -106,10 +107,21 @@ internal static unsafe class SeccompFilter
         // The name of a thread, and of a mapping.
         new("prctl", 157, 167, new Arg(0, Low, 15)),
         new("prctl", 157, 167, new Arg(0, Low, 0x53564d41)),
+        .. signals ? Signals : [],
+    ];
+
+    /// <summary>
+    /// Whether a process is there, SIGKILL and SIGURG, by a descriptor. The filter cannot tell whose it is:
+    /// Landlock can, and lets a signal go to processes under the same rules only (from its version 6).
+    /// </summary>
+    private static Rule[] Signals =>
+    [
+        new("pidfd_open", 434, 434, new Arg(1, Low, 0)),
+        .. new uint[] { 0, 9, 23 }.Select(s => new Rule("pidfd_send_signal", 424, 424, new Arg(1, Low, s), new Arg(2, All, 0), new Arg(3, Low, 0))),
     ];
 
     /// <summary>The filter's program for this architecture.</summary>
-    internal static Insn[] Build(Architecture arch, int pid)
+    internal static Insn[] Build(Architecture arch, int pid, bool signals = false)
     {
         bool x64 = arch == Architecture.X64;
         uint audit = arch switch
@@ -135,7 +147,7 @@ internal static unsafe class SeccompFilter
         }
         Op(JumpEq, 435, 0, 1); // clone3
         Op(Return, RetErrno | ENOSYS);
-        foreach (var r in Rules(pid))
+        foreach (var r in Rules(pid, signals))
         {
             int nr = x64 ? r.X64 : r.Arm64;
             if (nr < 0) continue;
@@ -170,14 +182,14 @@ internal static unsafe class SeccompFilter
 
     /// <summary>Puts every thread of this process under the filter, for good.</summary>
     /// <exception cref="SandboxException">The kernel refused it.</exception>
-    public static void Install()
+    public static void Install(bool signals = false)
     {
         const int PR_SET_DUMPABLE = 4, PR_SET_NO_NEW_PRIVS = 38;
         const uint SECCOMP_SET_MODE_FILTER = 1, TSYNC = 1;
         // Not dumpable: no other process of the user can read the guest's memory through /proc or ptrace.
         if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) throw new SandboxException($"prctl(PR_SET_DUMPABLE) failed (errno {Marshal.GetLastPInvokeError()})");
         if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) throw new SandboxException($"prctl(PR_SET_NO_NEW_PRIVS) failed (errno {Marshal.GetLastPInvokeError()})");
-        var program = Build(RuntimeInformation.ProcessArchitecture, Environment.ProcessId);
+        var program = Build(RuntimeInformation.ProcessArchitecture, Environment.ProcessId, signals);
         long nr = RuntimeInformation.ProcessArchitecture == Architecture.X64 ? 317 : 277;
         fixed (Insn* f = program)
         {
@@ -188,6 +200,23 @@ internal static unsafe class SeccompFilter
             if (r > 0) throw new SandboxException($"seccomp could not bind thread {r} of the engine");
         }
     }
+
+    /// <summary>What this system lacks of the engine process's wall (Linux, Landlock, seccomp filters), asked without making one; null when it has all.</summary>
+    public static string? Missing()
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)) return "it needs Linux on x64 or arm64";
+        const uint SECCOMP_GET_ACTION_AVAIL = 2;
+        if (LandlockVersion() < 1) return "this kernel or container has no Landlock";
+        uint action = RetErrno;
+        long nr = RuntimeInformation.ProcessArchitecture == Architecture.X64 ? 317 : 277;
+        return syscall(nr, SECCOMP_GET_ACTION_AVAIL, 0, (Prog*)&action) == 0 ? null : "this kernel or container has no seccomp filters";
+    }
+
+    /// <summary>The version of the kernel's Landlock, or less than 1: asked with no ruleset, the call answers with it.</summary>
+    public static long LandlockVersion() => landlock_version(444 /* landlock_create_ruleset */, 0, 0, 1);
+
+    [DllImport("libc", EntryPoint = "syscall", SetLastError = true)]
+    private static extern long landlock_version(long nr, nint attributes, nuint size, uint flags);
 
     [DllImport("libc", SetLastError = true)]
     private static extern int prctl(int option, nuint a, nuint b, nuint c, nuint d);

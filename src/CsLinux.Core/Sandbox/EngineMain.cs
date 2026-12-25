@@ -45,7 +45,7 @@ namespace CsLinux.Sandbox
             try
             {
                 var p = fds.Split(',');
-                Run(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]));
+                Run(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]));
                 code = 0;
             }
             catch (Exception e)
@@ -56,17 +56,19 @@ namespace CsLinux.Sandbox
             _exit(code);
         }
 
-        private static void Run(int control, int disks, int memory)
+        private static void Run(int control, int disks, int memory, int direct)
         {
-            var port = new EnginePort(control, disks);
+            var port = new EnginePort(control, disks) { Pump = new MessagePump(control) };
             Machine machine;
-            var reader = new MessageReader(control);
+            var reader = port.Pump.Reader;
             try
             {
                 Preload();
                 SafeFileHandle? file = memory < 0 ? null : new SafeFileHandle(memory, ownsHandle: true);
                 FileStream? stored = file is null ? null : new FileStream(file, FileAccess.Read, 1);
-                SeccompFilter.Install();
+                // The last programs it starts: those that run the guest's code for it.
+                if (direct > 0) Jit.Direct.Zygote.Prepare(direct);
+                SeccompFilter.Install(signals: direct > 0 && Jit.Direct.Zygote.PreparedError == null);
                 // Nothing that came from outside has been read before this line.
                 if (!reader.Next(out uint op, out var body, EngineWire.MaxStart)) return;
                 if (op != EngineWire.Start) throw new InvalidDataException("no start");
@@ -79,7 +81,11 @@ namespace CsLinux.Sandbox
                 return;
             }
             port.Send(EngineWire.Message(EngineWire.Ready, []));
-            while (reader.Next(out uint op, out var body)) Take(machine, port, op, body);
+            port.Pump.Run((op, body) =>
+            {
+                if (!machine.EngineTake(op, body)) Take(machine, port, op, body);
+                return machine.IdleBlocked;
+            });
         }
 
         private static Machine Make(EnginePort port, MessageReader reader, ReadOnlySpan<byte> start, FileStream? stored)
@@ -139,11 +145,8 @@ namespace CsLinux.Sandbox
                 case EngineWire.Run:
                     machine.RunAsync().ContinueWith(t => Ended(machine, port, t), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     break;
-                case EngineWire.Packet: machine.EnginePacket(body.ToArray()); break;
-                case EngineWire.Frame: machine.EngineFrame(body.ToArray()); break;
-                case EngineWire.Input: machine.Input(body); break;
-                case EngineWire.Snapshot: machine.EngineSnapshot(); break;
-                case EngineWire.Trim: machine.EngineTrim(); break;
+                case EngineWire.Snapshot: machine.EngineSnapshot(BinaryPrimitives.ReadUInt64LittleEndian(body)); break;
+                case EngineWire.Trim: machine.EngineTrim(BinaryPrimitives.ReadUInt64LittleEndian(body)); break;
                 case EngineWire.Stats: port.Send(EngineWire.Message(EngineWire.StatsReply, w => WriteStats(w, machine))); break;
                 default: throw new InvalidDataException($"operation {op}");
             }
@@ -243,6 +246,9 @@ namespace CsLinux.Sandbox
     {
         private readonly object _lock = new(), _diskLock = new();
         private byte[] _message = new byte[EngineWire.HeaderBytes + EngineWire.MaxPacket];
+
+        /// <summary>What the machine's process sends; null in a test that has none.</summary>
+        public MessagePump? Pump { get; init; }
 
         /// <summary>Whether the guest has a network device.</summary>
         public bool HasNetwork { get; set; }

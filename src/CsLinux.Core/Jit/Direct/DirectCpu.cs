@@ -29,25 +29,27 @@ namespace CsLinux.Jit.Direct;
 internal sealed unsafe class DirectCpu
 {
     private const ulong CpuPhysBase = 0, CpuPgd = 8, CpuIrq = 16, CpuBudget = 24, CpuICount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;
-    private const uint EvBudget = 0, EvSyscall = 1, EvFault = 2, EvInterrupt = 6;
+    private const uint EvBudget = 0, EvSyscall = 1, EvFault = 2, EvUndefined = 3, EvInterrupt = 6;
     private const ulong ExactBudget = 256, MinSlice = 1_000_000, MaxSlice = 2_000_000;
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128;
     private const int AccRead = 0, AccWrite = 1, AccExec = 2;
 
     // struct mail and struct list (stub.c) and the layout of a mailbox.
-    private const int SlotSize = 65536, ListOff = 4096, OpsOff = ListOff + 64, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32, Slots = 65;
-    private const int MailTurn = 0, MailSeen = 4, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailFailed = 24, MailPid = 28, MailError = 32, MailTpidr = 40;
-    private const int ListNumber = ListOff, ListCount = ListOff + 8, ListAgain = ListOff + 16, ListSpin = ListOff + 24, ListAttest = ListOff + 28, ListHostWaits = ListOff + 32;
+    internal const int SlotSize = 65536, ListOff = 4096, OpsOff = ListOff + 64, AltStackOff = 24576, MaxOps = (AltStackOff - OpsOff) / 32, Slots = 65;
+    internal const int MailTurn = 0, MailStubWaits = 8, MailSig = 12, MailFrame = 16, MailFailed = 24, MailPid = 28, MailError = 32, MailTpidr = 40;
+    internal const int ListNumber = ListOff, ListCount = ListOff + 8, ListAgain = ListOff + 16, ListSpin = ListOff + 24, ListAttest = ListOff + 28, ListHostWaits = ListOff + 32;
     /// <summary>The attest words: one of each slot, a cache line apart.</summary>
-    private const int AttestStride = 64, AttestSize = 8192;
+    internal const int AttestStride = 64;
+    /// <summary>The files' sizes.</summary>
+    internal const int AttestSize = 8192, MailSize = SlotSize * Slots;
     /// <summary>Where the stub has its mailbox, and the addresses it keeps for itself.</summary>
-    private const ulong StubBase = 0x5a5a_0000_0000, StubMail = StubBase + 0x10_0000, StubEnd = StubBase + 0x20_0000;
+    internal const ulong StubBase = 0x5a5a_0000_0000, StubMail = StubBase + 0x10_0000, StubEnd = StubBase + 0x20_0000;
     /// <summary>The addresses no guest page is mapped at (seccomp refuses it): the stub's 4 GiB and the 4 GiB before.</summary>
     private const ulong KeepBase = StubBase - (1UL << 32), KeepSize = 2UL << 32;
     private const int SIGILL = 4, SIGSEGV = 11, SIGKILL = 9, SIGURG = 23, SIGSYS = 31;
 
     // The signal frame's ucontext on arm64: fault_address, x0-x30, sp, pc, pstate, then records.
-    private const int UcFault = 176, UcX = 184, UcSp = 432, UcPc = 440, UcPstate = 448, UcRecords = 464, UcEnd = UcRecords + 4096;
+    internal const int UcFault = 176, UcX = 184, UcSp = 432, UcPc = 440, UcPstate = 448, UcRecords = 464, UcEnd = UcRecords + 4096;
     private const uint FpsimdMagic = 0x46508001, EsrMagic = 0x45535201;
 
     // struct kw_regs.
@@ -68,7 +70,7 @@ internal sealed unsafe class DirectCpu
         /// <summary>Process: its pidfd.</summary>
         public int Slot, Pid, Process;
         public byte* Mail, Attest;
-        /// <summary>The list's number: even while the guest runs, odd while it is stopped.</summary>
+        /// <summary>The list's number: the guest is stopped while the attest word is the same.</summary>
         public int Number;
         public long Seq, LastUse;
         /// <summary>At most this many mappings are in the process.</summary>
@@ -87,16 +89,21 @@ internal sealed unsafe class DirectCpu
     private readonly byte* _base;
     private readonly ulong _size;
     private readonly FuncRef _run, _setPgd, _flushAll, _flushRange;
-    private readonly int _ram, _mailFd, _attestFd;
+    private readonly int _number, _ram, _mailFd, _attestFd;
+    private readonly bool _smp, _ownsRam;
+    /// <summary>With several CPUs: the kernel took another address space since _cur's was last run.</summary>
+    private bool _left;
     private readonly byte* _mail, _attest;
     private readonly Space?[] _spaces = new Space?[Slots];
     /// <summary>The process that was killed in a slot (<see cref="Kill"/>), until it is gone; or -1.</summary>
     private readonly int[] _dying = new int[Slots];
     /// <summary>The last list number used in each slot.</summary>
     private readonly int[] _numbers = new int[Slots];
-    private readonly Starter _zygote;
+    private readonly Zygote _zygote;
     private Space? _cur;
     private long _seq, _useClock;
+    /// <summary>Where the guest's memory begins in the machine's.</summary>
+    private ulong _physBase;
     private ulong _lastFaultPc = ulong.MaxValue, _lastFaultPage;
     private bool _guestFault, _freed;
     private ulong _pendingVa = ulong.MaxValue, _pendingPgd;
@@ -106,6 +113,28 @@ internal sealed unsafe class DirectCpu
     private const int Around = 16;
     /// <summary>How long each side spins for the other before it sleeps: here in microseconds, in the stub in rounds.</summary>
     private const int SpinUs = 20, StubSpin = 5000;
+    /// <summary>What has run guest code lately (see Crowded), in this whole process.</summary>
+    private static DirectCpu[] s_cpus = [];
+    private static readonly Lock s_cpusLock = new();
+    private long _lastRun, _crowdedRuns;
+    private int _look;
+    private bool _crowded;
+
+    /// <summary>
+    /// Whether as many of the guest's CPUs are at work as the host has cores. A side that spins then keeps
+    /// a core from another CPU's side that has work, and all of them wait: four pipelines on four CPUs took
+    /// eight times as long as on one. Looked up now and then, as the guest's CPUs come and go in milliseconds.
+    /// </summary>
+    private bool Crowded(long now)
+    {
+        Volatile.Write(ref _lastRun, now);
+        if ((++_look & 15) != 0) return _crowded;
+        int busy = 0;
+        foreach (var c in Volatile.Read(ref s_cpus))
+            if (now - Volatile.Read(ref c._lastRun) < Stopwatch.Frequency / 5000) busy++;
+        return _crowded = busy >= Environment.ProcessorCount;
+    }
+
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("CSLINUX_DIRECT_TRACE") is not (null or "" or "0");
     private long _runs, _syscalls, _faults, _fills, _pages, _guestFaults, _prefills, _kwemuSteps, _slices, _spawns, _reuses, _switches, _revalidations, _resets, _refaults, _violations, _sleeps, _kicks, _ops, _batches, _inGuest;
     private readonly Dictionary<uint, long> _steps = [];
@@ -113,110 +142,140 @@ internal sealed unsafe class DirectCpu
     private readonly long[] _kindRuns = new long[8], _kindTime = new long[8], _kindOps = new long[8];
     private long _takeTime;
 
+    /// <summary>Why this host cannot run the guest's code in processes, or null (starting the stub may still fail).</summary>
+    public static HostFeatureLack? WhyNot()
+    {
+        if (!OperatingSystem.IsLinux()) return HostFeatureLack.NotImplemented("cs-linux has it on Linux only");
+        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
+            return HostFeatureLack.Unavailable($"needs an arm64 host, as the guest is arm64; this one is {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}");
+        if (Environment.SystemPageSize != 4096) return HostFeatureLack.Unavailable($"needs a kernel with 4 KiB pages; this one's have {Environment.SystemPageSize >> 10} KiB");
+        // What stub.c sets, asked for: the guest's reads of the counter must trap.
+        const int PR_GET_TSC = 25;
+        int tsc;
+        return prctl(PR_GET_TSC, &tsc, 0, 0, 0) == 0 ? null : HostFeatureLack.NeedsSetup("needs Linux 6.12 or later", "boot a newer kernel");
+    }
+
     public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
 
-    /// <summary>Takes the UP kernel's kw_run and TLB hooks, or says on stderr why it cannot and returns null.</summary>
-    public static DirectCpu? Install(Machine machine)
+    /// <summary>
+    /// Takes the UP kernel's kw_run and TLB hooks, or says on stderr why it cannot and returns null. With
+    /// <paramref name="jit"/>, <paramref name="blocks"/> is the block JIT, installed first: it runs what is new
+    /// (see <see cref="OnJit"/>), and everything when null is returned.
+    /// </summary>
+    public static DirectCpu? Install(Machine machine, bool jit, out Block.BlockCpu? blocks) =>
+        Install(machine, machine.Kernel.__indirect_function_table, (uint)Block.BlockCpu.KwRunSlot, 0, null, smp: false, jit, out blocks);
+
+    /// <summary>
+    /// The same for CPU <paramref name="number"/> of the SMP kernel (its hooks name the CPU), in its instance's
+    /// table. Each CPU has processes of its own for the address spaces it runs, as each has a TLB; they
+    /// map the one file of the guest's memory, CPU 0's (<paramref name="first"/>).
+    /// </summary>
+    /// <remarks><paramref name="shared"/>: the CPUs have a block JIT each too (<see cref="OnJit"/>), <paramref name="blocks"/>; null: they do not.</remarks>
+    public static DirectCpu? InstallSmp(Machine machine, Table table, uint slot, int number, DirectCpu? first, Block.SharedCode? shared, out Block.BlockCpu? blocks) =>
+        Install(machine, table, slot, number, first, smp: true, jit: shared != null, out blocks, shared);
+
+    private static DirectCpu? Install(Machine machine, Table table, uint slot, int number, DirectCpu? first, bool smp, bool jit, out Block.BlockCpu? blocks, Block.SharedCode? shared = null)
     {
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64 || Environment.SystemPageSize != 4096)
+        blocks = null;
+        if ((Zygote.Prepared ? Zygote.PreparedError : WhyNot()?.ToString()) is { } why)
         {
-            Console.Error.WriteLine("cslinux: CSLINUX_DIRECT needs an arm64 Linux host with 4 KiB pages; the guest's code runs as without it");
+            Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {why}; the guest's code runs as without it");
             return null;
         }
-        var table = machine.Kernel.__indirect_function_table;
-        uint slot = (uint)Block.BlockCpu.KwRunSlot;
         FuncRef Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : throw new InvalidOperationException($"the kernel's table has no {name} at slot {s}");
         try
         {
-            var cpu = new DirectCpu(machine, Slot(slot, "kw_run"), Slot(slot + 1, "kw_set_pgd"), Slot(slot + 2, "kw_flush_tlb_all"), Slot(slot + 3, "kw_flush_tlb_range"));
-            table.Set(slot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, cpu, cpu._run.TypeId, "direct.kw_run"));
-            table.Set(slot + 2, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, cpu._flushAll.TypeId, "direct.kw_flush_tlb_all"));
+            var kwemu = Slot(slot, "kw_run");
+            if (jit) blocks = Block.BlockCpu.Install(machine, table, (int)slot, shared);
+            string by = blocks != null ? "bbjit." : "";
+            var cpu = new DirectCpu(machine, number, smp, first, kwemu, Slot(slot + 1, by + "kw_set_pgd"), Slot(slot + 2, by + "kw_flush_tlb_all"), Slot(slot + 3, by + "kw_flush_tlb_range"));
+            if (blocks != null)
+            {
+                cpu._jit = Slot(slot, "bbjit.kw_run");
+                cpu._blocks = blocks;
+                if (first != null) cpu._jitTimes = first._jitTimes;
+                if (smp) cpu._codePages = first?._codePages ?? new CodePages(shared!, machine.Memory.Size);
+                cpu._codePages?.Add(cpu);
+                blocks.ShareWithProcesses(cpu._codePages);
+            }
+            table.Set(slot, new FuncRef((nint)(cpu._codePages != null ? (delegate*<object, long, long, int>)&RunEntryShared : &RunEntry), cpu, cpu._run.TypeId, "direct.kw_run"));
+            if (smp)
+            {
+                table.Set(slot + 1, new FuncRef((nint)(delegate*<object, long, long, void>)&SetPgdEntrySmp, cpu, cpu._setPgd.TypeId, "direct.kw_set_pgd"));
+                table.Set(slot + 2, new FuncRef((nint)(delegate*<object, long, void>)&FlushAllEntrySmp, cpu, cpu._flushAll.TypeId, "direct.kw_flush_tlb_all"));
+            }
+            else table.Set(slot + 2, new FuncRef((nint)(delegate*<object, void>)&FlushAllEntry, cpu, cpu._flushAll.TypeId, "direct.kw_flush_tlb_all"));
             table.Set(slot + 3, new FuncRef((nint)(delegate*<object, long, long, long, void>)&FlushRangeEntry, cpu, cpu._flushRange.TypeId, "direct.kw_flush_tlb_range"));
+            lock (s_cpusLock) s_cpus = [.. s_cpus, cpu];
             return cpu;
         }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        // (Not for a later CPU: kwemu alone there would not see the code that the others' processors changed.)
+        catch (Exception e) when (number == 0 && e is (InvalidOperationException or System.ComponentModel.Win32Exception))
         {
             Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {e.Message}; the guest's code runs as without it");
             return null;
         }
     }
 
-    private DirectCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange)
+    private DirectCpu(Machine machine, int number, bool smp, DirectCpu? first, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange)
     {
         _machine = machine;
+        _ended = () => machine.Exited;
+        (_number, _smp, _ownsRam) = (number, smp, first == null);
         _base = machine.Memory.Base;
         _size = machine.Memory.Size;
         (_run, _setPgd, _flushAll, _flushRange) = (run, setPgd, flushAll, flushRange);
         Array.Fill(_dying, -1);
-        // Not close-on-exec: the zygote takes them.
-        _ram = memfd_create("cslinux-ram", 0);
-        _mailFd = memfd_create("cslinux-mail", 0);
-        _attestFd = memfd_create("cslinux-attest", 0);
-        if (_ram < 0 || _mailFd < 0 || _attestFd < 0 || ftruncate(_ram, (nint)_size) != 0 || ftruncate(_mailFd, SlotSize * Slots) != 0 || ftruncate(_attestFd, AttestSize) != 0) throw Failed("memfd");
-        _mail = (byte*)mmap(null, SlotSize * Slots, PROT_READ | PROT_WRITE, MAP_SHARED, _mailFd, 0);
+        _zygote = Zygote.Take(first?._ram ?? -1);
+        (_ram, _mailFd, _attestFd) = (_zygote.Ram, _zygote.Mail, _zygote.Attest);
+        if (_ownsRam && ftruncate(_ram, (nint)_size) != 0) throw Failed("memfd");
+        _mail = (byte*)mmap(null, MailSize, PROT_READ | PROT_WRITE, MAP_SHARED, _mailFd, 0);
         _attest = (byte*)mmap(null, AttestSize, PROT_READ, MAP_SHARED, _attestFd, 0);
         if (_mail == (byte*)-1 || _attest == (byte*)-1) throw Failed("mmap");
-        // The zygote is killed when the thread that started it ends (PR_SET_PDEATHSIG): this one waits for it.
-        _zygote = new Starter(_ram, _mailFd, _attestFd);
-        new Thread(_zygote.Run, 1 << 20) { IsBackground = true, Name = "direct-zygote" }.Start();
-        _zygote.Started.Wait();
-        if (_zygote.Error is { } error) throw new InvalidOperationException($"cannot start the stub ({error.Message})", error);
         if (!WaitTurn(_mail)) throw new InvalidOperationException("the stub did not start");
     }
 
     private static InvalidOperationException Failed(string what) => new($"{what}: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
 
-    /// <summary>Starts the zygote and waits for its end, on a thread that does not hold the machine.</summary>
-    private sealed class Starter(int ram, int mail, int attest)
-    {
-        public readonly ManualResetEventSlim Started = new();
-        public Exception? Error;
-        public Process? Process;
-
-        public void Run()
-        {
-            int exe = -1;
-            try
-            {
-                using var elf = typeof(DirectCpu).Assembly.GetManifestResourceStream("CsLinux.direct-stub") ?? throw new InvalidOperationException("no stub in this build");
-                byte[] bytes = new byte[elf.Length];
-                elf.ReadExactly(bytes);
-                exe = memfd_create("cslinux-guest", 0);
-                fixed (byte* p = bytes)
-                    if (exe < 0 || write(exe, p, (nuint)bytes.Length) != bytes.Length || fchmod(exe, 0x1ed) != 0) throw Failed("memfd");
-                Process = Process.Start(new ProcessStartInfo($"/proc/self/fd/{exe}", [ram.ToString(), mail.ToString(), attest.ToString()]) { UseShellExecute = false })!;
-            }
-            catch (Exception e)
-            {
-                Error = e;
-            }
-            finally
-            {
-                if (exe >= 0) close(exe);
-                Started.Set();
-            }
-            Process?.WaitForExit();
-        }
-    }
-
     /// <summary>
-    /// Puts the guest's memory in the memfd: called once, when the machine's memory has what it
-    /// starts with and before its kernel runs.
+    /// Puts the memfd in the place of the guest's memory: called once, before anything but the kernel's
+    /// image is in it. Its first <paramref name="used"/> bytes are kept, the rest is zeros.
     /// </summary>
-    public void TakeMemory()
+    public void TakeMemory(ulong used)
     {
         const ulong Chunk = 65536;
-        byte* view = (byte*)mmap(null, (nuint)_size, PROT_READ | PROT_WRITE, MAP_SHARED, _ram, 0);
+        byte* view = used == 0 ? null : (byte*)mmap(null, (nuint)used, PROT_READ | PROT_WRITE, MAP_SHARED, _ram, 0);
         if (view == (byte*)-1) throw Failed("mmap");
-        for (ulong a = 0; a < _size; a += Chunk)
+        for (ulong a = 0; a < used; a += Chunk)
         {
-            var from = new ReadOnlySpan<byte>(_base + a, (int)Math.Min(Chunk, _size - a));
+            var from = new ReadOnlySpan<byte>(_base + a, (int)Math.Min(Chunk, used - a));
             if (from.ContainsAnyExcept((byte)0)) from.CopyTo(new Span<byte>(view + a, from.Length));
         }
-        munmap(view, (nuint)_size);
+        if (used != 0) munmap(view, (nuint)used);
         if (mmap(_base, (nuint)_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, _ram, 0) != _base) throw Failed("mmap");
         // MADV_DONTNEED does not zero a shared mapping: the runtime must write large zero fills.
         SetFromImage(_machine.Memory, true);
+    }
+
+    /// <summary>
+    /// Copies [at, at + length) of a file to the guest's memory at <paramref name="offset"/>; false when it cannot
+    /// (the caller then writes the memory). Written to the memfd, it takes no fault for each page, and half the time.
+    /// </summary>
+    public bool Load(int file, long at, ulong offset, ulong length)
+    {
+        long skip = at & 4095;
+        nuint size = (nuint)length + (nuint)skip;
+        byte* from = (byte*)mmap(null, size, PROT_READ, MAP_PRIVATE, file, (nint)(at - skip));
+        if (from == (byte*)-1) return false;
+        bool done = lseek(_ram, (nint)offset, 0) == (nint)offset;
+        for (ulong n = 0; done && n < length;)
+        {
+            nint wrote = write(_ram, from + skip + n, (nuint)(length - n));
+            if (wrote <= 0) done = false;
+            else n += (ulong)wrote;
+        }
+        munmap(from, size);
+        return done;
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_FromImage")]
@@ -226,16 +285,18 @@ internal sealed unsafe class DirectCpu
     public void Discarded(ulong addr, ulong length)
     {
         ulong start = (addr + 4095) & ~4095UL, end = Math.Min(addr + length, _size) & ~4095UL;
-        if (end > start) fallocate(_ram, 1 | 2 /* FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE */, (nint)start, (nint)(end - start));
+        // (As fallocate's FALLOC_FL_PUNCH_HOLE, which an engine's process may not call.)
+        if (end > start) madvise(_base + start, (nuint)(end - start), 9 /* MADV_REMOVE */);
     }
 
     public void Free()
     {
         if (_freed) return;
         _freed = true;
+        lock (s_cpusLock) s_cpus = [.. s_cpus.Where(c => c != this)];
         if (s_trace)
         {
-            Console.Error.WriteLine($"direct: runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} violations {_violations} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
+            Console.Error.WriteLine($"direct: {(_smp ? $"cpu {_number} " : "")}runs {_runs} syscalls {_syscalls} faults {_faults} (guest's {_guestFaults}) fills {_fills} pages {_pages} prefills {_prefills} refaults {_refaults} kwemu-steps {_kwemuSteps} slices {_slices} kicks {_kicks} sleeps {_sleeps} crowded {_crowdedRuns} violations {_violations} spawns {_spawns} reuses {_reuses} switches {_switches} revalidations {_revalidations} resets {_resets} ops {_ops} batches {_batches} jit-runs {_jitRuns} {Stopwatch.GetElapsedTime(0, _jitTime).TotalSeconds:F2} s moved {_moved} refused {_refused} stale-looks {_staleLooks} back {_back} in guest {Stopwatch.GetElapsedTime(0, _inGuest).TotalSeconds:F2} s");
             Console.Error.WriteLine($"direct:   finding address spaces {Stopwatch.GetElapsedTime(0, _takeTime).TotalMilliseconds:F0} ms");
             for (int k = 0; k < 8; k++)
                 if (_kindRuns[k] != 0) Console.Error.WriteLine($"direct:   {((k & 1) != 0 ? "asleep" : "awake"),-6} {((k & 2) != 0 ? "maps" : "no maps"),-7} to {((k & 4) != 0 ? "a fault" : "a call"),-7} {_kindRuns[k]} runs, {_kindOps[k]} ops, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMilliseconds:F0} ms, {Stopwatch.GetElapsedTime(0, _kindTime[k]).TotalMicroseconds / _kindRuns[k]:F1} us each");
@@ -248,17 +309,35 @@ internal sealed unsafe class DirectCpu
                 close(s.Process);
             }
         foreach (int process in _dying) if (process >= 0) close(process);
-        try { _zygote.Process?.Kill(); } catch (InvalidOperationException) { }
-        munmap(_mail, SlotSize * Slots);
+        _zygote.Kill();
+        munmap(_mail, MailSize);
         munmap(_attest, AttestSize);
         close(_mailFd);
         close(_attestFd);
-        close(_ram);
+        if (_ownsRam) close(_ram);
+        if (_ownsRam) _codePages?.Dispose();
     }
 
     // ---- the kernel's hooks ---------------------------------------------------------
 
     private static int RunEntry(object self, long cpu, long regs) => (int)Unsafe.As<DirectCpu>(self).Run((ulong)cpu, (ulong)regs);
+
+    /// <summary>With <see cref="_codePages"/>: another CPU may look at this one's spaces while it does not run.</summary>
+    private static int RunEntryShared(object self, long cpu, long regs)
+    {
+        var c = Unsafe.As<DirectCpu>(self);
+        c.Enter();
+        try
+        {
+            if (c._stale)
+            {
+                Volatile.Write(ref c._stale, false);
+                c.DropStale();
+            }
+            return (int)c.Run((ulong)cpu, (ulong)regs);
+        }
+        finally { c.Leave(); }
+    }
 
     private static void FlushAllEntry(object self)
     {
@@ -268,20 +347,248 @@ internal sealed unsafe class DirectCpu
         c._lastFaultPc = ulong.MaxValue;
     }
 
+    private static void SetPgdEntrySmp(object self, long cpu, long pgd)
+    {
+        var c = Unsafe.As<DirectCpu>(self);
+        ((delegate*<object, long, long, void>)c._setPgd.Fn)(c._setPgd.Instance, cpu, pgd);
+        // From here to its return, this CPU is not told of the other CPUs' flushes of the address space it leaves.
+        if (c._cur is { } sp && sp.Pgd != (ulong)pgd) c._left = true;
+    }
+
+    private static void FlushAllEntrySmp(object self, long cpu)
+    {
+        var c = Unsafe.As<DirectCpu>(self);
+        ((delegate*<object, long, void>)c._flushAll.Fn)(c._flushAll.Instance, cpu);
+        c._seq++;
+        c._lastFaultPc = ulong.MaxValue;
+    }
+
     private static void FlushRangeEntry(object self, long cpu, long start, long end)
     {
         var c = Unsafe.As<DirectCpu>(self);
         ((delegate*<object, long, long, long, void>)c._flushRange.Fn)(c._flushRange.Instance, cpu, start, end);
-        c.FlushRange((ulong)start, (ulong)end);
+        if (c._codePages == null) c.FlushRange((ulong)start, (ulong)end);
+        else
+        {
+            c.Enter();
+            try { c.FlushRange((ulong)start, (ulong)end); }
+            finally { c.Leave(); }
+        }
     }
 
-    private uint Kwemu(ulong cpu, ulong regs) => (uint)((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+    /// <summary>
+    /// The last few instructions of a budget, on kwemu: false before an IC IVAU, which is to run in the
+    /// process (kwemu's would not reach the host's instruction caches).
+    /// </summary>
+    private bool Exact(ulong cpu, ulong regs, ref ulong left, out uint ev)
+    {
+        FlushKwemu(cpu);
+        for (; left > 0; left--)
+        {
+            ev = 0;
+            if (Block.A64.IsIcIvau(Word(cpu, Le64(regs + RegsPc)))) return false;
+            Put64(cpu + CpuBudget, 1);
+            ev = (uint)((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+            if (ev != EvBudget)
+            {
+                Put64(cpu + CpuBudget, left - 1 + Le64(cpu + CpuBudget));
+                return true;
+            }
+        }
+        ev = Event(cpu, EvBudget, 0);
+        return true;
+    }
+
+    private uint Kwemu(ulong cpu, ulong regs)
+    {
+        FlushKwemu(cpu);
+        return (uint)((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+    }
+
+    private void FlushKwemu(ulong cpu)
+    {
+        // With several CPUs, code another CPU changed (its IC IVAU ran in the processor, which kwemu
+        // does not see) may be in kwemu's decoded blocks: a flush has it check them before they run.
+        if (_smp) ((delegate*<object, long, void>)_flushAll.Fn)(_flushAll.Instance, (long)cpu);
+    }
 
     // ---- memory ------------------------------------------------------------------
 
     private ulong Le64(ulong a) => *(ulong*)(_base + a);
     private void Put64(ulong a, ulong v) => *(ulong*)(_base + a) = v;
     private void Put32(ulong a, uint v) => *(uint*)(_base + a) = v;
+
+    // ---- new address spaces: the block JIT --------------------------------------------
+
+    /// <summary>
+    /// How long a new address space may run on the block JIT, in microseconds. A process costs its start
+    /// and a hand-over for each page the program touches first; a small program is over by then.
+    /// </summary>
+    private const int JitUs = 2000;
+    /// <summary>
+    /// What a hand-over for a system call and for a fault costs a process, in nanoseconds: each such event
+    /// on the JIT adds that much to the time the address space may stay, up to MostUs in all. One that
+    /// mostly asks the kernel (a shell that starts programs) has nothing to gain from a process, and one
+    /// long run (a pause of the host's) does not send it there. With no core to spare (Crowded) both sides of a
+    /// hand-over sleep and are woken, which costs far more, whatever it is for.
+    /// </summary>
+    private const int SyscallNs = 4000, FaultNs = 40_000, CrowdedNs = 80_000, MostUs = 10_000;
+
+    /// <summary>The block JIT's kw_run, or null: then all runs in processes.</summary>
+    private FuncRef? _jit;
+    private Block.BlockCpu? _blocks;
+    /// <summary>With the JIT on several CPUs: what keeps its code apart from the pages the processes write.</summary>
+    private CodePages? _codePages;
+    /// <summary>All CPUs' (an address space is on the JIT or in processes on all of them).</summary>
+    private JitTimes _jitTimes = new();
+    private ulong _timePgd = ulong.MaxValue;
+    private JitTime? _time;
+    private readonly Func<bool> _ended;
+
+    private JitTime TimeOf(ulong pgd)
+    {
+        if (_timePgd != pgd) (_timePgd, _time) = (pgd, _jitTimes.Of(pgd, JitUs * 1000));
+        return _time!;
+    }
+
+    /// <summary>
+    /// With no core to spare, a program in a process that makes a system call after <paramref name="ns"/>, the
+    /// hand-over included: one that mostly asks the kernel goes back to the JIT once that would have
+    /// saved it MostUs. Its balance counts down from 0 for that.
+    /// </summary>
+    private void TowardsJit(JitTime time, long ns)
+    {
+        long had = Volatile.Read(ref time.Left);
+        if (had > 0 || had is JitTime.ForGood or JitTime.Undecided) return;
+        long now = Math.Min(had - CrowdedNs + ns, 0);
+        if (now > -MostUs * 1000) Interlocked.CompareExchange(ref time.Left, now, had);
+        else if (time.ToJit(MostUs * 1000)) _back++;
+    }
+
+    // ---- pages that a process kept --------------------------------------------------
+
+    // With CodePages: whoever looks at the spaces has it, most often this CPU (Run); another one only tries.
+    private int _held;
+    /// <summary>Another CPU found this one's spaces in use: they are to be looked at (<see cref="DropStale"/>).</summary>
+    private bool _stale;
+
+    private bool TryEnter() => Interlocked.CompareExchange(ref _held, 1, 0) == 0;
+
+    private void Enter()
+    {
+        while (!TryEnter()) Thread.SpinWait(20);
+    }
+
+    private void Leave() => Volatile.Write(ref _held, 0);
+
+    /// <summary>
+    /// The JIT was refused a page that some process has for writing. Most often no program has it so any more: a
+    /// process keeps what it had mapped until it runs again, also when its program is over and the page holds
+    /// another one's code by now. So all CPUs' processes give up what the guest's tables no longer say.
+    /// </summary>
+    private void DropAllStale()
+    {
+        if (!_codePages!.StaleDue()) return;
+        foreach (var c in _codePages.Cpus)
+        {
+            if (c == this) DropStale();
+            else if (c.TryEnter())
+            {
+                try { c.DropStale(); }
+                finally { c.Leave(); }
+            }
+            else Volatile.Write(ref c._stale, true);
+        }
+    }
+
+    private void DropStale()
+    {
+        _staleLooks++;
+        foreach (var sp in _spaces)
+            if (sp != null) Revalidate(sp, dropOnly: true);
+    }
+
+    /// <summary>A process ran last, not the JIT (one CPU).</summary>
+    private bool _inProcess;
+    private long _jitRuns, _jitTime, _moved, _refused, _staleLooks, _back, _undefined;
+
+    /// <summary>For tests: runs on the JIT, and address spaces that went on in a process.</summary>
+    internal (long Runs, long Moved) JitUse => (_jitRuns, _moved);
+
+    /// <summary>Runs the guest's code on the JIT if its address space is new; false if it is to run in a process.</summary>
+    private bool OnJit(ulong cpu, ulong regs, out uint ev)
+    {
+        ev = 0;
+        var time = TimeOf(Le64(cpu + CpuPgd));
+        if (!time.EnterJit())
+        {
+            _inProcess = true;
+            return false;
+        }
+        try { return OnJit(time, cpu, regs, out ev); }
+        finally { time.LeaveJit(); }
+    }
+
+    private bool OnJit(JitTime time, ulong cpu, ulong regs, out uint ev)
+    {
+        long had = Volatile.Read(ref time.Left);
+        // The JIT did not see what code the guest changed in a process: after a flush it compares before it runs any.
+        // (Several CPUs: CodePages.)
+        if (_inProcess && _codePages == null) ((delegate*<object, void>)_flushAll.Fn)(_flushAll.Instance);
+        _inProcess = false;
+        _pendingVa = ulong.MaxValue;
+        _jitRuns++;
+        long start = Stopwatch.GetTimestamp();
+        Volatile.Write(ref _lastRun, start);
+        ev = (uint)((delegate*<object, long, long, int>)_jit!.Fn)(_jit.Instance, (long)cpu, (long)regs);
+        long end = Stopwatch.GetTimestamp(), took = end - start;
+        _jitTime += took;
+        bool crowded = Crowded(end);
+        bool refused = _blocks!.Refused;
+        _blocks.Refused = false;
+        // An instruction the emulators do not have may be one the processor has (they tell the guest of
+        // fewer features than most hosts have): the processor says what is undefined, here as in a
+        // process, or a program that had found such an instruction to work in a process would lose it
+        // on the JIT. The address space stays in processes, where kwemu raises what the processor refuses.
+        bool undefined = ev == EvUndefined;
+        if (undefined)
+        {
+            _undefined++;
+            if (Le64(cpu + CpuBudget) == 0) ev = Event(cpu, EvBudget, 0);
+        }
+        // Before an IC IVAU, and at such an instruction, it goes on in a process at once.
+        bool goOn = (refused && ev == EvBudget || undefined) && Le64(cpu + CpuBudget) != 0;
+        if (refused || undefined)
+        {
+            Volatile.Write(ref time.Left, JitTime.ForGood);
+            if (refused && !goOn && _codePages != null)
+            {
+                _refused++;
+                DropAllStale();
+            }
+        }
+        else if (had <= 0) { } // Another CPU moved it just now.
+        else if (ev == EvSyscall && Exits(regs)) Interlocked.CompareExchange(ref time.Left, JitUs * 1000, had);
+        else
+        {
+            long events = crowded ? CrowdedNs : ev == EvFault ? FaultNs : SyscallNs;
+            // (Unless another CPU changed it meanwhile, most of all to 0.)
+            Interlocked.CompareExchange(ref time.Left, Math.Clamp(had + events - (long)(took * (1_000_000_000.0 / Stopwatch.Frequency)), 0, MostUs * 1000), had);
+        }
+        if (Volatile.Read(ref time.Left) <= 0)
+        {
+            // Code it wrote here may be made known by an IC IVAU in a process, which the JITs do not see.
+            _moved++;
+            _codePages?.Recheck();
+        }
+        return !goOn;
+    }
+
+    /// <summary>
+    /// The system call is exit_group: the page table's address is another program's before long, which
+    /// starts on the JIT again. (One that a signal ends leaves its time to the next: that only costs speed.)
+    /// </summary>
+    private bool Exits(ulong regs) => Le64(regs + 8 * 8) == 94;
 
     // ---- the run loop --------------------------------------------------------------
 
@@ -290,13 +597,31 @@ internal sealed unsafe class DirectCpu
     {
         if (cpu > _size - 64 || regs > _size - (RegsV + 512) || (regs & 15) != 0)
             throw new InvalidOperationException($"direct: struct kw_cpu at {cpu:x} or kw_regs at {regs:x} is outside the memory");
+        _physBase = Le64(cpu + CpuPhysBase);
         ulong left = Le64(cpu + CpuBudget);
         if (left == 0) return Event(cpu, EvBudget, 0);
         ulong irqAt = Le64(cpu + CpuIrq);
         int zero = 0;
         int* irq = irqAt == 0 || irqAt > _size - 4 || (irqAt & 3) != 0 ? &zero : (int*)(_base + irqAt);
         if (Volatile.Read(ref *irq) != 0) return Event(cpu, EvInterrupt, left);
-        if (left < ExactBudget) return Kwemu(cpu, regs);
+        if (_jit == null) return RunInProcess(cpu, regs, irq, left);
+        while (true)
+        {
+            if (OnJit(cpu, regs, out uint ev)) return ev;
+            var time = TimeOf(Le64(cpu + CpuPgd));
+            if (time.EnterProcess(_ended))
+            {
+                try { return RunInProcess(cpu, regs, irq, Le64(cpu + CpuBudget)); }
+                finally { time.LeaveProcess(); }
+            }
+            if (_machine.Exited) throw StackDropped.Instance;
+        }
+    }
+
+    private uint RunInProcess(ulong cpu, ulong regs, int* irq, ulong left)
+    {
+        uint ev;
+        if (left < ExactBudget && Exact(cpu, regs, ref left, out ev)) return ev;
         _runs++;
         long taking = s_trace ? Stopwatch.GetTimestamp() : 0;
         var sp = TakeSpace(cpu);
@@ -320,7 +645,12 @@ internal sealed unsafe class DirectCpu
             ulong slice = Math.Min(Math.Max(left, MinSlice), MaxSlice);
             int kind = (Volatile.Read(ref *(int*)(sp.Mail + MailStubWaits)) != 0 ? 1 : 0) | (sp.Ops.Count != 0 ? 2 : 0), listed = sp.Ops.Count;
             long t0 = Stopwatch.GetTimestamp();
+            // The process reads this when it stops next.
+            bool crowded = Crowded(t0);
+            if (crowded) _crowdedRuns++;
+            *(int*)(sp.Mail + ListSpin) = crowded ? 0 : StubSpin;
             bool sane = Go(sp, irq, slice);
+            Volatile.Write(ref _lastRun, Stopwatch.GetTimestamp());
             long took = Stopwatch.GetTimestamp() - t0;
             _inGuest += took;
             int sig = *(int*)(sp.Mail + MailSig);
@@ -361,6 +691,11 @@ internal sealed unsafe class DirectCpu
                 _syscalls++;
                 _lastFaultPc = ulong.MaxValue;
                 TakeRegs(sp, g);
+                if (_jit != null)
+                {
+                    if (Exits(regs)) TimeOf(sp.Pgd).ToJit(JitUs * 1000);
+                    else if (crowded) TowardsJit(TimeOf(sp.Pgd), (long)ns);
+                }
                 return Event(cpu, EvSyscall, left);
             }
             ulong esr = 0, far = Block.A64.Untag(*(ulong*)(uc + UcFault));
@@ -395,7 +730,7 @@ internal sealed unsafe class DirectCpu
             if (s_trace && Word(cpu, pc) is var insn) _steps[insn] = _steps.GetValueOrDefault(insn) + 1;
             ulong steps = Math.Min((ulong)ExclusiveSteps(cpu, regs), left);
             Put64(cpu + CpuBudget, steps);
-            uint ev = Kwemu(cpu, regs);
+            ev = Kwemu(cpu, regs);
             ulong retired = steps - Le64(cpu + CpuBudget);
             left -= Math.Min(retired, left);
             if (ev != EvBudget || retired != steps)
@@ -506,7 +841,8 @@ internal sealed unsafe class DirectCpu
                 *(ulong*)(m + ListCount) = (ulong)n;
                 *(int*)(m + ListAgain) = more ? 1 : 0;
                 if (more) _batches++;
-                if (!Resume(sp) || !Wait(sp, irq, more ? MoreSlice : slice)) return false;
+                Resume(sp);
+                if (!Wait(sp, irq, more ? MoreSlice : slice)) return false;
                 failed = *(int*)(m + MailFailed) != 0;
                 if (!more) break;
             } while (!failed);
@@ -525,26 +861,8 @@ internal sealed unsafe class DirectCpu
     /// <summary>The time for a list that another follows: it only makes and drops mappings.</summary>
     private const ulong MoreSlice = 1_000_000_000;
 
-    /// <summary>Ends the stop of sp: its process does what the list says and the guest goes on. False when it does not answer.</summary>
-    private static bool Resume(Space sp)
-    {
-        byte* m = sp.Mail;
-        // The process must have seen that DirectCpu saw the stop before the number changes again.
-        for (long start = 0, i = 1; Volatile.Read(ref *(int*)(m + MailSeen)) != sp.Number; i++)
-        {
-            Thread.SpinWait(1);
-            if ((i & 1023) != 0) continue;
-            long now = Stopwatch.GetTimestamp();
-            if (start == 0) start = now;
-            else if (now - start > Stopwatch.Frequency) return false;
-            Thread.Yield();
-        }
-        SetNumber(sp);
-        return true;
-    }
-
-    /// <summary>The list's next number, and the process woken if it waits for that.</summary>
-    private static void SetNumber(Space sp)
+    /// <summary>Ends the stop of sp, with the list's next number: its process does what the list says and the guest goes on.</summary>
+    private static void Resume(Space sp)
     {
         byte* m = sp.Mail;
         Volatile.Write(ref *(int*)(m + ListNumber), ++sp.Number);
@@ -553,24 +871,18 @@ internal sealed unsafe class DirectCpu
     }
 
     /// <summary>
-    /// Waits for sp's process to stop (its attest word gets the list's number), and tells it that the
-    /// stop was seen. False when it is gone, or does not stop when it is told to.
+    /// Waits for sp's process to stop: its attest word gets the list's number. False when it is gone,
+    /// or does not stop when it is told to.
     /// </summary>
     private bool Wait(Space sp, int* irq, ulong slice)
     {
-        if (!WaitStop(sp, irq, slice)) return false;
-        SetNumber(sp);
-        return true;
-    }
-
-    private bool WaitStop(Space sp, int* irq, ulong slice)
-    {
         byte* m = sp.Mail;
         ref int attest = ref *(int*)sp.Attest;
-        long start = Stopwatch.GetTimestamp(), spin = start + SpinUs * Stopwatch.Frequency / 1_000_000;
+        long start = Stopwatch.GetTimestamp(), spin = _crowded ? start : start + SpinUs * Stopwatch.Frequency / 1_000_000;
         for (int i = 1; ; i++)
         {
             if (Volatile.Read(ref attest) == sp.Number) return true;
+            if (Volatile.Read(ref *irq) != 0) break;
             Thread.SpinWait(1);
             if ((i & 15) == 0 && Stopwatch.GetTimestamp() >= spin) break;
         }
@@ -579,6 +891,12 @@ internal sealed unsafe class DirectCpu
         var ts = new Timespec { Nsec = 50_000 };
         bool dead = false;
         long kicked = 0;
+        if (Volatile.Read(ref *irq) != 0)
+        {
+            _kicks++;
+            kicked = Stopwatch.GetTimestamp();
+            dead = !Signal(sp.Process, SIGURG);
+        }
         while (true)
         {
             Volatile.Write(ref *(int*)(m + ListHostWaits), 1);
@@ -619,8 +937,9 @@ internal sealed unsafe class DirectCpu
     {
         ulong pgd = Le64(cpu + CpuPgd);
         var c = _cur;
-        if (c == null || c.Pgd != pgd)
+        if (c == null || c.Pgd != pgd || _left)
         {
+            _left = false;
             _switches++;
             _lastFaultPc = ulong.MaxValue;
             c = null;
@@ -630,6 +949,13 @@ internal sealed unsafe class DirectCpu
                 if (_spaces[i] is not { } s) continue;
                 if (s.Pgd == pgd) c = s;
                 if (oldest == 0 || s.LastUse < _spaces[oldest]!.LastUse) oldest = i;
+            }
+            if (_smp && c != null)
+            {
+                // Another CPU flushes only the CPUs that run the address space: what this one kept of it may be
+                // older. The kernel has this CPU among them by now, so what changes after this look is flushed here.
+                Interlocked.MemoryBarrier();
+                Revalidate(c);
             }
             c ??= Spawn(pgd);
             if (c == null)
@@ -644,7 +970,7 @@ internal sealed unsafe class DirectCpu
             c.LastUse = ++_useClock;
             _cur = c;
         }
-        if (c.Seq != _seq) Revalidate(cpu, c);
+        if (c.Seq != _seq) Revalidate(c);
         return c;
     }
 
@@ -657,7 +983,7 @@ internal sealed unsafe class DirectCpu
         byte* m = _mail + slot * (long)SlotSize;
         new Span<byte>(m, OpsOff).Clear();
         // Never a number the slot's last process may have attested.
-        *(int*)(m + ListNumber) = _numbers[slot] = (_numbers[slot] | 1) + 1;
+        *(int*)(m + ListNumber) = ++_numbers[slot];
         *(int*)(m + ListAttest) = slot * AttestStride;
         *(int*)(m + ListSpin) = StubSpin;
         *(int*)(_mail + MailSig) = slot;
@@ -705,7 +1031,8 @@ internal sealed unsafe class DirectCpu
     private void Kill(Space sp)
     {
         Signal(sp.Process, SIGKILL);
-        // The slot is free once the process is gone: until then it may write its mailbox.
+        // The slot is free once the process is gone: until then it may write its mailbox (and the pages it
+        // had for writing, which stay counted as such: CodePages).
         _spaces[sp.Slot] = null;
         _numbers[sp.Slot] = sp.Number;
         _dying[sp.Slot] = sp.Process;
@@ -718,6 +1045,10 @@ internal sealed unsafe class DirectCpu
     private void Reset(Space sp)
     {
         _resets++;
+        if (_codePages != null)
+            foreach (var entries in sp.Regions.Values)
+                foreach (ulong e in entries)
+                    if ((e & PROT_WRITE) != 0) _codePages.NotWritable(e >> 12);
         sp.Regions.Clear();
         sp.Ops.Clear();
         sp.Mixed = sp.HasMap = false;
@@ -726,14 +1057,17 @@ internal sealed unsafe class DirectCpu
         _lastFaultPc = ulong.MaxValue;
     }
 
-    /// <summary>Looks up again what sp has mapped.</summary>
-    private void Revalidate(ulong cpu, Space sp)
+    /// <summary>
+    /// Looks up again what sp has mapped. With <paramref name="dropOnly"/> the program may be over and its page
+    /// table be anything by now: what does not agree with it goes, and nothing is mapped from it.
+    /// </summary>
+    private void Revalidate(Space sp, bool dropOnly = false)
     {
         _revalidations++;
-        ulong physBase = Le64(cpu + CpuPhysBase);
+        ulong physBase = _physBase;
         foreach (var (region, entries) in sp.Regions)
         {
-            ulong t = GuestLeafTable(cpu, region);
+            ulong t = GuestLeafTable(physBase, sp.Pgd, region);
             ulong* pte = t != ulong.MaxValue && physBase + t <= _size - 4096 ? (ulong*)(_base + physBase + t) : null;
             int kept = 0;
             for (int k = 0; k < 512; k++)
@@ -741,7 +1075,7 @@ internal sealed unsafe class DirectCpu
                 ulong e = entries[k];
                 if (e == 0) continue;
                 ulong d = pte != null ? Leaf(physBase, pte[k]) : 0;
-                if (d == 0)
+                if (d == 0 || dropOnly && d != e)
                 {
                     Drop(sp, entries, region, k);
                     continue;
@@ -750,17 +1084,27 @@ internal sealed unsafe class DirectCpu
                 if (d == e) continue;
                 // Another page or permission (fork's write protection, a copy): mapped so at once, without a fault.
                 sp.Mixed |= sp.HasMap;
-                entries[k] = d;
+                Map(ref entries[k], d);
                 Add(sp, new MapOp { Va = region + (ulong)k * 4096, Off = d & ~0xfffUL, Len = 4096, Prot = d & 7 });
             }
             if (kept == 0) sp.Regions.Remove(region);
         }
-        sp.Seq = _seq;
+        if (!dropOnly) sp.Seq = _seq;
     }
 
-    private static void Drop(Space sp, ulong[] entries, ulong region, int k)
+    /// <summary>A stopped process is to have d (<see cref="Leaf"/>; 0: nothing) where it had entry.</summary>
+    private void Map(ref ulong entry, ulong d)
     {
-        entries[k] = 0;
+        ulong old = entry;
+        entry = d;
+        if (_codePages == null) return;
+        if ((d & PROT_WRITE) != 0) _codePages.Writable(d >> 12);
+        if ((old & PROT_WRITE) != 0) _codePages.NotWritable(old >> 12);
+    }
+
+    private void Drop(Space sp, ulong[] entries, ulong region, int k)
+    {
+        Map(ref entries[k], 0);
         sp.Mixed |= sp.HasMap;
         Add(sp, new MapOp { Va = region + (ulong)k * 4096, Len = 4096 });
     }
@@ -863,7 +1207,7 @@ internal sealed unsafe class DirectCpu
             ulong page = region + (ulong)k * 4096, d = Leaf(physBase, k == at ? pte : ptes[k]);
             if (d == 0 || page - KeepBase < KeepSize) continue;
             sp.Mixed |= entries[k] != 0 && sp.HasMap;
-            entries[k] = d;
+            Map(ref entries[k], d);
             _pages++;
             Add(sp, new MapOp { Va = page, Off = d & ~0xfffUL, Len = 4096, Prot = d & 7 });
         }
@@ -895,7 +1239,7 @@ internal sealed unsafe class DirectCpu
     {
         pte = table = 0;
         if (va >> 48 != 0) return false;
-        ulong physBase = Le64(cpu + CpuPhysBase), t = GuestLeafTable(cpu, va);
+        ulong physBase = Le64(cpu + CpuPhysBase), t = GuestLeafTable(physBase, Le64(cpu + CpuPgd), va);
         if (t == ulong.MaxValue) return false;
         ulong a = physBase + t + (va >> 12 & 511) * 8;
         if (a < physBase || a > _size - 8) return false;
@@ -905,9 +1249,8 @@ internal sealed unsafe class DirectCpu
     }
 
     /// <summary>The guest's last-level table (a guest physical address) for the 2 MiB region of va, or ulong.MaxValue.</summary>
-    private ulong GuestLeafTable(ulong cpu, ulong va)
+    private ulong GuestLeafTable(ulong physBase, ulong t, ulong va)
     {
-        ulong physBase = Le64(cpu + CpuPhysBase), t = Le64(cpu + CpuPgd);
         for (int level = 3; level > 0; level--)
         {
             ulong a = physBase + t + (va >> (12 + 9 * level) & 511) * 8;
@@ -953,7 +1296,7 @@ internal sealed unsafe class DirectCpu
 
     // ---- libc ----------------------------------------------------------------------
 
-    private const int PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1, MAP_FIXED = 0x10, FUTEX_WAIT = 0, FUTEX_WAKE = 1;
+    private const int PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 0x10, FUTEX_WAIT = 0, FUTEX_WAKE = 1;
     private const nint NR_futex = 98, NR_pidfd_send_signal = 424, NR_pidfd_open = 434;
 
     private struct Timespec
@@ -961,12 +1304,12 @@ internal sealed unsafe class DirectCpu
         public long Sec, Nsec;
     }
 
-    [DllImport("libc", SetLastError = true)] private static extern int memfd_create([MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint flags);
+    [DllImport("libc")] private static extern int prctl(int option, void* a, nuint b, nuint c, nuint d);
     [DllImport("libc", SetLastError = true)] private static extern int ftruncate(int fd, nint length);
-    [DllImport("libc", SetLastError = true)] private static extern int fallocate(int fd, int mode, nint offset, nint length);
-    [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);
-    [DllImport("libc", SetLastError = true)] private static extern nint write(int fd, byte* p, nuint length);
+    [DllImport("libc", SetLastError = true)] private static extern int madvise(void* addr, nuint length, int advice);
     [DllImport("libc")] private static extern int close(int fd);
+    [DllImport("libc")] private static extern nint lseek(int fd, nint offset, int from);
+    [DllImport("libc")] private static extern nint write(int fd, byte* from, nuint length);
     [DllImport("libc", SetLastError = true)] private static extern void* mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
     [DllImport("libc")] private static extern int munmap(void* addr, nuint length);
     [DllImport("libc")] private static extern nint syscall(nint n, nint a, nint b, nint c, nint d, nint e, nint f);

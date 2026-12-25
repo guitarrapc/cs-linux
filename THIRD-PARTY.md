@@ -45,11 +45,11 @@ Its complete source, at the revisions built:
   from whose source linuxwasm2cs's `.github/workflows/kernel.yml` builds
   the kernels translated (`vmlinux`, wasm64, UP and SMP; linuxwasm2cs's
   prerelease
-  [kernel-0.3.0-261211-8c60aa6-wasm64](https://github.com/guitarrapc/linuxwasm2cs/releases/tag/kernel-0.3.0-261211-8c60aa6-wasm64):
+  [kernel-0.3.0-261211-8c60aa6-wasm64-3](https://github.com/guitarrapc/linuxwasm2cs/releases/tag/kernel-0.3.0-261211-8c60aa6-wasm64-3):
   `unkernel-up-wasm64.wasm`, SHA-256
-  `64352a622dd70e52f7038d3082faa3b324a4342ad7124e6ab5dfc2ddb9d5bd09`, and
+  `e2ad7714c558ce9d6f656ac8c345539dec4f84679de5941d7380da6a023954d3`, and
   `unkernel-smp-wasm64.wasm`, SHA-256
-  `7a79672f059bc8a8f0935852199d98bf1048b0cad26ba81054584ee9432f4150`), with
+  `d30afe1e12fd402fc570fd53ab3afd705fca64ef600e6b5f2df4f41f70afc361`), with
   the initramfs and command line of the release's assets
   `unkernel-up.wasm` (SHA-256
   `00c447f7a6ff672b773d002b7e917982f436cf188a5a858f680d78798e084b69`) and
@@ -57,6 +57,11 @@ Its complete source, at the revisions built:
   `39989e29104ca630eeeecc370f903150cbed52e8d14d886deb19db63293f3c49`). Its tree has the kernel's patches
   (`kernel/patches/linux`), unkernel's own code, and how the kernel and
   its initramfs are built (`kernel/build.sh`, `guest/base/pins.sh`).
+- linuxwasm2cs's changes to that source, GPL-2.0 as what they change
+  ([kernel/](https://github.com/guitarrapc/linuxwasm2cs/tree/v0.23.0/kernel)):
+  `kernel/patches/linux` and `kernel/patches/kwemu` (both kernels) and
+  `kernel/android.config` (the SMP kernel's options), applied by its
+  `scripts/patch-unkernel.sh`.
 - Linux at the stable commit
   [5c986616994475d0e5f56f22dfddd2fadcd2c07b](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/?id=5c986616994475d0e5f56f22dfddd2fadcd2c07b)
   (v7.3.8), from kernel.org, which unkernel's build patches.
@@ -64,7 +69,7 @@ Its complete source, at the revisions built:
   [b52cea3a](https://gitlab.alpinelinux.org/alpine/aports/-/tree/b52cea3aa8201f39769a614bd1a3d422eafc8a1c/main/busybox),
   the package's build of `1.37.0-r32`.
 - The translation: [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs)
-  v0.21.2, which translates the assets with wasm2cs (replacing a few of
+  v0.23.0, which translates the assets with wasm2cs (replacing a few of
   the kernel's runtime helpers with C# bodies, `overrides/`) and
   publishes the package.
 

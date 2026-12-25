@@ -102,7 +102,7 @@ internal sealed unsafe partial class BlockCpu
     private readonly byte* _base;
     private readonly ulong _size;
     private readonly byte* _s;
-    /// <summary>The jump cache translated code reads: {tag, entry point} of the blocks in <see cref="_jump"/> that are ready.</summary>
+    /// <summary>The jump cache translated code reads: {tag, entry point} of the blocks in <see cref="_jump"/> that are ready. Null where no block is compiled to IL (<see cref="IlBackEnd"/>).</summary>
     private readonly ulong* _native;
     /// <summary>The native code (x64), if this host runs it, and its jump cache: {tag, code, page's cell} as <see cref="_native"/>.</summary>
     private NativeCode? _nc;
@@ -121,8 +121,19 @@ internal sealed unsafe partial class BlockCpu
     private readonly Dictionary<ulong, Block> _byPc = [];
     private readonly Dictionary<ulong, CodePage> _pages = [];
     private readonly Dictionary<ulong, VPage> _vpages = [];
-    private readonly JumpEntry[] _jump = new JumpEntry[1 << JumpBits];
-    private ulong _epoch = 1UL << 48;
+    /// <summary>The dispatcher's jump cache (<see cref="Lookup"/>): the block at an entry holds while its <see cref="Block.Cached"/> is this epoch.</summary>
+    private readonly Block?[] _jump = new Block?[1 << JumpBits];
+    /// <summary>
+    /// What the tags of the jump caches are made with: tag = pc XOR epoch. An empty entry's tag is 0,
+    /// so no pc may equal an epoch. A pc is untagged (<see cref="A64.Untag"/>): bit 55 is set or the
+    /// top byte is 0, and an epoch has bit 55 clear and a top byte that is not 0 (<see cref="NextEpoch"/>).
+    /// </summary>
+    private ulong _epoch = FirstEpoch;
+
+    internal const ulong FirstEpoch = 1UL << 56;
+
+    /// <summary>The epoch after e: bits 48 to 54 and 56 to 63 count, bit 55 stays clear; 0 after the last one.</summary>
+    internal static ulong NextEpoch(ulong e) => ((e | 1UL << 55) + (1UL << 48)) & ~(1UL << 55);
 
     /// <summary>The other CPUs' code changes on an SMP machine (null: one CPU), how many of them this one has applied, and a list for them.</summary>
     private readonly SharedCode? _shared;
@@ -216,12 +227,6 @@ internal sealed unsafe partial class BlockCpu
         public long GuestInsns, Native, Kwemu, Guards;
         public long TlbFullClears, TlbClears;
         public long Wakes, FirstTier, ColdWaiting, PgdReturns, Restored, Parked, Unparked, Native2, Adopted, Calls, KwemuCalls, ColdCalls, ExitKwemu, ExitBudget, ExitNext, LateDropped, LateTaken;
-    }
-
-    private struct JumpEntry
-    {
-        public ulong Tag;
-        public Block? Block;
     }
 
     private struct FetchWalk
@@ -320,6 +325,8 @@ internal sealed unsafe partial class BlockCpu
         public readonly int N = code?.Length ?? 0;
         /// <summary><see cref="Dead"/> once dropped.</summary>
         public ulong Gen;
+        /// <summary>The epoch it was last put in the dispatcher's jump cache in (<see cref="Cache"/>).</summary>
+        public ulong Cached;
         public VPage? VP;
         /// <summary>The page of translations its code is in (Lin's), while it has code.</summary>
         public CodePage? Page;
@@ -369,6 +376,23 @@ internal sealed unsafe partial class BlockCpu
 
     private const ulong Dead = ulong.MaxValue;
 
+    /// <summary>
+    /// size zeroed bytes on a cache line's boundary. Not AlignedAlloc and Clear, which would write
+    /// every page: a large block from calloc is fresh zero pages, which cost nothing until used.
+    /// </summary>
+    private static byte* Zeroed(nuint size)
+    {
+        byte* block = (byte*)NativeMemory.AllocZeroed(size + 64);
+        byte* p = (byte*)((nuint)block + 64 & ~(nuint)63);
+        ((nint*)p)[-1] = (nint)block;
+        return p;
+    }
+
+    private static void FreeZeroed(void* p)
+    {
+        if (p != null) NativeMemory.Free((void*)((nint*)p)[-1]);
+    }
+
     private BlockCpu(Machine machine, FuncRef run, FuncRef setPgd, FuncRef flushAll, FuncRef flushRange, SharedCode? shared, bool interp = false)
     {
         _machine = machine;
@@ -395,13 +419,8 @@ internal sealed unsafe partial class BlockCpu
         // x64 code in the shared arena's form finds this CPU's jump cache and link slots past the
         // state (L.XJump): zeroed pages, touched only as used.
         nuint size = shared != null && s_tablesInState ? (nuint)L.SizeWithTables : L.Size;
-        _s = (byte*)NativeMemory.AlignedAlloc(size, 64);
-        NativeMemory.Clear(_s, size);
-        _native = (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
-        // Written now rather than on first use: a write to a page only read so far (the shared zero
-        // page) costs a TLB shootdown on every CPU the process ran on.
-        Array.Fill(_jump, new JumpEntry { Tag = InvalidTag });
-        for (int i = 0; i < 1 << JumpBits; i++) (_native[4 * i], _native[4 * i + 1], _native[4 * i + 2]) = (InvalidTag, 0, 0);
+        _s = Zeroed(size);
+        if (IlBackEnd) _native = (ulong*)Zeroed(32 << JumpBits);
         if (NativeCode.Supported && !interp)
         {
             bool one = shared != null && s_sharedArena;
@@ -410,8 +429,7 @@ internal sealed unsafe partial class BlockCpu
             {
                 Smp = shared != null,
             };
-            _xjump = _nc.Shared ? (ulong*)(_s + L.XJump) : (ulong*)NativeMemory.AlignedAlloc((nuint)(32 << JumpBits), 64);
-            for (int i = 0; i < 1 << JumpBits; i++) (_xjump[4 * i], _xjump[4 * i + 1], _xjump[4 * i + 2]) = (InvalidTag, 0, 0);
+            _xjump = _nc.Shared ? (ulong*)(_s + L.XJump) : (ulong*)Zeroed(32 << JumpBits);
             if (!_nc.Shared) _nc.AddStaleStub((long)_xjump);
             _ring = JitCrash.NewRing();
             UseArena();
@@ -425,6 +443,35 @@ internal sealed unsafe partial class BlockCpu
         _self = GCHandle.Alloc(this, GCHandleType.Weak);
         *(nint*)(_s + L.Self) = GCHandle.ToIntPtr(_self);
         ClearTlb();
+    }
+
+    /// <summary>
+    /// Why <see cref="Install(Machine)"/> would leave the guest's code to the interpreter on this host, or null:
+    /// asked by making the memory for code and giving it back. <paramref name="detail"/>: what is made of the guest's code.
+    /// </summary>
+    public static HostFeatureLack? WhyNot(out string? detail)
+    {
+        detail = null;
+        if (NativeCode.WhyNot() is { } lack)
+        {
+            if (!RuntimeFeature.IsDynamicCodeSupported)
+                return lack.Status == HostFeatureStatus.NotImplemented ? lack with { Reason = lack.Reason + ", so the guest's CPU is interpreted, which is slower" } : lack;
+            detail = $"through .NET's JIT, with one guest CPU only: {lack.Reason}";
+            return null;
+        }
+        try
+        {
+            new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative).Dispose();
+        }
+        catch (InvalidOperationException e) when (e.Message.StartsWith("bbjit:", StringComparison.Ordinal))
+        {
+            return HostFeatureLack.NeedsSetup($"the system refuses memory for machine code ({e.Message})",
+                OperatingSystem.IsMacOS() ? "sign the executable with the com.apple.security.cs.allow-jit entitlement"
+                : OperatingSystem.IsWindows() ? "let the process make code (Arbitrary Code Guard forbids it), and give it 1 GiB of address space"
+                : "let the process map executable memory (SELinux's execmem, vm.memfd_noexec) and 1 GiB of address space (ulimit -v)");
+        }
+        detail = NativeCode.IsArm64 ? "arm64 machine code" : "x64 machine code";
+        return null;
     }
 
     /// <summary>
@@ -493,6 +540,26 @@ internal sealed unsafe partial class BlockCpu
         return cpu;
     }
 
+    // ---- with host processes that run the guest's code too (Jit/Direct) ------------------
+
+    /// <summary>The pages those may write, which are not translated (several CPUs only), or null.</summary>
+    public Direct.CodePages? CodePages { get; private set; }
+
+    /// <summary>Processes run the guest's code too: a run ends before an IC IVAU, with EvBudget and <see cref="Refused"/>.</summary>
+    public bool WithProcesses { get; private set; }
+
+    /// <summary>Has processes run the guest's code too; <paramref name="pages"/> with several CPUs.</summary>
+    public void ShareWithProcesses(Direct.CodePages? pages)
+    {
+        WithProcesses = true;
+        CodePages = pages;
+        // kwemu alone would run an IC IVAU among the first instructions without a word to anyone.
+        _warmup = 0;
+    }
+
+    /// <summary>The program met something that it has to go on in a process for; whoever asks clears it.</summary>
+    public bool Refused { get; set; }
+
     private bool _freed;
 
     /// <summary>Gives back the state's memory; the CPU must not run again.</summary>
@@ -527,12 +594,12 @@ internal sealed unsafe partial class BlockCpu
         // Another CPU's workers write the link slots of every CPU on a shared arena (ZeroCells):
         // this one's go from its list before the state that holds them is freed.
         if (_nc is { Shared: true }) _nc.DropCpuSlots((ulong*)(_s + L.Slots));
-        NativeMemory.AlignedFree(_s);
-        NativeMemory.AlignedFree(_native);
+        FreeZeroed(_s);
+        FreeZeroed(_native);
         if (_nc != null)
         {
             if (!_nc.Shared) _nc.Dispose();
-            if (!_nc.Shared) NativeMemory.AlignedFree(_xjump);
+            if (!_nc.Shared) FreeZeroed(_xjump);
         }
         foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
         _cellChunks.Clear();
@@ -702,7 +769,7 @@ internal sealed unsafe partial class BlockCpu
                 if (_xjump[4 * ji] != (_pc ^ _epoch)) CacheX(b, ji);
                 if (site != 0) LinkSite(site - 1, b);
             }
-            else if (_native[4 * ji] != (_pc ^ _epoch) && b.Fn != 0) CacheNative(b, ji);
+            else if (b.Fn != 0 && _native[4 * ji] != (_pc ^ _epoch)) CacheNative(b, ji);
             if (ShadowDue(b))
             {
                 // Run both ways and compared (BlockCpu.Shadow.cs): kwemu's result stands.
@@ -909,6 +976,12 @@ internal sealed unsafe partial class BlockCpu
         _c.KwemuCalls++;
         if (s_fallbacks != null) CountFallbacks(cpu, m);
         StoreRegs(regs);
+        if (WithProcesses && (_pc & 3) == 0 && FetchPage(cpu, _pc, out ulong at) && A64.IsIcIvau(Le32(at + (_pc & 0xfff))))
+        {
+            Refused = true;
+            ev = Event(cpu, EvBudget, left);
+            return false;
+        }
         InvalidateStoreTarget(cpu);
         Put64(cpu + CpuBudget, m);
         ev = (uint)Kwemu(cpu, regs);
@@ -936,6 +1009,7 @@ internal sealed unsafe partial class BlockCpu
     private bool Walk(ulong cpu, ulong va, int access, out ulong lin)
     {
         lin = 0;
+        va = A64.Untag(va);
         if (va >> 48 != 0) return false;
         ulong physBase = Le64(cpu + CpuPhysBase), table = Le64(cpu + CpuPgd), pte = 0;
         for (int level = 3; ; level--)
@@ -1206,12 +1280,13 @@ internal sealed unsafe partial class BlockCpu
     {
         // The kernel flushes each page it maps (fault-around maps many): most hold no line.
         if (last - first < 256 && !LinesMayHold(first, last)) return;
-        ulong stack = *(ulong*)(_s + L.StackVa) >> 12;
+        ulong stack = PageOf(*(ulong*)(_s + L.StackVa));
         if (stack >= first && stack <= last) *(ulong*)(_s + L.StackVa) = InvalidTag;
         for (int i = 0; i < L.PageLines; i++)
         {
             ulong* line = (ulong*)(_s + L.Pages + 16 * i);
-            if (line[0] >> 12 >= first && line[0] >> 12 <= last) line[0] = InvalidTag;
+            ulong vpn = PageOf(line[0]);
+            if (vpn >= first && vpn <= last) line[0] = InvalidTag;
         }
     }
 
@@ -1245,6 +1320,13 @@ internal sealed unsafe partial class BlockCpu
 
     private void SetLineBit(ulong vpn) => _lineBits[(vpn >> 6) & 3] |= 1UL << (int)(vpn & 63);
 
+    /// <summary>
+    /// The page number of a data address without its tag (TBI, <see cref="A64.Untag"/>). The TLB's
+    /// entries and the pages' lines keep the tag of the access that filled them, so tagged pointers
+    /// (Android's whole heap) hit them as others do, and what flushes them takes it off.
+    /// </summary>
+    private static ulong PageOf(ulong va) => A64.Untag(va) >> 12;
+
     /// <summary>Follows kw_flush_tlb_range(start, end).</summary>
     private void FlushRange(ulong start, ulong end)
     {
@@ -1265,8 +1347,8 @@ internal sealed unsafe partial class BlockCpu
             foreach (int way in (ReadOnlySpan<int>)[L.Tlb, L.Tlb2])
             {
                 ulong* e = (ulong*)(_s + way + set * L.TlbEntry);
-                if (e[0] == vpn) (e[0], e[1]) = (InvalidTag, 0);
-                if (e[2] == vpn) (e[2], e[3]) = (InvalidTag, 0);
+                if (PageOf(e[0] << 12) == vpn) (e[0], e[1]) = (InvalidTag, 0);
+                if (PageOf(e[2] << 12) == vpn) (e[2], e[3]) = (InvalidTag, 0);
             }
             if (vpn == last) break;
         }
@@ -1410,14 +1492,14 @@ internal sealed unsafe partial class BlockCpu
     private void NewEpoch()
     {
         Unlink("epoch");
-        _epoch += 1UL << 48;
+        _epoch = NextEpoch(_epoch);
         if (_epoch == 0)
         {
             Array.Clear(_jump);
-            for (int i = 0; i < 1 << JumpBits; i++) _native[4 * i] = InvalidTag;
+            if (_native != null) NativeMemory.Clear(_native, 32 << JumpBits);
             if (_nc != null)
-                for (int i = 0; i < 1 << JumpBits; i++) _xjump[4 * i] = InvalidTag;
-            _epoch = 1UL << 48;
+                NativeMemory.Clear(_xjump, 32 << JumpBits);
+            _epoch = FirstEpoch;
         }
         *(ulong*)(_s + L.Epoch) = _epoch;
         while (_retiredCells.TryPop(out nint c)) _freeCells.Push(c);
@@ -1428,11 +1510,10 @@ internal sealed unsafe partial class BlockCpu
     private void Cache(Block b)
     {
         int i = JumpIndex(b.Pc);
-        ref var e = ref _jump[i];
-        e.Tag = b.Pc ^ _epoch;
-        e.Block = b;
-        _native[4 * i] = InvalidTag;
-        if (_nc != null) _xjump[4 * i] = InvalidTag;
+        b.Cached = _epoch;
+        _jump[i] = b;
+        if (_native != null) _native[4 * i] = 0;
+        if (_nc != null) _xjump[4 * i] = 0;
         if (b.Ready && b.Fn != 0) CacheNative(b, i);
         if (b.Ready && b.Native != 0) CacheX(b, i);
     }
@@ -1531,13 +1612,11 @@ internal sealed unsafe partial class BlockCpu
     private Block? Lookup(ulong cpu, ulong pc)
     {
         if (_disabled || _quarantine != null && _quarantine.Contains(pc)) return null;
-        ref var e = ref _jump[JumpIndex(pc)];
-        Block? b;
+        Block? b = _jump[JumpIndex(pc)];
         bool known;
-        if (e.Tag == (pc ^ _epoch))
+        if (b != null && b.Pc == pc && b.Cached == _epoch)
         {
             // The jump cache holds a translation only while it is pc's (Forget takes it out).
-            b = e.Block!;
             if (*b.Cell == _gen) return b;
             known = true;
         }
@@ -1608,6 +1687,12 @@ internal sealed unsafe partial class BlockCpu
             if (s_trace) Console.Error.WriteLine($"bbjit: full: blocks {_byPc.Count} {_nc?.FullWhy}");
             Reset();
             known = false;
+        }
+        if (CodePages != null && !CodePages.Translate(lin >> 12))
+        {
+            // A host process may write this code unseen: kwemu and the first tier, which read it each time, run it here.
+            Refused = true;
+            return null;
         }
         var code = Translate(pc, lin);
         if (s_trace2) Console.Error.WriteLine($"bbjit: translate {pc:x} lin {lin:x} n {code?.Length ?? 0}");
@@ -2179,7 +2264,11 @@ internal sealed unsafe partial class BlockCpu
             Reset();
             return;
         }
-        foreach (ulong lin in _sharedPages) DropPage(lin, publish: false);
+        foreach (ulong lin in _sharedPages)
+        {
+            if (lin == SharedCode.All) FlushAll();
+            else DropPage(lin, publish: false);
+        }
     }
 
     /// <summary>Forgets the translations of the code in page lin.</summary>
@@ -2221,9 +2310,9 @@ internal sealed unsafe partial class BlockCpu
             b.Cell = vp.Cell;
             // Its jump cache entries name the old cell: they miss once and are filled again.
             int i = JumpIndex(b.Pc);
-            if (_jump[i].Block == b) _jump[i] = new JumpEntry { Tag = InvalidTag };
-            _native[4 * i] = InvalidTag;
-            _xjump[4 * i] = InvalidTag;
+            if (_jump[i] == b) _jump[i] = null;
+            if (_native != null) _native[4 * i] = 0;
+            _xjump[4 * i] = 0;
         }
         RetireCell(old);
     }
@@ -2244,11 +2333,11 @@ internal sealed unsafe partial class BlockCpu
             {
                 if (b.Lin == lin || b.Pages != null) continue;
                 int i = JumpIndex(b.Pc);
-                if (_jump[i].Block == b)
+                if (_jump[i] == b)
                 {
-                    _jump[i] = new JumpEntry { Tag = InvalidTag };
-                    _native[4 * i] = InvalidTag;
-                    if (_nc != null) _xjump[4 * i] = InvalidTag;
+                    _jump[i] = null;
+                    if (_native != null) _native[4 * i] = 0;
+                    if (_nc != null) _xjump[4 * i] = 0;
                 }
                 // Only native code links to native code; its entry guard stops links there.
                 if (b.Native != 0 && !Guard(b)) dropped = true;
@@ -2303,10 +2392,10 @@ internal sealed unsafe partial class BlockCpu
             if (b.Gen == Dead) return true;
         }
         int ji = JumpIndex(b.Pc);
-        if (_jump[ji].Block == b) _jump[ji] = new JumpEntry { Tag = InvalidTag };
+        if (_jump[ji] == b) _jump[ji] = null;
         ulong tag = b.Pc ^ _epoch;
-        if (_native[4 * ji] == tag) _native[4 * ji] = InvalidTag;
-        if (_xjump[4 * ji] == tag) _xjump[4 * ji] = InvalidTag;
+        if (_native != null && _native[4 * ji] == tag) _native[4 * ji] = 0;
+        if (_xjump[4 * ji] == tag) _xjump[4 * ji] = 0;
         if (_parked.Remove((b.Pc, b.Lin), out var was) && was != b && was.Gen != Dead) Forget(was);
         _parked[(b.Pc, b.Lin)] = b;
         _c.Parked++;
@@ -2400,10 +2489,10 @@ internal sealed unsafe partial class BlockCpu
         // dispatch, SharedCode.Publish).
         if (b.Native != 0 && (changed || _nc?.Shared != true) && !Guard(b)) Unlink("forget");
         int ji = JumpIndex(b.Pc);
-        if (_jump[ji].Block == b) _jump[ji] = new JumpEntry { Tag = InvalidTag };
+        if (_jump[ji] == b) _jump[ji] = null;
         ulong tag = b.Pc ^ _epoch;
-        if (_native[4 * ji] == tag) _native[4 * ji] = InvalidTag;
-        if (_nc != null && _xjump[4 * ji] == tag) _xjump[4 * ji] = InvalidTag;
+        if (_native != null && _native[4 * ji] == tag) _native[4 * ji] = 0;
+        if (_nc != null && _xjump[4 * ji] == tag) _xjump[4 * ji] = 0;
         ulong vpn = b.Pc >> 12;
         bool current = _vpages.TryGetValue(vpn, out var vp) && (b.VP == null || b.VP == vp);
         if (!current && b.VP != null && _parkedPages.TryGetValue((vpn, b.VP.Lin), out var pv) && pv == b.VP) vp = pv;
@@ -2490,7 +2579,7 @@ internal sealed unsafe partial class BlockCpu
                 // slot could pass its check with a cell that the next epoch gives to another page.
                 _nc.UnlinkCpuSlots((ulong*)(_s + L.Slots));
             }
-            for (int i = 0; i < 1 << JumpBits; i++) _xjump[4 * i] = InvalidTag;
+            NativeMemory.Clear(_xjump, 32 << JumpBits);
         }
         NewEpoch();
     }
@@ -2875,7 +2964,7 @@ internal sealed unsafe partial class BlockCpu
                 _shared?.Publish(page, this);
                 if (_interp) DropOps(page);
                 if (_pages.ContainsKey(page)) DropPage(page);
-                ForgetUntranslated(X[g] >> 12, page);
+                ForgetUntranslated(PageOf(X[g]), page);
             }
             return;
         }

@@ -67,9 +67,9 @@ jobs:
           scripts/gen-interp-loop.py --check
           out=$(head -c 1000000 /dev/zero | CSLINUX_INTERP=decoded alone/cslinux --jit=none --timeout 120 -- sha256sum)
           [ "${out%% *}" = d29751f2649b32ff572b5e0a9f541ea660a50f94ff0beedfb0b692b924cc8025 ] || { echo "::error::CSLINUX_INTERP=decoded: $out"; exit 1; }
-          for p in atomics excl flags simd simd2 spaces tbi group fjcvtzs smc; do
+          for p in atomics excl flags simd simd2 spaces tbi tbidata group fjcvtzs smc; do
             a=$(CSLINUX_INTERP=decoded alone/cslinux --jit=none --timeout 300 -v "$PWD/tests/CsLinux.Tests/Guest:/g:ro" -c "/g/$p" 2>&1)
-            b=$(alone/cslinux --jit=none --timeout 300 -v "$PWD/tests/CsLinux.Tests/Guest:/g:ro" -c "/g/$p" 2>&1)
+            b=$(CSLINUX_INTERP=kwemu alone/cslinux --jit=none --timeout 300 -v "$PWD/tests/CsLinux.Tests/Guest:/g:ro" -c "/g/$p" 2>&1)
             [ "$a" = "$b" ] || { echo "::error::Guest/$p under CSLINUX_INTERP=decoded differs from kwemu"; diff <(echo "$b") <(echo "$a") | head -20; exit 1; }
           done
       - name: Syscall fuzz in the guest (3 fixed seeds; compat.yml runs new ones daily)
@@ -165,6 +165,13 @@ jobs:
           dotnet-version: "11.0.x"
       - name: Publish (NativeAOT)
         run: dotnet publish src/CsLinux.Cli -c Release -r ${{ matrix.rid }} -o out-aot
+      # The full test suite on Windows, x64 only: file-system and socket behaviour is an OS
+      # property, the same on both Windows architectures, and the win-arm64 runner is billed at
+      # a higher rate, so it keeps the smoke test below. Catches Windows-specific regressions
+      # that the Linux jobs cannot.
+      - name: Test (full suite)
+        if: matrix.rid == 'win-x64'
+        run: dotnet test tests/CsLinux.Tests -c Release
       - name: --jit=block runs native code
         run: |
           bin=out-aot/cslinux.exe
@@ -202,8 +209,8 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: "11.0.x"
-      - name: Host directory share tests
-        run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~HostDirFs"
+      - name: Host directory share tests, and what the host has (HostFeatures)
+        run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~HostDirFs|FullyQualifiedName~HostFeatures"
 
   # Linux arm64: the native block JIT's arm64 back end under NativeAOT, and the JIT tests.
   linux-arm64:
@@ -257,9 +264,11 @@ jobs:
         run: scripts/jit-fuzz.sh out-aot/cslinux 1 4 3000
       - name: Test (JIT, and the engine in a process of its own)
         run: |
-          dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests"
+          dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests|FullyQualifiedName~MessagePumpTests|FullyQualifiedName~HostFeatures"
           CSLINUX_SANDBOX=process scripts/smoke-test.sh out-aot/cslinux
       - name: Test (guest code in host processes, CSLINUX_DIRECT=1)
         # What a guest process can reach (DirectCpuTests), and guest programs and the machine's own work on it
         # (all but the sharing of a snapshot's pages, which this way of running does not have).
-        run: CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DirectCpu|FullyQualifiedName~BasicBlocksRunGuestPrograms|FullyQualifiedName~MachineExec|FullyQualifiedName~FileSystemTests|FullyQualifiedName~SnapshotRestore&FullyQualifiedName!~ShareItsMemory|FullyQualifiedName~TrimTests"
+        run: |
+          CSLINUX_SANDBOX=process CSLINUX_DIRECT=1 scripts/smoke-test.sh out-aot/cslinux
+          CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DirectCpu|FullyQualifiedName~DirectExecutionRuns|FullyQualifiedName~SmpTests|FullyQualifiedName~BasicBlocksRunGuestPrograms|FullyQualifiedName~MachineExec|FullyQualifiedName~FileSystemTests|FullyQualifiedName~SnapshotRestore&FullyQualifiedName!~ShareItsMemory|FullyQualifiedName~TrimTests|FullyQualifiedName~SandboxTests"

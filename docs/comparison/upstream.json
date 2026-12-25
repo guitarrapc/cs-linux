@@ -3,7 +3,7 @@
     {
       "repository": "goccy/go-linux",
       "branch": "main",
-      "commit": "9e9fbe83c4a8b47a45b85b0c1bf0aad6d881a4d9"
+      "commit": "cc773b77b229061c84f7f67659b3261e5a1771c9"
     },
     {
       "repository": "nwtgck/kakuji",
@@ -16,13 +16,13 @@
     {
       "repository": "pithings/unkernel",
       "branch": "main",
-      "commit": "580e63d925668f3bd7c76a6a65b7dadba471d7f6",
+      "commit": "5c62e135ccf8a176fc003bb63af22331f11aef23",
       "kind": "kernel"
     }
   ],
   "reviewed": {
-    "commit": "a97c33c1acd8133dbdacbe2213fc961bda47ae5f",
-    "date": "2026-12-21",
+    "commit": "9ebf595b643ab6e5b180b77943b1ed0c2d334488",
+    "date": "2026-12-24",
     "note": "this repository's main, up to which merged pull requests were checked against these documents"
   }
 }

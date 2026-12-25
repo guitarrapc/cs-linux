@@ -1,8 +1,8 @@
 # The engine in a process of its own
 
 A machine's engine is the translated kernel, the guest's CPUs (the block
-JIT's code included) and the guest's memory. By default it runs in your
-process, and what keeps the guest in is the correctness of that engine:
+JIT's code included) and the guest's memory. In a program of yours it runs
+in your process by default, and what keeps the guest in is the correctness of that engine:
 see [the block JIT's threat model](speed.md#threat-model-of-the-block-jit).
 With `--sandbox`, or `MachineConfig.Sandbox = MachineSandbox.Process`, it
 runs in a process of its own that the Linux kernel keeps from everything
@@ -17,10 +17,16 @@ cslinux --sandbox --image alpine -- sh
 using var vm = new Machine(new MachineConfig { Sandbox = MachineSandbox.Process });
 ```
 
-It is off by default, works on Linux on x64 and arm64, and changes
-nothing for machines that do not ask for it. `CSLINUX_SANDBOX=process` in
-the environment turns it on for every machine whose program does not set
-`Sandbox` itself.
+It works on Linux on x64 and arm64. `cslinux run` has it by default there;
+`--sandbox=none` turns it off. Where such a run cannot have it, because of
+an option that does not work with it (below) or a kernel or container
+without Landlock or seccomp filters, cslinux says so on stderr and runs the
+image without. With `--sandbox` given it fails instead.
+
+Everywhere else it is off by default: the other forms of the `cslinux`
+command, `cslinux dockerd` and the library. `CSLINUX_SANDBOX=process` in the
+environment turns it on for every machine whose program does not set
+`Sandbox` itself, and `CSLINUX_SANDBOX=none` turns `cslinux run`'s off.
 
 ## What is where
 
@@ -52,6 +58,16 @@ which it can only read.
   take. Opening a file, making a socket, starting a program, a new
   namespace, `ptrace`, `io_uring`, `bpf` and everything not on the list
   fail; calls of another architecture end the process.
+- With `CSLINUX_DIRECT=1` on an arm64 host, the guest's user code runs in
+  processes of its own, each with system call rules of a few lines
+  (`src/CsLinux.Core/Jit/Direct/stub.c`). The engine starts the one that
+  forks them before its filter is on, so it still can start no program
+  after that. They are behind the same Landlock rules and end with the
+  engine. The filter then lets two more calls through, `pidfd_open` and
+  `pidfd_send_signal` (nothing but SIGKILL, SIGURG and the question whether
+  a process is there), and Landlock keeps those signals among the engine
+  and these processes; a kernel whose Landlock cannot (before version 6)
+  runs the guest without them.
 - `no_new_privs`, no core dumps, and an environment with only the
   `DOTNET_*` and `CSLINUX_*` settings and `LD_LIBRARY_PATH`, without
   registry credentials.
@@ -71,7 +87,8 @@ says why. It never runs without the wall instead.
   is not behind the wall, and what you grant the guest (a shared
   directory, a network destination, a host program) stays granted.
 - Side channels between processes of one host, such as the CPU's caches.
-- Load: the engine can still use CPU time and memory. Use cgroups to bound them.
+- Load: the engine can still use CPU time and memory, and with
+  `CSLINUX_DIRECT=1` have processes forked. Use cgroups to bound them.
 - `sched_setaffinity` is permitted for every thread the user owns,
   because the engine places its own threads with it: a captured engine
   could move your other processes between CPUs, nothing more.
@@ -79,9 +96,9 @@ says why. It never runs without the wall instead.
 ## What it does not work with
 
 `Display`, `Sound`, `Gpu`, `Shm`, `Wayland` (their host side reads the
-guest's memory in place), `Hypervisor`, `Deterministic` and
-`CSLINUX_DIRECT=1`. A machine that asks for one of these with `Sandbox`
-throws an `ArgumentException`.
+guest's memory in place), `Hypervisor` and `Deterministic`. A
+machine that asks for one of these with `Sandbox` throws an
+`ArgumentException`.
 
 ## In your own program
 
@@ -108,11 +125,19 @@ the runs alternating):
 | --- | --- | --- |
 | `cslinux -- true` from a boot template (25 runs) | 39 ms | 46 ms |
 | memory of the two processes, an idle shell (Pss) | 60 MB | 64 MB |
-| reading 900 small files of a shared directory (7 runs) | 652 ms | 824 ms |
+| reading 900 small files of a shared directory (7 runs) | 535 ms | 399 ms |
+| copying them into the guest and back out to another shared directory (7 runs) | 1154 ms | 860 ms |
+| reading one 100 MB file of a shared directory (5 runs) | 427 ms | 472 ms |
 
 The guest's own work costs nothing more: it does not leave the engine's
 process, and hashing and program starts measured the same within the noise.
-What costs is the number of round trips to your process, about 50 µs
-each, so a workload of many small operations on a shared directory feels
-it most. Under the JIT the engine takes about 50 ms to start, for the second
+What could cost is the number of round trips to your process. The threads
+that wait for one, the guest's idle kernel and the shared directories'
+server, read the socket between the processes themselves, and while
+messages come one soon after the other they look for the next for up to
+0.1 ms before they sleep. Waking a sleeping processor takes about that
+long, so small operations on a shared directory are faster than without
+the wall, where these threads sleep at once. They take about a fifth more
+processor time than without it. An idle guest's threads sleep.
+Under the JIT the engine takes about 50 ms to start, for the second
 runtime.

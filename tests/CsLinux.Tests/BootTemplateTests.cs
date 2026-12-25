@@ -33,10 +33,13 @@ public sealed class BootTemplateTests : IDisposable
         Assert.NotNull(a);
         Assert.Equal(32, a.Length);
         Assert.NotEqual(a, b);
+        Assert.NotEqual(a, BootTemplates.Key(new MachineConfig { Cpus = 2 }));
     }
 
-    [Fact]
-    public async Task MachinesOfAKindStartFromOneTemplateAndGoTheirOwnWays()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task MachinesOfAKindStartFromOneTemplateAndGoTheirOwnWays(int cpus)
     {
         var host = Directory.CreateDirectory(Path.Combine(_dir, "share")).FullName;
         File.WriteAllText(Path.Combine(host, "f"), "from the host\n");
@@ -44,6 +47,7 @@ public sealed class BootTemplateTests : IDisposable
         for (int i = 0; i < 2; i++)
         {
             var config = Config();
+            config.Cpus = cpus;
             // A mount is the machine's own: it is put in after the template resumes.
             config.Mounts.Add(new Mount(host, "/mnt/share", readOnly: true));
             using var m = new Machine(config);
@@ -51,6 +55,7 @@ public sealed class BootTemplateTests : IDisposable
             _ = m.RunAsync();
             Assert.Equal("from the host\n", await ShAsync(m, "cat /mnt/share/f"));
             Assert.Equal("", await ShAsync(m, "ls /tmp"));
+            Assert.Equal($"{cpus}\n", await ShAsync(m, "nproc"));
             await ShAsync(m, $"echo {i} > /tmp/mine");
             outputs.Add(await ShAsync(m, "head -c 16 /dev/urandom | od -An -tx1"));
         }
@@ -182,6 +187,30 @@ public sealed class BootTemplateTests : IDisposable
         finally
         {
             BootTemplates.MapFiles = true;
+        }
+    }
+
+    /// <summary>
+    /// Machines that start at the same time from one template use one open file, whose stream still has what was
+    /// read ahead of its header: a FileStream asked for its handle seeks back over that, and not for two at once.
+    /// </summary>
+    [Fact]
+    public void MachinesThatStartTogetherShareATemplatesFile()
+    {
+        string path = Path.Combine(_dir, "shared");
+        File.WriteAllBytes(path, new byte[1 << 16]);
+        for (int i = 0; i < 300; i++)
+        {
+            using var f = File.OpenRead(path);
+            f.ReadByte();
+            var stored = new MachineSnapshot.StoredMemory(path, f, 0, []);
+            using var together = new Barrier(4);
+            var threads = Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(() =>
+            {
+                together.SignalAndWait();
+                return stored.Handle.IsInvalid;
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+            Assert.All(threads, t => Assert.False(t.Result));
         }
     }
 }

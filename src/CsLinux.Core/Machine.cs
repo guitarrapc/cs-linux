@@ -78,7 +78,7 @@ public sealed unsafe partial class Machine : IDisposable
         bool smp = _cpus > 1;
         bool process = _config.Sandbox == MachineSandbox.Process;
         if (!Enum.IsDefined(_config.Sandbox)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Sandbox), _config.Sandbox, "not a MachineSandbox");
-        if (process) CheckSandbox(_config, _config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1");
+        if (process) CheckSandbox(_config, IsDeterministic(_config));
         if (_config.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1")
         {
             ulong seed = ulong.TryParse(Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC_SEED"), out ulong env) ? env : _config.DeterministicSeed;
@@ -207,8 +207,12 @@ public sealed unsafe partial class Machine : IDisposable
             else if (smp) _smpHv = _smp!.InstallHv(0, _config.Jit == GuestJit.BasicBlock);
             else _hv = CsLinux.Jit.Hv.HvCpu.Install(this);
         }
-        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !smp && !_config.Deterministic) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this);
-        if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv && _direct == null)
+        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !_config.Deterministic)
+        {
+            if (!smp) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this, _config.Jit == GuestJit.BasicBlock, out _blocks);
+            else if (_smp!.InstallDirect(_config.Jit == GuestJit.BasicBlock)) _direct = _smp.Direct;
+        }
+        if (_config.Jit == GuestJit.BasicBlock && _hv == null && !_smpHv && _direct == null && _blocks == null)
         {
             if (smp) _smp!.InstallBlocks(0);
             else _blocks = CsLinux.Jit.Block.BlockCpu.Install(this);
@@ -219,8 +223,9 @@ public sealed unsafe partial class Machine : IDisposable
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
             _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
         }
+        // (All but the kernel's image is still zeros, and with a snapshot that is replaced.)
+        _direct?.TakeMemory(snapshot != null ? 0 : imagePages * PageSize);
         if (snapshot != null) ApplySnapshot(snapshot);
-        _direct?.TakeMemory();
         }
         catch
         {
@@ -264,8 +269,11 @@ public sealed unsafe partial class Machine : IDisposable
             _smp.Idle(token, waitNs);
             return;
         }
+        if (waitNs == 0 || Port?.Pump is { } pump && IdleOnPump(pump, waitNs)) return;
+        IdleBlocked = true;
         if (waitNs < 0) _wake.Wait(_done.Token);
-        else if (waitNs > 0) _wake.Wait(TimeSpan.FromTicks(Math.Max(1, waitNs / 100)), _done.Token);
+        else _wake.Wait(TimeSpan.FromTicks(Math.Max(1, waitNs / 100)), _done.Token);
+        IdleBlocked = false;
     }
 
     /// <summary>Host interrupt lines: bits of the kernel's wasm_host_irqs word.</summary>
@@ -278,6 +286,8 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>What runs the guest's code in host processes (CSLINUX_DIRECT=1), or null.</summary>
     internal CsLinux.Jit.Direct.DirectCpu? Direct => _direct;
+    /// <summary>Those of the guest CPUs that have started, one each.</summary>
+    internal IEnumerable<CsLinux.Jit.Direct.DirectCpu> Directs => _smp != null ? _smp.Directs : _direct != null ? [_direct] : [];
 
     /// <summary>The guest's display and input devices; null without <see cref="MachineConfig.Display"/>.</summary>
     public GuestDisplay? Display => _display;
@@ -433,6 +443,7 @@ public sealed unsafe partial class Machine : IDisposable
         catch (SemaphoreFullException)
         {
         }
+        Port?.Pump?.Wake();
     }
 
     /// <summary>Raises interrupt lines; the kernel sees them at its next entry into the host.</summary>
@@ -474,6 +485,7 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        Port?.Pump?.Wake();
         _runCancel.Dispose();
         _shm?.Stop();
         _detSmp?.Stop();
@@ -517,6 +529,7 @@ public sealed unsafe partial class Machine : IDisposable
         {
             _blocks?.Free();
             _hv?.Free();
+            _smp?.FreeDirect();
             _direct?.Free();
             _smp?.FreeHv();
             _smp?.FreeBlocks();
