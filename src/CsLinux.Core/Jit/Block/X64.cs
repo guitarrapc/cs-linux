@@ -186,7 +186,10 @@ internal sealed class X64
     private void ModRM(int reg, Mem m)
     {
         int b = (int)m.Base & 7;
-        int mod = m.Disp == 0 && b != 5 ? 0 : m.Disp is >= -128 and <= 127 ? 1 : 2;
+        // r15 (the state) points StateLayout.Bias bytes into the state: displacements are given
+        // from the state's start.
+        int disp = m.Base == R.R15 ? m.Disp - StateLayout.Bias : m.Disp;
+        int mod = disp == 0 && b != 5 ? 0 : disp is >= -128 and <= 127 ? 1 : 2;
         if (m.Indexed || b == 4)
         {
             Byte(mod << 6 | (reg & 7) << 3 | 4);
@@ -197,8 +200,8 @@ internal sealed class X64
         {
             Byte(mod << 6 | (reg & 7) << 3 | b);
         }
-        if (mod == 1) Byte(m.Disp);
-        else if (mod == 2) I32(m.Disp);
+        if (mod == 1) Byte(disp);
+        else if (mod == 2) I32(disp);
     }
 
     /// <summary>op reg, r/m (or r/m, reg by the opcode) with register operands.</summary>

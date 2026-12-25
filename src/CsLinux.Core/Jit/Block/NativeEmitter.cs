@@ -432,7 +432,7 @@ internal sealed partial class NativeEmitter
             e._a.Resolve();
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             // Code that fails never runs: kwemu runs the region instead.
-            if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump), "x64", blocks[0].Pc)) return 0;
+            if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1], code.LookupStubs), jump), "x64", blocks[0].Pc)) return 0;
         }
         nint at = code.Add(e._a, blocks[0].Pc, out nint cold);
         if (at != 0 && e._pending.Count > 0)
@@ -452,7 +452,7 @@ internal sealed partial class NativeEmitter
         var e = new NativeEmitter(code, jump, blocks);
         e.EmitAll();
         e._a.Resolve();
-        return code.X64Checker.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1]), jump);
+        return code.X64Checker.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1], code.LookupStubs), jump);
     }
 
     /// <summary>The no-op every region's code starts with (nopl 0(rax,rax)), as long as a jmp rel32.</summary>
@@ -2188,6 +2188,16 @@ internal sealed partial class NativeEmitter
             return;
         }
         int h = write ? 16 : 0;
+        if (s_tlbCall && _code.LookupStub(bytes, write, inRcx) is long stub and not 0)
+        {
+            // The look-up out of line: a call instead of the sequence (front-end bound code).
+            Count(16);
+            a.CallTo(stub);
+            a.Test(R.Rdx, R.Rdx);
+            if (exit < 0) exit = ExitHere();
+            a.J(CC.E, exit);
+            return;
+        }
         int miss = a.NewLabel(), hit = a.NewLabel();
         Count(48);
         if (inRcx)
@@ -2275,6 +2285,13 @@ internal sealed partial class NativeEmitter
     }
 
     /// <summary>CSLINUX_BBJIT_BMI2=0: not the BMI2 instructions, though the host has them.</summary>
+    /// <summary>
+    /// TLB look-ups through the shared stubs (<see cref="NativeCode.LookupStub"/>), unless
+    /// CSLINUX_BBJIT_TLBCALL=0: translated code is front-end bound, and a call is 14 bytes where
+    /// the inline sequence is about 48 (SDK commands: code -24%, IPC 1.24 -> 1.51).
+    /// </summary>
+    private static readonly bool s_tlbCall = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TLBCALL") != "0";
+
     private static readonly bool s_bmi2 = System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_BMI2") != "0";
 
     /// <summary>rcx = the offset of the guest address in rax in its page.</summary>
