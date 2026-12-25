@@ -26,6 +26,45 @@ interpreter with `--cpus 2` ran 2-4x slower than with one CPU (x64, loop
 one; with it 10.9 s). Under `dotnet run` set
 `DOTNET_JitMaxLocalsToTrack=16384` for the same.
 
+### Guest code in host processes (opt-in, arm64 Linux)
+
+`CSLINUX_DIRECT=1` on an arm64 Linux host runs the guest's user code on the
+host's own CPU, unchanged and without `/dev/kvm`: the code is neither
+interpreted nor translated. Each address space of the guest gets a host process
+that has the guest's pages mapped and little else (`Jit/Direct/stub.c`).
+seccomp turns its system calls into signals, and its page faults are signals
+too; `DirectCpu.cs` takes the registers from the signal's frame and gives the
+event to the guest's kernel, which is the same translated kernel as always. It
+takes over kw_run and the TLB flushes, as the block JIT does; kwemu runs what
+the host's CPU cannot run in such a process.
+
+What takes long in the guest's own code gains the most, and starting many small
+processes loses. A GitHub arm64 runner (Neoverse N2), December 2026, medians of
+three runs (Docker: two); the shell loop has 1,000,000 rounds, the processes are
+`/bin/true`:
+
+| | block JIT | `CSLINUX_DIRECT=1` | Docker |
+|---|---|---|---|
+| `dotnet new console`, `build`, run | 48.8 s | 9.7 s | 3.9 s |
+| `sha256sum` of 256 MiB | 8.2 s | 4.7 s | 1.1 s |
+| shell loop | 9.1 s | 1.6 s | 1.4 s |
+| 500 processes | 0.31 s | 0.79 s | 0.23 s |
+
+Limits:
+
+- arm64 Linux 6.12 or later (reads of the counter must trap) with 4 KiB pages,
+  and seccomp. Elsewhere cslinux says so and runs as without it.
+- One CPU, and not `--deterministic`: time is the host's, not a count of
+  instructions. With `--cpus` 2 or more it is not used.
+- The guest's memory is a file in memory of its own, so machines restored from
+  one snapshot do not share its pages.
+
+Such a process has two files open (the guest's memory and a small one of counters),
+can make seven system calls, each at one instruction and with checked
+arguments, and has none of cslinux's memory. The guest's code can jump into the
+code around those calls: `tests/CsLinux.Tests/Guest/directattack.c` does so at
+every one of them, and `DirectCpuTests` checks that nothing comes of it.
+
 ### The decoded-form interpreter (opt-in)
 
 `CSLINUX_INTERP=decoded` with `--jit=none` (one CPU, not `--deterministic`)
@@ -43,7 +82,9 @@ default. A form is not compared with its word again: stores into a page with
 forms (the page has no write entry in the TLB) unmake the forms they write
 over, an IC IVAU those of its page, and after a TLB flush a page's forms are
 compared with its words before they run again (the slot keeps the words its
-forms were made from, so an unchanged page is one comparison of 4 KiB).
+forms were made from, so an unchanged page is one comparison of 4 KiB). A page
+may be in either of two slots its number hashes to, so that two pages in use
+that hash alike both keep their forms.
 
 What each instruction costs in the loop is kept small: instructions are
 counted at the branches that end a run of them, not one by one (the loop may
@@ -52,7 +93,8 @@ native code may); the zero register is a word of the state that reads as zero
 and another that takes what is written to it, so no form tests for it; an
 access's TLB entry is tagged with the page of its last byte, so a hit is also
 in one page, and a miss looks in the TLB's second way before it calls out; a
-compare or test (`SUBS`, `ANDS` of an immediate) runs the `B.cond` after it in
+compare or test (`SUBS`, `ANDS` of an immediate, and `ADDS`, as in a JavaScript engine's overflow
+check `ADDS` + `B.VS`) runs the `B.cond` after it in
 the same step, from the flags it just made; a form whose next one is nearly
 always of one kind (a load pair after a load pair, `BR` after the epilogue's
 `LDP`, `B.cond` after `CCMP`) tests for that kind and jumps straight to it; each form's own jump to the next
@@ -505,8 +547,9 @@ of a run after one divergence.
   compat suites check this, and bundles and the repro make any
   disagreement reproducible.
 - **What is left**: a bug in the verifier itself could let host-reaching
-  code run. There is no second wall inside the process (no separate JIT
-  process, no seccomp filter). For guests you do not trust, run cslinux
+  code run, and by default there is no second wall. For guests you do not
+  trust, use `--sandbox` (Linux: the engine in a process of its own under
+  Landlock and seccomp, see [sandbox.md](sandbox.md)), run cslinux
   under the operating system's own sandbox (a container, seccomp,
   AppArmor), or use `--jit=none`, which makes no code from what the guest
   runs. Windows and macOS have no crash handler and no arena guard pages

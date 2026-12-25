@@ -49,6 +49,8 @@ internal sealed class CreateRequest
     public Dictionary<string, List<PortBinding>> PortBindings = [];
     public JsonNode? PortBindingsJson;
     public bool PublishAllPorts, AutoRemove;
+    /// <summary>HostConfig.Init given as false (docker run --init=false): the program is process 1 itself, without the engine's init over it.</summary>
+    public bool NoInit;
     public long Memory;
     public List<MountRequest> Mounts = [];
     /// <summary>The networks of NetworkingConfig.EndpointsConfig, with the aliases the container has there.</summary>
@@ -71,6 +73,7 @@ internal sealed class CreateRequest
             r.NetworkMode = Str(h, "NetworkMode");
             r.PublishAllPorts = Bool(h, "PublishAllPorts");
             r.AutoRemove = Bool(h, "AutoRemove");
+            r.NoInit = h["Init"] is JsonValue init && init.TryGetValue(out bool wanted) && !wanted;
             r.Memory = h["Memory"] is JsonValue m && m.TryGetValue(out long mem) ? mem : 0;
             if (h["PortBindings"] is JsonObject pb)
             {
@@ -287,33 +290,23 @@ internal sealed class Container(DockerEngine engine, string id, string name, Cre
         Image.Dispose();
     }
 
-    /// <summary>A start of the container after the one at <paramref name="since"/>: true once one started, false when it was removed without one.</summary>
-    public async Task<bool> WaitStartAsync(DateTimeOffset since)
+    /// <summary>
+    /// A start of the container after the one at <paramref name="since"/>: true once one started, false when
+    /// it failed or the container was removed without one. <paramref name="next"/> is <see cref="Next"/>'s
+    /// task as it was with that start: a start that failed since then has replaced it.
+    /// </summary>
+    public async Task<bool> WaitStartAsync(DateTimeOffset since, Task next)
     {
-        while (true)
+        await Task.WhenAny(next, Removed.Task).ConfigureAwait(false);
+        await Gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            Task next;
-            await Gate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                if (Started != since) return true;
-                next = Next.Task;
-            }
-            finally
-            {
-                Gate.Release();
-            }
-            await Task.WhenAny(next, Removed.Task).ConfigureAwait(false);
-            await Gate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                // A start that failed wakes it too: there is no run then. A removed container may have started and ended before.
-                if (Started != since || next.IsCompleted || Removed.Task.IsCompleted) return Started != since;
-            }
-            finally
-            {
-                Gate.Release();
-            }
+            // A removed container may have started and ended before.
+            return Started != since;
+        }
+        finally
+        {
+            Gate.Release();
         }
     }
 }
@@ -543,6 +536,7 @@ public sealed partial class DockerEngine
                 User = request.User == "" ? null : request.User,
                 Dir = request.WorkingDir == "" ? null : request.WorkingDir,
                 Terminal = request.Tty ? new GuestTerminal() : null,
+                AsInit = request.NoInit,
             };
             InputPipe? input = null;
             if (request.OpenStdin)
@@ -725,6 +719,7 @@ public sealed partial class DockerEngine
         bool raw = c.Request.Tty, running;
         InputPipe? stdin;
         DateTimeOffset started;
+        Task next;
         int from;
         await c.Gate.WaitAsync().ConfigureAwait(false);
         try
@@ -732,6 +727,7 @@ public sealed partial class DockerEngine
             stdin = c.Input;
             running = c.State == "running";
             started = c.Started;
+            next = c.Next.Task;
             from = c.Out.Position;
         }
         finally
@@ -771,7 +767,7 @@ public sealed partial class DockerEngine
         }
         if (running || !stream) return;
         // A client attaches to a container that does not run before it starts it (docker start -a): the stream is the next run's.
-        if (!await c.WaitStartAsync(started).ConfigureAwait(false)) return;
+        if (!await c.WaitStartAsync(started, next).ConfigureAwait(false)) return;
         await c.Out.CopyToAsync(conn, from, true, raw, stdout, stderr, CancellationToken.None).ConfigureAwait(false);
     }
 

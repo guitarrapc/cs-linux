@@ -23,6 +23,17 @@ public sealed class GuestCommand
     /// </summary>
     public GuestTerminal? Terminal { get; init; }
 
+    /// <summary>
+    /// In a machine with an image, runs the program as process 1 of the image's root, as a docker
+    /// container's first program is: for a system's own init (systemd, Android's), which works
+    /// only so. Its PID and mount namespaces are its own. The programs started after it run beside
+    /// it, in the same namespaces, and end when it ends; the machine's file operations see the
+    /// root's files, not what it mounts. As any process 1 it takes only the signals it has handlers for, and SIGKILL.
+    /// Only one program at a time can be it (another fails to start: exit code 126); without an
+    /// image it has no effect.
+    /// </summary>
+    public bool AsInit { get; init; }
+
     /// <summary>Where the program runs when the machine has an image: see <see cref="GuestScope"/>.</summary>
     internal GuestScope Scope { get; init; }
 }
@@ -228,6 +239,8 @@ public sealed class GuestProcess : IAsyncDisposable
                         var status = frame.Payload[0] == ExitedBySignal ? new GuestExitStatus(-1, frame.Payload[1]) : new GuestExitStatus(frame.Payload[1], 0);
                         _stdout.Complete(null);
                         _stderr.Complete(null);
+                        // Before Exited says so: what is sent after it is refused.
+                        _conn.Dispose();
                         _exit.TrySetResult(status);
                         return;
                 }
@@ -241,8 +254,8 @@ public sealed class GuestProcess : IAsyncDisposable
         {
             _stdout.Complete(error);
             _stderr.Complete(error);
-            if (error is not null) _exit.TrySetException(error);
             _conn.Dispose();
+            if (error is not null) _exit.TrySetException(error);
         }
     }
 

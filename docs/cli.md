@@ -75,6 +75,7 @@ or apt, would find no package manager or no network.
 | `--image <image>` | run in a linux/arm64 OCI image: a reference (`alpine`, `ghcr.io/o/r:tag`), pulled once, or a path (an OCI layout directory or tar, a `docker save` tar, or a converted image). Without a command, the image's entrypoint runs. Images are cached in `CSLINUX_IMAGE_CACHE` or the user's cache directory; `CSLINUX_REGISTRY_USER`/`CSLINUX_REGISTRY_PASSWORD` log in |
 | `--jit=block`, `--jit`, `--jit=none` | how the guest's code runs: `--jit=block` (the default) the basic-block JIT, where the host can run machine code that cslinux writes (else the guest CPU interprets), after each CPU's first 5 million instructions, which the guest CPU interprets so that short commands do not pay for translation (`CSLINUX_BBJIT_WARMUP` sets another count, 0 none); `--jit` (or `--jit=region`) the region JIT; `--jit=none` (or `--no-jit`) the guest CPU interprets everything |
 | `--hypervisor` | run the guest's user code unchanged in a virtual machine of the host's hypervisor, Hypervisor.framework on macOS on Apple silicon or KVM on Linux on arm64 (with `--cpus` up to 15, not with `--deterministic`): nothing is translated, the kernel stays where it is. On Linux the user needs access to `/dev/kvm` (the `kvm` group). On macOS the executable must be signed with the `com.apple.security.hypervisor` entitlement (the release's `osx-arm64` binary is; else `codesign --force --sign - --entitlements src/CsLinux.Cli/hypervisor.entitlements cslinux`; a `dotnet publish -r osx-arm64` on a Mac signs it). Where there is no virtual machine cslinux says why and runs the guest's code by `--jit`. See [Speed](speed.md#the-guests-code-in-a-virtual-machine) |
+| `--sandbox` | run the machine's engine (its kernel, CPUs and memory) in a process of its own that can open no file, make no connection and start no program (Linux; Landlock and seccomp). Where that cannot be set up the machine does not start. Not with `--display`, `--sound`, `--gpu`, `--hypervisor` or `--deterministic`. See [sandbox.md](sandbox.md) |
 | `--deterministic`, `--record <file>`, `--replay <file>` | run on virtual time with seeded randomness, host events only at the guest's idles, one CPU at a time; `--record` also writes which idle took each host event, and `--replay` repeats that run instruction for instruction (see [Record and replay](speed.md#checking-translations-against-kwemu)) |
 | `--display[=<w>x<h>]` | give the guest a display (`/dev/fb0`, 1024x768 by default) and an evdev keyboard, mouse and tablet, shown by a web page cslinux serves (unkernel's kwfb and kwinput) |
 | `--display=window` | the same page, but each Wayland app of the guest gets a window of its own there instead of one screen: the guest starts wland's relay (`kw.wayland=1`; unkernel's Debian image), whose apps' buffers the page reads in place (kwshm), and with `--gpu --gl` GL apps draw on the page's GPU (see below) |
@@ -82,6 +83,7 @@ or apt, would find no package manager or no network.
 | `--gpu` | give the guest a virtio-gpu (`/dev/dri/card0` and `renderD128`, KMS; 3D too with `--gl`) on the display, so KMS clients (Wayland compositors, X's modesetting driver, `modetest`) show there (needs `--display`) |
 | `--gl` | offload the guest's GL to the display page's WebGL2: with `--gpu` the virtio-gpu has virgl 3D, so Mesa's `virgl` driver (X's modesetting with glamor, Wayland compositors, GL programs) renders there; without it, programs that use Mesa's `virpipe` driver (`GALLIUM_DRIVER=virpipe`, unkernel's vtest path) do. Either way they render on the browser's GPU through virglrenderer, which the page loads from unkernel's release on first use (needs `--display`) |
 | `--va` | decode the guest's video in the display page's WebCodecs `VideoDecoder` (VA-API: VP9, H.264, AV1; the base's `kw_drv_video.so`, which libva loads for the virtio-gpu device); implies `--gpu` (needs `--display`) |
+| `--display-vnc <port>` | for guests that draw for a VNC server of their own (Android, Xvnc, wayvnc) and not on `/dev/fb0`: once a server without a password listens on that TCP port of the guest, the display's page shows its picture, at its size, and sends it the keys (as a US keyboard's) and the pointer; no `-p` and no network needed. Implies `--display` |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
 | `--display-wait` | boot only once a page shows the display: GL (`--gl`) and video decoding (`--va`) are the page's, so a program that starts with the machine (a compositor, a browser) without a page falls back to the CPU for good |
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
@@ -134,8 +136,11 @@ whole Native AOT process.
 ## `cslinux run` and the image cache
 
 `cslinux run [options] IMAGE [ARG...]` takes the options above plus
-`--entrypoint` and `-i`, with 512 MiB by default; Ctrl-C sends the
-image's stop signal, and SIGKILL 10 s later. `cslinux pull IMAGE...`,
+`--entrypoint`, `--as-init` and `-i`, with 512 MiB by default; Ctrl-C
+sends the image's stop signal, and SIGKILL 10 s later. With `--as-init`
+the program is process 1 of the image's root (its PID namespace), which a
+system's own init such as systemd needs; without it an init of cslinux's
+is, and the program is a child of it. `cslinux pull IMAGE...`,
 `cslinux save -o FILE IMAGE`, `cslinux images` and `cslinux rmi IMAGE...`
 work on the image cache.
 

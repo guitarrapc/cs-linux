@@ -42,7 +42,10 @@ no JIT.
   program is granted from C#: network rules are judged on the host for
   each connection, a name resolves only when a rule allows it, a host
   directory cannot be left through `..` or a symbolic link, and the
-  guest's memory lies in a guarded reservation of its own.
+  guest's memory lies in a guarded reservation of its own. The guest
+  kernel is the isolation boundary and a JIT verifier bug could reach the
+  host; see the [threat model](docs/speed.md#threat-model-of-the-block-jit)
+  for what the sandbox does and does not promise against untrusted guests.
 - **Fast to start.** 0.1 s from start to a ready shell with ahead-of-time
   compilation, about 4 ms for one `ExecAsync`; a snapshot of a machine
   just booted is taken in about 30 ms and restores any number of times.
@@ -294,6 +297,7 @@ itself. Each property gives it one thing:
 | `ExecTimeout`, `MaxExecOutputBytes` | a time limit and an output limit for `ExecAsync` |
 | `Jit` | how the guest's code runs: `GuestJit.None` (the default, interpreted), `GuestJit.Region` or `GuestJit.BasicBlock` |
 | `Hypervisor` | the guest's programs run unchanged in a virtual machine of the host's hypervisor, Hypervisor.framework on macOS on Apple silicon (the executable needs the hypervisor entitlement) or KVM on Linux on arm64 (access to `/dev/kvm`), up to 15 CPUs; elsewhere `Jit` runs them |
+| `Sandbox` | the machine's kernel, CPUs and memory in a process of its own that can open no file, make no connection and start no program (Linux; [docs/sandbox.md](docs/sandbox.md)) |
 | `Cpus`, `TrimInterval` | several guest CPUs (the SMP kernel), and giving the memory of the guest's free pages back to the host ([docs/cpus-and-memory.md](docs/cpus-and-memory.md)) |
 | `Display` | a display (`/dev/fb0`) of that size and evdev input devices; `Machine.Display` reads its frames and sends keys and pointer events, and `Viewer.DisplayViewer` shows it in a web browser |
 | `Gpu` | a virtio-gpu (KMS) on the display: a KMS client's scanout is shown instead of the framebuffer while it has one; with `Gl` it has virgl 3D, rendered and presented by one viewer page (unkernel's GpuRenderer) |
@@ -357,7 +361,8 @@ _ = vm.RunAsync();
 var res = await vm.ExecAsync("sh", "-c", "echo hello | upper");
 ```
 
-The guest's end is go-linux's `internal/hostprog/guest` helper,
+The guest's end is go-linux's `internal/hostprog/guest` helper (with
+`scripts/hostprog/first.patch`),
 registered with binfmt_misc. A kill of the process cancels the
 delegate's token.
 

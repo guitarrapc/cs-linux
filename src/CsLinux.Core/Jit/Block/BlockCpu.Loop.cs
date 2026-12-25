@@ -128,7 +128,24 @@ internal sealed unsafe partial class BlockCpu
 
     /// <summary>The slot of the page at lin, by a hash of its page number.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int SlotOf(ulong lin) => (int)((lin >> 12) * 0x9E3779B97F4A7C15UL >> (64 - SlotBits));
+    private static int SlotOf(ulong lin) => (int)((lin >> 12) * 0x9E3779B97F4A7C15UL >> (64 - SlotBits)) & ~1;
+
+    /// <summary>
+    /// The slot that holds the page at lin, or -1: a page may be in either slot of its pair (two
+    /// ways), so that two pages whose numbers hash alike both keep their forms.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int SlotHolding(ulong lin)
+    {
+        int slot = SlotOf(lin);
+        if (_slotLin![slot] == lin) return slot;
+        if (_slotLin[slot + 1] == lin) return slot + 1;
+        return -1;
+    }
+
+    /// <summary>When each slot was last taken or entered by <see cref="EnterPage"/>: the older of a pair goes.</summary>
+    private readonly ulong[]? _slotUsed;
+    private ulong _slotTick;
 
     private FOp* Ops(int slot) => (FOp*)((byte*)_slots + ((nint)slot << 15));
 
@@ -136,9 +153,16 @@ internal sealed unsafe partial class BlockCpu
     private bool EnterPage(ulong cpu, ulong pc, ref FOp* f, ref nint bias)
     {
         if (!FetchPage(cpu, pc, out ulong lin)) return false;
-        int slot = SlotOf(lin);
+        int slot = SlotHolding(lin);
+        bool taken = slot < 0;
+        if (taken)
+        {
+            slot = SlotOf(lin);
+            if (_slotUsed![slot + 1] < _slotUsed[slot]) slot++;
+        }
+        _slotUsed![slot] = ++_slotTick;
         FOp* fpage = Ops(slot);
-        if (_slotLin![slot] != lin)
+        if (taken)
         {
             // Zeros: forms not made yet. The page's write entries go: its stores come by Fill.
             NativeMemory.Clear(fpage, OpsBytes);
@@ -209,7 +233,8 @@ internal sealed unsafe partial class BlockCpu
         f->K = f->K switch
         {
             K.SubsI => K.SubsIBc, K.SubsI32 => K.SubsI32Bc, K.SubsR0 => K.SubsRBc, K.SubsR320 => K.SubsR32Bc,
-            K.AndsI => K.AndsIBc, _ => K.AndsI32Bc,
+            K.AndsI => K.AndsIBc, K.AndsI32 => K.AndsI32Bc,
+            K.AddsI => K.AddsIBc, K.AddsI32 => K.AddsI32Bc, K.AddsR => K.AddsRBc, _ => K.AddsR32Bc,
         };
     }
 
@@ -219,8 +244,8 @@ internal sealed unsafe partial class BlockCpu
     /// </summary>
     private bool StoreOps(ulong lin, ulong va, int bytes)
     {
-        int slot = SlotOf(lin);
-        if (_slotLin![slot] != lin) return false;
+        int slot = SlotHolding(lin);
+        if (slot < 0) return false;
         FOp* ops = Ops(slot);
         uint first = (uint)(va & 0xfff) >> 2, last = (uint)Math.Min((va & 0xfff) + (ulong)bytes - 1, 0xfff) >> 2;
         for (uint i = first; i <= last; i++) ops[i] = default;
@@ -230,8 +255,8 @@ internal sealed unsafe partial class BlockCpu
     /// <summary>Unmakes all of a page's forms (IC IVAU).</summary>
     private void DropOps(ulong lin)
     {
-        int slot = SlotOf(lin);
-        if (_slotLin![slot] == lin) NativeMemory.Clear(Ops(slot), OpsBytes);
+        int slot = SlotHolding(lin);
+        if (slot >= 0) NativeMemory.Clear(Ops(slot), OpsBytes);
     }
 
     /// <summary>
@@ -1070,6 +1095,56 @@ internal sealed unsafe partial class BlockCpu
                     if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
                     goto Jump;
                 }
+                case K.AddsIBc:
+                {
+                    ulong a = x[f->B], b = (ulong)f->Imm, r = a + b;
+                    SetF(s, 1 + 2 * 1, a, b);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 63) << 3 | (r == 0 ? 4 : 0) | (r < a ? 2 : 0) | (int)(((a ^ r) & (b ^ r)) >> 63);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AddsI32Bc:
+                {
+                    ulong a = x[f->B];
+                    uint a32 = (uint)a, b32 = (uint)f->Imm, r = a32 + b32;
+                    SetF(s, 1 + 2 * 1 + 1, a, b32);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 31) << 3 | (r == 0 ? 4 : 0) | (r < a32 ? 2 : 0) | (int)(((a32 ^ r) & (b32 ^ r)) >> 31);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AddsRBc:
+                {
+                    ulong a = x[f->B], b = x[f->C], r = a + b;
+                    SetF(s, 1 + 2 * 1, a, b);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 63) << 3 | (r == 0 ? 4 : 0) | (r < a ? 2 : 0) | (int)(((a ^ r) & (b ^ r)) >> 63);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
+                case K.AddsR32Bc:
+                {
+                    ulong a = x[f->B];
+                    uint a32 = (uint)a, b32 = (uint)x[f->C], r = a32 + b32;
+                    SetF(s, 1 + 2 * 1 + 1, a, b32);
+                    x[f->A] = r;
+                    int nzcv = (int)(r >> 31) << 3 | (r == 0 ? 4 : 0) | (r < a32 ? 2 : 0) | (int)(((a32 ^ r) & (b32 ^ r)) >> 31);
+                    FOp* nx = f + 1;
+                    if (nx->K != K.BCond) break;
+                    f = nx;
+                    if (((f->A | f->B << 8) >> nzcv & 1) == 0) break;
+                    goto Jump;
+                }
                 case K.AddX:
                 case K.AddsX:
                 {
@@ -1373,7 +1448,8 @@ internal sealed unsafe partial class BlockCpu
                         Refill(f, w);
                         Made(f, w);
                         Specialize(f);
-                        if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32) Fuse(f);
+                        if (f->K is K.SubsI or K.SubsI32 or K.SubsR0 or K.SubsR320 or K.AndsI or K.AndsI32 or K.AddsI or K.AddsI32
+                            || (f->K is K.AddsR or K.AddsR32 && f->Imm == 0)) Fuse(f);
                         else if (f->K == K.Slow) LoopOnly(f, w);
                         if (f->K != K.Slow) goto Again;
                     }

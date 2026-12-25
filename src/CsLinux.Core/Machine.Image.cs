@@ -12,6 +12,7 @@ public sealed partial class Machine
     private const string ImageTools = "/run/cs-linux/bin";
 
     private const string GuestEnter = "/usr/lib/cs-linux/enter";
+    private const string GuestFirst = "/usr/lib/cs-linux/first";
     private const string GuestInit = "/usr/lib/cs-linux/init";
     private const string GuestKillAll = "/usr/lib/cs-linux/killall";
     private const string DefaultTerm = "xterm-256color";
@@ -20,7 +21,8 @@ public sealed partial class Machine
     /// Makes the image's root: the image under an overlay whose changes are in memory, with the
     /// kernel's file systems and devices, the base system's name servers, the base system's
     /// BusyBox at <see cref="ImageTools"/> and an init of its own. $1 is the root, $2 the init and
-    /// $3 the tools' directory.
+    /// $3 the tools' directory. An /etc that is a symbolic link (Android's is /system/etc) is
+    /// resolved within the image's root, not the base system's.
     /// </summary>
     private const string EnterRoot = """
         set -e
@@ -30,16 +32,19 @@ public sealed partial class Machine
         mount -t tmpfs -o mode=755,size=80% tmpfs "$changes"
         mkdir "$changes/upper" "$changes/work"
         mount -t overlay overlay -o "lowerdir=$image,upperdir=$changes/upper,workdir=$changes/work" "$1"
-        mkdir -p "$1/proc" "$1/sys" "$1/dev" "$1/etc" "$1$3"
+        mkdir -p "$1/proc" "$1/sys" "$1/dev" "$1$3"
         [ -d "$1/tmp" ] || mkdir -m 1777 "$1/tmp"
         mount -t sysfs sysfs "$1/sys"
         mount --rbind /dev "$1/dev"
         mount --bind /bin "$1$3"
-        [ ! -s /etc/resolv.conf ] || cat /etc/resolv.conf > "$1/etc/resolv.conf"
-        [ -e "$1/etc/hosts" ] || echo '127.0.0.1 localhost' > "$1/etc/hosts"
+        etc=$1/etc
+        [ ! -L "$etc" ] || etc=$1$(chroot "$1" "$3/readlink" -f /etc)
+        mkdir -p "$etc"
+        [ ! -s /etc/resolv.conf ] || cat /etc/resolv.conf > "$etc/resolv.conf"
+        [ -e "$etc/hosts" ] || echo '127.0.0.1 localhost' > "$etc/hosts"
         name=$(hostname)
-        echo "$name" > "$1/etc/hostname"
-        echo "127.0.0.1 $name" >> "$1/etc/hosts"
+        echo "$name" > "$etc/hostname"
+        echo "127.0.0.1 $name" >> "$etc/hosts"
         "$2" "$1"
         """;
 
@@ -80,7 +85,7 @@ public sealed partial class Machine
                 env.AddRange(command.Env);
                 string user = command.User ?? config.User;
                 string dir = command.Dir ?? config.WorkingDir;
-                return new GuestCommand(GuestEnter, [ImageRoot, user, dir, env.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), .. env, .. command.Args])
+                return new GuestCommand(command.AsInit ? GuestFirst : GuestEnter, [ImageRoot, user, dir, env.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), .. env, .. command.Args])
                 {
                     User = "root",
                     Dir = "/",

@@ -15,7 +15,7 @@ namespace CsLinux;
 internal static class BootTemplates
 {
     /// <summary>Changes when what a template holds or how it is named changes, so older files are not read.</summary>
-    private const int Format = 2;
+    internal const int Format = 3;
     /// <summary>The template files a directory keeps; the ones used longest ago go first.</summary>
     private const int MaxFiles = 8;
     /// <summary>Templates kept in this process.</summary>
@@ -120,6 +120,8 @@ internal static class BootTemplates
         s.Append("reporting=").Append(c.FreePageReporting).Append('\n');
         s.Append("network=").Append(c.Network.Enabled).Append('\n');
         s.Append("image=").Append(image is null ? "" : $"{image.Size}:{image.Head}").Append('\n');
+        // An engine process's template came out of one: a machine without one does not start from it.
+        if (c.Sandbox != MachineSandbox.None) s.Append("sandbox=").Append(c.Sandbox).Append('\n');
         return Name(Encoding.UTF8.GetBytes(s.ToString()));
     }
 
@@ -154,6 +156,7 @@ internal static class BootTemplates
             // The boot is short: interpreting it is faster than translating it.
             Jit = GuestJit.None,
             BootTemplate = false,
+            Sandbox = c.Sandbox,
         };
         // A guest booted with a network keeps its device; this one reaches nothing.
         if (c.Network.Enabled) config.Network.Permit = static (_, _) => ValueTask.FromResult(false);
@@ -251,6 +254,7 @@ internal static class BootTemplates
         w.Write(s.Vsock.Ready);
         w.Write(s.Vsock.GuestCid);
         w.Write(s.Vsock.MaxPacket);
+        w.Write(s.Vsock.NextPort);
         w.Write(s.Network);
         w.Write(s.Image is not null);
         if (s.Image is { } image)
@@ -327,13 +331,26 @@ internal static class BootTemplates
     /// <summary>Reads what <see cref="Write"/> wrote, and checks that this kernel build can resume it.</summary>
     internal static MachineSnapshot Read(FileStream input, string path)
     {
+        try
+        {
+            return ReadChecked(input, path);
+        }
+        catch (FormatException e)
+        {
+            // A string's length that is none.
+            throw new InvalidDataException("the template's header is corrupt", e);
+        }
+    }
+
+    private static MachineSnapshot ReadChecked(FileStream input, string path)
+    {
         using var r = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
         if (Encoding.ASCII.GetString(r.ReadBytes(Magic.Length)) != Magic) throw new InvalidDataException("not a cs-linux template");
         if (r.ReadInt32() != Format) throw new InvalidDataException("a template of another format");
         string kernel = r.ReadString();
         int cpus = r.ReadInt32();
         ulong memory = r.ReadUInt64(), monotonic = r.ReadUInt64();
-        var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32());
+        var vsock = new MachineSnapshot.VsockState(r.ReadBoolean(), r.ReadUInt64(), r.ReadInt32(), r.ReadUInt32());
         bool network = r.ReadBoolean();
         var image = r.ReadBoolean() ? new MachineSnapshot.ImageIdentity(r.ReadInt64(), r.ReadString()) : null;
         bool guestEnd = r.ReadBoolean();
@@ -361,7 +378,7 @@ internal static class BootTemplates
         }
         long dataStart = (input.Position + (long)Align - 1) / (long)Align * (long)Align;
         // Mapped: a file shorter than its chunks would fault where the guest reads.
-        if (stored > memory || input.Length < dataStart + (long)stored) throw new InvalidDataException("the template is cut short");
+        if (stored > memory || stored > long.MaxValue || input.Length - dataStart < (long)stored) throw new InvalidDataException("the template is cut short");
         var s = new MachineSnapshot(kernel, memory, [], monotonic, vsock, network, image, [], [], guestEnd, cpus, balloon)
         {
             Stored = new MachineSnapshot.StoredMemory(path, input, dataStart, chunks),

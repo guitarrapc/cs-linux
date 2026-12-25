@@ -3,6 +3,7 @@ using CsLinux.Oci;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
 using Xunit;
 using static CsLinux.Tests.Oci.OciKit;
 
@@ -175,6 +176,61 @@ public sealed class ImageMachineTests : OciTestBase
         Assert.Equal("app heard: over the published address\n", answer);
     }
 
+    /// <summary>
+    /// GuestCommand.AsInit: the program is process 1 of the image's root, as a docker container's
+    /// first is, with the programs started after it in its PID namespace.
+    /// </summary>
+    [Fact]
+    public async Task ProgramThatIsProcessOne()
+    {
+        var vm = Boot(TestImageLoaded());
+        // Before it, programs run under the root's own init.
+        Assert.NotEqual("1\n", await Sh(vm, "echo $$"));
+        const string Report = "trap 'exit 7' TERM; echo $$ $(readlink /proc/self/ns/pid) $(id -u):$(id -g) $PWD $VAR; while :; do sleep 0.05; done";
+        for (int round = 0; round < 2; round++)
+        {
+            await using var p = await vm.StartProcessAsync(new GuestCommand("sh", "-c", Report) { AsInit = true, User = "7:8", Dir = "/tmp", Env = ["VAR=x y"] }, Deadline());
+            var reader = new StreamReader(p.Stdout);
+            string[] said = (await reader.ReadLineAsync(Deadline()))!.Split(' ');
+            Assert.Equal("1", said[0]);
+            Assert.Equal(["7:8", "/tmp", "x", "y"], said[2..]);
+            // A later program is beside it: the same namespace, whose /proc the root has.
+            Assert.Equal($"{said[1]}\nsh\n", await Sh(vm, "readlink /proc/self/ns/pid; cat /proc/1/comm"));
+            // Only one program can be it.
+            var second = await vm.ExecAsync(new GuestCommand("true") { AsInit = true }, Deadline());
+            Assert.Equal(126, second.ExitCode);
+            // The others end with it.
+            await using var other = await vm.StartProcessAsync(new GuestCommand("sh", "-c", "echo up; exec sleep 1000"), Deadline());
+            Assert.Equal("up", await new StreamReader(other.Stdout).ReadLineAsync(Deadline()));
+            p.Signal("TERM");
+            Assert.Equal(new GuestExitStatus(7, 0), await p.Exited.WaitAsync(Deadline()));
+            Assert.Equal(9, (await other.Exited.WaitAsync(Deadline())).Signal);
+            // And the root's own namespace is back, with its /proc, for another round.
+            string after = await Sh(vm, "readlink /proc/self/ns/pid; echo $$");
+            Assert.DoesNotContain(said[1], after);
+            Assert.False(after.EndsWith("\n1\n"), after);
+        }
+        // A program that does not start leaves nothing behind either.
+        var missing = await vm.ExecAsync(new GuestCommand("no-such-program") { AsInit = true }, Deadline());
+        Assert.Equal(127, missing.ExitCode);
+        var ends = await vm.ExecAsync(new GuestCommand("sh", "-c", "exit 3") { AsInit = true }, Deadline());
+        Assert.Equal(3, ends.ExitCode);
+        // Its root is a mount namespace's own: what it mounts, the programs beside it see, and the root loses with it.
+        await using (var mounter = await vm.StartProcessAsync(new GuestCommand("sh", "-c", "set -e; b=/bin/busybox; $b mkdir /mnt; $b mount -t tmpfs none /mnt; $b cp $b /mnt/busybox; echo up; read end") { AsInit = true, User = "root" }, Deadline()))
+        {
+            Assert.Equal("up", await new StreamReader(mounter.Stdout).ReadLineAsync(Deadline()));
+            var seen = await vm.ExecAsync(new GuestCommand("/mnt/busybox", "sh", "-c", "/bin/busybox grep -c ' / / ' /proc/self/mountinfo; exec /mnt/busybox readlink /proc/self/exe") { User = "root" }, Deadline());
+            Assert.True(seen.Stdout == "1\n/mnt/busybox\n", seen.Stdout + seen.Stderr);
+            mounter.CloseStdin();
+            await mounter.Exited.WaitAsync(Deadline());
+        }
+        Assert.Equal("", await Sh(vm, "ls /mnt"));
+        // On a terminal, as docker run -t gives one.
+        var tty = await vm.ExecAsync(new GuestCommand("sh", "-c", "[ -t 0 ] && echo $$ > /tmp/tty") { AsInit = true, Terminal = new GuestTerminal() }, Deadline());
+        Assert.Equal(0, tty.ExitCode);
+        Assert.Equal("1\n", await Sh(vm, "cat /tmp/tty"));
+    }
+
     [Theory]
     [InlineData("the base system")]
     [InlineData("an image")]
@@ -232,6 +288,28 @@ public sealed class ImageMachineTests : OciTestBase
         await Assert.ThrowsAsync<DirectoryNotFoundException>(() => vm.CopyFromAsync("/opt/made/here/deep/er/file/.", Stream.Null, Deadline()));
         await Assert.ThrowsAsync<FileNotFoundException>(() => vm.CopyFromAsync("/no/such/file", Stream.Null, Deadline()));
         await Assert.ThrowsAnyAsync<IOException>(() => vm.CopyToAsync("/opt", new MemoryStream("not an archive"u8.ToArray()), Deadline()));
+    }
+
+    /// <summary>The guest file-system service works inside an image's root: the review's rename/link semantics hold there too.</summary>
+    [Fact]
+    public async Task FileOperationsRunInsideTheImageRoot()
+    {
+        var vm = Boot(TestImageLoaded());
+        await vm.CreateDirectoryAsync("/opt/fs/dir", parents: true, cancellationToken: Deadline());
+        await vm.WriteFileAsync("/opt/fs/a", "hi"u8.ToArray(), Deadline());
+        // rename(2) to the same path keeps it; an ordinary rename moves it.
+        await vm.MoveAsync("/opt/fs/dir", "/opt/fs/dir", Deadline());
+        Assert.True(await vm.ExistsAsync("/opt/fs/dir", Deadline()));
+        await vm.MoveAsync("/opt/fs/a", "/opt/fs/b", Deadline());
+        Assert.Equal("hi", Encoding.UTF8.GetString(await vm.ReadFileAsync("/opt/fs/b", Deadline())));
+        // The link is made inside the image, not on the host or at a wrong place; a link at an existing dir is refused.
+        await vm.CreateSymbolicLinkAsync("/opt/fs/link", "b", Deadline());
+        Assert.Equal("b", await vm.ReadLinkAsync("/opt/fs/link", Deadline()));
+        await Assert.ThrowsAnyAsync<IOException>(() => vm.CreateSymbolicLinkAsync("/opt/fs/dir", "x", Deadline()));
+        await vm.CreateHardLinkAsync("/opt/fs/hard", "/opt/fs/b", Deadline());
+        Assert.Equal(2, (await vm.StatAsync("/opt/fs/b", cancellationToken: Deadline())).Links);
+        // The path is image-relative: the host must not have gained an /opt/fs.
+        Assert.False(System.IO.Directory.Exists("/opt/fs"));
     }
 
     private static async Task<List<(TarEntry Entry, string Content)>> EntriesOf(Machine vm, string path)
@@ -328,6 +406,23 @@ public sealed class ImageMachineTests : OciTestBase
         var vm = Boot(TestImageLoaded(), new MachineConfig { Network = { Join = new MachineNetwork(), Name = "web-1" } });
         // The image's programs see the name, and find the machine by it without asking a name server.
         Assert.Equal("web-1\nweb-1\n127.0.0.1\n", await Sh(vm, "cat /proc/sys/kernel/hostname /etc/hostname; while read address name; do [ $name != web-1 ] || echo $address; done < /etc/hosts"));
+    }
+
+    [Fact]
+    public async Task ImageWhoseEtcIsALink()
+    {
+        // Android's: an absolute link, to be followed within the image's root.
+        var image = Build(Config(section: new JsonObject { ["Env"] = new JsonArray("PATH=/bin") }), Layer(
+        [
+            .. Tools(),
+            File("system/etc/hosts", "127.0.0.1 localhost\n"),
+            Symlink("etc", "/system/etc"),
+        ]));
+        var vm = Boot(Load(LayoutOf(Dir, image), NewOptions()), new MachineConfig { Network = { Join = new MachineNetwork(), Name = "web-1" } });
+        Assert.Equal("/system/etc\nweb-1\n127.0.0.1 localhost\n127.0.0.1 web-1\n", await Sh(vm, "readlink /etc; cat /system/etc/hostname /system/etc/hosts"));
+        // Nothing was written through the link into the base system.
+        var r = await vm.ExecAsync(new GuestCommand("sh", "-c", "[ ! -e /system ] && echo absent") { User = "root", Scope = GuestScope.System }, Deadline());
+        Assert.Equal("absent\n", r.Stdout);
     }
 
     [Theory]

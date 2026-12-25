@@ -2,6 +2,11 @@ using System.Diagnostics;
 using CsLinux.Cli;
 using CsLinux;
 
+// The CLI's own lines end with "\n" on every platform, as go-linux's do, so its output is the
+// same on Windows as on Linux. Guest output, copied through raw, keeps whatever bytes it carries.
+Console.Out.NewLine = "\n";
+Console.Error.NewLine = "\n";
+
 const string Usage = """
     usage: cslinux run [options] <image> [args...]
            cslinux pull [--from docker|podman|<engine address>] <image>...
@@ -56,6 +61,10 @@ const string Usage = """
                               macOS on Apple silicon (the executable needs the hypervisor
                               entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
                               where there is none, the guest's code runs by --jit
+          --sandbox           run the machine's engine in a process of its own that can open no file,
+                              make no connection and start no program (Linux, seccomp and Landlock),
+                              a second wall around the guest. Fails where there is no such wall.
+                              Not with --display, --hypervisor or --deterministic
           --deterministic     run on virtual time with seeded randomness, one CPU at a time, so a
                               run repeats exactly (for reproducing failures)
           --record <file>     --deterministic, and write which idle took each host event to <file>
@@ -75,6 +84,9 @@ const string Usage = """
                               virtio-gpu, else for Mesa's virpipe driver (needs --display)
           --va                decode the guest's video (VA-API: VP9, H.264, AV1, HEVC) with the
                               display page's WebCodecs; implies --gpu (needs --display)
+          --display-vnc <port>
+                              show what a VNC server in the guest draws (its TCP port, no password)
+                              once one listens there, instead of /dev/fb0; implies --display
           --display-listen [<ip>:]<port>
                               where that page is served (default 127.0.0.1:6080; port 0: any)
           --display-wait      boot once a page shows the display, so that programs that start
@@ -116,8 +128,9 @@ const string Usage = """
 
     commands (like docker's):
       run       run an image's program: the options above, then the image, then the arguments
-                to its entrypoint (in place of its Cmd). Also --entrypoint <program>, and -i,
-                which is taken and ignored (stdin is always given to the program). Memory is
+                to its entrypoint (in place of its Cmd). Also --entrypoint <program>, --as-init
+                (the program is process 1 of the image's root, for systemd and other inits,
+                which work only so), and -i, which is taken and ignored (stdin is always given to the program). Memory is
                 512 MiB unless -m says otherwise. Ctrl-C sends the image's stop signal, and
                 SIGKILL 10 s later; a second Ctrl-C stops the machine
       pull      pull images to the cache and print their sizes. With --from, copy them from a
@@ -206,6 +219,7 @@ var config = new MachineConfig { Jit = GuestJit.BasicBlock, JitWarmup = 5_000_00
 string[]? program = null;
 var env = new List<string>();
 string? workdir = null, user = null, entrypoint = null;
+bool asInit = false;
 string[]? runArgs = null;
 bool showConsole = false, tty = false;
 var puts = new List<(string Host, string Guest)>();
@@ -241,6 +255,8 @@ try
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
+            case "--sandbox" or "--sandbox=process": config.Sandbox = MachineSandbox.Process; break;
+            case "--sandbox=none": config.Sandbox = MachineSandbox.None; break;
             case "--hypervisor": config.Hypervisor = true; break;
             case "--deterministic": config.Deterministic = true; break;
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
@@ -269,6 +285,11 @@ try
             case "--display": config.Display = DisplaySize.Default; break;
             case "--display=window": config.Display = DisplaySize.Default; config.Wayland = true; break;
             case var a when a.StartsWith("--display="): config.Display = DisplaySize.Parse(a["--display=".Length..]); break;
+            case "--display-vnc":
+                config.DisplayVncPort = int.TryParse(Next(), System.Globalization.CultureInfo.InvariantCulture, out int vncPort) && vncPort is > 0 and <= 65535
+                    ? vncPort : throw new ArgumentException("--display-vnc needs a port of the guest");
+                config.Display ??= DisplaySize.Default;
+                break;
             case "--display-listen": displayListen = CliArgs.ParseListen(Next()); break;
             case "--display-wait": displayWait = true; break;
             case "--sound": config.Sound = true; break;
@@ -281,6 +302,7 @@ try
             case "--timeout": timeout = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--" when !runMode: program = args[(i + 1)..]; i = args.Length; break;
             case "--entrypoint" when runMode: entrypoint = Next(); break;
+            case "--as-init" when runMode: asInit = true; break;
             case "-i" or "--interactive" when runMode: break;
             case var a when runMode && (!a.StartsWith('-') || (a == "--" && i + 1 < args.Length)):
                 if (a == "--") i++;
@@ -360,7 +382,7 @@ catch (ArgumentException e) when (restore != null)
     Console.Error.WriteLine("cslinux: --restore: " + e.Message);
     return 2;
 }
-catch (ArgumentException e)
+catch (Exception e) when (e is ArgumentException or SandboxException)
 {
     // A configuration the machine cannot have (too little memory for the kernel): told, not a crash.
     Console.Error.WriteLine("cslinux: " + e.Message);
@@ -416,7 +438,7 @@ if (program != null)
     var size = tty ? Terminal.Size() : default;
     var command = new GuestCommand(program[0], program[1..])
     {
-        Env = env, Dir = workdir, User = user,
+        Env = env, Dir = workdir, User = user, AsInit = asInit,
         Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
     };
     string stopSignal = (config.Image as CsLinux.Oci.OciImage)?.Config.StopSignalName ?? "TERM";
@@ -477,6 +499,12 @@ try
     if (exit.Kind == ExitKind.Panic) Console.Error.WriteLine(exit.Message);
     return exit.Kind == ExitKind.Halt ? 0 : 1;
 }
+catch (IOException e)
+{
+    if (raw) { Terminal.Restore(); raw = false; }
+    Console.Error.WriteLine("cslinux: " + e.Message);
+    return 1;
+}
 finally
 {
     if (raw) Terminal.Restore();
@@ -488,7 +516,17 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
     CancellationToken stop, CancellationToken ct)
 {
     var run = machine.RunAsync(ct);
-    using var published = Publish(machine, publish);
+    Published ports;
+    try
+    {
+        ports = Publish(machine, publish);
+    }
+    catch (IOException e)
+    {
+        Console.Error.WriteLine("cslinux: " + e.Message);
+        return 125;
+    }
+    using var published = ports;
     bool raw = false;
     try
     {
@@ -758,7 +796,16 @@ static Published Publish(Machine machine, List<(string Network, System.Net.IPEnd
     var ports = new List<PublishedPort>();
     foreach (var (network, host, guest) in publish)
     {
-        var port = machine.Publish(network, host, guest);
+        PublishedPort port;
+        try
+        {
+            port = machine.Publish(network, host, guest);
+        }
+        catch (System.Net.Sockets.SocketException e)
+        {
+            foreach (var p in ports) p.Dispose();
+            throw new IOException($"-p {host}: {e.Message}", e);
+        }
         port.Failed += e => Console.Error.Write($"\r\ncslinux: {host} -> {guest}: {e.Message}\r\n");
         ports.Add(port);
     }

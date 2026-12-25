@@ -26,6 +26,7 @@ format, run in process:
 | `p9` | 9P2000.L requests to a host directory share; a directory beside the share, which the share's links point to, must not change |
 | `virtqueue` | rings and descriptors in guest memory that the host follows with raw pointers (VirtioHost, the balloon) |
 | `wire` | what a guest process sends a host program's session (vsock port 1019) |
+| `engine` | what an engine process ([sandbox.md](sandbox.md)) sends the process that has its machine's devices: packets, frames, snapshots, disk requests (Linux) |
 
 A run fails on an exception that is no clean error (a clean error is an
 `IOException` or `InvalidDataException` that says what is wrong with the

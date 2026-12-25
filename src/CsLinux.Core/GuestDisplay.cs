@@ -83,6 +83,8 @@ public sealed unsafe class GuestDisplay
     private ulong _addr;
     private DisplayMode? _mode;
     private IScanout? _scanout;
+    /// <summary>The guest's VNC server while the display shows it: its picture, and where input goes.</summary>
+    private GuestVnc? _remote;
     private int _generation;
 
     internal GuestDisplay(Machine machine, DisplaySize size)
@@ -106,7 +108,7 @@ public sealed unsafe class GuestDisplay
             DisplayMode? mode;
             lock (_lock)
             {
-                scanout = _scanout;
+                scanout = (IScanout?)_remote ?? _scanout;
                 mode = _mode;
             }
             return scanout is not null ? scanout.Mode : mode;
@@ -123,7 +125,7 @@ public sealed unsafe class GuestDisplay
     public event Action<InputDevices>? InputChanged;
 
     /// <summary>The input devices some guest program has open.</summary>
-    public InputDevices OpenDevices => (InputDevices)Volatile.Read(ref _open);
+    public InputDevices OpenDevices => Volatile.Read(ref _remote) is null ? (InputDevices)Volatile.Read(ref _open) : InputDevices.Keyboard | InputDevices.Tablet;
 
     /// <summary>
     /// Copies the frame into <paramref name="bgra"/> as rows of <c>Width * 4</c> bytes of
@@ -136,7 +138,7 @@ public sealed unsafe class GuestDisplay
         DisplayMode mode;
         ulong addr;
         IScanout? scanout;
-        lock (_lock) scanout = _scanout;
+        lock (_lock) scanout = (IScanout?)_remote ?? _scanout;
         if (scanout is not null) return scanout.Read(bgra);
         lock (_lock)
         {
@@ -187,6 +189,7 @@ public sealed unsafe class GuestDisplay
     /// </summary>
     public bool MoveTo(double x, double y)
     {
+        if (Volatile.Read(ref _remote) is { } remote) return remote.MoveTo(x, y);
         int ax = Math.Clamp((int)Math.Floor(x * (AbsMax + 1)), 0, AbsMax);
         int ay = Math.Clamp((int)Math.Floor(y * (AbsMax + 1)), 0, AbsMax);
         lock (_lock)
@@ -208,6 +211,7 @@ public sealed unsafe class GuestDisplay
     /// </summary>
     public bool Wheel(int dy, int dx = 0)
     {
+        if (Volatile.Read(ref _remote) is { } remote) return remote.Wheel(dy, dx);
         lock (_lock)
         {
             int dev = (_open & (int)InputDevices.Tablet) != 0 ? DevTablet : (_open & (int)InputDevices.Mouse) != 0 ? DevMouse : -1;
@@ -224,6 +228,7 @@ public sealed unsafe class GuestDisplay
     {
         lock (_lock)
         {
+            if (_remote is not null) ReleaseRemoteLocked();
             ReleaseLocked(_keys, DevKeyboard);
             ReleaseLocked(_buttons, DevMouse);
             ReleaseLocked(_tabletButtons, DevTablet);
@@ -235,6 +240,13 @@ public sealed unsafe class GuestDisplay
         if (code <= 0 || code > 0x2ff) return false;
         lock (_lock)
         {
+            if (_remote is { } remote)
+            {
+                if (dev == DevMouse) return false;
+                if (held.Contains(code) == down) return down;
+                if (!(dev == DevKeyboard ? remote.Key(code, down) : remote.Button(code, down))) return false;
+                return down ? held.Add(code) : held.Remove(code);
+            }
             if (down)
             {
                 if ((_open & (int)device) == 0) return false;
@@ -292,7 +304,10 @@ public sealed unsafe class GuestDisplay
     {
         lock (_lock)
         {
-            if (scanout == _scanout) return;
+            // The same non-null scanout is set again when its mode changes (a resolution change
+            // with the scanout kept): that is a new mode to signal. Only a repeated null, the
+            // framebuffer still closed, is nothing new. Callers do not call this without a change.
+            if (scanout is null && _scanout is null) return;
             _scanout = scanout;
             _generation++;
         }
@@ -303,6 +318,60 @@ public sealed unsafe class GuestDisplay
         catch (Exception)
         {
         }
+    }
+
+    /// <summary>Gives the display to a VNC server of the guest, or back to what the guest's kernel shows (null).</summary>
+    internal void SetRemote(GuestVnc? remote)
+    {
+        lock (_lock)
+        {
+            // What is held down is held in the devices it was pressed on.
+            if (_remote is not null)
+            {
+                _keys.Clear();
+                _tabletButtons.Clear();
+            }
+            else
+            {
+                ReleaseLocked(_keys, DevKeyboard);
+                ReleaseLocked(_buttons, DevMouse);
+                ReleaseLocked(_tabletButtons, DevTablet);
+            }
+            Volatile.Write(ref _remote, remote);
+            _generation++;
+        }
+        RaiseChanged();
+    }
+
+    /// <summary>The VNC server's picture has another size.</summary>
+    internal void RemoteResized(GuestVnc remote)
+    {
+        lock (_lock)
+        {
+            if (_remote != remote) return;
+            _generation++;
+        }
+        RaiseChanged();
+    }
+
+    private void RaiseChanged()
+    {
+        try
+        {
+            ModeChanged?.Invoke(Mode);
+            InputChanged?.Invoke(OpenDevices);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void ReleaseRemoteLocked()
+    {
+        foreach (int code in _keys) _remote!.Key(code, false);
+        foreach (int code in _tabletButtons) _remote!.Button(code, false);
+        _keys.Clear();
+        _tabletButtons.Clear();
     }
 
     /// <summary>wasm_driver_fb_mode: the size wanted at the first open, width &lt;&lt; 16 | height.</summary>
@@ -368,6 +437,8 @@ public sealed unsafe class GuestDisplay
             _open = mask & 7;
             // A device closed with keys or buttons down: release them, so the kernel's key state
             // never sticks.
+            // What a VNC server was given is not held in these devices.
+            if (_remote is not null) closed = 0;
             if ((closed & (int)InputDevices.Keyboard) != 0) ReleaseLocked(_keys, DevKeyboard);
             if ((closed & (int)InputDevices.Mouse) != 0) ReleaseLocked(_buttons, DevMouse);
             if ((closed & (int)InputDevices.Tablet) != 0)
@@ -378,7 +449,7 @@ public sealed unsafe class GuestDisplay
         }
         try
         {
-            InputChanged?.Invoke((InputDevices)(mask & 7));
+            InputChanged?.Invoke(OpenDevices);
         }
         catch (Exception)
         {

@@ -250,7 +250,19 @@ internal sealed class ServedDir : IDisposable
 
     public string P(string name) => Path.Join(Root, name);
     public void WriteFile(string name, string data) => File.WriteAllText(P(name), data);
-    public string HostFile(string name) => File.ReadAllText(P(name));
+    // Reads the backing host file while the P9 server may hold it open; on Windows a plain
+    // File.ReadAllText would hit the server's open handle, so it shares read, write and delete.
+    public string HostFile(string name)
+    {
+        using var fs = new FileStream(P(name), new FileStreamOptions
+        {
+            Mode = FileMode.Open,
+            Access = FileAccess.Read,
+            Share = FileShare.ReadWrite | FileShare.Delete,
+        });
+        using var r = new StreamReader(fs);
+        return r.ReadToEnd();
+    }
 
     public void Mkdirs(params string[] names)
     {

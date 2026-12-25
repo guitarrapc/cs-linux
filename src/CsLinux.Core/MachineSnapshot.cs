@@ -139,7 +139,7 @@ public sealed class MachineSnapshot
         public Microsoft.Win32.SafeHandles.SafeFileHandle Handle => ((FileStream)File).SafeFileHandle;
     }
 
-    internal readonly record struct VsockState(bool Ready, ulong GuestCid, int MaxPacket);
+    internal readonly record struct VsockState(bool Ready, ulong GuestCid, int MaxPacket, uint NextPort);
 
     /// <summary>Tells one image from another without reading all of it: its size and the SHA-256 of its first bytes.</summary>
     internal sealed record ImageIdentity(long Size, string Head)
@@ -189,7 +189,7 @@ public sealed class MachineSnapshot
         var header = JsonSerializer.SerializeToUtf8Bytes(new SnapshotHeader
         {
             Version = Version, Kernel = Kernel, MemoryBytes = MemoryBytes, MonotonicNs = MonotonicNs,
-            Vsock = new SnapshotVsock { Ready = Vsock.Ready, GuestCid = Vsock.GuestCid, MaxPacket = Vsock.MaxPacket },
+            Vsock = new SnapshotVsock { Ready = Vsock.Ready, GuestCid = Vsock.GuestCid, MaxPacket = Vsock.MaxPacket, NextPort = Vsock.NextPort },
             Network = Network, Image = Image is null ? null : new SnapshotImage { Size = Image.Size, Head = Image.Head },
             Mounts = [.. Mounts], Programs = [.. Programs], GuestEnd = GuestEnd, Runs = Pages.Count,
             // A snapshot of one CPU leaves the count out: it reads as before.
@@ -242,7 +242,7 @@ public sealed class MachineSnapshot
         if (h.Version != Version) throw new InvalidDataException($"the snapshot is of version {h.Version}; this one reads {Version}");
         if (h.Runs < 0) throw new InvalidDataException("the snapshot's header is corrupt");
         MachineSnapshot Make(IReadOnlyList<PageRun> runs) => new(h.Kernel ?? "", h.MemoryBytes, runs, h.MonotonicNs,
-            new VsockState(h.Vsock?.Ready ?? false, h.Vsock?.GuestCid ?? 0, h.Vsock?.MaxPacket ?? 0), h.Network,
+            new VsockState(h.Vsock?.Ready ?? false, h.Vsock?.GuestCid ?? 0, h.Vsock?.MaxPacket ?? 0, h.Vsock?.NextPort ?? 0), h.Network,
             h.Image is { } img ? new ImageIdentity(img.Size, img.Head ?? "") : null, h.Mounts ?? [], [.. (h.Programs ?? []).Select(ProgramPath)], h.GuestEnd, h.Cpus ?? 1,
             h.Balloon is not { } b ? null : new BalloonState(new Virtio.VirtioDeviceState(b.Device, b.Status, b.Features,
                 [.. (b.Queues ?? []).Select(q => new Virtio.VirtqState(q.Index, q.Num, q.Desc, q.Avail, q.Used, q.LastAvail))]), b.Actual));
@@ -342,6 +342,8 @@ internal sealed class SnapshotVsock
     public bool Ready { get; set; }
     public ulong GuestCid { get; set; }
     public int MaxPacket { get; set; }
+    /// <summary>The port the host connects from next; 0 in files of earlier versions.</summary>
+    public uint NextPort { get; set; }
 }
 
 internal sealed class SnapshotImage

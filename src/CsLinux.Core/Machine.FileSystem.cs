@@ -112,31 +112,35 @@ public sealed partial class Machine
     }
 
     /// <summary>Renames a guest file or directory (rename(2): a file at the new path is replaced).</summary>
-    public Task MoveAsync(string guestPath, string newGuestPath, CancellationToken cancellationToken = default)
+    public async Task MoveAsync(string guestPath, string newGuestPath, CancellationToken cancellationToken = default)
     {
         CheckPath(guestPath);
         CheckPath(newGuestPath);
-        // mv into a directory at the new path would move it inside: refuse that, as rename(2) does.
-        var cmd = new GuestCommand("sh", "-c",
-            "if [ -d \"$2\" ] && [ ! -L \"$2\" ] && ! [ -d \"$1\" ]; then echo \"$2: Is a directory\" >&2; exit 1; fi; " +
-            "if [ -d \"$2\" ] && [ ! -L \"$2\" ]; then rmdir -- \"$2\" || exit 1; fi; exec mv -f -- \"$1\" \"$2\"", "sh", guestPath, newGuestPath) { User = "root", Scope = GuestScope.Root };
-        return FsAsync($"move {guestPath}", cmd, cancellationToken);
+        // rename(2) directly in the guest: a move to the same path keeps the file, a failed move
+        // leaves the destination untouched, and the kernel's errno is reported — none of which a
+        // BusyBox rmdir+mv could give.
+        var fs = await FileSystemAsync(cancellationToken).ConfigureAwait(false);
+        await fs.RenameAsync(guestPath, newGuestPath).ConfigureAwait(false);
     }
 
     /// <summary>Makes <paramref name="guestPath"/> a symbolic link to <paramref name="target"/>, stored as given.</summary>
-    public Task CreateSymbolicLinkAsync(string guestPath, string target, CancellationToken cancellationToken = default)
+    public async Task CreateSymbolicLinkAsync(string guestPath, string target, CancellationToken cancellationToken = default)
     {
         CheckPath(guestPath);
         CheckPath(target);
-        return FsAsync($"symlink {guestPath}", new GuestCommand("ln", "-s", "--", target, guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken);
+        // symlinkat(2): a name that already exists (a directory included) is EEXIST, never a link made inside it.
+        var fs = await FileSystemAsync(cancellationToken).ConfigureAwait(false);
+        await fs.CreateSymbolicLinkAsync(target, guestPath).ConfigureAwait(false);
     }
 
     /// <summary>Makes <paramref name="guestPath"/> a hard link to the file at <paramref name="existingGuestPath"/>.</summary>
-    public Task CreateHardLinkAsync(string guestPath, string existingGuestPath, CancellationToken cancellationToken = default)
+    public async Task CreateHardLinkAsync(string guestPath, string existingGuestPath, CancellationToken cancellationToken = default)
     {
         CheckPath(guestPath);
         CheckPath(existingGuestPath);
-        return FsAsync($"link {guestPath}", new GuestCommand("ln", "--", existingGuestPath, guestPath) { User = "root", Scope = GuestScope.Root }, cancellationToken);
+        // linkat(2): same as the symbolic link, a name that exists is EEXIST.
+        var fs = await FileSystemAsync(cancellationToken).ConfigureAwait(false);
+        await fs.LinkAsync(existingGuestPath, guestPath).ConfigureAwait(false);
     }
 
     /// <summary>Changes a guest file's permission bits (following a symbolic link).</summary>

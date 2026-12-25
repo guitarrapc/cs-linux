@@ -22,6 +22,39 @@ public sealed class DisplayTests
         Assert.True(condition(), what);
     }
 
+    private sealed class FakeScanout : IScanout
+    {
+        public DisplayMode? Mode { get; set; }
+        public DisplayMode? Read(Span<byte> bgra) => Mode;
+    }
+
+    /// <summary>A scanout kept but given a new mode (a resolution change) is signalled, not swallowed.</summary>
+    [Fact]
+    public void ModeChangeWithTheSameScanoutIsSignalled()
+    {
+        var display = new GuestDisplay(null!, new DisplaySize(1024, 768));
+        var modes = new List<DisplayMode?>();
+        display.ModeChanged += m => modes.Add(m);
+        var scanout = new FakeScanout { Mode = new DisplayMode(1024, 768, 1024 * 4, false) };
+
+        display.SetScanout(scanout);
+        int afterOpen = display.Generation;
+        Assert.Equal(scanout.Mode, display.Mode);
+
+        // The same scanout instance, a different mode: the generation moves and the new mode is reported.
+        scanout.Mode = new DisplayMode(1920, 1080, 1920 * 4, false);
+        display.SetScanout(scanout);
+        Assert.True(display.Generation > afterOpen, "the generation did not move on a resolution change");
+        Assert.Equal(scanout.Mode, display.Mode);
+        Assert.Equal([new DisplayMode(1024, 768, 1024 * 4, false), new DisplayMode(1920, 1080, 1920 * 4, false)], modes);
+
+        // Closing twice signals once; a repeated close is nothing new.
+        int before = display.Generation;
+        display.SetScanout(null);
+        display.SetScanout(null);
+        Assert.Equal(before + 1, display.Generation);
+    }
+
     [Fact]
     public async Task NoDisplayWithoutTheOption()
     {
