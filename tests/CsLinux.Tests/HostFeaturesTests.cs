@@ -60,14 +60,15 @@ public class HostFeaturesTests(ITestOutputHelper output)
     [Fact]
     public void DirectExecutionRunsAMachineWhereItIsAvailable()
     {
+        // (The engine in this process: in one of its own, the machine's CPUs are not here to ask.)
         // Asked for, a host that cannot runs the machine as without it (and says nothing).
-        using var vm = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true });
+        using var vm = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Sandbox = MachineSandbox.None });
         Assert.Equal(HostFeatures.Check(HostFeatureKind.DirectExecution).IsAvailable, vm.Direct != null);
         // Not asked for (CSLINUX_DIRECT=1 asks for every machine of this process), no machine has it.
         if (new MachineConfig().DirectExecution) return;
-        using var plain = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock });
+        using var plain = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, Sandbox = MachineSandbox.None });
         Assert.Null(plain.Direct);
-        using var repeatable = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Deterministic = true });
+        using var repeatable = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Deterministic = true, Sandbox = MachineSandbox.None });
         Assert.Null(repeatable.Direct);
     }
 
