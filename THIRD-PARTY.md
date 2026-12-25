@@ -45,11 +45,11 @@ Its complete source, at the revisions built:
   from whose source linuxwasm2cs's `.github/workflows/kernel.yml` builds
   the kernels translated (`vmlinux`, wasm64, UP and SMP; linuxwasm2cs's
   prerelease
-  [kernel-0.3.0-261211-8c60aa6-wasm64-2](https://github.com/guitarrapc/linuxwasm2cs/releases/tag/kernel-0.3.0-261211-8c60aa6-wasm64-2):
+  [kernel-0.3.0-261211-8c60aa6-wasm64-3](https://github.com/guitarrapc/linuxwasm2cs/releases/tag/kernel-0.3.0-261211-8c60aa6-wasm64-3):
   `unkernel-up-wasm64.wasm`, SHA-256
-  `b829cc586b1f17a4a3afd2bba845e9119e28a16327733d1966a23212b9b39e54`, and
+  `e2ad7714c558ce9d6f656ac8c345539dec4f84679de5941d7380da6a023954d3`, and
   `unkernel-smp-wasm64.wasm`, SHA-256
-  `6b5c5e89cb4f8dab1e8ec7aa9b8afc022829301303044ba945a6ca1368515ae3`), with
+  `d30afe1e12fd402fc570fd53ab3afd705fca64ef600e6b5f2df4f41f70afc361`), with
   the initramfs and command line of the release's assets
   `unkernel-up.wasm` (SHA-256
   `00c447f7a6ff672b773d002b7e917982f436cf188a5a858f680d78798e084b69`) and
@@ -58,7 +58,7 @@ Its complete source, at the revisions built:
   (`kernel/patches/linux`), unkernel's own code, and how the kernel and
   its initramfs are built (`kernel/build.sh`, `guest/base/pins.sh`).
 - linuxwasm2cs's changes to that source, GPL-2.0 as what they change
-  ([kernel/](https://github.com/guitarrapc/linuxwasm2cs/tree/v0.22.0/kernel)):
+  ([kernel/](https://github.com/guitarrapc/linuxwasm2cs/tree/v0.23.0/kernel)):
   `kernel/patches/linux` and `kernel/patches/kwemu` (both kernels) and
   `kernel/android.config` (the SMP kernel's options), applied by its
   `scripts/patch-unkernel.sh`.
@@ -69,7 +69,7 @@ Its complete source, at the revisions built:
   [b52cea3a](https://gitlab.alpinelinux.org/alpine/aports/-/tree/b52cea3aa8201f39769a614bd1a3d422eafc8a1c/main/busybox),
   the package's build of `1.37.0-r32`.
 - The translation: [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs)
-  v0.22.0, which translates the assets with wasm2cs (replacing a few of
+  v0.23.0, which translates the assets with wasm2cs (replacing a few of
   the kernel's runtime helpers with C# bodies, `overrides/`) and
   publishes the package.
 
