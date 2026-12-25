@@ -24,7 +24,9 @@ instruction the JIT does not take), and that JIT works on x64 hosts
 too, where go-linux's JITs are for arm64 hosts only. A machine can have
 up to 16 CPUs (go-linux: one), and on arm64 hosts `--hypervisor`
 runs the guest's programs unchanged in a Hypervisor.framework (macOS) or
-KVM (Linux) virtual machine (opt-in). `cslinux --jit=none` on one CPU runs
+KVM (Linux) virtual machine (opt-in). On arm64 Linux hosts (6.12 or
+later) the `cslinux` command runs them on the host's own processor without
+KVM (`--direct`, [docs/speed.md](docs/speed.md)). `cslinux --jit=none` on one CPU runs
 an interpreter of its own (about twice kwemu's speed; `CSLINUX_INTERP=kwemu` for kwemu's).
 The library's default, like go-linux's, is kwemu with no JIT.
 

@@ -58,7 +58,8 @@ which it can only read.
   take. Opening a file, making a socket, starting a program, a new
   namespace, `ptrace`, `io_uring`, `bpf` and everything not on the list
   fail; calls of another architecture end the process.
-- With `CSLINUX_DIRECT=1` on an arm64 host, the guest's user code runs in
+- With direct execution (`--direct`, the default of the `cslinux` command on
+  an arm64 Linux host that can), the guest's user code runs in
   processes of its own, each with system call rules of a few lines
   (`src/CsLinux.Core/Jit/Direct/stub.c`). The engine starts the one that
   forks them before its filter is on, so it still can start no program
@@ -88,7 +89,7 @@ says why. It never runs without the wall instead.
   directory, a network destination, a host program) stays granted.
 - Side channels between processes of one host, such as the CPU's caches.
 - Load: the engine can still use CPU time and memory, and with
-  `CSLINUX_DIRECT=1` have processes forked. Use cgroups to bound them.
+  direct execution have processes forked. Use cgroups to bound them.
 - `sched_setaffinity` is permitted for every thread the user owns,
   because the engine places its own threads with it: a captured engine
   could move your other processes between CPUs, nothing more.

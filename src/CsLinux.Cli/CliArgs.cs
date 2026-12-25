@@ -41,6 +41,13 @@ internal static class CliArgs
             _ => "--display does not work with it",
         };
 
+    /// <summary>Why a machine of this configuration would not run the guest's code on the host's processor (<see cref="CsLinux.MachineConfig.DirectExecution"/>), or null.</summary>
+    internal static string? NoDirect(CsLinux.MachineConfig config)
+        => config.Hypervisor ? "--hypervisor runs the guest's code"
+            : CsLinux.Machine.IsDeterministic(config) ? "--deterministic does not work with it"
+            : CsLinux.HostFeatures.Check(CsLinux.HostFeatureKind.DirectExecution) is { IsAvailable: false } f ? f.Reason
+            : null;
+
     /// <summary>An HTTP proxy's URL: http://[user:password@]host[:port].</summary>
     internal static Uri ParseProxy(string spec)
     {

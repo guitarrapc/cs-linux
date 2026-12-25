@@ -218,6 +218,10 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    env:
+      # The JIT is what this job tests: the CLI would otherwise run the guest's code on the runner's
+      # own processor (--direct, its default here). The last step has that.
+      CSLINUX_DIRECT: "0"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -266,9 +270,10 @@ jobs:
         run: |
           dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~Jit|FullyQualifiedName~Arm64|FullyQualifiedName~SmpTests|FullyQualifiedName~LargeMemoryTests|FullyQualifiedName~SandboxTests|FullyQualifiedName~MessagePumpTests|FullyQualifiedName~HostFeatures"
           CSLINUX_SANDBOX=process scripts/smoke-test.sh out-aot/cslinux
-      - name: Test (guest code in host processes, CSLINUX_DIRECT=1)
+      - name: Test (guest code in host processes, the CLI's default here; CSLINUX_DIRECT=1 for the library's machines)
         # What a guest process can reach (DirectCpuTests), and guest programs and the machine's own work on it
         # (all but the sharing of a snapshot's pages, which this way of running does not have).
         run: |
+          env -u CSLINUX_DIRECT scripts/smoke-test.sh out-aot/cslinux
           CSLINUX_SANDBOX=process CSLINUX_DIRECT=1 scripts/smoke-test.sh out-aot/cslinux
-          CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DirectCpu|FullyQualifiedName~DirectExecutionRuns|FullyQualifiedName~SmpTests|FullyQualifiedName~BasicBlocksRunGuestPrograms|FullyQualifiedName~MachineExec|FullyQualifiedName~FileSystemTests|FullyQualifiedName~SnapshotRestore&FullyQualifiedName!~ShareItsMemory|FullyQualifiedName~TrimTests|FullyQualifiedName~SandboxTests"
+          CSLINUX_DIRECT=1 dotnet test tests/CsLinux.Tests -c Release --no-build --filter "FullyQualifiedName~DirectCpu|FullyQualifiedName~DirectExecutionRuns|FullyQualifiedName~SmpTests|FullyQualifiedName~BasicBlocksRunGuestPrograms|FullyQualifiedName~MachineExec|FullyQualifiedName~FileSystemTests|FullyQualifiedName~SnapshotRestore&FullyQualifiedName!~ShareItsMemory|FullyQualifiedName~TrimTests|FullyQualifiedName~SandboxTests|FullyQualifiedName~DisplayTests"

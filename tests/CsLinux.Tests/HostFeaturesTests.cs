@@ -60,10 +60,15 @@ public class HostFeaturesTests(ITestOutputHelper output)
     [Fact]
     public void DirectExecutionRunsAMachineWhereItIsAvailable()
     {
-        // Only with CSLINUX_DIRECT=1, which this process reads once.
-        if (!Jit.Direct.DirectCpu.Enabled) return;
-        using var vm = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock });
+        // Asked for, a host that cannot runs the machine as without it (and says nothing).
+        using var vm = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true });
         Assert.Equal(HostFeatures.Check(HostFeatureKind.DirectExecution).IsAvailable, vm.Direct != null);
+        // Not asked for (CSLINUX_DIRECT=1 asks for every machine of this process), no machine has it.
+        if (new MachineConfig().DirectExecution) return;
+        using var plain = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock });
+        Assert.Null(plain.Direct);
+        using var repeatable = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Deterministic = true });
+        Assert.Null(repeatable.Direct);
     }
 
     [Fact]

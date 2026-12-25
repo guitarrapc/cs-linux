@@ -24,6 +24,24 @@ for f in region-jit pull network share-symlinks display; do
   case "$out" in *"$f"*) ;; *) fail "info says nothing of the $f" ;; esac
 done
 
+# Where the guest's code can run on this computer's own processor it does, unless told otherwise
+# (CSLINUX_DIRECT_TRACE=1 has such a machine say what it did).
+direct() { CSLINUX_DIRECT_TRACE=1 "$bin" --timeout 120 "$@" -- true 2>&1 | grep -c "^direct: " || true; }
+if [ -z "${CSLINUX_DIRECT:-}" ]; then
+  if printf '%s\n' "$out" | grep -qE "^direct +available"; then
+    [ "$(direct)" != 0 ] || fail "direct: the guest's code did not run on the host's processor by default"
+    [ "$(direct --cpus 2)" != 0 ] || fail "direct: not by default with --cpus 2"
+  else
+    [ "$(direct)" = 0 ] || fail "direct: ran where info says it cannot"
+    [ "$(direct --direct)" = 0 ] || fail "direct: --direct ran where info says it cannot"
+    "$bin" --timeout 120 --direct -- true 2>&1 | grep -q -- "--direct: " || fail "direct: --direct did not say why it cannot"
+    [ -z "$("$bin" --timeout 120 -- true 2>&1)" ] || fail "direct: a run without the option said something"
+  fi
+  for o in --direct=none --jit=none --deterministic; do
+    [ "$(direct $o)" = 0 ] || fail "direct: ran with $o"
+  done
+fi
+
 set +e
 out=$("$bin" --timeout 120 -c 'echo out; echo err >&2; exit 3' 2>/tmp/smoke-stderr.$$)
 code=$?

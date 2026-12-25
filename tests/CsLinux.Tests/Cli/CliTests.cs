@@ -89,6 +89,15 @@ public class CliArgsTests
     }
 
     [Fact]
+    public void TheGuestsCodeRunsOnTheHostsProcessorOnlyWhereItCan()
+    {
+        Assert.Contains("--hypervisor", CliArgs.NoDirect(new MachineConfig { Hypervisor = true }));
+        Assert.Contains("--deterministic", CliArgs.NoDirect(new MachineConfig { Deterministic = true }));
+        var feature = HostFeatures.Check(HostFeatureKind.DirectExecution);
+        Assert.Equal(feature.IsAvailable ? null : feature.Reason, CliArgs.NoDirect(new MachineConfig()));
+    }
+
+    [Fact]
     public void HintForAShellWithoutNetwork()
     {
         // `cslinux --image debian -t` runs the image's bash: apt there needs --allow, as at the console.

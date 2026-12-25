@@ -67,6 +67,12 @@ const string Usage = """
                               macOS on Apple silicon (the executable needs the hypervisor
                               entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
                               where there is none, the guest's code runs by --jit
+          --direct            run the guest's own code on this computer's processor, unchanged, in
+                              processes that have the guest's memory and little else; its kernel
+                              runs as always. Linux 6.12 or later on arm64 with 4 KiB pages, and
+                              there the default with --jit=block (cslinux info says whether here);
+                              not with --hypervisor or --deterministic. The guest then has this
+                              processor's instructions. --direct=none turns it off
           --sandbox           run the machine's engine in a process of its own that can open no file,
                               make no connection and start no program (Linux, seccomp and Landlock),
                               a second wall around the guest. Fails where there is no such wall.
@@ -252,6 +258,7 @@ MachineSnapshot? restore = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 bool displayWait = false;
 MachineSandbox? sandbox = null;
+bool? direct = null;
 bool sandboxByDefault = false;
 try
 {
@@ -277,6 +284,8 @@ try
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
             case "--sandbox" or "--sandbox=process": sandbox = MachineSandbox.Process; break;
             case "--sandbox=none": sandbox = MachineSandbox.None; break;
+            case "--direct": direct = true; break;
+            case "--direct=none": direct = false; break;
             case "--hypervisor": config.Hypervisor = true; break;
             case "--deterministic": config.Deterministic = true; break;
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
@@ -379,6 +388,16 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     if (e is ArgumentException or FormatException) Console.Error.WriteLine(Usage);
     return e is ArgumentException or FormatException ? 2 : 1;
 }
+
+// The guest's code runs on this computer's own processor where it can, unless told otherwise
+// (CSLINUX_DIRECT=0 is --direct=none). Asked for by name, a host that cannot is told why.
+if (direct is { } asked)
+{
+    config.DirectExecution = asked;
+    if (asked && CliArgs.NoDirect(config) is { } why) Console.Error.WriteLine($"cslinux: --direct: {why}; the guest's code runs by --jit");
+}
+else if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CSLINUX_DIRECT")))
+    config.DirectExecution = config.Jit == GuestJit.BasicBlock && CliArgs.NoDirect(config) is null;
 
 // An image's program runs behind the process wall where the system has one, unless told otherwise.
 if (sandbox is { } wall) config.Sandbox = wall;

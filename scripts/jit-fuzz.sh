@@ -12,6 +12,8 @@ set -uo pipefail
 bin=$(realpath "$1")
 # Translated from the start: the CLI otherwise leaves the first 30M instructions to kwemu.
 export CSLINUX_BBJIT_WARMUP=${CSLINUX_BBJIT_WARMUP:-0}
+# The JIT alone: not the host's own processor, the CLI's default where it can (--direct).
+export CSLINUX_DIRECT=0
 first=${2:-1}; seeds=${3:-8}; cases=${4:-2000}
 root=$(cd "$(dirname "$0")/.." && pwd)
 guest="$root/tests/CsLinux.Tests/Guest"
