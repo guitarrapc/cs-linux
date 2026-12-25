@@ -21,7 +21,8 @@ public sealed class X64Tests
     {
         Assert.Equal("4889d8", Bytes(a => a.Mov(R.Rax, R.Rbx)));
         Assert.Equal("4489c0", Bytes(a => a.Mov(R.Rax, R.R8, false)));
-        Assert.Equal("4d8ba7f8000000", Bytes(a => a.Load(R.R12, new Mem(R.R15, 0xf8))));
+        // r15 points StateLayout.Bias (128) bytes into the state: offset 0xf8 is disp8 0x78.
+        Assert.Equal("4d8b6778", Bytes(a => a.Load(R.R12, new Mem(R.R15, 0xf8))));
         Assert.Equal("0fb63402", Bytes(a => a.Load(R.Rsi, new Mem(R.Rdx, 0, R.Rax, 1), 1)));
         Assert.Equal("498d442d00", Bytes(a => a.Lea(R.Rax, new Mem(R.R13, 0, R.Rbp, 1))));
     }
@@ -37,7 +38,7 @@ public sealed class X64Tests
     [Fact]
     public void Arithmetic()
     {
-        Assert.Equal("4983871001000001", Bytes(a => a.AluImm(X64.Add, new Mem(R.R15, 0x110), 1)));
+        Assert.Equal("4983879000000001", Bytes(a => a.AluImm(X64.Add, new Mem(R.R15, 0x110), 1)));
         Assert.Equal("4983ee03", Bytes(a => a.AluImm(X64.Sub, R.R14, 3)));
         Assert.Equal("c1c906", Bytes(a => a.Shift(X64.Ror, R.Rcx, 6, false)));
         Assert.Equal("480fafca", Bytes(a => a.Imul(R.Rcx, R.Rdx)));

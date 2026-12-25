@@ -2285,8 +2285,12 @@ internal sealed partial class NativeEmitter
     }
 
     /// <summary>CSLINUX_BBJIT_BMI2=0: not the BMI2 instructions, though the host has them.</summary>
-    /// <summary>CSLINUX_BBJIT_TLBCALL=1: TLB look-ups through the shared stubs (<see cref="NativeCode.LookupStub"/>).</summary>
-    private static readonly bool s_tlbCall = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TLBCALL") == "1";
+    /// <summary>
+    /// TLB look-ups through the shared stubs (<see cref="NativeCode.LookupStub"/>), unless
+    /// CSLINUX_BBJIT_TLBCALL=0: translated code is front-end bound, and a call is 14 bytes where
+    /// the inline sequence is about 48 (SDK commands: code -24%, IPC 1.24 -> 1.51).
+    /// </summary>
+    private static readonly bool s_tlbCall = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TLBCALL") != "0";
 
     private static readonly bool s_bmi2 = System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_BMI2") != "0";
 
