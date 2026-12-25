@@ -207,7 +207,7 @@ public sealed unsafe partial class Machine : IDisposable
             else if (smp) _smpHv = _smp!.InstallHv(0, _config.Jit == GuestJit.BasicBlock);
             else _hv = CsLinux.Jit.Hv.HvCpu.Install(this);
         }
-        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !_config.Deterministic)
+        else if (_config.DirectExecution && _det == null)
         {
             if (!smp) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this, _config.Jit == GuestJit.BasicBlock, out _blocks);
             else if (_smp!.InstallDirect(_config.Jit == GuestJit.BasicBlock)) _direct = _smp.Direct;
@@ -284,7 +284,7 @@ public sealed unsafe partial class Machine : IDisposable
     /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
     public bool RunsInHypervisor => _hv != null || _smpHv;
 
-    /// <summary>What runs the guest's code in host processes (CSLINUX_DIRECT=1), or null.</summary>
+    /// <summary>What runs the guest's code in host processes (<see cref="MachineConfig.DirectExecution"/>), or null.</summary>
     internal CsLinux.Jit.Direct.DirectCpu? Direct => _direct;
     /// <summary>Those of the guest CPUs that have started, one each.</summary>
     internal IEnumerable<CsLinux.Jit.Direct.DirectCpu> Directs => _smp != null ? _smp.Directs : _direct != null ? [_direct] : [];

@@ -550,6 +550,20 @@ public sealed class MachineConfig
     /// </summary>
     public MachineSandbox Sandbox { get; set; } = s_sandbox;
 
+    /// <summary>
+    /// Runs the guest's user code on the host's own processor, unchanged, in processes that have
+    /// the guest's pages and little else (docs/speed.md), where the host can: Linux 6.12 or later on
+    /// arm64 with 4 KiB pages (<see cref="HostFeatures"/> answers for <see cref="HostFeatureKind.DirectExecution"/>).
+    /// Elsewhere, and with <see cref="Hypervisor"/> or <see cref="Deterministic"/>, the machine runs as
+    /// without it. Long work in the guest's own code is several times faster than with
+    /// <see cref="Jit"/>; the instructions the guest can run are then the host processor's, and
+    /// machines restored from one snapshot have copies of its memory instead of sharing it. The
+    /// default is off; CSLINUX_DIRECT=1 makes it the default of this process's machines.
+    /// </summary>
+    public bool DirectExecution { get; set; } = s_direct;
+
+    private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
+
     private static readonly MachineSandbox s_sandbox = Environment.GetEnvironmentVariable("CSLINUX_SANDBOX") switch
     {
         null or "" or "none" => MachineSandbox.None,

@@ -15,6 +15,8 @@ set -euo pipefail
 bin=$(realpath "$1")
 # Translated from the start: the CLI otherwise leaves the first 30M instructions to kwemu.
 export CSLINUX_BBJIT_WARMUP=${CSLINUX_BBJIT_WARMUP:-0}
+# The JIT alone: not the host's own processor, the CLI's default where it can (--direct).
+export CSLINUX_DIRECT=0
 # Native code made on the guest's thread: with workers, a loaded host can finish /g/inject's loop
 # before its region is made, and the injected bug never runs.
 export CSLINUX_BBJIT_ASYNC=${CSLINUX_BBJIT_ASYNC:-0}

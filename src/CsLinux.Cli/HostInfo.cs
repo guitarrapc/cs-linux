@@ -9,7 +9,7 @@ internal static class HostInfo
         HostFeatureKind.BlockJit => ("block-jit", "--jit=block (the default)"),
         HostFeatureKind.RegionJit => ("region-jit", "--jit=region"),
         HostFeatureKind.Hypervisor => ("hypervisor", "--hypervisor"),
-        HostFeatureKind.DirectExecution => ("direct", "CSLINUX_DIRECT=1"),
+        HostFeatureKind.DirectExecution => ("direct", "--direct (the default where it is available)"),
         HostFeatureKind.SeveralCpus => ("cpus", "--cpus <n>"),
         HostFeatureKind.Deterministic => ("deterministic", "--deterministic, --record, --replay"),
         HostFeatureKind.ProcessSandbox => ("sandbox", "--sandbox"),

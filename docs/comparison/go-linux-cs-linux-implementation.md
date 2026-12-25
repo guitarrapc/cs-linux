@@ -53,7 +53,7 @@ Both run the guest's arm64 code with kwemu, the kernel's built-in interpreter, u
 | Safety | the machine code is verified before it runs | the same (an x64 and an arm64 verifier); W^X arena |
 | Default | off (library option only) | CLI: `--jit=block`; library: off |
 | Hypervisor | ― | `--hypervisor` (arm64 hosts, up to 15 CPUs, #219): guest user code runs unchanged in a Hypervisor.framework (macOS) or KVM (Linux, `/dev/kvm` ioctls, no in-kernel interrupt controller) vCPU, one code path above both; the kernel stays in wasm |
-| Host processes | ― | opt-in `CSLINUX_DIRECT=1` (arm64 Linux, #345): `DirectCpu` in `kw_run`'s slot; a process per guest address space (and guest CPU, #358) with a small stub, whose system calls (seccomp) and page faults arrive as signals; code pages kept apart from the JIT's (#366) |
+| Host processes | ― | `MachineConfig.DirectExecution`, the CLI's default where the host can (arm64 Linux, #345): `DirectCpu` in `kw_run`'s slot; a process per guest address space (and guest CPU, #358) with a small stub, whose system calls (seccomp) and page faults arrive as signals; code pages kept apart from the JIT's (#366) |
 | Own interpreter for `--jit=none` | ― | opt-in `CSLINUX_INTERP=decoded` (#306): the block JIT's 16-byte decoded forms, each ending in a jump of its own to the next (#324); kwemu runs what has no form |
 | Engine process | ― | opt-in `--sandbox` (Linux, #339): the engine in a second process of the same executable, locked by Landlock (applied by a small launcher) and seccomp; vsock packets, Ethernet frames, console output and disk sectors go over a socket, which the threads that wait read themselves (#354) |
 | Snapshots | JIT code not saved | the same |

@@ -15,7 +15,7 @@ public class DirectCpuTests
 
     private static Machine? Start(int cpus, GuestJit jit = GuestJit.None)
     {
-        if (!DirectCpu.Enabled || !OperatingSystem.IsLinux() || System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.Arm64) return null;
+        if (!new MachineConfig().DirectExecution || !OperatingSystem.IsLinux() || System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.Arm64) return null;
         var config = new MachineConfig { Cpus = cpus, Jit = jit };
         config.Mounts.Add(new Mount(Path.Combine(AppContext.BaseDirectory, "Guest"), "/g", readOnly: true));
         var m = new Machine(config);
@@ -187,7 +187,7 @@ public class DirectCpuTests
     [InlineData(4, GuestJit.BasicBlock)]
     public async Task AnEnginesProcessRunsTheGuestInProcesses(int cpus, GuestJit jit)
     {
-        if (!DirectCpu.Enabled || DirectCpu.WhyNot() != null || Sandbox.EngineProcess.WhyNot() != null || Sandbox.SeccompFilter.LandlockVersion() < 6) return;
+        if (!new MachineConfig().DirectExecution || DirectCpu.WhyNot() != null || Sandbox.EngineProcess.WhyNot() != null || Sandbox.SeccompFilter.LandlockVersion() < 6) return;
         var config = new MachineConfig { Cpus = cpus, Jit = jit, Sandbox = MachineSandbox.Process };
         config.Mounts.Add(new Mount(Path.Combine(AppContext.BaseDirectory, "Guest"), "/g", readOnly: true));
         int[] zygotes, guests;
@@ -226,7 +226,7 @@ public class DirectCpuTests
     [Fact]
     public unsafe void AProcessIsStoppedOnlyUnderItsRules()
     {
-        if (!DirectCpu.Enabled || DirectCpu.WhyNot() != null) return;
+        if (!new MachineConfig().DirectExecution || DirectCpu.WhyNot() != null) return;
         var zygote = Zygote.Take(-1);
         byte* mail = (byte*)mmap(null, DirectCpu.MailSize, 3, 1, zygote.Mail, 0), attests = (byte*)mmap(null, DirectCpu.AttestSize, 1, 1, zygote.Attest, 0);
         Assert.True(mail != (byte*)-1 && attests != (byte*)-1);

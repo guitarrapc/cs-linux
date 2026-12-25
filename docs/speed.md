@@ -26,9 +26,17 @@ interpreter with `--cpus 2` ran 2-4x slower than with one CPU (x64, loop
 one; with it 10.9 s). Under `dotnet run` set
 `DOTNET_JitMaxLocalsToTrack=16384` for the same.
 
-### Guest code in host processes (opt-in, arm64 Linux)
+### Guest code in host processes (arm64 Linux)
 
-`CSLINUX_DIRECT=1` on an arm64 Linux host runs the guest's user code on the
+On an arm64 Linux host that can (Linux 6.12 or later, 4 KiB pages; `cslinux
+info` says), the `cslinux` command runs the guest's user code this way unless
+told otherwise: `--direct=none` or `CSLINUX_DIRECT=0` turn it off, and
+`--jit=none`, `--jit=region`, `--hypervisor` and `--deterministic` run without
+it. The library does not by default: `MachineConfig.DirectExecution` asks for
+it, and `CSLINUX_DIRECT=1` for every machine of a process. Where the host
+cannot, the machine runs as without it.
+
+Direct execution runs the guest's user code on the
 host's own CPU, unchanged and without `/dev/kvm`: the code is neither
 interpreted nor translated. Each address space of the guest gets a host process
 that has the guest's pages mapped and little else (`Jit/Direct/stub.c`).
@@ -43,7 +51,7 @@ processes the least. A GitHub arm64 runner (Neoverse N2), December 2026, with
 everything in processes (see below), medians of three runs (Docker: two); the
 shell loop has 1,000,000 rounds, the processes are `/bin/true`:
 
-| | block JIT | `CSLINUX_DIRECT=1` | Docker |
+| | block JIT | direct | Docker |
 |---|---|---|---|
 | `dotnet new console`, `build`, run | 48.8 s | 9.7 s | 3.9 s |
 | `sha256sum` of 256 MiB | 8.2 s | 4.7 s | 1.1 s |
@@ -57,7 +65,7 @@ guest CPUs are at work as the host has cores. Another runner (Neoverse V3, four
 cores), means of two or three runs, also
 with everything in processes; the lower rows are four such commands at a time:
 
-| | block JIT, 1 CPU | 4 CPUs | `CSLINUX_DIRECT=1`, 1 CPU | 4 CPUs | Docker |
+| | block JIT, 1 CPU | 4 CPUs | direct, 1 CPU | 4 CPUs | Docker |
 |---|---|---|---|---|---|
 | `dotnet new console`, `build`, run | 27.1 s | 27.2 s | 5.0 s | 5.6 s | 2.2 s |
 | 4 x `head`, `sha256sum` (64 MiB) | 4.6 s | 1.7 s | 3.5 s | 2.5 s | 0.5 s |
@@ -108,7 +116,8 @@ in Docker too, and is a little slower with more CPUs.
 Limits:
 
 - arm64 Linux 6.12 or later (reads of the counter must trap) with 4 KiB pages,
-  and seccomp. Elsewhere cslinux says so and runs as without it.
+  and seccomp. Elsewhere the machine runs as without it (`--direct` and
+  `CSLINUX_DIRECT=1` say why).
 - Not `--deterministic`: time is the host's, not a count of instructions.
 - The guest's memory is a file in memory of its own, so machines restored from
   one snapshot do not share its pages.

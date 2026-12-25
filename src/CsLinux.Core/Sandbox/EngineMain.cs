@@ -94,7 +94,7 @@ namespace CsLinux.Sandbox
             if (new Guid(r.ReadBytes(16)) != typeof(EngineMain).Assembly.ManifestModule.ModuleVersionId)
                 throw new SandboxException("the engine process is of another build of CsLinux");
             ulong bytes = r.ReadUInt64();
-            var config = new MachineConfig { MemoryBytes = bytes, Cpus = r.ReadInt32(), BootTemplate = false, Sandbox = MachineSandbox.None, EnginePort = port };
+            var config = new MachineConfig { MemoryBytes = bytes, Cpus = r.ReadInt32(), BootTemplate = false, Sandbox = MachineSandbox.None, EnginePort = port, DirectExecution = Jit.Direct.Zygote.Prepared };
             bool hasCmdline = r.ReadBoolean();
             string cmdline = r.ReadString();
             if (hasCmdline) config.Cmdline = cmdline;
