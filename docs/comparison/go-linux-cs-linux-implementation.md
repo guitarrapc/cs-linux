@@ -8,9 +8,9 @@ cs-linux is a port of go-linux: where a row says "the same", the C# follows the 
 
 | | go-linux | cs-linux |
 | --- | --- | --- |
-| Source | unkernel's SMP `vmlinux`, built from source as wasm64 by linux-wasm (since `#34`; the UP kernel before) | unkernel's UP and SMP `vmlinux`, built from source as wasm64 in linuxwasm2cs (since LinuxWasm2Cs 0.20.0, #271; before, the release's `unkernel-up.wasm` and `unkernel-smp.wasm`) |
-| Translated by | wasm2go, in linux-wasm's CI → Go module `linuxwasm2go` (426 MiB of Go and assembly in v0.4.0) | wasm2cs, in linuxwasm2cs → NuGet package `LinuxWasm2Cs` (66 MB of C# UP, 72 MB SMP) |
-| Hooks for the JIT | linux-wasm's `kwslots` rewrites the wasm: `kw_run` and the TLB flushes go through table slots | no rewrite: wasm2cs's `--table-calls` makes the same slots while translating |
+| Source | unkernel's SMP `vmlinux`, built from source as wasm64 by linux-wasm (since `#34`; the UP kernel before); since `#45` from unkernel's branch `x86-exp`, whose kwemu runs x86-64 programs too | unkernel's UP and SMP `vmlinux`, built from source as wasm64 in linuxwasm2cs (since LinuxWasm2Cs 0.20.0, #271; before, the release's `unkernel-up.wasm` and `unkernel-smp.wasm`) |
+| Translated by | wasm2go, in linux-wasm's CI → Go module `linuxwasm2go` (v0.5.0; 426 MiB of Go and assembly in v0.4.0) | wasm2cs, in linuxwasm2cs → NuGet package `LinuxWasm2Cs` (66 MB of C# UP, 72 MB SMP) |
+| Hooks for the JIT | linux-wasm's `kwslots` rewrites the wasm: `kw_run`, the TLB flushes and, since `#45`, `kw_x64_run` and `kw_x64_code_written` go through table slots | no rewrite: wasm2cs's `--table-calls` makes the same slots while translating |
 | What the app fetches | Go source, compiled by the app's `go build` | compiled IL (107 MB package with ReadyToRun for linux-x64 and linux-arm64 inside), so cs-linux builds in seconds |
 | initramfs, command line | custom sections, embedded | the same |
 
@@ -40,7 +40,7 @@ cs-linux is a port of go-linux: where a row says "the same", the C# follows the 
 
 ## Guest CPU
 
-Both run the guest's arm64 code with kwemu, the kernel's built-in interpreter, unless a JIT takes over.
+Both run the guest's arm64 code with kwemu, the kernel's built-in interpreter, unless a JIT takes over. go-linux's kernel runs x86-64 code with kwemu as well (`#45`), never with a JIT.
 
 | | go-linux | cs-linux |
 | --- | --- | --- |
