@@ -8,7 +8,7 @@
     {
       "repository": "nwtgck/kakuji",
       "branch": "develop",
-      "commit": "ca65f1e2d53101a16bbe7a8d08336b2331af4b1e",
+      "commit": "0a7f2611170dbf7d6ee1506237a3544526fbb185",
       "kind": "competitor",
       "doc": "docs/comparison/kakuji-cs-linux.md",
       "speed": "docs/comparison/speed.md"
@@ -16,7 +16,7 @@
     {
       "repository": "pithings/unkernel",
       "branch": "main",
-      "commit": "9778918b710f532ae86d45bea5eb0da45ffb9049",
+      "commit": "f14432ffc72c0c643f2c48418970cbdbf78a6d9a",
       "kind": "kernel"
     }
   ],
