@@ -21,8 +21,8 @@
     }
   ],
   "reviewed": {
-    "commit": "9ebf595b643ab6e5b180b77943b1ed0c2d334488",
-    "date": "2026-12-24",
+    "commit": "1b4b24098a0fbcbcdfc0aac6629822ced0f1fe1d",
+    "date": "2026-12-28",
     "note": "this repository's main, up to which merged pull requests were checked against these documents"
   }
 }
