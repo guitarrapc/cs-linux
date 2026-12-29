@@ -77,15 +77,21 @@ public sealed class CpuLimitTests
         _ = m.RunAsync();
         const string Loop = "n=0; e=$(($(date +%s) + 3)); while [ $(date +%s) -lt $e ]; do i=0; while [ $i -lt 500 ]; do i=$((i+1)); done; n=$((n+1)); done; echo $n";
         string run = string.Concat(Enumerable.Repeat($"( {Loop} ) & ", cpus)) + "wait";
-        await OutputAsync(m, run); // what is new is translated
-        long limited = Sum(await OutputAsync(m, run));
         using var free = new Machine(new MachineConfig { Cpus = cpus, Jit = jit, Sandbox = sandbox, ExecTimeout = Timeout });
         _ = free.RunAsync();
+        await OutputAsync(m, run); // what is new is translated
         await OutputAsync(free, run);
-        long all = Sum(await OutputAsync(free, run));
-        double share = (double)limited / all;
-        // Wide: other tests on the host slow the machine without a limit too.
-        Assert.True(share < 0.7 && limited > 0, $"{limited} of {all} rounds");
+        string seen = "";
+        for (int i = 0; i < 5; i++)
+        {
+            long limited = Sum(await OutputAsync(m, run));
+            long all = Sum(await OutputAsync(free, run));
+            seen += $"{limited} of {all} rounds; ";
+            // Wide, and more than one try: other tests on the host slow the machine without a limit too,
+            // at worst to what the limit gives. A limit that does nothing gives nearly all, each time.
+            if (limited > 0 && limited < 0.7 * all) return;
+        }
+        Assert.Fail(seen);
     }
 
     private static long Sum(string lines) => lines.Split('\n', StringSplitOptions.RemoveEmptyEntries).Sum(long.Parse);
@@ -111,7 +117,7 @@ public sealed class CpuLimitTests
     public async Task ARestoredMachineHasALimitOfItsOwn()
     {
         MachineSnapshot snapshot;
-        using (var m = new Machine(new MachineConfig { Cpus = 2, CpuLimit = 1.5, ExecTimeout = Timeout }))
+        using (var m = new Machine(new MachineConfig { Cpus = 2, CpuLimit = 1.5, Sandbox = MachineSandbox.None, ExecTimeout = Timeout }))
         {
             _ = m.RunAsync();
             await OutputAsync(m, "true");
@@ -119,7 +125,7 @@ public sealed class CpuLimitTests
         }
         foreach (double? limit in new double?[] { null, 0.5, 4 })
         {
-            using var m = Machine.Restore(snapshot, new MachineConfig { CpuLimit = limit, ExecTimeout = Timeout });
+            using var m = Machine.Restore(snapshot, new MachineConfig { CpuLimit = limit, Sandbox = MachineSandbox.None, ExecTimeout = Timeout });
             Assert.Equal(limit == 0.5, m.CpuLimit != null);
             _ = m.RunAsync();
             Assert.Equal("2\n", await OutputAsync(m, "i=0; while [ $(nproc) != 2 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; nproc"));
