@@ -46,9 +46,9 @@ public sealed class MachineNetworkPolicyTests : IDisposable
     }
 
     /// <summary>A machine on the world: its host resolver knows <see cref="WorldNames"/>, and its host sockets connect to the loopback at the port asked for.</summary>
-    private Machine BootOnWorld(Action<NetworkConfig> network)
+    private Machine BootOnWorld(Action<NetworkConfig> network, bool template = true)
     {
-        var config = new MachineConfig { MemoryBytes = 128UL << 20 };
+        var config = new MachineConfig { MemoryBytes = 128UL << 20, BootTemplate = template };
         network(config.Network);
         config.Network.HostLookup = (name, _) => WorldNames.TryGetValue(name, out var a)
             ? Task.FromResult(new[] { IPAddress.Parse(a) })
@@ -60,6 +60,23 @@ public sealed class MachineNetworkPolicyTests : IDisposable
             return new SocketConn(s);
         };
         return Boot(config);
+    }
+
+    /// <summary>
+    /// The guest's DHCP client takes replies whose UDP checksum is 0, which one transaction ID in
+    /// 65536 gets (sent as 0xffff, they left the guest without a network).
+    /// </summary>
+    [Fact]
+    public async Task GuestTakesADhcpReplyWhoseChecksumIsZero()
+    {
+        var vm = BootOnWorld(n =>
+        {
+            n.Allow.Add(NetworkRule.Any());
+            n.ZeroDhcpSums = true;
+        }, template: false); // a template has its address already
+        var r = await vm.ExecAsync(new GuestCommand("sh", "-c", "/usr/lib/kw/net wait && ip -4 addr show eth0") { User = "root" }, Deadline());
+        Assert.True(r.ExitCode == 0, r.Stderr + r.Stdout);
+        Assert.Contains("10.0.2.15", r.Stdout);
     }
 
     /// <summary>Serves body to every HTTP request of a new server on the host's loopback; its port.</summary>
