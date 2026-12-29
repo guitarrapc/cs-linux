@@ -4,7 +4,7 @@
 // written into an executable page. The case runs 12 times from the same random registers, V
 // registers, NZCV, FPCR and buffer: the first runs go through kwemu and the later ones through the
 // translation once its block is hot (CSLINUX_BBJIT_DETERMINISTIC=1 translates at the threshold, on
-// the guest's thread). Each run must leave the same registers, NZCV, FPSR.QC and buffer as the
+// the guest's thread). Each run must leave the same registers, NZCV, FPSR's flags and buffer as the
 // first; an instruction that is undefined or faults ends the case at its RET (SIGILL/SIGSEGV), in
 // every run alike. A case that differs is printed with its words and inputs, enough to replay it.
 // The seed and the count come from the arguments, so a failure reproduces from its seed:
@@ -65,6 +65,8 @@ asm(".text\n.global enter\nenter:\n"
     " ldp x27, x28, [sp, #80]\n ldp x29, x30, [sp], #176\n ret\n");
 
 #define RUNS 12
+// FPSR's QC and cumulative exception flags.
+#define FPSR_BITS 0x0800009fu
 #define BUF 16384
 static u32 *code; static u8 *buf; static u64 code_end; static int faults;
 static u8 buf0[BUF];
@@ -139,7 +141,7 @@ static void show(const char *what, u64 cs, int n, const struct st *in){
 
 static int same(const struct st *a, const struct st *b){
   for (int r = 0; r < 28; r++) if (a->x[r] != b->x[r]) return 0;
-  if (a->nzcv != b->nzcv || ((a->fpsr ^ b->fpsr) & (1u << 27))) return 0;
+  if (a->nzcv != b->nzcv || ((a->fpsr ^ b->fpsr) & FPSR_BITS)) return 0;
   for (int v = 0; v < 32; v++) if (a->v[v][0] != b->v[v][0] || a->v[v][1] != b->v[v][1]) return 0;
   return 1;
 }
@@ -147,7 +149,7 @@ static int same(const struct st *a, const struct st *b){
 static void diff(const struct st *a, const struct st *b){
   for (int r = 0; r < 28; r++) if (a->x[r] != b->x[r]) { puts_("  x"); dec(r); puts_(": "); hex(a->x[r], 16); puts_(" first "); hex(b->x[r], 16); puts_("\n"); }
   if (a->nzcv != b->nzcv) { puts_("  nzcv: "); hex(a->nzcv, 8); puts_(" first "); hex(b->nzcv, 8); puts_("\n"); }
-  if ((a->fpsr ^ b->fpsr) & (1u << 27)) { puts_("  fpsr.qc: "); hex(a->fpsr, 8); puts_(" first "); hex(b->fpsr, 8); puts_("\n"); }
+  if ((a->fpsr ^ b->fpsr) & FPSR_BITS) { puts_("  fpsr: "); hex(a->fpsr, 8); puts_(" first "); hex(b->fpsr, 8); puts_("\n"); }
   for (int v = 0; v < 32; v++) if (a->v[v][0] != b->v[v][0] || a->v[v][1] != b->v[v][1]) { puts_("  v"); dec(v); puts_(": "); hex(a->v[v][1], 16); hex(a->v[v][0], 16); puts_(" first "); hex(b->v[v][1], 16); hex(b->v[v][0], 16); puts_("\n"); }
 }
 
@@ -209,7 +211,7 @@ void start(u64 *sp){
         if (raw) { puts_("R "); dec(cs); puts_(" "); hex(code[0], 8); puts_(" f="); dec(faults); }
         first = out; memcpy(firstbuf, buf, BUF);
         for (int r = 0; r < 28; r++) mix(out.x[r]);
-        mix(out.nzcv); mix(out.fpsr & (1u << 27));
+        mix(out.nzcv); mix(out.fpsr & FPSR_BITS);
         for (int v = 0; v < 32; v++) { mix(out.v[v][0]); mix(out.v[v][1]); }
         for (int i = 0; i < BUF; i += 8) mix(*(u64 *)(buf + i));
         if (raw) { puts_(" h="); hex(cfnv, 16); puts_("\n"); }

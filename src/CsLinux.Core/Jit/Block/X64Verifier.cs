@@ -432,6 +432,8 @@ internal sealed class X64Verifier
         public int Reg;
         /// <summary>The register r/m names (with REX.B) when it is not memory.</summary>
         public int Rm;
+        /// <summary>VEX.vvvv's register (the FMA3 forms).</summary>
+        public int Vex;
         public int Base, Index, Scale;
         public long Disp, Imm;
         /// <summary>A jump's target in the code, else -1; an absolute target (Abs) otherwise.</summary>
@@ -471,9 +473,21 @@ internal sealed class X64Verifier
         if (p >= n) return false;
         if (c[p] == 0xc4)
         {
-            // VEX: only rorx r, r, imm8 (VEX.LZ.F2.0F3A.W0/W1 F0 /r ib, register form).
-            if (d.P66 || d.F3 || d.F2 || d.Lock || p + 6 > n) return false;
+            // VEX: only rorx r, r, imm8 (VEX.LZ.F2.0F3A.W0/W1 F0 /r ib, register form) and FMA3's
+            // vf[n]madd/sub231ps/pd/ss/sd between XMM registers (VEX.128.66.0F38.W0/W1 B8-BF /r).
+            if (d.P66 || d.F3 || d.F2 || d.Lock || p + 5 > n) return false;
             int b1 = c[p + 1], b2 = c[p + 2];
+            if ((b1 & 0x5f) == 0x42 && (b2 & 7) == 1 && c[p + 3] is >= 0xb8 and <= 0xbf && c[p + 4] >> 6 == 3)
+            {
+                d.Op = 0x200 | c[p + 3];
+                d.ModRM = true;
+                d.Reg = (c[p + 4] >> 3 & 7) | ((b1 & 0x80) == 0 ? 8 : 0);
+                d.Rm = (c[p + 4] & 7) | ((b1 & 0x20) == 0 ? 8 : 0);
+                d.Vex = ~(b2 >> 3) & 15;
+                d.Len = p + 5 - at;
+                return true;
+            }
+            if (p + 6 > n) return false;
             if ((b1 & 0x1f) != 3 || (b1 & 0x40) == 0 || (b2 & 0x7f) != 0x7b || c[p + 3] != 0xf0) return false;
             int m = c[p + 4];
             if (m >> 6 != 3) return false;
@@ -1100,6 +1114,8 @@ internal sealed class X64Verifier
             case >= 0x1c8 and <= 0x1cf:
                 return Write(d.Reg, Generic(_r[d.Reg], Public), size);
             case 0x16f or 0x17f or 0x1ef or 0x174 or 0x175 or 0x176 or 0x229:
+            case >= 0x2b8 and <= 0x2bf:
+                return Sse(d);
             case var o when IsSseOp(o):
                 return Sse(d);
             default:
@@ -1203,14 +1219,14 @@ internal sealed class X64Verifier
     /// prefix): unpacks, shuffles, shifts by an immediate, compares, min/max, adds and subtracts,
     /// logic, psadbw, pshufb, pmovzx/sx, palignr; and movq between XMM and general registers.
     /// </summary>
-    /// <summary>addss/sd, mulss/sd, subss/sd, divss/sd, minss/sd, maxss/sd, cvtss2sd/cvtsd2ss (F3 or F2).</summary>
-    private static bool IsScalarFp(int op) => op is 0x158 or 0x159 or 0x15a or 0x15c or 0x15d or 0x15e or 0x15f;
+    /// <summary>sqrtss/sd, addss/sd, mulss/sd, subss/sd, divss/sd, minss/sd, maxss/sd, cvtss2sd/cvtsd2ss (F3 or F2).</summary>
+    private static bool IsScalarFp(int op) => op is 0x151 or 0x158 or 0x159 or 0x15a or 0x15c or 0x15d or 0x15e or 0x15f;
 
     /// <summary>
-    /// Packed singles (no prefix) or doubles (66): add, mul, sub, min, div, max, cmpps/pd, shufps;
+    /// Packed singles (no prefix) or doubles (66): sqrt, add, mul, sub, min, div, max, cmpps/pd, shufps;
     /// cvtdq2ps (no prefix) and cvttps2dq (F3).
     /// </summary>
-    private static bool IsPackedFp(int op) => op is 0x158 or 0x159 or 0x15b or 0x15c or 0x15d or 0x15e or 0x15f or 0x1c2 or 0x1c6;
+    private static bool IsPackedFp(int op) => op is 0x151 or 0x158 or 0x159 or 0x15b or 0x15c or 0x15d or 0x15e or 0x15f or 0x1c2 or 0x1c6;
 
     private static bool IsSseOp(int op) => IsScalarFp(op) || IsPackedFp(op) || op is 0x12a or 0x12c or 0x12e or 0x150 or (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
         or 0x1d3 or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or 0x1e4 or (>= 0x1e8 and <= 0x1ee) or 0x1f3 or 0x1f5 or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
@@ -1242,6 +1258,10 @@ internal sealed class X64Verifier
                 SetXpub(x, XPub(x) && !IsSecret(g));
                 return true;
             }
+            case >= 0x2b8 and <= 0x2bf:
+                // FMA3 (its VEX form alone is decoded): guest data with guest data.
+                SetXpub(x, XPub(x) && XPub(d.Vex) && XPub(d.Rm));
+                return true;
             case 0x2cb or 0x2cc or 0x2cd or 0x3cc:
                 // sha256rnds2 (xmm0 implicit), sha256msg1, sha256msg2, sha1rnds4: no prefix.
                 if (d.IsMem) return Fail("SSE operand in memory");
@@ -1258,7 +1278,7 @@ internal sealed class X64Verifier
                 if (d.IsMem) return Fail("SSE operand in memory");
                 if (d.Lock) return Fail("SSE prefix");
                 // The conversions read r/m alone.
-                SetXpub(x, (o == 0x15b || XPub(x)) && XPub(d.Rm));
+                SetXpub(x, (o is 0x15b or 0x151 || XPub(x)) && XPub(d.Rm));
                 return true;
             case 0x12c:
                 // cvttsd2si / cvttss2si r, xmm: the low element, to a general register.

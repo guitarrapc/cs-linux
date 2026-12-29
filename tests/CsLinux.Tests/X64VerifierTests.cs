@@ -292,6 +292,31 @@ public class X64VerifierTests
         Assert.Contains("undecoded", Check(a => { foreach (byte b in (byte[])[0xc4, 0xe2, 0xfb, 0xf7, 0xc8]) a.Byte(b); }));
     }
 
+    [Fact]
+    public void FmaKeepsSecretsAndOnlyItsForm()
+    {
+        // vfmadd231sd and its kin, from public registers and to a V register.
+        for (int op = 0xb8; op <= 0xbf; op++)
+            foreach (bool dbl in (bool[])[false, true])
+                Assert.Null(Check(a => Body(a, a => SimdForm(a, a => a.Fma(op, 0, 1, 2, dbl)))));
+        // A secret in any of the three is one in the result.
+        for (int k = 0; k < 3; k++)
+        {
+            var r = (int[])[0, 1, 2];
+            r[k] = 4;
+            Assert.Contains("secret into a guest register", Check(a => Body(a, a => SimdForm(a, a =>
+            {
+                a.Load(R.Rdx, new Mem(R.R15, L.A64Exit));
+                a.MovqToXmm(4, R.Rdx);
+                a.Fma(0xb9, r[0], r[1], r[2], true);
+                a.MovqFromXmm(NativeCode.Map[0], r[0]);
+            }))) ?? "");
+        }
+        // Not from memory (vfmadd231sd xmm0, xmm1, [rcx]), nor 256 bits wide, nor the legacy opcode.
+        foreach (byte[] code in (byte[][])[[0xc4, 0xe2, 0xf1, 0xb9, 0x01], [0xc4, 0xe2, 0xf5, 0xb8, 0xc2], [0x66, 0x0f, 0x38, 0xb8, 0xc1]])
+            Assert.Contains("undecoded", Check(a => { foreach (byte b in code) a.Byte(b); }));
+    }
+
     /// <summary>A vector op as NativeEmitter.SimdNative writes it: V registers through [VRegs], a constant through rax, a lane out to a guest register.</summary>
     private static void SimdForm(X64 a, Action<X64>? extra = null)
     {
@@ -387,7 +412,7 @@ public class X64VerifierTests
             "secret into a V register" => a => { a.Load(R.Rdx, new Mem(R.R15, L.A64Exit)); a.MovqToXmm(4, R.Rdx); a.Sse(0x66, 0, 4, 0xfc); },
             "SSE operand in memory" => a => a.Sse(0x66, 0, new Mem(R.Rcx, 16), 0x38, 0x00),
             "SSE prefix" => a => a.Sse(0xf3, 0, 1, 0xfc),
-            "undecoded" => a => a.Sse(0x66, 0, 1, 0x51), // sqrtpd: not in the decoder's subset
+            "undecoded" => a => a.Sse(0x66, 0, 1, 0x54), // andpd: not in the decoder's subset
             "F2 prefix" => a => a.Sse(0xf2, 0, 1, 0xfc), // F2 on anything but the scalar arithmetic
             _ => throw new ArgumentException(rule),
         };

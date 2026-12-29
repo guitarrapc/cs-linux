@@ -309,11 +309,15 @@ rounds: this host's slow memory phases, described below.)
   runs alone and the block is left after it), the others take their
   offset in that page from the base register (`CSLINUX_BBJIT_GROUP=<bytes>`
   sets the span, 0 turns groups off). AdvSIMD,
-  floating point and crypto instructions are SSE, AES-NI, PCLMULQDQ
+  floating point and crypto instructions are SSE, FMA3, AES-NI, PCLMULQDQ
   (PMULL, CRC32), SHA-NI and `rorx` (SHA-512) code on x64; for the rarer
   forms, and for the rounds of SHA-1 and SHA-256 on a host without
   SHA-NI, it calls out to a C# implementation on the same registers (FPCR other than the default
-  goes to the guest CPU, and FPSR's exception flags are not kept). What
+  goes to the guest CPU). FPSR's exception flags are kept: they are the
+  host's own, which each entry to and exit from translated code moves
+  from and to FPSR (one difference: x64 tells underflow after rounding and Arm
+  before, so a result rounded up to the least normal number underflows
+  only on Arm). What
   it does not translate (compare-and-swap of pairs, CASP; system
   instructions; faults and system calls) runs on the guest CPU. Native
   code is made and checked on threads of their own while the guest CPU
@@ -514,7 +518,7 @@ it keeps a record that reproduces the disagreement without the workload:
 - **Shadow runs** (`CSLINUX_BBJIT_VERIFY`). A shadow run runs a
   translation from the current state, puts the registers and every word
   of memory it changed back, has kwemu run as many instructions, and
-  compares registers, NZCV, FPCR, FPSR.QC, the V registers, the pc it
+  compares registers, NZCV, FPCR, FPSR, the V registers, the pc it
   left at and every page it touched. The guest keeps kwemu's result, so a
   wrong translation never reaches it in a checked run. The pages are
   found through the TLB, which is emptied first, so that each page's
