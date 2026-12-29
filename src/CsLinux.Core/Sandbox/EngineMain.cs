@@ -95,6 +95,7 @@ namespace CsLinux.Sandbox
                 throw new SandboxException("the engine process is of another build of CsLinux");
             ulong bytes = r.ReadUInt64();
             var config = new MachineConfig { MemoryBytes = bytes, Cpus = r.ReadInt32(), BootTemplate = false, Sandbox = MachineSandbox.None, EnginePort = port };
+            config.CpuLimit = r.ReadDouble() is var limit && limit != 0 ? limit : null;
             bool hasCmdline = r.ReadBoolean();
             string cmdline = r.ReadString();
             if (hasCmdline) config.Cmdline = cmdline;

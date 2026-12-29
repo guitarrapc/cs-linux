@@ -33,7 +33,9 @@ const string Usage = """
     options:
       -m, --memory <MiB>      guest memory (default: 256)
           --cpus <n>          guest CPUs (default 1, at most 16); more than one runs the SMP kernel,
-                              one instance per CPU on threads of its own (--jit=block on each)
+                              one instance per CPU on threads of its own (--jit=block on each).
+                              A fraction (0.5, 1.5; at least 0.01) limits the processor time the
+                              machine may use, on as many CPUs as that takes
           --trim <seconds>    every <seconds>, give the host memory behind the guest's free pages
                               back to the operating system (pauses the guest a few milliseconds)
           --no-free-page-reporting
@@ -263,7 +265,7 @@ try
         {
             case "-m" or "--memory": config.MemoryBytes = ulong.Parse(Next()) << 20; break;
             case "--trim": config.TrimInterval = TimeSpan.FromSeconds(double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture)); break;
-            case "--cpus": config.Cpus = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+            case "--cpus": (config.Cpus, config.CpuLimit) = CliArgs.Cpus(Next()); break;
             case "--cmdline": config.Cmdline = Next(); break;
             case "--no-free-page-reporting": config.FreePageReporting = false; break;
             case "--initrd": config.Initrd = File.ReadAllBytes(Next()); break;
@@ -401,6 +403,8 @@ var sw = Stopwatch.StartNew();
 // The machine stops without unmounting: write the guest's caches to its disks first.
 bool writable = config.Disks.Any(d => !d.ReadOnly) || config.Volumes.Any(v => !v.ReadOnly);
 config.Console = program == null ? Console.OpenStandardOutput() : showConsole ? Console.OpenStandardError() : null;
+// A fraction limits a restored machine too, which has the saved one's CPUs.
+if (restore != null && config.CpuLimit != null) config.Cpus = 1;
 Machine machine;
 try
 {

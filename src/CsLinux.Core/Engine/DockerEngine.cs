@@ -269,7 +269,7 @@ public sealed partial class DockerEngine : IDisposable
             ["ID"] = "cs-linux", ["Name"] = "cs-linux", ["ServerVersion"] = "cs-linux",
             ["Containers"] = all.Count, ["ContainersRunning"] = running, ["ContainersStopped"] = all.Count - running,
             ["Images"] = OciImage.List(_opts.Images).Count, ["OSType"] = "linux", ["Architecture"] = "aarch64",
-            ["OperatingSystem"] = "cs-linux", ["NCPU"] = 1, ["MemTotal"] = MemoryBytes, ["Driver"] = "erofs",
+            ["OperatingSystem"] = "cs-linux", ["NCPU"] = Math.Min(Environment.ProcessorCount, Machine.MaxCpus), ["MemTotal"] = MemoryBytes, ["Driver"] = "erofs",
         });
     }
 

@@ -102,6 +102,17 @@ public class CliArgsTests
             Assert.Null(CliArgs.Hint(false, false, program));
     }
 
+    /// <summary>A whole number is that many guest CPUs; a fraction limits their processor time too, on as many as it takes.</summary>
+    [Fact]
+    public void ParseCpus()
+    {
+        Assert.Equal((2, null), CliArgs.Cpus("2"));
+        Assert.Equal((2, null), CliArgs.Cpus("2.0"));
+        Assert.Equal((2, 1.5), CliArgs.Cpus("1.5"));
+        Assert.Equal((1, 0.5), CliArgs.Cpus(".5"));
+        foreach (string s in new[] { "", "two", "1,5", "1e400", "NaN" }) Assert.Throws<FormatException>(() => CliArgs.Cpus(s));
+    }
+
     [Fact]
     public void ParsePort()
     {

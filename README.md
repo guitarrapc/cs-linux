@@ -176,6 +176,7 @@ in the assembly the way go-linux embeds it with `//go:embed`.
 | `-v NAME:PATH` | `MachineConfig.Volumes` (`Volume.Named(name, guestPath)`, or `new Volume(file, guestPath)`) |
 | `--network`, `--name`, `--network-alias` | `MachineNetwork`, `NetworkConfig.Name`, `NetworkConfig.Aliases` |
 | `--memory` | `MachineConfig.MemoryBytes` |
+| `--cpus` | `MachineConfig.Cpus`, and `MachineConfig.CpuLimit` for a fraction |
 | `--init` | always: a small init is the first process |
 | `-t` | `GuestCommand.Terminal`, `GuestProcess.Resize` |
 | `docker cp` | `vm.CopyToAsync`, `vm.CopyFromAsync` (tar archives), or `WriteFileAsync`/`ReadFileAsync` |

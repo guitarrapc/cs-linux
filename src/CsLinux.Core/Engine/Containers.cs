@@ -52,6 +52,8 @@ internal sealed class CreateRequest
     /// <summary>HostConfig.Init given as false (docker run --init=false): the program is process 1 itself, without the engine's init over it.</summary>
     public bool NoInit;
     public long Memory;
+    /// <summary>HostConfig.NanoCpus (docker run --cpus): the processor time it may use, in billionths of a processor; 0 is no limit.</summary>
+    public long NanoCpus;
     public List<MountRequest> Mounts = [];
     /// <summary>The networks of NetworkingConfig.EndpointsConfig, with the aliases the container has there.</summary>
     public Dictionary<string, List<string>> Endpoints = [];
@@ -75,6 +77,7 @@ internal sealed class CreateRequest
             r.AutoRemove = Bool(h, "AutoRemove");
             r.NoInit = h["Init"] is JsonValue init && init.TryGetValue(out bool wanted) && !wanted;
             r.Memory = h["Memory"] is JsonValue m && m.TryGetValue(out long mem) ? mem : 0;
+            r.NanoCpus = h["NanoCpus"] is JsonValue nano && nano.TryGetValue(out long cpus) ? cpus : 0;
             if (h["PortBindings"] is JsonObject pb)
             {
                 r.PortBindingsJson = pb.DeepClone();
@@ -114,6 +117,8 @@ internal sealed class CreateRequest
     /// <summary>Says what of the request cannot be, if anything.</summary>
     public void Validate()
     {
+        if (NanoCpus != 0 && NanoCpus is < (long)(Machine.MinCpuLimit * 1e9) or > Machine.MaxCpus * 1_000_000_000L)
+            throw EngineException.BadRequest(string.Create(CultureInfo.InvariantCulture, $"{NanoCpus / 1e9} CPUs: a container has {Machine.MinCpuLimit} to {Machine.MaxCpus}"));
         foreach (var text in Binds) ParseBind(text);
         foreach (var (name, list) in PortBindings)
         {
@@ -389,6 +394,9 @@ public sealed partial class DockerEngine
         {
             Image = c.Image,
             MemoryBytes = request.Memory > 0 ? (ulong)request.Memory : MemoryBytes,
+            // As many CPUs as the processor time asked for takes, as go-linux's daemon has.
+            Cpus = request.NanoCpus > 0 ? (int)Math.Ceiling(request.NanoCpus / 1e9) : 1,
+            CpuLimit = request.NanoCpus > 0 ? request.NanoCpus / 1e9 : null,
             // As docker's: a container on the network none reaches nothing.
             Network = request.NetworkMode == "none" ? new NetworkConfig() : Outside(),
         };
@@ -1056,6 +1064,7 @@ public sealed partial class DockerEngine
                 {
                     ["NetworkMode"] = req.NetworkMode, ["AutoRemove"] = req.AutoRemove,
                     ["PortBindings"] = req.PortBindingsJson?.DeepClone(), ["Binds"] = Strings(req.Binds),
+                    ["NanoCpus"] = req.NanoCpus,
                 },
                 ["NetworkSettings"] = new JsonObject { ["Ports"] = ports, ["Networks"] = networks, ["IPAddress"] = "" },
                 ["Mounts"] = MountsJson(req),

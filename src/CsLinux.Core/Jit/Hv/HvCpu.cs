@@ -1064,6 +1064,17 @@ internal sealed unsafe class HvCpu
         return kind;
     }
 
+    /// <summary>With a limit of the machine's processor time: what the virtual processor's thread has used, and what of it was told.</summary>
+    private long _workerTime, _workerCharged;
+
+    /// <summary>The processor time (ns) of the virtual processor's thread since the last call.</summary>
+    public long TakeProcessorTime()
+    {
+        long now = Volatile.Read(ref _workerTime), used = now - _workerCharged;
+        _workerCharged = now;
+        return used;
+    }
+
     // ---- the virtual processor's thread ---------------------------------------------------
 
     private void Worker()
@@ -1110,6 +1121,7 @@ internal sealed unsafe class HvCpu
             try
             {
                 _vcpu.Run();
+                if (_machine.CpuLimit != null) Volatile.Write(ref _workerTime, ThreadTime.Now());
             }
             catch (Exception e)
             {

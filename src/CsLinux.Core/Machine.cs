@@ -75,6 +75,8 @@ public sealed unsafe partial class Machine : IDisposable
         _cpus = snapshot?.Cpus ?? _config.Cpus;
         if (!Enum.IsDefined(_config.Jit)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Jit), _config.Jit, "not a GuestJit");
         if (_cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
+        CpuTimeLimit.Check(_config.CpuLimit);
+        if (_config.CpuLimit is not null && IsDeterministic(_config)) throw new ArgumentException("MachineConfig.CpuLimit does not work with Deterministic: it goes by the host's clock");
         bool smp = _cpus > 1;
         bool process = _config.Sandbox == MachineSandbox.Process;
         if (!Enum.IsDefined(_config.Sandbox)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Sandbox), _config.Sandbox, "not a MachineSandbox");
@@ -180,6 +182,7 @@ public sealed unsafe partial class Machine : IDisposable
         // The region JIT hooks the UP kernel's CPU only; the block JIT hooks every CPU's instance
         // (its kw_run and TLB hooks in the instance's function table).
         _jit = new Jit.JitHost(this, !smp && _config.Jit == GuestJit.Region);
+        _limit = CpuTimeLimit.For(_config.CpuLimit, _cpus);
         _tasks = new Tasks(this);
         if (smp)
         {
@@ -223,6 +226,12 @@ public sealed unsafe partial class Machine : IDisposable
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
             _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
         }
+        if (smp) _smp!.LimitCpu0();
+        else if (_tasks.Use is { } use)
+        {
+            use.Elsewhere = _hv is { } hv ? hv.TakeProcessorTime : _direct is { } direct ? direct.TakeProcessorTime : null;
+            use.HookRun(_kernel!.__indirect_function_table, (uint)CsLinux.Jit.Block.BlockCpu.KwRunSlot);
+        }
         // (All but the kernel's image is still zeros, and with a snapshot that is replaced.)
         _direct?.TakeMemory(snapshot != null ? 0 : imagePages * PageSize);
         if (snapshot != null) ApplySnapshot(snapshot);
@@ -248,6 +257,34 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>The most CPUs a machine has (the SMP kernel's NR_CPUS).</summary>
     public const int MaxCpus = 16;
+
+    /// <summary>The least processor time a machine can be limited to (<see cref="MachineConfig.CpuLimit"/>).</summary>
+    public const double MinCpuLimit = 0.01;
+
+    /// <summary>What <see cref="MachineConfig.CpuLimit"/> leaves the machine, or null for no limit.</summary>
+    internal CpuTimeLimit? CpuLimit => _limit;
+    private readonly CpuTimeLimit? _limit;
+
+    /// <summary>
+    /// A guest CPU that is stopped for the limit waits until its <paramref name="word"/> of pending
+    /// interrupts is set (true), or the time has passed. It may return early.
+    /// </summary>
+    internal bool WaitForInterrupt(int* word, long waitNs)
+    {
+        if (_smp != null)
+        {
+            // The kernel's own CPUs and the host set the word and notify it (RaiseIrqs).
+            Atomics.WaitWhile(_memory, (byte*)word, () => Volatile.Read(ref *word) == 0 && !Exited, waitNs);
+        }
+        else
+        {
+            DeliverIrqs();
+            if (*word != 0) return true;
+            IdleWait(0, waitNs);
+            DeliverIrqs();
+        }
+        return Volatile.Read(ref *word) != 0;
+    }
 
     /// <summary>Pages of memory the SMP kernel image declares.</summary>
     private const ulong SmpKernelImagePages = LinuxWasm2Cs.KernelBundle.SmpImagePages;

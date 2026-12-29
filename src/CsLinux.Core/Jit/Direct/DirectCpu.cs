@@ -73,6 +73,8 @@ internal sealed unsafe class DirectCpu
         /// <summary>The list's number: the guest is stopped while the attest word is the same.</summary>
         public int Number;
         public long Seq, LastUse;
+        /// <summary>What of its processor time <see cref="TakeProcessorTime"/> has told.</summary>
+        public long Charged;
         /// <summary>At most this many mappings are in the process.</summary>
         public int Maps;
         /// <summary>What it has mapped, by 2 MiB region: offset in the guest's memory | PROT_*, or 0.</summary>
@@ -618,6 +620,27 @@ internal sealed unsafe class DirectCpu
         }
     }
 
+    /// <summary>The processor time (ns) of the processes of this CPU since the last call, for a limit of it.</summary>
+    public long TakeProcessorTime()
+    {
+        CountTime();
+        long t = _used;
+        _used = 0;
+        return t;
+    }
+
+    private long _used;
+
+    /// <summary>With a limit of the processor time: before another process than _cur's runs.</summary>
+    private void CountTime()
+    {
+        if (_machine.CpuLimit == null || _cur is not { } sp) return;
+        long now = ThreadTime.OfProcess(sp.Pid);
+        if (now <= sp.Charged) return;
+        _used += now - sp.Charged;
+        sp.Charged = now;
+    }
+
     private uint RunInProcess(ulong cpu, ulong regs, int* irq, ulong left)
     {
         uint ev;
@@ -968,6 +991,7 @@ internal sealed unsafe class DirectCpu
                 c.Seq = _seq;
             }
             c.LastUse = ++_useClock;
+            CountTime();
             _cur = c;
         }
         if (c.Seq != _seq) Revalidate(c);
@@ -1030,6 +1054,7 @@ internal sealed unsafe class DirectCpu
     /// <summary>Ends sp's process: the address space gets a new one when it runs again.</summary>
     private void Kill(Space sp)
     {
+        if (_cur == sp) CountTime();
         Signal(sp.Process, SIGKILL);
         // The slot is free once the process is gone: until then it may write its mailbox (and the pages it
         // had for writing, which stay counted as such: CodePages).

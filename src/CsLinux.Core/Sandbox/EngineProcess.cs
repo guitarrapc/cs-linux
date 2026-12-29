@@ -316,6 +316,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             w.Write(typeof(EngineProcess).Assembly.ManifestModule.ModuleVersionId.ToByteArray());
             w.Write(memoryBytes);
             w.Write(cpus);
+            w.Write(c.CpuLimit ?? 0);
             w.Write(c.Cmdline is not null);
             w.Write(c.Cmdline ?? "");
             w.Write(c.RandomizeAddresses);
