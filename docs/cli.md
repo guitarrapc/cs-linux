@@ -121,7 +121,7 @@ or apt, would find no package manager or no network.
 | option | meaning |
 | --- | --- |
 | `-m <MiB>` | guest memory (default 256, at most 65536: 64 GiB). The host reserves it and takes only the pages the guest touches |
-| `--cpus <n>` | guest CPUs (default 1, at most 16). More than one runs unkernel's SMP kernel, one instance per CPU on threads of its own; `--jit=block` translates on every CPU (see [Several CPUs](cpus-and-memory.md#several-cpus)) |
+| `--cpus <n>` | guest CPUs (default 1, at most 16). More than one runs unkernel's SMP kernel, one instance per CPU on threads of its own; `--jit=block` translates on every CPU (see [Several CPUs](cpus-and-memory.md#several-cpus)). A fraction (`0.5`, `1.5`; at least 0.01) limits the processor time the machine may use, on as many CPUs as that takes (see [Limiting the processor time](cpus-and-memory.md#limiting-the-processor-time)) |
 | `--trim <seconds>` | every `<seconds>`, give the host memory behind the guest's free pages back to the operating system (see [Giving memory back](cpus-and-memory.md#giving-memory-back)) |
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |

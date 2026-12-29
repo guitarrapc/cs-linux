@@ -2859,6 +2859,23 @@ internal sealed unsafe partial class BlockCpu
 
     private void Work()
     {
+        // With a limit of the machine's processor time, what translates for it counts too.
+        if (_machine.CpuLimit is not { } limit)
+        {
+            Translate(null);
+            return;
+        }
+        long before = ThreadTime.Now();
+        Translate(() =>
+        {
+            long now = ThreadTime.Now();
+            limit.Use(now - before);
+            before = now;
+        });
+    }
+
+    private void Translate(Action? charge)
+    {
         while (true)
         {
             while (_hot.TryDequeue(out var b) || _queue.TryDequeue(out b))
@@ -2875,6 +2892,7 @@ internal sealed unsafe partial class BlockCpu
                     if (s_trace) Console.Error.WriteLine($"bbjit: {b.Pc:x}: {e.Message}");
                 }
                 Interlocked.Add(ref _compileTicks, Stopwatch.GetElapsedTime(start).Ticks);
+                charge?.Invoke();
             }
             Interlocked.Decrement(ref _working);
             // Queued after the queues were seen empty, before this worker left: take it if no other does.

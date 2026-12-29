@@ -395,6 +395,16 @@ public sealed class MachineConfig
     public int Cpus { get; set; } = 1;
 
     /// <summary>
+    /// The processor time the machine may use, in processors: 0.5 is half of one, 1.5 one and a half,
+    /// however many <see cref="Cpus"/> use it together. <see cref="Machine.MinCpuLimit"/> to
+    /// <see cref="Machine.MaxCpus"/>; null (the default), or as many as the machine has CPUs, is no limit.
+    /// The guest's CPUs and the threads that translate its code count, over a tenth of a second. A guest
+    /// that has used more is stopped until that is made up for: it slows down, and its clocks go on. Not
+    /// with <see cref="Deterministic"/>. A restored machine has the limit of its own configuration.
+    /// </summary>
+    public double? CpuLimit { get; set; }
+
+    /// <summary>
     /// How often the machine gives the host memory behind the guest's free pages back to the
     /// operating system (<see cref="Machine.TrimMemoryAsync"/>); null (the default): only when asked.
     /// Each trim pauses the guest for a few milliseconds.

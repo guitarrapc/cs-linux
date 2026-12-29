@@ -39,6 +39,9 @@ internal sealed class Tasks(Machine machine, int cpu = 0)
     /// <summary>Idle threads that never time out: the next fork takes one without starting a thread.</summary>
     private const int MinIdle = 1;
 
+    /// <summary>What this CPU uses of the machine's processor time; null without a limit.</summary>
+    public CpuUse? Use { get; } = machine.CpuLimit is { } limit ? new CpuUse(machine, limit) : null;
+
     private readonly object _lock = new();
     private readonly Dictionary<long, KStack> _parked = [];
     private readonly List<Thread> _threads = [];
@@ -179,6 +182,7 @@ internal sealed class Tasks(Machine machine, int cpu = 0)
     public long SwitchTo(Action<long, long> retFromFork, long prev, long next, bool isNew, bool prevDead)
     {
         if (machine.Exited) throw StackDropped.Instance;
+        Use?.Leave();
         KStack self, target;
         KStack? old = null;
         bool start = false;

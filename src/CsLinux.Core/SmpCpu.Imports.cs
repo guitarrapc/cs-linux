@@ -9,7 +9,11 @@ internal sealed partial class SmpCpu
 {
     public int args_get(KernelSmp m, int p0, int p1) => host.args_get(null!, p0, p1);
     public int args_sizes_get(KernelSmp m, int p0, int p1) => host.args_sizes_get(null!, p0, p1);
-    public int clock_time_get(KernelSmp m, int p0, long p1, int p2) => host.clock_time_get(null!, p0, p1, p2);
+    public int clock_time_get(KernelSmp m, int p0, long p1, int p2)
+    {
+        tasks.Use?.LimitKernelCode();
+        return host.ClockTimeGet(p0, p2);
+    }
     public int fd_close(KernelSmp m, int p0) => host.fd_close(null!, p0);
     public int fd_filestat_get(KernelSmp m, int p0, int p1) => host.fd_filestat_get(null!, p0, p1);
     public int fd_prestat_get(KernelSmp m, int p0, int p1) => host.fd_prestat_get(null!, p0, p1);

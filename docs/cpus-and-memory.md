@@ -44,6 +44,45 @@ on 1 CPU, 23 MiB on 2, 31 MiB on 4 (each CPU has kwemu state of its
 own), saved in about 50 ms, the restored machine's first answer in 80 to
 100 ms.
 
+## Limiting the processor time
+
+`MachineConfig.CpuLimit` is the processor time a machine may use, in
+processors: 0.5 is half of one, 1.5 one and a half, however many `Cpus`
+use it together (0.01 to 16; as many as the machine has CPUs is no limit).
+The CLI takes a fraction in `--cpus`, and gives the machine as many CPUs
+as that takes; `docker run --cpus` against `cslinux dockerd` does the same.
+A whole number stays what it was: that many CPUs, without a limit.
+
+```csharp
+using var vm = new Machine(new MachineConfig { Cpus = 2, CpuLimit = 1.5 });
+```
+
+The host holds the limit, as go-linux does. It reads the processor time of
+each guest CPU's thread every 20 ms and charges it against an allowance of
+100 ms at most, so a guest that was idle may use what the limit gives in
+100 ms at once. A guest that has used more owes the rest: its CPUs stop
+where the kernel is about to run user code, where they hold no lock, until
+the rest is made up for or an interrupt comes. A CPU that runs only kernel
+code stops where it reads the clock. The guest's clocks go on meanwhile.
+
+- What the block JIT's workers take to translate for the machine counts
+  too, and so do the host processes of direct execution and the virtual
+  processors of `--hypervisor` (the last has not been measured on
+  hardware). The library's own work on other threads (the network stack,
+  file servers, .NET's garbage collector) does not.
+- A machine with a very small limit boots slowly when it has no
+  [boot template](cli.md) yet: the template's own boot has no limit.
+- A restored machine has the limit of its own configuration, not the
+  snapshot's.
+- It goes by the host's clock, so `Deterministic` refuses it.
+
+Processor time used by a machine whose programs never pause (NativeAOT,
+linux-x64, 4 cores, over 8 s):
+
+| Limit | 0.01 | 0.1 | 0.25 | 0.5 | 0.9 | 1.5 (2 CPUs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| used | 0.009 | 0.100 | 0.250 | 0.501 | 0.903 | 1.53 |
+
 ## Giving memory back
 
 The host process takes a page of the guest's memory when the guest first
