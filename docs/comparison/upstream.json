@@ -3,12 +3,12 @@
     {
       "repository": "goccy/go-linux",
       "branch": "main",
-      "commit": "4fa8b8067d7f91c4cfa92085baa77414c39be356"
+      "commit": "ab9d964d499db5b80bd94c258f3cd13611910639"
     },
     {
       "repository": "nwtgck/kakuji",
       "branch": "develop",
-      "commit": "0a7f2611170dbf7d6ee1506237a3544526fbb185",
+      "commit": "4d07066f669baa602aa0ab8a34083edba0ffca42",
       "kind": "competitor",
       "doc": "docs/comparison/kakuji-cs-linux.md",
       "speed": "docs/comparison/speed.md"
@@ -16,7 +16,7 @@
     {
       "repository": "pithings/unkernel",
       "branch": "main",
-      "commit": "f14432ffc72c0c643f2c48418970cbdbf78a6d9a",
+      "commit": "4d41ba86056736c219b9969fe72078a3e51c37cd",
       "kind": "kernel"
     }
   ],
