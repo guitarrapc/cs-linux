@@ -60,7 +60,7 @@ public class NetStackUdpTests
 
     /// <summary>
     /// The remote's datagrams reach the guest from the address it sent to, with a checksum that
-    /// verifies (a computed zero sent as all ones); one beyond the guest's MTU is lost, as the stack
+    /// verifies (a computed zero sent as it is); one beyond the guest's MTU is lost, as the stack
     /// sends no fragments.
     /// </summary>
     [Fact]
@@ -94,7 +94,7 @@ public class NetStackUdpTests
             Assert.Equal((ProtoUdp, 34 + 10), (f[23], f.Length));
             var p = f.AsSpan(34);
             Assert.Equal((RemoteIP, 7, 40000), (U32(f.AsSpan(26)), U16(p), U16(p[2..])));
-            Assert.Equal(0xffff, U16(p[6..]));
+            Assert.Equal(0, U16(p[6..]));
             Assert.Equal(0, NetStack.TransportSum(p, RemoteIP, NetStack.GuestIP, ProtoUdp));
         }
         finally
@@ -223,6 +223,28 @@ public class NetStackUdpTests
             var reply = l.Next().AsSpan(42);
             Assert.Equal((2, 0xdeadbeefu, NetStack.GuestIP), (reply[0], U32(reply[4..]), U32(reply[16..])));
             Assert.Equal((53, 2), (reply[240], reply[242]));
+        }
+        finally
+        {
+            s.Close();
+        }
+    }
+
+    /// <summary>The replies that stand for the transaction IDs whose checksum comes out zero carry 0, and verify.</summary>
+    [Fact]
+    public void DhcpRepliesWithAZeroSumCarryZero()
+    {
+        var l = new Link();
+        var s = new NetStack(new Nowhere(), l.Deliver) { ZeroDhcpSums = true };
+        try
+        {
+            foreach (byte kind in new byte[] { 1, 3 })
+            {
+                s.Input(GuestFrame(Broadcast, ProtoUdp, Datagram(68, 67, DhcpMessage(kind))));
+                var p = l.Next().AsSpan(34);
+                Assert.Equal(0, U16(p[6..]));
+                Assert.Equal(0, NetStack.TransportSum(p, NetStack.GatewayIP, Broadcast, ProtoUdp));
+            }
         }
         finally
         {
