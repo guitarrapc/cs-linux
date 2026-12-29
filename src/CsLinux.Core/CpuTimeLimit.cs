@@ -185,13 +185,45 @@ internal sealed unsafe class CpuUse(Machine machine, CpuTimeLimit limit)
 /// <summary>The processor time of a thread, or of another process.</summary>
 internal static unsafe partial class ThreadTime
 {
-    /// <summary>What the calling thread has used, in ns. (Windows counts it in ticks of its timer, about 16 ms each.)</summary>
+    /// <summary>What the calling thread has used, in ns.</summary>
+    /// <remarks>
+    /// Windows' GetThreadTimes counts whole ticks of the timer (about 16 ms) for the thread that runs
+    /// when one comes. A guest that is stopped again and again wakes at a tick and may stop before the
+    /// next, and was charged nothing for it. So the thread's cycles are taken there.
+    /// </remarks>
     public static long Now()
     {
         if (!OperatingSystem.IsWindows()) return Clock(OperatingSystem.IsLinux() || OperatingSystem.IsAndroid() ? 3 : 16);
-        long created, exited, kernel, user;
-        if (GetThreadTimes(-2, &created, &exited, &kernel, &user) == 0) throw new InvalidOperationException($"the thread's processor time: error {Marshal.GetLastPInvokeError()}");
-        return (kernel + user) * 100;
+        return (long)(Cycles() * CycleTime.Ns);
+    }
+
+    /// <summary>The length of a cycle QueryThreadCycleTime counts (Windows), which no call tells: measured once.</summary>
+    private static class CycleTime
+    {
+        public static readonly double Ns = Measure();
+
+        private static double Measure()
+        {
+            // The thread may lose its processor meanwhile, which makes a cycle look longer: the shortest counts.
+            double ns = double.MaxValue;
+            for (int i = 0; i < 10; i++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                ulong cycles = Cycles();
+                TimeSpan spent;
+                do spent = Stopwatch.GetElapsedTime(start);
+                while (spent < TimeSpan.FromMilliseconds(0.5));
+                ns = Math.Min(ns, spent.TotalNanoseconds / Math.Max(1, Cycles() - cycles));
+            }
+            return ns;
+        }
+    }
+
+    private static ulong Cycles()
+    {
+        ulong cycles;
+        if (QueryThreadCycleTime(-2, &cycles) == 0) throw new InvalidOperationException($"the thread's processor time: error {Marshal.GetLastPInvokeError()}");
+        return cycles;
     }
 
     /// <summary>What a process has used, in ns (Linux); 0 once it is gone.</summary>
@@ -218,5 +250,5 @@ internal static unsafe partial class ThreadTime
     private static partial int clock_gettime(int clock, Timespec* time);
 
     [LibraryImport("kernel32", SetLastError = true)]
-    private static partial int GetThreadTimes(nint thread, long* created, long* exited, long* kernel, long* user);
+    private static partial int QueryThreadCycleTime(nint thread, ulong* cycles);
 }
