@@ -105,7 +105,10 @@ internal sealed partial class NativeEmitter
         int size = (int)(w >> 22 & 3), es = 1 << size;
         int rd = (int)(w & 31), rn = (int)(w >> 5 & 31), rm = (int)(w >> 16 & 31);
         if ((w & 0xffa0fc00) == 0x7ea0d400) return ScalarFp(w, rd, rn, rm);
-        if ((w & 0xff208c00) == 0x5e000000 || (w & 0xfffffc00) == 0x5e282800) return Sha256(w, rd, rn, rm);
+        if ((w & 0xffff0c00) == 0x4e280800) return Aes(w >> 12 & 15, rd, rn);
+        if (i.Hop == Hop.Crc) return Crc(w, rd, rn, rm);
+        if (i.Hop is Hop.Sha3 or Hop.Sha2) return Sha1(w, rd, rn, rm) || Sha256(w, rd, rn, rm);
+        if (i.Hop == Hop.Sha512) return Sha512(w, rd, rn, rm);
         if ((w & 0x7f800000) == 0x1e000000)
             return FpCompareConvert(w, rd, rn, rm) || (w & 0x80000000) == 0 && (ScalarFp(w, rd, rn, rm) || ScalarFpMore(w, rd, rn, rm));
         if ((w & 0x9f200c00) == 0x0e200000) return ThreeDiff(w >> 12 & 15, u, q, size, rd, rn, rm);
@@ -395,6 +398,7 @@ internal sealed partial class NativeEmitter
     private bool ThreeDiff(uint op, bool u, bool q, int size, int rd, int rn, int rm)
     {
         if (op == 0x0e && size == 0 && !u) return PolyMulBytes(q, rd, rn, rm);
+        if (op == 0x0e && size == 3 && !u) return PolyMulQuad(q, rd, rn, rm);
         if (op is 0x08 or 0x0a or 0x0c && size <= 1) return MulLong(op, u, q, size, rd, rn, rm);
         if (op > 3 || size == 3) return false;
         int es = 1 << size;

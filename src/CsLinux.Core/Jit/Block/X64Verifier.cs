@@ -569,7 +569,7 @@ internal sealed class X64Verifier
                 break;
             case var o when IsSseOp(o):
                 modrm = true;
-                imm = o is 0x170 or 0x171 or 0x172 or 0x173 or 0x30f or 0x1c2 or 0x1c6 or (>= 0x308 and <= 0x30b) ? 1 : 0;
+                imm = o is 0x170 or 0x171 or 0x172 or 0x173 or 0x30f or 0x344 or 0x3cc or 0x1c2 or 0x1c6 or (>= 0x308 and <= 0x30b) ? 1 : 0;
                 break;
             case 0x1ae:
                 modrm = true;
@@ -763,7 +763,7 @@ internal sealed class X64Verifier
                     v = new V(K.VRegs);
                     return true;
                 }
-                if (off is L.Nzcv or L.Tpidr or L.Budget or L.Reason or L.Epoch or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal or L.Gen or L.LinkGen or L.StackVa)
+                if (off is L.Nzcv or L.Tpidr or L.Budget or L.Reason or L.Epoch or L.FlagKind or L.FlagA or L.FlagB or L.ExAddr or L.ExVal or L.Gen or L.LinkGen or L.StackVa or L.Counter)
                     return true;
                 if (off >= L.Tlb) return Fail("TLB load without a set index");
                 v = Secret;
@@ -1215,7 +1215,7 @@ internal sealed class X64Verifier
     private static bool IsSseOp(int op) => IsScalarFp(op) || IsPackedFp(op) || op is 0x12a or 0x12c or 0x12e or 0x150 or (>= 0x160 and <= 0x16e) or (>= 0x170 and <= 0x173) or 0x17e
         or 0x1d3 or 0x1d4 or 0x1d5 or 0x1d7 or (>= 0x1d8 and <= 0x1df) or 0x1e4 or (>= 0x1e8 and <= 0x1ee) or 0x1f3 or 0x1f5 or 0x1f6 or (>= 0x1f8 and <= 0x1fe)
         or 0x200 or 0x202 or 0x204 or (>= 0x21c and <= 0x21e) or 0x220 or 0x223 or 0x225 or 0x230 or 0x233 or 0x22b or 0x235 or 0x237 or (>= 0x238 and <= 0x240)
-        or (>= 0x2cb and <= 0x2cd) or (>= 0x308 and <= 0x30b) or 0x30f;
+        or (>= 0x2cb and <= 0x2cd) or (>= 0x2db and <= 0x2df) or (>= 0x308 and <= 0x30b) or 0x30f or 0x344 or 0x3cc;
 
     private void SetXpub(int x, bool pub) => _xpub = (_xpub & ~(1u << x)) | (pub ? 1u << x : 0);
 
@@ -1242,8 +1242,8 @@ internal sealed class X64Verifier
                 SetXpub(x, XPub(x) && !IsSecret(g));
                 return true;
             }
-            case 0x2cb or 0x2cc or 0x2cd:
-                // sha256rnds2 (xmm0 implicit), sha256msg1, sha256msg2: no prefix.
+            case 0x2cb or 0x2cc or 0x2cd or 0x3cc:
+                // sha256rnds2 (xmm0 implicit), sha256msg1, sha256msg2, sha1rnds4: no prefix.
                 if (d.IsMem) return Fail("SSE operand in memory");
                 if (d.Lock || d.P66 || d.F2 || d.F3) return Fail("SSE prefix");
                 SetXpub(x, XPub(x) && XPub(d.Rm) && (d.Op != 0x2cb || XPub(0)));
@@ -1306,8 +1306,8 @@ internal sealed class X64Verifier
                 case 0x171 or 0x172 or 0x173:
                     // Shifts by an immediate: of the register in r/m.
                     return true;
-                case 0x170 or 0x16f or (>= 0x21c and <= 0x21e) or (>= 0x220 and <= 0x235) or 0x308 or 0x309:
-                    // pshufd, movdqa, pabsb/w/d, pmovzx/sx, roundps/pd: from r/m alone.
+                case 0x170 or 0x16f or (>= 0x21c and <= 0x21e) or (>= 0x220 and <= 0x235) or 0x308 or 0x309 or 0x2db:
+                    // pshufd, movdqa, pabsb/w/d, pmovzx/sx, roundps/pd, aesimc: from r/m alone.
                     SetXpub(x, XPub(d.Rm));
                     return true;
                 case 0x1ef or 0x1f8 or 0x1f9 or 0x1fa or 0x1fb or 0x1df or 0x1d8 or 0x1d9 or 0x1e8 or 0x1e9 or 0x174 or 0x175 or 0x176 or 0x229 when d.Rm == x:

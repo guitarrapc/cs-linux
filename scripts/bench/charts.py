@@ -11,16 +11,22 @@ FAIL (or empty) cell in a summed row is left out of the chart and named under it
 Summed rows: everything but "boot", "--version" and "a later request", which
 are a fixed cost or too short to compare (each time already includes the
 boot).
+
+A table whose first header cell is "MB/s" holds speeds: its chart shows the
+geometric mean of the rows, where higher is better, without the "NEON alone" ones,
+which do not apply to an x64 host ("-").
 """
+import math
 import re
 import sys
 
-SKIP = re.compile(r"boot|--version|a later request")
+SKIP = re.compile(r"boot|--version|a later request|NEON alone")
 TITLES = [
     (re.compile(r"shell loop"), "Shell workloads: loop + sha256sum + gzip (s, lower is better)"),
     (re.compile(r"dotnet new web"), "ASP.NET Core: new web + build + run to the first response (s, lower is better)"),
     (re.compile(r"dotnet new console"), ".NET SDK: new console + build + run (s, lower is better)"),
     (re.compile(r"node loop"), "JavaScript (node): start + loop + JSON (s, lower is better)"),
+    (re.compile(r"CPython"), "CPython: start + fib(30) (s, lower is better)"),
 ]
 
 
@@ -38,6 +44,7 @@ def number(text):
 
 
 def chart(rows):
+    unit = cells(rows[0])[0]
     head = cells(rows[0])[1:]
     body = [cells(r) for r in rows[2:]]
     summed = [r for r in body if not SKIP.search(r[0])]
@@ -46,15 +53,21 @@ def chart(rows):
         if any(pattern.search(r[0]) for r in body):
             title = text
             break
+    if unit == "MB/s":
+        title = "OpenSSL: geometric mean of the hashes and AES-GCM (MB/s, higher is better)"
     names, values, missing = [], [], []
     for i, name in enumerate(head):
         vals = [number(r[i + 1]) if i + 1 < len(r) else None for r in summed]
-        if not vals or any(v is None for v in vals):
+        if not vals or any(v is None or (unit == "MB/s" and v <= 0) for v in vals):
             missing.append(name)
             continue
         names.append(name)
-        values.append(round(sum(vals), 2))
+        if unit == "MB/s":
+            values.append(round(math.exp(sum(map(math.log, vals)) / len(vals)), 1))
+        else:
+            values.append(round(sum(vals), 2))
     out = []
+    axis = unit or "seconds"
     if names:
         top = max(values) * 1.05 or 1
         out += [
@@ -62,14 +75,14 @@ def chart(rows):
             "xychart-beta horizontal",
             f'  title "{title}"',
             "  x-axis [" + ", ".join(f'"{n}"' for n in names) + "]",
-            f'  y-axis "seconds" 0 --> {top:.0f}' if top >= 10 else f'  y-axis "seconds" 0 --> {top:.2f}',
+            f'  y-axis "{axis}" 0 --> {top:.0f}' if top >= 10 else f'  y-axis "{axis}" 0 --> {top:.2f}',
             "  bar [" + ", ".join(f"{v:g}" for v in values) + "]",
             "```",
             "",
         ]
     if missing:
         out += ["Not in the chart (not measured or failed): " + ", ".join(missing) + ".", ""]
-    out += ["<details><summary>Table (seconds)</summary>", ""] + rows + ["", "</details>"]
+    out += [f"<details><summary>Table ({axis})</summary>", ""] + rows + ["", "</details>"]
     return out
 
 

@@ -45,11 +45,11 @@ What the block JIT runs as machine code, and what it leaves to kwemu:
 
 | Instructions | x64 host | arm64 host |
 | --- | --- | --- |
-| Integer, branches, loads and stores, LSE atomics, exclusives | machine code | machine code |
+| Integer, branches, loads and stores, LSE atomics (but CASP), exclusives, reads of CNTVCT_EL0 | machine code | machine code |
 | Scalar floating point, AdvSIMD | machine code for the common forms; the rest called out to C# helpers on the same registers | the host's own instructions |
-| AES, SHA-1, SHA-256, CRC32, PMULL | machine code (AES-NI, SHA-NI, PCLMULQDQ where the host has them) or helpers | the host's own instructions |
-| SHA-512, SHA-3 | helpers | the host's own instructions with FEAT_SHA512 / FEAT_SHA3 |
-| FPCR other than the default, system instructions, faults, system calls | kwemu | kwemu |
+| AES, SHA-1, SHA-256, CRC32, PMULL | machine code (AES-NI and PCLMULQDQ where the host has them; the SHA rounds with SHA-NI) or helpers | the host's own instructions |
+| SHA-512, RAX1 (SHA-3) | machine code | the host's own instructions with FEAT_SHA512 / FEAT_SHA3 |
+| FPCR other than the default, CASP, system instructions, faults, system calls | kwemu | kwemu |
 
 `CSLINUX_BBJIT_FALLBACKS=<file>` lists the instructions a workload left to kwemu.
 

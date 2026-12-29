@@ -142,7 +142,7 @@ internal struct Insn
     public sbyte XWrite;
     public byte HFlags;
 
-    /// <summary>MRS/MSR: 1 TPIDR_EL0, 2 NZCV, 3 a constant (<see cref="Const"/>).</summary>
+    /// <summary>MRS/MSR: 1 TPIDR_EL0, 2 NZCV, 3 a constant (<see cref="Const"/>), 4 FPCR, 5 CNTVCT_EL0 (<see cref="StateLayout.Counter"/>); the last two read only.</summary>
     public int Sys { readonly get => _sys; set => _sys = (byte)value; }
     public ulong Const;
 
@@ -442,6 +442,7 @@ internal static class A64
                 else if (l == 1 && op1 == 3 && crn == 4 && crm == 4 && op2 == 0) i.Sys = 4; // MRS FPCR (MSR stays with kwemu)
                 else if (l == 1 && op1 == 3 && crn == 0 && crm == 0 && op2 == 1) (i.Sys, i.Const) = (3, KwemuCtr);
                 else if (l == 1 && op1 == 3 && crn == 0 && crm == 0 && op2 == 7) (i.Sys, i.Const) = (3, KwemuDczid);
+                else if (l == 1 && op1 == 3 && crn == 14 && crm == 0 && op2 == 2) i.Sys = 5; // MRS CNTVCT_EL0
                 else return;
                 i.Rt = (int)rt;
                 i.Op = l == 1 ? Op.Mrs : Op.Msr;
@@ -677,7 +678,7 @@ internal static class A64
         i.Op = Op.LoadStore;
     }
 
-    /// <summary>LDADD, LDCLR, LDEOR, LDSET and SWP (ARMv8.1 LSE, any size and ordering); the min/max forms stay with kwemu. LDAPR is taken as LDAR.</summary>
+    /// <summary>LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN and SWP (ARMv8.1 LSE, any size and ordering). LDAPR is taken as LDAR.</summary>
     private static void DecodeAtomic(ref Insn i)
     {
         uint w = i.W, o3 = Bits(w, 15, 15), opc = Bits(w, 14, 12);
@@ -693,7 +694,7 @@ internal static class A64
             i.Op = Op.LoadStore;
             return;
         }
-        if (o3 == 0 && opc <= 3) i.Mode2 = (int)opc;
+        if (o3 == 0) i.Mode2 = (int)opc;
         else if (o3 == 1 && opc == 0) i.Mode2 = 8;
         else return;
         i.Rt = (int)Bits(w, 4, 0);

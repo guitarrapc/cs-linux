@@ -890,9 +890,19 @@ internal static unsafe class SimdFp
         new Span<byte>(res, 16).Clear();
         if (kind == 7)
         {
-            // FCVTN (double to single into the low or high half) and FCVTL (single to double from either half).
-            if (!sz) return 1; // half precision
-            if (opc == 0x16)
+            // FCVTN (to elements of half the size, into the low or high half) and FCVTL (from either half).
+            if (!sz && opc == 0x16)
+            {
+                if (q) *(ulong*)res = *(ulong*)Reg(c, d);
+                for (int k = 0; k < 4; k++) Set(res + (q ? 8 : 0), k, 2, ToHalf(Get(a, k, 4), 4));
+                Put(c, d, res, q ? 16 : 8);
+            }
+            else if (!sz)
+            {
+                for (int k = 0; k < 4; k++) Set(res, k, 4, FromHalf((ushort)Get(a + (q ? 8 : 0), k, 2), 4));
+                Put(c, d, res, 16);
+            }
+            else if (opc == 0x16)
             {
                 if (q) *(ulong*)res = *(ulong*)Reg(c, d);
                 for (int k = 0; k < 2; k++) Set(res + (q ? 8 : 0), k, 4, Convert(Get(a, k, 8), 8, 4));
@@ -1449,16 +1459,46 @@ internal static unsafe class SimdFp
         p[1] = 0;
     }
 
+    /// <summary>A half-precision number as a single (es 4) or a double (8): exact; a NaN made quiet, its payload at the top.</summary>
+    private static ulong FromHalf(ushort v, int es)
+    {
+        if ((v & 0x7fff) > 0x7c00)
+            return es == 8
+                ? (ulong)(v & 0x8000) << 48 | 0x7ff8000000000000 | (ulong)(v & 0x3ff) << 42
+                : (uint)(v & 0x8000) << 16 | 0x7fc00000u | (uint)(v & 0x3ff) << 13;
+        Half h = BitConverter.UInt16BitsToHalf(v);
+        return es == 8 ? BitConverter.DoubleToUInt64Bits((double)h) : BitConverter.SingleToUInt32Bits((float)h);
+    }
+
+    /// <summary>A single (es 4) or double (8) rounded to half precision, to nearest even; a NaN made quiet, the top of its payload kept.</summary>
+    private static ulong ToHalf(ulong v, int es)
+    {
+        if (es == 8)
+        {
+            double x = BitConverter.UInt64BitsToDouble(v);
+            return double.IsNaN(x) ? v >> 48 & 0x8000 | 0x7e00 | v >> 42 & 0x3ff : BitConverter.HalfToUInt16Bits((Half)x);
+        }
+        float f = BitConverter.UInt32BitsToSingle((uint)v);
+        return float.IsNaN(f) ? v >> 16 & 0x8000 | 0x7e00 | v >> 13 & 0x3ff : BitConverter.HalfToUInt16Bits((Half)f);
+    }
+
     private static int FpDp1(uint w, Ctx* c)
     {
         int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5);
         uint opc = Bits(w, 20, 15);
+        if (Bits(w, 31, 24) == 0x1e && Bits(w, 23, 22) == 3 && opc is 4 or 5)
+        {
+            // FCVT from half precision.
+            if (c != null) PutScalar(c, d, FromHalf((ushort)Get(Reg(c, n), 0, 2), opc == 4 ? 4 : 8));
+            return 0;
+        }
         if (es == 0 || Bits(w, 31, 24) != 0x1e) return 1;
         bool ok = opc switch
         {
             0 or 1 or 2 or 3 => true,
             4 => es == 8,
             5 => es == 4,
+            7 => true, // to half precision
             8 or 9 or 0x0a or 0x0b or 0x0c or 0x0e or 0x0f => true,
             _ => false,
         };
@@ -1473,6 +1513,7 @@ internal static unsafe class SimdFp
             case 2: r = x ^ SignBit(es); break;
             case 3: r = Sqrt(x, es); break;
             case 4: r = Convert(x, 8, 4); oes = 4; break;
+            case 7: r = ToHalf(x, es); oes = 2; break;
             case 5: r = Convert(x, 4, 8); oes = 8; break;
             case 8: r = RoundInt(x, es, 0); break;
             case 9: r = RoundInt(x, es, 1); break;
@@ -1706,70 +1747,80 @@ internal static unsafe class SimdFp
         if (opc == 7 || Bits(w, 23, 22) != 0) return 1;
         if (c == null) return 0;
         int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
-        uint* x = stackalloc uint[4], y = stackalloc uint[4], wv = stackalloc uint[4];
-        Buffer.MemoryCopy(Reg(c, d), x, 16, 16);
-        Buffer.MemoryCopy(Reg(c, n), y, 16, 16);
-        Buffer.MemoryCopy(Reg(c, m), wv, 16, 16);
-        uint* r = stackalloc uint[4];
+        // The words in locals, not arrays: a hash spends most of its time here.
+        uint* pd = (uint*)Reg(c, d), pn = (uint*)Reg(c, n), pm = (uint*)Reg(c, m);
+        uint x0 = pd[0], x1 = pd[1], x2 = pd[2], x3 = pd[3], y0 = pn[0], y1 = pn[1], y2 = pn[2], y3 = pn[3];
+        uint w0 = pm[0], w1 = pm[1], w2 = pm[2], w3 = pm[3];
         switch (opc)
         {
-            case 0: case 1: case 2:
-            {
-                // SHA1C, SHA1P, SHA1M: four rounds; Sn holds e.
-                uint e = y[0];
-                for (int k = 0; k < 4; k++)
-                {
-                    uint t = opc switch { 0 => Sha1Choose(x[1], x[2], x[3]), 1 => Sha1Parity(x[1], x[2], x[3]), _ => Sha1Majority(x[1], x[2], x[3]) };
-                    e += BitOperations.RotateLeft(x[0], 5) + t + wv[k];
-                    x[1] = BitOperations.RotateLeft(x[1], 30);
-                    (x[0], x[1], x[2], x[3], e) = (e, x[0], x[1], x[2], x[3]);
-                }
-                Buffer.MemoryCopy(x, r, 16, 16);
+            case 0:
+                // SHA1C, SHA1P, SHA1M: four rounds; Sn holds e. Each round's result goes to the
+                // register that is e of the next, so that nothing moves but the names.
+                y0 += BitOperations.RotateLeft(x0, 5) + Sha1Choose(x1, x2, x3) + w0; x1 = BitOperations.RotateLeft(x1, 30);
+                x3 += BitOperations.RotateLeft(y0, 5) + Sha1Choose(x0, x1, x2) + w1; x0 = BitOperations.RotateLeft(x0, 30);
+                x2 += BitOperations.RotateLeft(x3, 5) + Sha1Choose(y0, x0, x1) + w2; y0 = BitOperations.RotateLeft(y0, 30);
+                x1 += BitOperations.RotateLeft(x2, 5) + Sha1Choose(x3, y0, x0) + w3; x3 = BitOperations.RotateLeft(x3, 30);
+                (pd[0], pd[1], pd[2], pd[3]) = (x1, x2, x3, y0);
                 break;
-            }
+            case 1:
+                y0 += BitOperations.RotateLeft(x0, 5) + Sha1Parity(x1, x2, x3) + w0; x1 = BitOperations.RotateLeft(x1, 30);
+                x3 += BitOperations.RotateLeft(y0, 5) + Sha1Parity(x0, x1, x2) + w1; x0 = BitOperations.RotateLeft(x0, 30);
+                x2 += BitOperations.RotateLeft(x3, 5) + Sha1Parity(y0, x0, x1) + w2; y0 = BitOperations.RotateLeft(y0, 30);
+                x1 += BitOperations.RotateLeft(x2, 5) + Sha1Parity(x3, y0, x0) + w3; x3 = BitOperations.RotateLeft(x3, 30);
+                (pd[0], pd[1], pd[2], pd[3]) = (x1, x2, x3, y0);
+                break;
+            case 2:
+                y0 += BitOperations.RotateLeft(x0, 5) + Sha1Majority(x1, x2, x3) + w0; x1 = BitOperations.RotateLeft(x1, 30);
+                x3 += BitOperations.RotateLeft(y0, 5) + Sha1Majority(x0, x1, x2) + w1; x0 = BitOperations.RotateLeft(x0, 30);
+                x2 += BitOperations.RotateLeft(x3, 5) + Sha1Majority(y0, x0, x1) + w2; y0 = BitOperations.RotateLeft(y0, 30);
+                x1 += BitOperations.RotateLeft(x2, 5) + Sha1Majority(x3, y0, x0) + w3; x3 = BitOperations.RotateLeft(x3, 30);
+                (pd[0], pd[1], pd[2], pd[3]) = (x1, x2, x3, y0);
+                break;
             case 3:
-                // SHA1SU0: (Vd[1]:Vd[0]... ) ^ Vd ^ Vm
-                r[0] = x[2] ^ x[0] ^ wv[0];
-                r[1] = x[3] ^ x[1] ^ wv[1];
-                r[2] = y[0] ^ x[2] ^ wv[2];
-                r[3] = y[1] ^ x[3] ^ wv[3];
+                // SHA1SU0: Vn[0..1]:Vd[2..3] ^ Vd ^ Vm
+                (pd[0], pd[1], pd[2], pd[3]) = (x2 ^ x0 ^ w0, x3 ^ x1 ^ w1, y0 ^ x2 ^ w2, y1 ^ x3 ^ w3);
                 break;
             case 4:
-            case 5:
-            {
-                // SHA256H (Qd = X ABCD, Qn = Y EFGH) and SHA256H2 (the other half).
-                uint* xs = stackalloc uint[4], ys = stackalloc uint[4];
-                Buffer.MemoryCopy(opc == 4 ? x : y, xs, 16, 16);
-                Buffer.MemoryCopy(opc == 4 ? y : x, ys, 16, 16);
-                for (int k = 0; k < 4; k++)
-                {
-                    uint chs = (ys[0] & ys[1]) ^ (~ys[0] & ys[2]);
-                    uint maj = (xs[0] & xs[1]) | ((xs[0] | xs[1]) & xs[2]);
-                    uint t = ys[3] + (Ror(ys[0], 6) ^ Ror(ys[0], 11) ^ Ror(ys[0], 25)) + chs + wv[k];
-                    xs[3] += t;
-                    ys[3] = t + (Ror(xs[0], 2) ^ Ror(xs[0], 13) ^ Ror(xs[0], 22)) + maj;
-                    // ROL the 256-bit Y:X by 32.
-                    uint ty = ys[3], tx = xs[3];
-                    ys[3] = ys[2]; ys[2] = ys[1]; ys[1] = ys[0]; ys[0] = tx;
-                    xs[3] = xs[2]; xs[2] = xs[1]; xs[1] = xs[0]; xs[0] = ty;
-                }
-                Buffer.MemoryCopy(opc == 4 ? xs : ys, r, 16, 16);
+                // SHA256H: Qd is {a, b, c, d}, Qn {e, f, g, h}.
+                Sha256Rounds(ref x0, ref x1, ref x2, ref x3, ref y0, ref y1, ref y2, ref y3, w0, w1, w2, w3);
+                (pd[0], pd[1], pd[2], pd[3]) = (x0, x1, x2, x3);
                 break;
-            }
+            case 5:
+                // SHA256H2: the other half, with the two exchanged.
+                Sha256Rounds(ref y0, ref y1, ref y2, ref y3, ref x0, ref x1, ref x2, ref x3, w0, w1, w2, w3);
+                (pd[0], pd[1], pd[2], pd[3]) = (x0, x1, x2, x3);
+                break;
             default:
             {
                 // SHA256SU1.
-                uint s1(uint v) => Ror(v, 17) ^ Ror(v, 19) ^ (v >> 10);
-                uint t0 = x[0] + y[1] + 0, t1 = x[1] + y[2], t2 = x[2] + y[3], t3 = x[3] + wv[0];
-                r[0] = t0 + s1(wv[2]);
-                r[1] = t1 + s1(wv[3]);
-                r[2] = t2 + s1(r[0]);
-                r[3] = t3 + s1(r[1]);
+                static uint S1(uint v) => Ror(v, 17) ^ Ror(v, 19) ^ (v >> 10);
+                uint r0 = x0 + y1 + S1(w2), r1 = x1 + y2 + S1(w3);
+                (pd[0], pd[1], pd[2], pd[3]) = (r0, r1, x2 + y3 + S1(r0), x3 + w0 + S1(r1));
                 break;
             }
         }
-        Buffer.MemoryCopy(r, Reg(c, d), 16, 16);
         return 0;
+    }
+
+    /// <summary>Four SHA-256 rounds on a..h: after them d is the new a and h the new e, two rounds back and so on.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sha256Rounds(ref uint a, ref uint b, ref uint c, ref uint d, ref uint e, ref uint f, ref uint g, ref uint h, uint w0, uint w1, uint w2, uint w3)
+    {
+        uint a0 = a, b0 = b, c0 = c, d0 = d, e0 = e, f0 = f, g0 = g, h0 = h;
+        Sha256Round(a0, b0, c0, ref d0, e0, f0, g0, ref h0, w0);
+        Sha256Round(h0, a0, b0, ref c0, d0, e0, f0, ref g0, w1);
+        Sha256Round(g0, h0, a0, ref b0, c0, d0, e0, ref f0, w2);
+        Sha256Round(f0, g0, h0, ref a0, b0, c0, d0, ref e0, w3);
+        (a, b, c, d, e, f, g, h) = (e0, f0, g0, h0, a0, b0, c0, d0);
+    }
+
+    /// <summary>One round: h gets the new a, d the new e.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sha256Round(uint a, uint b, uint c, ref uint d, uint e, uint f, uint g, ref uint h, uint wk)
+    {
+        uint t = h + (Ror(e, 6) ^ Ror(e, 11) ^ Ror(e, 25)) + (((f ^ g) & e) ^ g) + wk;
+        d += t;
+        h = t + (Ror(a, 2) ^ Ror(a, 13) ^ Ror(a, 22)) + ((a & b) | ((a | b) & c));
     }
 
     /// <summary>SDOT, UDOT (vector): each 32-bit lane of Vd adds the four products of its bytes in Vn and Vm.</summary>

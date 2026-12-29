@@ -18,6 +18,14 @@ on:
         description: "Also the JavaScript rows (node:22-alpine: start, a loop, JSON)"
         type: boolean
         default: false
+      python:
+        description: "Also the CPython rows (python:3.14-slim: start, recursive fib(30))"
+        type: boolean
+        default: true
+      openssl:
+        description: "Also OpenSSL's own speeds (hashes and AES-GCM, MB/s)"
+        type: boolean
+        default: true
       cslinux_env:
         description: "Environment for cs-linux's runs, as NAME=VALUE pairs separated by spaces (e.g. an experiment switch)"
         type: string
@@ -112,6 +120,9 @@ jobs:
         env:
           DOTNET_ROWS: ${{ inputs.dotnet && '--dotnet' || '' }}
           NODE_ROWS: ${{ inputs.node && '--node' || '' }}
+          # The weekly run has no inputs, and takes these rows: a few minutes.
+          PYTHON_ROWS: ${{ (github.event_name == 'schedule' || inputs.python) && '--python' || '' }}
+          OPENSSL_ROWS: ${{ (github.event_name == 'schedule' || inputs.openssl) && '--openssl' || '' }}
           CSLINUX_ENV: ${{ inputs.cslinux_env }}
           CSLINUX_ENV_B: ${{ inputs.cslinux_env_b }}
         run: |
@@ -136,7 +147,7 @@ jobs:
             sed 's/^/- /' "$RUNNER_TEMP/versions"
             echo
             CSLINUX=out-aot/cslinux GOLINUX="$RUNNER_TEMP/golinux" RULIDOT="${RULIDOT:-}" KAKUJI="${KAKUJI:-}" \
-              scripts/bench/compare.sh -n 3 $DOTNET_ROWS $NODE_ROWS
+              scripts/bench/compare.sh -n 3 $DOTNET_ROWS $NODE_ROWS $PYTHON_ROWS $OPENSSL_ROWS
           } | tee speed.md
           # Charts and collapsed tables, as docs/comparison/speed.md shows them.
           python3 scripts/bench/charts.py < speed.md >> "$GITHUB_STEP_SUMMARY"

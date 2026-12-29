@@ -92,6 +92,14 @@ internal static class StateLayout
     public const int LoopSink = LoopZero + 8;
     /// <summary>The interpreter's form its run of instructions not counted yet starts at.</summary>
     public const int LoopSeg = LoopSink + 8;
+    /// <summary>
+    /// The instructions this CPU has retired (kwemu's count, which CNTVCT_EL0 reads) plus the
+    /// <see cref="Budget"/> translated code was entered with: less the budget left, and less what the
+    /// block charged and has not run yet, it is the count at an instruction. On x64, where a region
+    /// may charge the longest way through it at once, the count is an upper bound as the retired
+    /// instructions are (<see cref="GuestJitStats.NativeInstructions"/>); it always grows.
+    /// </summary>
+    public const int Counter = LoopSeg + 8;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
@@ -144,17 +152,26 @@ internal static class Exit
 internal static unsafe class BlockOps
 {
     /// <summary>
-    /// CAS (kind 9: compare s, new t) and the LSE atomics (kind 0 add, 1 clear, 2 eor, 3 set, 8 swap:
+    /// CAS (kind 9: compare s, new t) and the LSE atomics (kind 0 add, 1 clear, 2 eor, 3 set, 4 and 5
+    /// signed maximum and minimum, 6 and 7 the unsigned ones, 8 swap:
     /// operand s) on size bytes at p, atomically: the old value, zero-extended.
     /// </summary>
     public static ulong Atomic(nint p, ulong s, ulong t, int size, int kind)
     {
-        static ulong New(ulong old, ulong s, int kind) => kind switch
+        // For the maximum and minimum, both as size bytes extended to 64 bits.
+        int up = 64 - (8 << size);
+        if (kind is 4 or 5) s = (ulong)((long)(s << up) >> up);
+        else if (kind is 6 or 7) s = s << up >> up;
+        ulong New(ulong old, ulong s, int kind) => kind switch
         {
             0 => old + s,
             1 => old & ~s,
             2 => old ^ s,
             3 => old | s,
+            4 => (ulong)Math.Max((long)(old << up) >> up, (long)s),
+            5 => (ulong)Math.Min((long)(old << up) >> up, (long)s),
+            6 => Math.Max(old, s),
+            7 => Math.Min(old, s),
             _ => s,
         };
         switch (size)
