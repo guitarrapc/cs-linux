@@ -65,6 +65,8 @@ const string Usage = """
                               hot regions through the guest CPU's JIT to .NET code; none: the
                               guest CPU interprets everything (on one CPU, cslinux's own
                               interpreter; CSLINUX_INTERP=kwemu for kwemu's)
+          --jit-memory <MiB>  the most memory the block JIT's machine code may take (64-1024,
+                              default 1024); when it is full, all of it is made again
           --hypervisor        run the guest's code unchanged in a virtual machine (up to 15 CPUs):
                               macOS on Apple silicon (the executable needs the hypervisor
                               entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
@@ -266,6 +268,7 @@ try
             case "-m" or "--memory": config.MemoryBytes = ulong.Parse(Next()) << 20; break;
             case "--trim": config.TrimInterval = TimeSpan.FromSeconds(double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture)); break;
             case "--cpus": (config.Cpus, config.CpuLimit) = CliArgs.Cpus(Next()); break;
+            case "--jit-memory": config.JitCodeBytes = long.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture) << 20; break;
             case "--cmdline": config.Cmdline = Next(); break;
             case "--no-free-page-reporting": config.FreePageReporting = false; break;
             case "--initrd": config.Initrd = File.ReadAllBytes(Next()); break;

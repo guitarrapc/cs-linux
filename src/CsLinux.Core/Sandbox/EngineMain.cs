@@ -103,6 +103,7 @@ namespace CsLinux.Sandbox
             config.FreePageReporting = r.ReadBoolean();
             config.Jit = (GuestJit)r.ReadInt32();
             config.JitWarmup = r.ReadInt64();
+            config.JitCodeBytes = r.ReadInt64();
             port.HasNetwork = r.ReadBoolean();
             if (r.ReadBoolean()) config.Console = new ConsoleRelay(port);
             int initrd = r.ReadInt32();

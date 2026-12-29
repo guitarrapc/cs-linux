@@ -195,6 +195,9 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
                 NativeInstructions = all.NativeInstructions + s.NativeInstructions,
                 InterpretedInstructions = all.InterpretedInstructions + s.InterpretedInstructions,
                 FirstTierInstructions = all.FirstTierInstructions + s.FirstTierInstructions,
+                // The CPUs share one memory for code, unless each has its own.
+                CodeBytes = b.OwnCode ? all.CodeBytes + s.CodeBytes : Math.Max(all.CodeBytes, s.CodeBytes),
+                Resets = all.Resets + s.Resets,
             };
         }
         return all;
