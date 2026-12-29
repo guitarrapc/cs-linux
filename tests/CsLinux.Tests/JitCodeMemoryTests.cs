@@ -38,9 +38,14 @@ public sealed class JitCodeMemoryTests
             using var m = new Machine(config);
             _ = m.RunAsync();
             string run = string.Join(" & ", Enumerable.Repeat("/tmp/long | od -An -tx8 -N8", cpus));
-            var r = await m.ExecAsync(new GuestCommand("sh", "-c", $"cp /long/long /tmp/long; chmod +x /tmp/long; ({run}; wait)"));
-            Assert.Equal(string.Concat(Enumerable.Repeat($" {want:x16}\n", cpus)), r.Stdout);
-            if (m.Direct != null) return; // The processor runs it.
+            await m.ExecAsync(new GuestCommand("sh", "-c", "cp /long/long /tmp/long; chmod +x /tmp/long"));
+            // How much of it is translated by its end depends on the host: run again, the rest is.
+            for (int k = 0; k < 10 && m.JitStats.Resets == 0; k++)
+            {
+                var r = await m.ExecAsync(new GuestCommand("sh", "-c", $"({run}; wait)"));
+                Assert.Equal(string.Concat(Enumerable.Repeat($" {want:x16}\n", cpus)), r.Stdout);
+                if (m.Direct != null) return; // The processor runs it.
+            }
             var stats = m.JitStats;
             Assert.True(stats.Resets > 0, $"{stats}: the code fitted");
             Assert.InRange(stats.CodeBytes, 1, 64 * MiB);
