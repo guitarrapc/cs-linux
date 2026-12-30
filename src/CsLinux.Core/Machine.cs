@@ -73,6 +73,7 @@ public sealed unsafe partial class Machine : IDisposable
         ulong pages = ((snapshot?.MemoryBytes ?? _config.MemoryBytes) + PageSize - 1) / PageSize;
         // A restored machine has the saved one's CPUs (Restore checks the config against them).
         _cpus = snapshot?.Cpus ?? _config.Cpus;
+        if (_config.JitCodeBytes is < CsLinux.Jit.Block.NativeCode.MinSize or > CsLinux.Jit.Block.NativeCode.MaxSize) throw new ArgumentException("JitCodeBytes must be 64 MiB to 1 GiB");
         if (!Enum.IsDefined(_config.Jit)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Jit), _config.Jit, "not a GuestJit");
         if (_cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
         CpuTimeLimit.Check(_config.CpuLimit);

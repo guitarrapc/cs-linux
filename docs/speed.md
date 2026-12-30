@@ -352,7 +352,7 @@ rounds: this host's slow memory phases, described below.)
   CPU's jump cache and link slots at fixed offsets past its state, links
   across pages through those slots, and is guarded only when its page
   changes. A full arena is replaced by a new one (each CPU moves over at
-  its next reset; `CSLINUX_BBJIT_ARENA_MB` sets the size, 64-1024). On
+  its next reset; `MachineConfig.JitCodeBytes` sets the size, below). On
   `--cpus 4`: node runs that land on a CPU that has not run node yet take
   0.55-0.75 s instead of 0.9-1.1 s, and SDK `dotnet new` / `build` took
   22.1 / 25.9 s instead of 25.6 / 29.0 s. One guest CPU pinned with
@@ -400,6 +400,27 @@ rounds: this host's slow memory phases, described below.)
   compiles would hold back its recompiling of the kernel's hot methods
   (it waits for 100 ms without a new method), so the CLI and the bench
   set `System.Runtime.TieredCompilation.CallCountingDelayMs` to 0.
+
+### The memory of the block JIT's code
+
+Machine code is about 100 bytes for each guest instruction on x64, and it is kept until a guest page
+changes or a machine stops. `MachineConfig.JitCodeBytes` (`cslinux --jit-memory <MiB>`) bounds it: 64
+MiB to 1 GiB, the default. The memory is reserved whole and taken page by page as code is made, so a
+lower bound changes nothing for a guest that never reaches it. With `--cpus` 2 or more it is one bound for
+all the guest CPUs together. An arena that is full is dropped whole and what still runs is translated
+again (go-linux drops the oldest 32 MiB). `Machine.JitStats` has the code's size (`CodeBytes`) and how
+often it was dropped (`Resets`). `dotnet new console`, `restore` and `build` with the .NET 10 SDK, one
+guest CPU, on a cloud x64 box:
+
+| Bound | Dropped | new | restore and build |
+| --- | --- | --- | --- |
+| 1024 MiB | 0 times | 14 s | 121 s |
+| 256 MiB | 3 | 15 s | 116 s |
+| 128 MiB | 12 | 15 s | 130 s |
+| 64 MiB | 89 | 17 s | 205 s |
+
+One run each, so a few seconds are noise: 256 MiB cost nothing here, and below 128 MiB the
+translator works more for the same code. Shells and small servers stay far below 64 MiB.
 
 ## Security and the block JIT
 

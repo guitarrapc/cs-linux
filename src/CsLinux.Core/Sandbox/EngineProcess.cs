@@ -323,6 +323,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             w.Write(c.FreePageReporting);
             w.Write((int)c.Jit);
             w.Write(c.JitWarmup);
+            w.Write(c.JitCodeBytes);
             w.Write(network);
             w.Write(c.Console is not null);
             w.Write(c.Initrd?.Length ?? -1);

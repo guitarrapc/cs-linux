@@ -119,12 +119,24 @@ internal sealed unsafe class NativeCode : IDisposable
     private static readonly bool s_win64 = OperatingSystem.IsWindows();
 
     /// <summary>
-    /// The arena's size: 1 GB, so that `dotnet new` plus `dotnet build` (about 500 MB of code) fit
+    /// The arena's size by default (<see cref="MachineConfig.JitCodeBytes"/>): 1 GiB, so that `dotnet new` plus `dotnet build` (about 500 MB of code) fit
     /// without a reset that throws away every translation (arm64's 512 MB filled during the build).
     /// On arm64 a link whose target is more than 128 MiB away stays at the chain (<see cref="FarLinks"/>).
     /// </summary>
-    /// <summary>The arena's bytes: 1 GiB (CSLINUX_BBJIT_ARENA_MB sets another, at least 64, for tests of a full one).</summary>
-    private static readonly nuint ArenaSize = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ARENA_MB"), out int mb) && mb is >= 64 and <= 1024 ? (nuint)mb << 20 : 1u << 30;
+    public const long DefaultSize = 1L << 30;
+
+    /// <summary>The least and the most: links reach across the arena in 32 bits.</summary>
+    public const long MinSize = 64L << 20, MaxSize = 1L << 30;
+
+    /// <summary>CSLINUX_BBJIT_ARENA_MB: a size (MiB) in place of every machine's, for tests of a full arena.</summary>
+    private static readonly long s_size =
+        long.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ARENA_MB"), out long mb) && mb is >= MinSize >> 20 and <= MaxSize >> 20 ? mb << 20 : 0;
+
+    /// <summary>The bytes of an arena for a machine that asks for this many.</summary>
+    public static long SizeFor(long asked) => s_size != 0 ? s_size : asked;
+
+    /// <summary>The arena's bytes.</summary>
+    private readonly nuint ArenaSize;
     /// <summary>Windows: the arena is reserved whole and committed in steps of this many bytes as code fills it.</summary>
     private const int CommitStep = 16 << 20;
     /// <summary>The arena where code runs (read-execute) and where it is written (read-write).</summary>
@@ -135,9 +147,9 @@ internal sealed unsafe class NativeCode : IDisposable
     /// x64: the cold parts of regions (<see cref="X64.Split"/>) fill the arena from here up, the hot
     /// parts (and the stubs) from the start; about 3 bytes of 8 are hot.
     /// </summary>
-    private static readonly int ColdStart = IsArm64 ? (int)ArenaSize : (int)(ArenaSize / 8 * 3);
+    private readonly int ColdStart;
 
-    private int _coldUsed = ColdStart, _coldCommitted = ColdStart;
+    private int _coldUsed, _coldCommitted;
     /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
     private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
     private int _slotsUsed;
@@ -174,8 +186,10 @@ internal sealed unsafe class NativeCode : IDisposable
     /// </summary>
     public bool Shared { get; init; }
 
-    public NativeCode(long miss, long helper)
+    public NativeCode(long miss, long helper, long size = DefaultSize)
     {
+        ArenaSize = (nuint)size;
+        _coldUsed = _coldCommitted = ColdStart = IsArm64 ? (int)ArenaSize : (int)(ArenaSize / 8 * 3);
         long slots = (long)_slots, slotsEnd = (long)(_slots + 2 * SlotCount), zero = (long)_zeroCell;
         _verifier = new(() => new Arm64Verifier(slots, slotsEnd, zero));
         _x64Check = new(() => new X64Verifier(slots, slotsEnd, zero));
@@ -1297,7 +1311,7 @@ internal sealed unsafe class NativeCode : IDisposable
     private static extern int Madvise(nint addr, nuint length, int advice);
 
     /// <summary>Linux: a view of the memfd's ArenaSize bytes, with <see cref="GuardSize"/> bytes of no access on each side; -1 if refused.</summary>
-    private static nint MapGuarded(int prot, int fd)
+    private nint MapGuarded(int prot, int fd)
     {
         // Reserve room to put the view on a 2 MiB boundary, then give back what lies outside the
         // guards. Aligned and advised, the view can get 2 MiB pages where the host lets shared
@@ -1322,7 +1336,7 @@ internal sealed unsafe class NativeCode : IDisposable
 
     /// <summary>Where the arena (the view code runs from) starts, and its size.</summary>
     public nint ArenaStart => (nint)_arena;
-    public static nuint ArenaBytes => ArenaSize;
+    public nuint ArenaBytes => ArenaSize;
 
     /// <summary>The arena where code runs: whether a host address is in it (a fault's, say).</summary>
     public bool InArena(nint pc) => (nuint)(pc - (nint)_arena) < ArenaSize;

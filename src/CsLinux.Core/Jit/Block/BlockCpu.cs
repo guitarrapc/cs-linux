@@ -424,8 +424,8 @@ internal sealed unsafe partial class BlockCpu
         if (NativeCode.Supported && !interp)
         {
             bool one = shared != null && s_sharedArena;
-            if (one) (_nc, _arenaSeen) = shared!.Arena(s_makeShared);
-            else _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
+            if (one) (_nc, _arenaSeen) = shared!.Arena(MakeShared);
+            else _nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative, NativeCode.SizeFor(machine.Config.JitCodeBytes))
             {
                 Smp = shared != null,
             };
@@ -461,7 +461,7 @@ internal sealed unsafe partial class BlockCpu
         }
         try
         {
-            new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative).Dispose();
+            new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative, NativeCode.SizeFor(NativeCode.DefaultSize)).Dispose();
         }
         catch (InvalidOperationException e) when (e.Message.StartsWith("bbjit:", StringComparison.Ordinal))
         {
@@ -607,6 +607,9 @@ internal sealed unsafe partial class BlockCpu
         if (_links != null) NativeMemory.Free(_links);
     }
 
+    /// <summary>Whether the code is in an arena of this CPU's own (else in one with the machine's other CPUs).</summary>
+    public bool OwnCode => _nc is { Shared: false };
+
     public GuestJitStats Stats(bool enabled) => new(
         enabled,
         _c.Translated,
@@ -620,6 +623,8 @@ internal sealed unsafe partial class BlockCpu
         NativeInstructions = _c.Native,
         InterpretedInstructions = _c.Kwemu,
         FirstTierInstructions = _c.FirstTier,
+        CodeBytes = _freed ? 0 : _nc?.Used ?? 0,
+        Resets = _c.Resets,
     };
 
     // ---- the table's entries ---------------------------------------------------
@@ -1678,7 +1683,7 @@ internal sealed unsafe partial class BlockCpu
         {
             // A new arena for every CPU; each drops its translations and moves to it at its next dispatch.
             if (s_trace) Console.Error.WriteLine($"bbjit: shared arena full: {_nc.FullWhy}");
-            _shared!.Full(_nc, s_makeShared);
+            _shared!.Full(_nc, MakeShared);
             Reset();
             return null;
         }
@@ -1792,23 +1797,23 @@ internal sealed unsafe partial class BlockCpu
         *(long*)(_s + L.A64Helper) = _nc.HelperStub;
         *(long*)(_s + L.A64Stale) = _nc.StaleStub;
         if (_crashSlot >= 0) JitCrash.Unregister(_crashSlot);
-        _crashSlot = JitCrash.Register(_nc.ArenaStart, NativeCode.ArenaBytes, _s, _ring, _nc);
+        _crashSlot = JitCrash.Register(_nc.ArenaStart, _nc.ArenaBytes, _s, _ring, _nc);
     }
 
     /// <summary>Whether CPUs' states carry their jump cache and link slots (L.SizeWithTables).</summary>
     private static bool s_tablesInState => NativeCode.Supported && s_sharedArena;
 
 
-    private static readonly Func<NativeCode> s_makeShared = () =>
+    private NativeCode MakeShared()
     {
-        var nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative)
+        var nc = new NativeCode((long)(delegate* unmanaged<nint, ulong, int, nint>)&MissNative, (long)(delegate* unmanaged<nint, uint, int, int>)&HelperNative, NativeCode.SizeFor(_machine.Config.JitCodeBytes))
         {
             Smp = true,
             Shared = true,
         };
         nc.AddStaleStub(0);
         return nc;
-    };
+    }
 
     /// <summary>
     /// x64 SMP, unless CSLINUX_BBJIT_ARENA=cpu: the CPUs make their code into one arena and each runs

@@ -310,6 +310,12 @@ public readonly record struct GuestJitStats(bool Enabled, int Compiled, int Live
 
     /// <summary><see cref="GuestJit.BasicBlock"/>: instructions the block JIT's first tier retired (blocks before their native code is ready).</summary>
     public long FirstTierInstructions { get; init; }
+
+    /// <summary><see cref="GuestJit.BasicBlock"/>: the host code of the translations made so far, in bytes; <see cref="MachineConfig.JitCodeBytes"/> bounds it.</summary>
+    public long CodeBytes { get; init; }
+
+    /// <summary><see cref="GuestJit.BasicBlock"/>: how often a guest CPU dropped every translation, as when <see cref="MachineConfig.JitCodeBytes"/> were full.</summary>
+    public long Resets { get; init; }
 }
 
 /// <summary>Describes one machine: its memory, command line, initramfs, disks and console.</summary>
@@ -445,6 +451,16 @@ public sealed class MachineConfig
     /// code would pay for itself; the cslinux CLI uses 5 million. CSLINUX_BBJIT_WARMUP overrides it.
     /// </summary>
     public long JitWarmup { get; set; }
+
+    /// <summary>
+    /// With <see cref="GuestJit.BasicBlock"/>: the memory the translated code takes at most, 64 MiB to
+    /// 1 GiB (the default), for all of the machine's CPUs together. It is taken from the host as code
+    /// fills it. When it is full every translation is dropped, and what still runs is translated anew:
+    /// smaller costs time only where a machine runs more code than fits (building a .NET project makes
+    /// about 500 MiB, most programs a few tens). With several CPUs the full memory goes once each CPU
+    /// has left it, so for a moment there are two.
+    /// </summary>
+    public long JitCodeBytes { get; set; } = CsLinux.Jit.Block.NativeCode.DefaultSize;
 
     /// <summary>
     /// Runs the guest on virtual time so that a run can be repeated: its clocks advance by

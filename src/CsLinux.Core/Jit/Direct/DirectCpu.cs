@@ -380,7 +380,7 @@ internal sealed unsafe class DirectCpu
 
     /// <summary>
     /// The last few instructions of a budget, on kwemu: false before an IC IVAU, which is to run in the
-    /// process (kwemu's would not reach the host's instruction caches).
+    /// process (kwemu's would not reach the host's instruction caches), and at an instruction kwemu does not have.
     /// </summary>
     private bool Exact(ulong cpu, ulong regs, ref ulong left, out uint ev)
     {
@@ -391,6 +391,12 @@ internal sealed unsafe class DirectCpu
             if (Block.A64.IsIcIvau(Word(cpu, Le64(regs + RegsPc)))) return false;
             Put64(cpu + CpuBudget, 1);
             ev = (uint)((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+            if (ev == EvUndefined)
+            {
+                // The processor may have what kwemu has not: it says what is undefined (OnJit).
+                Put64(cpu + CpuBudget, left);
+                return false;
+            }
             if (ev != EvBudget)
             {
                 Put64(cpu + CpuBudget, left - 1 + Le64(cpu + CpuBudget));
