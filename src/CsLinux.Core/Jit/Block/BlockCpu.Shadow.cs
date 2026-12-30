@@ -235,6 +235,7 @@ internal sealed unsafe partial class BlockCpu
         ClearFilled();
         _snaps = [];
         Budget = lim;
+        *(ulong*)(_s + L.Counter) = Le64(cpu + CpuICount) + (ulong)lim;
         ulong next;
         List<Snap> snaps;
         try

@@ -308,12 +308,14 @@ rounds: this host's slow memory phases, described below.)
   first tests that the group's bytes lie in the page it found (else it
   runs alone and the block is left after it), the others take their
   offset in that page from the base register (`CSLINUX_BBJIT_GROUP=<bytes>`
-  sets the span, 0 turns groups off). AdvSIMD, floating
-  point, AES, SHA-1/SHA-256 and CRC32 instructions the x64 code calls out
-  for to a C# implementation on the same registers (FPCR other than the default
+  sets the span, 0 turns groups off). AdvSIMD,
+  floating point and crypto instructions are SSE, AES-NI, PCLMULQDQ
+  (PMULL, CRC32), SHA-NI and `rorx` (SHA-512) code on x64; for the rarer
+  forms, and for the rounds of SHA-1 and SHA-256 on a host without
+  SHA-NI, it calls out to a C# implementation on the same registers (FPCR other than the default
   goes to the guest CPU, and FPSR's exception flags are not kept). What
-  it does not translate (SIMD loads and stores of structures, system
-  instructions, faults and system calls) runs on the guest CPU. Native
+  it does not translate (compare-and-swap of pairs, CASP; system
+  instructions; faults and system calls) runs on the guest CPU. Native
   code is made and checked on threads of their own while the guest CPU
   runs the block (three per guest CPU with four or more host CPUs on x64,
   two with one guest CPU on arm64, else one; `CSLINUX_BBJIT_WORKERS=<n>`
@@ -400,6 +402,25 @@ rounds: this host's slow memory phases, described below.)
   compiles would hold back its recompiling of the kernel's hot methods
   (it waits for 100 ms without a new method), so the CLI and the bench
   set `System.Runtime.TieredCompilation.CallCountingDelayMs` to 0.
+
+### Reading the clock and crypto in translated code
+
+A guest reads the time by MRS CNTVCT_EL0 (the vDSO's `clock_gettime`, which Go's runtime calls all the
+time). The counter is the number of instructions the guest ran, which translated code knows from the
+budget it charges, so it makes the number itself: exactly kwemu's, also in deterministic runs.
+
+OpenSSL's own `openssl speed -evp`, 16 KiB blocks, MB/s, one guest CPU on a cloud x64 box (Xeon with
+AES-NI but no SHA-NI), with NativeAOT; and a loop of nothing but clock reads:
+
+| | before | now |
+| --- | ---: | ---: |
+| AES-128-GCM | 20 | 188 |
+| SHA-512 | 23 | 180 |
+| SHA-1 | 24 | 106 |
+| SHA-256 | 22 | 54 |
+| 7.8 million reads of CNTVCT_EL0 | 1.92 s | 0.70 s |
+
+`CSLINUX_BBJIT_AES=0` and `CSLINUX_BBJIT_SHA=0` leave the hosts' instructions out.
 
 ### The memory of the block JIT's code
 

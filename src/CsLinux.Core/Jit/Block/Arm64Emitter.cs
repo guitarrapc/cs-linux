@@ -931,6 +931,12 @@ internal sealed class Arm64Emitter
                         a.SubImm(T1, T1, 20);
                         a.LdrW(d, T1, 0);
                         break;
+                    case 5:
+                        // CNTVCT_EL0: the counter word - the budget - what the block charged from here on.
+                        a.Ldr(T1, S, L.Counter);
+                        a.Sub(T1, T1, Budget);
+                        a.SubImm(d, T1, _n - _k);
+                        break;
                     default: a.MovImm(d, i.Const); break;
                 }
                 if (d == T0) Wr(i.Rt, T0);
@@ -1486,6 +1492,14 @@ internal sealed class Arm64Emitter
             return;
         }
         int s = R(i.Rs, T1);
+        bool minMax = i.Mode2 is >= 4 and <= 7, signed = i.Mode2 is 4 or 5;
+        if (minMax && size < 2)
+        {
+            // Compared as 64 bits: the operand's low bytes extended (and, in the loop, the old value's).
+            if (signed) a.Sbfx(T1, s, 0, 8 << size);
+            else a.Ubfx(T1, s, 0, 8 << size);
+            s = T1;
+        }
         a.Bind(again);
         a.Ldaxr(size, T0, Ip0);
         int val = Ip1;
@@ -1495,6 +1509,21 @@ internal sealed class Arm64Emitter
             case 1: a.Bic(Ip1, T0, s); break;
             case 2: a.Eor(Ip1, T0, s); break;
             case 3: a.Orr(Ip1, T0, s); break;
+            case >= 4 and <= 7:
+            {
+                // The host's NZCV is the guest's: kept in T2 around the comparison.
+                int old = T0;
+                if (signed && size < 2)
+                {
+                    a.Sbfx(Ip1, T0, 0, 8 << size);
+                    old = Ip1;
+                }
+                a.MrsNzcv(T2);
+                a.Cmp(old, s, size == 3 || size < 2);
+                a.Csel(Ip1, old, s, i.Mode2 switch { 4 => 12, 5 => 11, 6 => 8, _ => 3 }); // gt, lt, hi, lo
+                a.MsrNzcv(T2);
+                break;
+            }
             default: val = s; break;
         }
         a.Stlxr(size, T2, val, Ip0);

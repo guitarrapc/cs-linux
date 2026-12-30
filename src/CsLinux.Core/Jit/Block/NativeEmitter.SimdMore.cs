@@ -271,6 +271,56 @@ internal sealed partial class NativeEmitter
         return true;
     }
 
+    /// <summary>AES-NI and PCLMULQDQ (CPUID 1 ECX bits 25 and 1); CSLINUX_BBJIT_AES=0 turns them off.</summary>
+    private static readonly bool s_aes = HostHasAes() && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_AES") != "0";
+
+    private static bool HostHasAes() =>
+        System.Runtime.Intrinsics.X86.X86Base.IsSupported && (System.Runtime.Intrinsics.X86.X86Base.CpuId(1, 0).Ecx & (1 << 25 | 1 << 1)) == (1 << 25 | 1 << 1);
+
+    /// <summary>
+    /// AESE, AESD, AESMC and AESIMC. Arm adds the round key first and mixes the columns apart, x64
+    /// the other way round: AESE is aesenclast of Vd ^ Vn with a zero key (AESD: aesdeclast), and
+    /// AESMC undoes the row shift and the substitution (aesdeclast) that aesenc then does again.
+    /// </summary>
+    private bool Aes(uint op, int rd, int rn)
+    {
+        if (!s_aes || op is < 4 or > 7) return false;
+        Begin();
+        LoadV(X0, rn);
+        if (op == 7)
+        {
+            P(X0, X0, 0x38, 0xdb); // aesimc
+            StoreV(rd, X0);
+            return true;
+        }
+        P(X1, X1, 0xef);
+        if (op == 6)
+        {
+            P(X0, X1, 0x38, 0xdf); // aesdeclast
+            P(X0, X1, 0x38, 0xdc); // aesenc
+        }
+        else
+        {
+            LoadV(X2, rd);
+            P(X0, X2, 0xef);
+            P(X0, X1, 0x38, op == 4 ? (byte)0xdd : (byte)0xdf); // aesenclast, aesdeclast
+        }
+        StoreV(rd, X0);
+        return true;
+    }
+
+    /// <summary>PMULL .1Q (and PMULL2): the 128-bit carry-less product of the low (high) halves, pclmulqdq.</summary>
+    private bool PolyMulQuad(bool q, int rd, int rn, int rm)
+    {
+        if (!s_aes) return false;
+        Begin();
+        LoadV(X0, rn);
+        LoadV(X1, rm);
+        PImm(X0, X1, q ? 0x11 : 0x00, 0x3a, 0x44);
+        StoreV(rd, X0);
+        return true;
+    }
+
     /// <summary>PMULL .8H (and PMULL2): carry-less byte products, a shift and exclusive or per bit of n.</summary>
     private bool PolyMulBytes(bool q, int rd, int rn, int rm)
     {
@@ -679,14 +729,18 @@ internal sealed partial class NativeEmitter
     /// </summary>
     private bool Sha256(uint w, int rd, int rn, int rm)
     {
-        if (!s_sha) return false;
         var a = _a;
         if ((w & 0xfffffc00) == 0x5e282800)
         {
             Begin();
             LoadV(X0, rd);
             LoadV(X1, rn);
-            P38(X0, X1, 0xcc); // sha256msg1
+            if (s_sha) P38(X0, X1, 0xcc); // sha256msg1
+            else
+            {
+                PImm(X1, X0, 4, 0x3a, 0x0f); // palignr: {d1, d2, d3, n0}
+                AddSigma(X0, X1, 7, 18, 3);
+            }
             StoreV(rd, X0);
             return true;
         }
@@ -700,10 +754,20 @@ internal sealed partial class NativeEmitter
             P(X3, X2, 0x6f);
             PImm(X3, X1, 4, 0x3a, 0x0f); // palignr: {n1, n2, n3, m0}
             P(X0, X3, 0xfe); // paddd
-            P38(X0, X2, 0xcd); // sha256msg2
+            if (s_sha) P38(X0, X2, 0xcd); // sha256msg2
+            else
+            {
+                // Elements 0 and 1 take the sigma of m2 and m3, 2 and 3 that of those two results.
+                PImm(3, X2, 8, 0x73);
+                AddSigma(X0, X2, 17, 19, 10);
+                P(X2, X0, 0x6f);
+                PImm(7, X2, 8, 0x73);
+                AddSigma(X0, X2, 17, 19, 10);
+            }
             StoreV(rd, X0);
             return true;
         }
+        if (!s_sha) return false;
         if (op is not (0x5e004000 or 0x5e005000)) return false;
         bool h2 = op == 0x5e005000;
         Begin();
@@ -722,6 +786,240 @@ internal sealed partial class NativeEmitter
         Ps(X3, X4, 0xc6);
         a.Byte(h2 ? 0x11 : 0xbb); // {e, f, g, h} or {a, b, c, d}
         StoreV(rd, X3);
+        return true;
+    }
+
+    /// <summary>
+    /// x += ror(y, r1) ^ ror(y, r2) ^ (y >> shift) in each 32-bit element (64-bit if quad), which
+    /// is 0 for an element of zero. xmm3-xmm5 are clobbered.
+    /// </summary>
+    private void AddSigma(int x, int y, int r1, int r2, int shift, bool quad = false)
+    {
+        byte op = quad ? (byte)0x73 : (byte)0x72;
+        int bits = quad ? 64 : 32;
+        P(X3, y, 0x6f);
+        PImm(2, X3, shift, op);
+        foreach (int n in (ReadOnlySpan<int>)[r1, r2])
+        {
+            P(X4, y, 0x6f);
+            P(X5, y, 0x6f);
+            PImm(2, X4, n, op);
+            PImm(6, X5, bits - n, op);
+            P(X3, X4, 0xef);
+            P(X3, X5, 0xef);
+        }
+        P(x, X3, quad ? (byte)0xd4 : (byte)0xfe);
+    }
+
+    /// <summary>x's 32-bit elements (64-bit if quad) rotated left by n; tmp is clobbered.</summary>
+    private void RotateLeft(int x, int tmp, int n, bool quad = false)
+    {
+        byte op = quad ? (byte)0x73 : (byte)0x72;
+        P(tmp, x, 0x6f);
+        PImm(6, x, n, op);
+        PImm(2, tmp, (quad ? 64 : 32) - n, op);
+        P(x, tmp, 0xeb);
+    }
+
+    /// <summary>
+    /// SHA1H, SHA1SU0 and SHA1SU1 as SSE; SHA1C, SHA1P and SHA1M with SHA-NI's sha1rnds4, which has
+    /// the elements in the other order, takes e in the first word and adds the round constant itself
+    /// (the guest's words have it already).
+    /// </summary>
+    private bool Sha1(uint w, int rd, int rn, int rm)
+    {
+        if ((w & 0xfffffc00) == 0x5e280800)
+        {
+            // SHA1H: rol(Sn, 30).
+            Begin();
+            _a.Load(R.Rax, Vr(rn), 4);
+            _a.Rorx(R.Rax, R.Rax, 2, false);
+            _a.Store(Vr(rd), R.Rax);
+            _a.StoreImm(Vr(rd, 8), 0);
+            return true;
+        }
+        if ((w & 0xfffffc00) == 0x5e281800)
+        {
+            // SHA1SU1: t = Vd ^ (Vn >> 32); rol(t, 1), and rol(t[0], 2) into the last element.
+            Begin();
+            LoadV(X0, rd);
+            LoadV(X1, rn);
+            PImm(3, X1, 4, 0x73);
+            P(X0, X1, 0xef);
+            P(X1, X0, 0x6f);
+            PImm(7, X1, 12, 0x73);
+            RotateLeft(X0, X2, 1);
+            RotateLeft(X1, X2, 2);
+            P(X0, X1, 0xef);
+            StoreV(rd, X0);
+            return true;
+        }
+        uint op = w & 0xffe0fc00;
+        if (op == 0x5e003000)
+        {
+            // SHA1SU0: {d2, d3, n0, n1} ^ Vd ^ Vm.
+            Begin();
+            LoadV(X0, rd);
+            LoadV(X1, rn);
+            LoadV(X2, rm);
+            PImm(X1, X0, 8, 0x3a, 0x0f); // palignr
+            P(X0, X1, 0xef);
+            P(X0, X2, 0xef);
+            StoreV(rd, X0);
+            return true;
+        }
+        if (!s_sha || op is not (0x5e000000 or 0x5e001000 or 0x5e002000)) return false;
+        int f = (int)(w >> 12 & 3);
+        uint k = f switch { 0 => 0x5a827999, 1 => 0x6ed9eba1, _ => 0x8f1bbcdc };
+        Begin();
+        Const(X2, (ulong)k << 32 | k, (ulong)k << 32 | k);
+        LoadV(X1, rm);
+        P(X1, X2, 0xfa); // psubd
+        LoadV(X2, rn);
+        PImm(7, X2, 12, 0x73); // e alone, in the last element
+        PImm(X1, X1, 0x1b, 0x70); // pshufd: the first word last
+        P(X1, X2, 0xfe);
+        LoadV(X0, rd);
+        PImm(X0, X0, 0x1b, 0x70);
+        var a = _a; // sha1rnds4 X0, X1, f
+        a.Byte(0x0f);
+        a.Byte(0x3a);
+        a.Byte(0xcc);
+        a.Byte(0xc0 | X0 << 3 | X1);
+        a.Byte((byte)f);
+        PImm(X0, X0, 0x1b, 0x70);
+        StoreV(rd, X0);
+        return true;
+    }
+
+    /// <summary>SHA512SU0, SHA512SU1 and RAX1 as SSE, SHA512H and SHA512H2 in general registers (rorx).</summary>
+    private bool Sha512(uint w, int rd, int rn, int rm)
+    {
+        var a = _a;
+        if ((w & 0xfffffc00) == 0xcec08000)
+        {
+            // SHA512SU0: Vd + sigma({d1, n0}).
+            Begin();
+            LoadV(X0, rd);
+            LoadV(X1, rn);
+            PImm(X1, X0, 8, 0x3a, 0x0f);
+            AddSigma(X0, X1, 1, 8, 7, true);
+            StoreV(rd, X0);
+            return true;
+        }
+        switch (w >> 10 & 3)
+        {
+            case 2:
+                // SHA512SU1: Vd + Vm + sigma(Vn).
+                Begin();
+                LoadV(X0, rd);
+                LoadV(X1, rn);
+                LoadV(X2, rm);
+                P(X0, X2, 0xd4); // paddq
+                AddSigma(X0, X1, 19, 61, 6, true);
+                StoreV(rd, X0);
+                return true;
+            case 3:
+                // RAX1: Vn ^ rol(Vm, 1).
+                Begin();
+                LoadV(X0, rm);
+                LoadV(X1, rn);
+                RotateLeft(X0, X2, 1, true);
+                P(X0, X1, 0xef);
+                StoreV(rd, X0);
+                return true;
+        }
+        bool h2 = (w >> 10 & 3) == 1;
+        Begin();
+        // Two rounds' half each: the high doubleword's sum first, which the low one's then uses.
+        if (!h2)
+        {
+            // SHA512H: hi = d1 + Ch(m1, n0, n1) + S1(m1); t = hi + m0; lo = d0 + Ch(t, m1, n0) + S1(t).
+            a.Load(R.Rdx, Vr(rm, 8));
+            BigSigma(R.R11, R.Rdx, R.Rax, 14, 18, 41);
+            a.Load(R.Rax, Vr(rn, 8));
+            a.Alu(X64.Xor, R.Rax, Vr(rn));
+            a.Alu(X64.And, R.Rax, R.Rdx);
+            a.Alu(X64.Xor, R.Rax, Vr(rn, 8));
+            a.Alu(X64.Add, R.R11, R.Rax);
+            a.Alu(X64.Add, R.R11, Vr(rd, 8));
+            a.MovqToXmm(X1, R.R11);
+            a.Alu(X64.Add, R.R11, Vr(rm));
+            a.Load(R.Rax, Vr(rn));
+            a.Alu(X64.Xor, R.Rdx, R.Rax);
+            a.Alu(X64.And, R.Rdx, R.R11);
+            a.Alu(X64.Xor, R.Rdx, R.Rax);
+            a.Alu(X64.Add, R.Rdx, Vr(rd));
+            BigSigma(R.Rcx, R.R11, R.Rax, 14, 18, 41);
+            a.Alu(X64.Add, R.Rdx, R.Rcx);
+        }
+        else
+        {
+            // SHA512H2: hi = d1 + Maj(n0, m1, m0) + S0(m0); lo = d0 + Maj(hi, m0, m1) + S0(hi).
+            a.Load(R.Rdx, Vr(rm));
+            BigSigma(R.R11, R.Rdx, R.Rax, 28, 34, 39);
+            a.Alu(X64.Add, R.R11, Vr(rd, 8));
+            a.Load(R.Rax, Vr(rm, 8));
+            a.Alu(X64.Xor, R.Rax, R.Rdx);
+            a.Alu(X64.And, R.Rax, Vr(rn)); // Maj(a, b, c) = (b ^ c) & a ^ b & c
+            a.Alu(X64.And, R.Rdx, Vr(rm, 8));
+            a.Alu(X64.Xor, R.Rax, R.Rdx);
+            a.Alu(X64.Add, R.R11, R.Rax);
+            a.MovqToXmm(X1, R.R11);
+            a.Load(R.Rax, Vr(rm, 8));
+            a.Alu(X64.Xor, R.Rax, Vr(rm));
+            a.Alu(X64.And, R.Rax, R.R11);
+            a.Alu(X64.Xor, R.Rdx, R.Rax);
+            a.Alu(X64.Add, R.Rdx, Vr(rd));
+            BigSigma(R.Rcx, R.R11, R.Rax, 28, 34, 39);
+            a.Alu(X64.Add, R.Rdx, R.Rcx);
+        }
+        a.MovqToXmm(X0, R.Rdx);
+        P(X0, X1, 0x6c); // punpcklqdq
+        Begin();
+        StoreV(rd, X0);
+        return true;
+    }
+
+    /// <summary>dst = ror(src, r1) ^ ror(src, r2) ^ ror(src, r3), 64 bits; tmp is clobbered.</summary>
+    private void BigSigma(R dst, R src, R tmp, int r1, int r2, int r3)
+    {
+        var a = _a;
+        a.Rorx(dst, src, r1);
+        a.Rorx(tmp, src, r2);
+        a.Alu(X64.Xor, dst, tmp);
+        a.Rorx(tmp, src, r3);
+        a.Alu(X64.Xor, dst, tmp);
+    }
+
+    /// <summary>
+    /// CRC32B/H/W/X and CRC32CB/CH/CW/CX with two carry-less products: with v the data xor the
+    /// accumulator (at the top of 64 bits) and p the 33-bit bit-reversed polynomial, t = v / p
+    /// modulo x^64 makes v ^ t * p zero in its low 64 bits, and what is above them is the CRC.
+    /// </summary>
+    private bool Crc(uint w, int rd, int rn, int rm)
+    {
+        if (!s_aes) return false;
+        var a = _a;
+        int bits = 8 << (int)(w >> 10 & 3);
+        bool c = (w >> 12 & 1) != 0;
+        Ld(R.Rax, rn, false, false); // the accumulator, zero-extended
+        Ld(R.Rcx, rm, false, bits == 64);
+        a.Mov(R.Rdx, R.Rax, false);
+        a.Alu(X64.Xor, R.Rax, R.Rcx);
+        if (bits < 64) a.Shift(X64.Shl, R.Rax, 64 - bits);
+        a.MovqToXmm(X0, R.Rax);
+        Const(X1, c ? 0x4869ec38dea713f1 : 0xb4e5b025f7011641, c ? 0x105ec76f1UL : 0x1db710641UL);
+        PImm(X0, X1, 0x00, 0x3a, 0x44); // pclmulqdq: t in the low half
+        PImm(X0, X1, 0x10, 0x3a, 0x44);
+        PImm(X0, X0, 0x0e, 0x70); // pshufd: the high half down
+        a.MovqFromXmm(R.Rax, X0);
+        if (bits < 32)
+        {
+            a.Shift(X64.Shr, R.Rdx, bits, false);
+            a.Alu(X64.Xor, R.Rax, R.Rdx, false);
+        }
+        St(rd, R.Rax);
         return true;
     }
 

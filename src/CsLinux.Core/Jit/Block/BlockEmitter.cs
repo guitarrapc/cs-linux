@@ -1172,6 +1172,14 @@ internal sealed class BlockEmitter
                         il.Emit(OpCodes.Ldind_U4);
                         il.Emit(OpCodes.Conv_U8);
                         break;
+                    case 5:
+                        State(L.Counter);
+                        il.Emit(OpCodes.Ldind_I8);
+                        il.Emit(OpCodes.Ldloc, _budget);
+                        il.Emit(OpCodes.Sub);
+                        il.Emit(OpCodes.Ldc_I8, (long)(_n - _k));
+                        il.Emit(OpCodes.Sub);
+                        break;
                     default:
                         LdU(i.Const);
                         break;

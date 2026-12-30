@@ -788,6 +788,7 @@ internal sealed unsafe partial class BlockCpu
             }
             long lim = (long)Math.Min(left, (ulong)MaxRun);
             Budget = lim;
+            *(ulong*)(_s + L.Counter) = Le64(cpu + CpuICount) + (ulong)lim;
             if (_ring != null) JitCrash.Record(_ring, _pc, b.Native);
             if (s_injectCrash && b.Native != 0 && b.Words != null && Array.Exists(b.Words, w => (w & ~31u) == InjectWord))
                 ((delegate* unmanaged<void>)_nc!.FaultForTest())();
@@ -922,7 +923,10 @@ internal sealed unsafe partial class BlockCpu
             while (true)
             {
                 ulong start = _pc;
+                ulong before = left;
                 bool ended = Interp(lin, n - k, ref left, ref hops);
+                // kwemu counts what it runs itself; CNTVCT_EL0 goes by this count.
+                Put64(cpu + CpuICount, Le64(cpu + CpuICount) + (before - left));
                 if (!ended)
                 {
                     k += (int)((_pc - start) / 4);
