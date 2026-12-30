@@ -6,9 +6,9 @@ namespace CsLinux.Tests;
 /// <summary>The limit of a machine's processor time (<see cref="MachineConfig.CpuLimit"/>): go-linux's cpu_test.go and cpulimit_test.go.</summary>
 public sealed class CpuLimitTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(120);
+    internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(120);
 
-    private static async Task<string> OutputAsync(Machine m, string script)
+    internal static async Task<string> OutputAsync(Machine m, string script)
     {
         using var cts = new CancellationTokenSource(Timeout);
         var r = await m.ExecAsync(new GuestCommand("sh", "-c", script), cts.Token);
@@ -61,41 +61,6 @@ public sealed class CpuLimitTests
         Assert.NotNull(CpuTimeLimit.For(1.5, 2));
     }
 
-    /// <summary>
-    /// A busy process for each CPU gets as much done as the limit gives it, on every engine: rounds of a
-    /// loop in seconds of the guest's clock, beside a machine without a limit.
-    /// </summary>
-    [Theory]
-    [InlineData(1, 0.25, GuestJit.BasicBlock, MachineSandbox.None)]
-    [InlineData(1, 0.25, GuestJit.None, MachineSandbox.None)]
-    [InlineData(2, 0.5, GuestJit.BasicBlock, MachineSandbox.None)]
-    [InlineData(1, 0.25, GuestJit.BasicBlock, MachineSandbox.Process)]
-    public async Task ABusyMachineKeepsToItsLimit(int cpus, double limit, GuestJit jit, MachineSandbox sandbox)
-    {
-        if (sandbox == MachineSandbox.Process && !OperatingSystem.IsLinux()) return;
-        using var m = new Machine(new MachineConfig { Cpus = cpus, CpuLimit = limit, Jit = jit, Sandbox = sandbox, ExecTimeout = Timeout });
-        _ = m.RunAsync();
-        const string Loop = "n=0; e=$(($(date +%s) + 3)); while [ $(date +%s) -lt $e ]; do i=0; while [ $i -lt 500 ]; do i=$((i+1)); done; n=$((n+1)); done; echo $n";
-        string run = string.Concat(Enumerable.Repeat($"( {Loop} ) & ", cpus)) + "wait";
-        using var free = new Machine(new MachineConfig { Cpus = cpus, Jit = jit, Sandbox = sandbox, ExecTimeout = Timeout });
-        _ = free.RunAsync();
-        await OutputAsync(m, run); // what is new is translated
-        await OutputAsync(free, run);
-        string seen = "";
-        for (int i = 0; i < 5; i++)
-        {
-            long limited = Sum(await OutputAsync(m, run));
-            long all = Sum(await OutputAsync(free, run));
-            seen += $"{limited} of {all} rounds; ";
-            // Wide, and more than one try: other tests on the host slow the machine without a limit too,
-            // at worst to what the limit gives. A limit that does nothing gives nearly all, each time.
-            if (limited > 0 && limited < 0.7 * all) return;
-        }
-        Assert.Fail(seen);
-    }
-
-    private static long Sum(string lines) => lines.Split('\n', StringSplitOptions.RemoveEmptyEntries).Sum(long.Parse);
-
     /// <summary>A machine that owes time still takes its interrupts: input reaches it, its timers run, and it stops.</summary>
     [Fact]
     public async Task AStoppedMachineTakesInterrupts()
@@ -132,3 +97,49 @@ public sealed class CpuLimitTests
         }
     }
 }
+
+/// <summary>
+/// What a limit leaves of a host's processors, beside a machine without one. No other test runs
+/// meanwhile: a host with more to run than it has processors slows the machine without a limit to
+/// what the limit gives the other.
+/// </summary>
+[Collection(nameof(CpuLimitShareTests))]
+public sealed class CpuLimitShareTests
+{
+    /// <summary>
+    /// A busy process for each CPU gets as much done as the limit gives it, on every engine: rounds of a
+    /// loop in seconds of the guest's clock, beside a machine without a limit.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0.25, GuestJit.BasicBlock, MachineSandbox.None)]
+    [InlineData(1, 0.25, GuestJit.None, MachineSandbox.None)]
+    [InlineData(2, 0.5, GuestJit.BasicBlock, MachineSandbox.None)]
+    [InlineData(1, 0.25, GuestJit.BasicBlock, MachineSandbox.Process)]
+    public async Task ABusyMachineKeepsToItsLimit(int cpus, double limit, GuestJit jit, MachineSandbox sandbox)
+    {
+        if (sandbox == MachineSandbox.Process && !OperatingSystem.IsLinux()) return;
+        using var m = new Machine(new MachineConfig { Cpus = cpus, CpuLimit = limit, Jit = jit, Sandbox = sandbox, ExecTimeout = CpuLimitTests.Timeout });
+        _ = m.RunAsync();
+        const string Loop = "n=0; e=$(($(date +%s) + 3)); while [ $(date +%s) -lt $e ]; do i=0; while [ $i -lt 500 ]; do i=$((i+1)); done; n=$((n+1)); done; echo $n";
+        string run = string.Concat(Enumerable.Repeat($"( {Loop} ) & ", cpus)) + "wait";
+        using var free = new Machine(new MachineConfig { Cpus = cpus, Jit = jit, Sandbox = sandbox, ExecTimeout = CpuLimitTests.Timeout });
+        _ = free.RunAsync();
+        await CpuLimitTests.OutputAsync(m, run); // what is new is translated
+        await CpuLimitTests.OutputAsync(free, run);
+        string seen = "";
+        for (int i = 0; i < 5; i++)
+        {
+            long limited = Sum(await CpuLimitTests.OutputAsync(m, run));
+            long all = Sum(await CpuLimitTests.OutputAsync(free, run));
+            seen += $"{limited} of {all} rounds; ";
+            // More than one try: what else the host runs may slow either. A limit that does nothing gives nearly all, each time.
+            if (limited > 0 && limited < 0.7 * all) return;
+        }
+        Assert.Fail(seen);
+    }
+
+    private static long Sum(string lines) => lines.Split('\n', StringSplitOptions.RemoveEmptyEntries).Sum(long.Parse);
+}
+
+[CollectionDefinition(nameof(CpuLimitShareTests), DisableParallelization = true)]
+public sealed class CpuLimitShareCollection;
