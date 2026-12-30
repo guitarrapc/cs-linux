@@ -8,8 +8,13 @@ namespace CsLinux.Jit.Block;
 /// <remarks>
 /// Floating point keeps the rules of <see cref="ScalarFp"/>: only with FPCR's default modes (FZ
 /// changes even a rounding or a minimum, by flushing a subnormal operand), and
-/// any NaN (an operand or a result) goes to SimdFp from a cold path, before Vd is written. As
-/// there, the cumulative exception bits of FPSR are not kept by the SSE forms.
+/// any NaN (an operand or a result) goes to SimdFp from a cold path, before Vd is written.
+/// FPSR's cumulative exception flags are the host's MXCSR's (the stubs of <see cref="NativeCode"/>
+/// clear them and add them to FPSR), so an instruction here must raise exactly the flags Arm's
+/// does: a 64-bit form computes its two halves alike (<see cref="LoadFp"/>), not what the upper
+/// half holds, and what the host would flag otherwise is looked for first. One case differs: the
+/// host tells underflow after rounding, Arm before, so that an inexact result rounded up to
+/// the least normal number is an underflow only on Arm.
 /// </remarks>
 internal sealed partial class NativeEmitter
 {
@@ -31,6 +36,27 @@ internal sealed partial class NativeEmitter
         _a.Load(R.Rax, new Mem(R.Rcx, -20), 4);
         _a.TestImm(R.Rax, 0x07c00000, false);
         _a.J(CC.NE, slow);
+    }
+
+    /// <summary>x = Vv, or for a 64-bit form its low half twice: the upper elements raise no other flags.</summary>
+    private void LoadFp(int x, int v, bool q)
+    {
+        if (q) LoadV(x, v);
+        else
+        {
+            LoadS(x, v);
+            P(x, x, 0x6c); // punpcklqdq
+        }
+    }
+
+    /// <summary>
+    /// x = the scalar in Vv, for a check of all of its elements: a single in each, not what is
+    /// above it in the register, whose signaling NaN the check would flag.
+    /// </summary>
+    private void LoadFpScalar(int x, int v, bool dbl)
+    {
+        LoadS(x, v);
+        if (!dbl) PImm(x, x, 0, 0x70); // pshufd
     }
 
     /// <summary>To slow if any element (of the low 8 bytes unless q) of x is a NaN; x is kept, X5 used.</summary>
@@ -496,6 +522,7 @@ internal sealed partial class NativeEmitter
             case (0x1b, true, false): kind = 0; opcode = 0x59; break; // FMUL
             case (0x1f, true, false): kind = 0; opcode = 0x5e; break; // FDIV
             case (0x1a, true, false): kind = 3; opcode = 0x58; break; // FADDP
+            case (0x19, false, _) when s_fma: kind = 4; opcode = hi ? (byte)0xbc : (byte)0xb8; break; // FMLA, FMLS
             case (0x1e, false, _) or (0x18, false, _): kind = 1; opcode = hi ? (byte)0x5d : (byte)0x5f; max = !hi; break; // FMAX(NM), FMIN(NM)
             case (0x1c, false, false): kind = 2; opcode = 0; break; // FCMEQ: cmpeq
             case (0x1c, true, false): kind = 2; opcode = 2; swap = true; break; // FCMGE: m <= n
@@ -505,14 +532,20 @@ internal sealed partial class NativeEmitter
         var (slow, done) = Cold(w);
         Begin();
         FpcrDefault(slow);
-        LoadV(X0, rn);
-        LoadV(X1, rm);
+        LoadFp(X0, rn, q);
+        LoadFp(X1, rm, q);
         switch (kind)
         {
             case 0:
                 Pf(dbl, X0, X1, opcode);
                 IfNaN(dbl, q, X0, slow);
                 End(X0, rd, q);
+                break;
+            case 4:
+                LoadFp(X2, rd, q);
+                a.Fma(opcode, X2, X0, X1, dbl);
+                IfNaN(dbl, q, X2, slow);
+                End(X2, rd, q);
                 break;
             case 3:
             {
@@ -586,7 +619,8 @@ internal sealed partial class NativeEmitter
             (0x19, false, false) => 1, // FRINTM
             (0x18, false, true) => 2, // FRINTP
             (0x19, false, true) => 3, // FRINTZ
-            (0x19, true, true) => 4, // FRINTI (FPCR's mode: the default, nearest)
+            (0x19, true, true) => 0, // FRINTI (FPCR's mode: the default, nearest)
+            (0x19, true, false) => 4, // FRINTX: FRINTI that flags an inexact result
             _ => -1,
         };
         if (round >= 0)
@@ -594,9 +628,22 @@ internal sealed partial class NativeEmitter
             var (slow, done) = Cold(w);
             Begin();
             FpcrDefault(slow); // FZ flushes a subnormal operand first
-            LoadV(X1, rn);
+            LoadFp(X1, rn, q);
             a.Sse(0x66, X0, X1, 0x3a, dbl ? (byte)0x09 : (byte)0x08); // roundps/pd
             a.Byte(round == 4 ? 0 : round | 8);
+            IfNaN(dbl, q, X0, slow);
+            End(X0, rd, q);
+            a.Bind(done);
+            return true;
+        }
+        if (op == 0x1f && u && hi)
+        {
+            // FSQRT: a NaN (of a negative operand too) to SimdFp.
+            var (slow, done) = Cold(w);
+            Begin();
+            FpcrDefault(slow);
+            LoadFp(X1, rn, q);
+            Pf(dbl, X0, X1, 0x51); // sqrtps/pd
             IfNaN(dbl, q, X0, slow);
             End(X0, rd, q);
             a.Bind(done);
@@ -607,22 +654,28 @@ internal sealed partial class NativeEmitter
             // FCVTZS, FCVTZU (to integer, toward zero) of singles.
             var (slow, done) = Cold(w);
             Begin();
-            LoadV(X1, rn);
-            a.Sse(0xf3, X0, X1, 0x5b); // cvttps2dq
+            LoadFp(X1, rn, q);
             if (u)
             {
-                // A negative result (-1 or less, a NaN, 2^31 and up): SimdFp.
+                // Negative, 2^31 and up or a NaN: SimdFp, before the host flags it as a signed one.
+                Const(X2, 0x4effffff4effffff, 0x4effffff4effffff);
+                P(X0, X1, 0x6f);
+                P(X0, X2, 0x66); // pcmpgtd
+                P(X0, X1, 0xeb);
                 MoveMask(false, X0);
+                a.TestImm(R.Rax, 0xf, false);
+                a.J(CC.NE, slow);
             }
-            else
+            a.Sse(0xf3, X0, X1, 0x5b); // cvttps2dq
+            if (!u)
             {
                 // 0x80000000: out of range or a NaN (or exactly -2^31; SimdFp gives the same).
                 Const(X2, 0x8000000080000000, 0x8000000080000000);
                 P(X2, X0, 0x76); // pcmpeqd
                 MoveMask(false, X2);
+                a.TestImm(R.Rax, q ? 0xf : 3, false);
+                a.J(CC.NE, slow);
             }
-            a.TestImm(R.Rax, q ? 0xf : 3, false);
-            a.J(CC.NE, slow);
             End(X0, rd, q);
             a.Bind(done);
             return true;
@@ -633,7 +686,7 @@ internal sealed partial class NativeEmitter
             var (slow, done) = Cold(w);
             Begin();
             FpcrDefault(slow);
-            LoadV(X1, rn);
+            LoadFp(X1, rn, q);
             Ps(X0, X1, 0x5b); // cvtdq2ps
             End(X0, rd, q);
             a.Bind(done);
@@ -643,7 +696,7 @@ internal sealed partial class NativeEmitter
     }
 
     /// <summary>
-    /// Scalar FRINTN, FRINTM, FRINTP, FRINTZ, FRINTI (roundss/sd), FCVT between single and double
+    /// Scalar FRINTN, FRINTM, FRINTP, FRINTZ, FRINTI, FRINTX (roundss/sd), FCVT between single and double
     /// (cvtss2sd, cvtsd2ss), FMAX, FMIN, FMAXNM, FMINNM. A NaN (result, or operand of the min/max)
     /// to SimdFp.
     /// </summary>
@@ -656,14 +709,28 @@ internal sealed partial class NativeEmitter
         if ((w & 0xff3c7c00) == 0x1e244000)
         {
             int mode = (int)(w >> 15 & 7);
-            if (mode is 4 or 6) return false; // FRINTA (ties away), FRINTX (inexact)
+            if (mode == 4) return false; // FRINTA (ties away)
             var (slow, done) = Cold(w);
             Begin();
             FpcrDefault(slow);
             LoadS(X1, rn);
             P(X0, X0, 0xef);
             a.Sse(0x66, X0, X1, 0x3a, dbl ? (byte)0x0b : (byte)0x0a); // roundsd/ss
-            a.Byte(mode switch { 0 => 8, 1 => 10, 2 => 9, 3 => 11, _ => 0 });
+            a.Byte(mode switch { 1 => 10, 2 => 9, 3 => 11, 6 => 0, _ => 8 }); // FRINTX (6) flags an inexact result
+            IfNaN(dbl, false, X0, slow);
+            StoreScalar(X0, rd, dbl);
+            a.Bind(done);
+            return true;
+        }
+        if ((w & 0xff3ffc00) == 0x1e21c000)
+        {
+            // FSQRT
+            var (slow, done) = Cold(w);
+            Begin();
+            FpcrDefault(slow);
+            LoadS(X1, rn);
+            P(X0, X0, 0xef);
+            a.Sse(dbl ? 0xf2 : 0xf3, X0, X1, 0x51); // sqrtsd/ss
             IfNaN(dbl, false, X0, slow);
             StoreScalar(X0, rd, dbl);
             a.Bind(done);
@@ -691,8 +758,8 @@ internal sealed partial class NativeEmitter
             var (slow, done) = Cold(w);
             Begin();
             FpcrDefault(slow);
-            LoadS(X0, rn);
-            LoadS(X1, rm);
+            LoadFpScalar(X0, rn, dbl);
+            LoadFpScalar(X1, rm, dbl);
             IfEitherNaN(dbl, false, X0, X1, slow);
             P(X2, X1, 0x6f);
             a.Sse(dbl ? 0xf2 : 0xf3, X2, X0, max ? (byte)0x5f : (byte)0x5d);
@@ -703,6 +770,75 @@ internal sealed partial class NativeEmitter
             return true;
         }
         return false;
+    }
+
+    /// <summary>FMA3 (CPUID 1 ECX bit 12); CSLINUX_BBJIT_FMA=0 turns it off.</summary>
+    private static readonly bool s_fma = System.Runtime.Intrinsics.X86.Fma.IsSupported && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_FMA") != "0";
+
+    /// <summary>FMADD, FMSUB, FNMADD and FNMSUB with FMA3: a NaN result to SimdFp.</summary>
+    private bool MulAddFp(uint w, int rd, int rn, int rm)
+    {
+        uint type = w >> 22 & 3;
+        if (type > 1 || !s_fma) return false;
+        bool dbl = type == 1;
+        var (slow, done) = Cold(w);
+        Begin();
+        FpcrDefault(slow);
+        LoadFpScalar(X0, (int)(w >> 10 & 31), dbl);
+        LoadS(X1, rn);
+        LoadS(X2, rm);
+        // Va + Vn * Vm, Va - Vn * Vm, -Va - Vn * Vm, -Va + Vn * Vm.
+        int op = ((w >> 21 & 1) != 0, (w >> 15 & 1) != 0) switch { (false, false) => 0xb9, (false, true) => 0xbd, (true, false) => 0xbf, _ => 0xbb };
+        _a.Fma(op, X0, X1, X2, dbl);
+        IfNaN(dbl, false, X0, slow);
+        StoreScalar(X0, rd, dbl);
+        _a.Bind(done);
+        return true;
+    }
+
+    /// <summary>FMUL, FMLA and FMLS by element, vector and scalar (<see cref="SimdFp"/> has FMULX).</summary>
+    private bool FpByElement(uint w, bool u, bool q, int rd, int rn)
+    {
+        uint op = w >> 12 & 15;
+        bool scalar = (w & 0x10000000) != 0, dbl = (w >> 22 & 1) != 0;
+        if (u || op is not (1 or 5 or 9) || op != 9 && !s_fma) return false;
+        bool h = (w >> 11 & 1) != 0, l = (w >> 21 & 1) != 0;
+        if (dbl && (l || !q)) return false;
+        int rm = (int)(w >> 16 & 31), index = dbl ? (h ? 1 : 0) : (h ? 2 : 0) + (l ? 1 : 0);
+        var a = _a;
+        var (slow, done) = Cold(w);
+        Begin();
+        FpcrDefault(slow);
+        LoadV(X1, rm);
+        PImm(X1, X1, dbl ? (h ? 0xee : 0x44) : index * 0x55, 0x70); // pshufd: the element to all
+        if (scalar)
+        {
+            LoadFpScalar(X0, rn, dbl);
+            if (op == 9) a.Sse(dbl ? 0xf2 : 0xf3, X0, X1, 0x59);
+            else
+            {
+                P(X2, X0, 0x6f);
+                LoadFpScalar(X0, rd, dbl);
+                a.Fma(op == 1 ? 0xb9 : 0xbd, X0, X2, X1, dbl);
+            }
+            IfNaN(dbl, false, X0, slow);
+            StoreScalar(X0, rd, dbl);
+        }
+        else
+        {
+            LoadFp(X0, rn, q);
+            if (op == 9) Pf(dbl, X0, X1, 0x59);
+            else
+            {
+                P(X2, X0, 0x6f);
+                LoadFp(X0, rd, q);
+                a.Fma(op == 1 ? 0xb8 : 0xbc, X0, X2, X1, dbl);
+            }
+            IfNaN(dbl, q, X0, slow);
+            End(X0, rd, q);
+        }
+        a.Bind(done);
+        return true;
     }
 
     /// <summary>A scalar result to Vd: its 4 or 8 bytes, the rest zero.</summary>

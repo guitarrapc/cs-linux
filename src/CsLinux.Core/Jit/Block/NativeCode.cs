@@ -283,6 +283,17 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Call(body);
         a.Jmp(bottom);
         a.Bind(body);
+        // The host's exception flags as the guest's FPSR has them (as the exit adds them, below):
+        // from zero, C#'s first inexact result in a helper would have the stub load another MXCSR
+        // than the host has, which takes it some 50 ns.
+        a.Load(R.Rax, new Mem(R.R15, L.VRegs));
+        a.Load(R.Rax, new Mem(R.Rax, -16), 4);
+        a.Mov(R.Rcx, R.Rax, false);
+        a.AluImm(X64.And, R.Rax, 1, false);
+        a.AluImm(X64.And, R.Rcx, 0x1e, false);
+        a.Lea(R.Rax, new Mem(R.Rax, 0x1f80, R.Rcx, 2), false);
+        a.Store(new Mem(R.R15, L.HostFp), R.Rax, 4);
+        a.Ldmxcsr(new Mem(R.R15, L.HostFp));
         a.Store(new Mem(R.R15, L.HostSp), R.Rsp);
         a.Lea(R.Rax, new Mem(R.Rsp, -16 * CallDepth));
         a.Store(new Mem(R.R15, L.HostLimit), R.Rax);
@@ -295,6 +306,21 @@ internal sealed unsafe class NativeCode : IDisposable
         a.AluImm(X64.Add, R.Rsp, 16);
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Store(new Mem(R.R15, L.X + 8 * g), Map[g]);
+        // MXCSR's invalid (0), division by zero (2), overflow, underflow and inexact (5) into
+        // FPSR's (0, then 1-4; the word 16 bytes before the V registers): not its denormal operand
+        // (1), which Arm flags only as it flushes one. rax is the next pc.
+        var clean = a.NewLabel();
+        a.Stmxcsr(new Mem(R.R15, L.HostFp));
+        a.Load(R.Rcx, new Mem(R.R15, L.HostFp), 4);
+        a.Mov(R.Rdx, R.Rcx, false);
+        a.AluImm(X64.And, R.Rcx, 1, false);
+        a.Shift(X64.Shr, R.Rdx, 1, false);
+        a.AluImm(X64.And, R.Rdx, 0x1e, false);
+        a.Alu(X64.Or, R.Rdx, R.Rcx, false);
+        a.J(CC.E, clean);
+        a.Load(R.Rcx, new Mem(R.R15, L.VRegs));
+        a.Alu(X64.Or, new Mem(R.Rcx, -16), R.Rdx, false);
+        a.Bind(clean);
         a.AluImm(X64.Add, R.Rsp, 8);
         for (int k = saved.Length - 1; k >= 0; k--) a.Pop(saved[k]);
         a.Ret();
@@ -901,6 +927,9 @@ internal sealed unsafe class NativeCode : IDisposable
         a.MrsNzcv(10);
         a.StrW(10, S, L.Nzcv);
         a.StrW(Arm64.Zr, S, L.FlagKind);
+        // C# sets the host's exception flags as it likes: not the guest's.
+        a.Emit(0xd53b442a); // mrs x10, fpsr
+        a.StrW(10, S, L.HostFpKept);
         a.Mov(0, S);
         if (miss)
         {
@@ -915,6 +944,8 @@ internal sealed unsafe class NativeCode : IDisposable
         a.MovImm(10, (ulong)fn);
         a.Blr(10);
         a.Mov(16, 0);
+        a.LdrW(10, S, L.HostFpKept);
+        a.Emit(0xd51b442a); // msr fpsr, x10
         a.LdrW(10, S, L.Nzcv);
         a.MsrNzcv(10);
         for (int k = pairs.Length - 1; k >= 0; k--) a.LdpPost(pairs[k].Item1, pairs[k].Item2, 31, 16);
@@ -1190,8 +1221,11 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Mov(R.Rsi, R.Rax);
             a.Mov(R.Rdx, R.R11, false);
         }
+        // C# sets the host's exception flags as it likes: not the guest's.
+        a.Stmxcsr(new Mem(R.R15, L.HostFpKept));
         a.MovImm(R.R11, (ulong)miss);
         a.CallReg(R.R11);
+        a.Ldmxcsr(new Mem(R.R15, L.HostFpKept));
         a.Mov(R.Rdx, R.Rax);
         a.AluImm(X64.Add, R.Rsp, frame);
         foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
@@ -1225,8 +1259,10 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Mov(R.Rdx, R.R11);
             a.Shift(X64.Shr, R.Rdx, 32);
         }
+        a.Stmxcsr(new Mem(R.R15, L.HostFpKept));
         a.MovImm(R.R11, (ulong)helper);
         a.CallReg(R.R11);
+        a.Ldmxcsr(new Mem(R.R15, L.HostFpKept));
         if (s_win64) a.AluImm(X64.Add, R.Rsp, 32);
         foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi]) a.Pop(r);
         a.Ret();

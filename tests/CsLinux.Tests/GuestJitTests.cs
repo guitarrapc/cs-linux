@@ -103,6 +103,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [InlineData("simd2", "229b4e7d94307c97\n")]
     [InlineData("crypto", "9f79161dc29d74d4\n")]
     [InlineData("minmax", "0836d459f488a718\n")]
+    [InlineData("fpsr", "5b70db539b308e0f\n")]
     [InlineData("flags", "a5e5697c693a8756\n")]
     [InlineData("tbi", "tbi ok 6000\n")]
     [InlineData("tbidata", "tbidata ok 16008\n")]
@@ -225,7 +226,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         // elsewhere the machine says why it has none and this test has nothing to check.
         if (!CsLinux.Jit.Hv.HvCpu.Supported) return;
         string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
-        string[] programs = ["atomics", "simd", "simd2", "crypto", "minmax", "flags", "tbi", "fjcvtzs", "group", "excl"];
+        string[] programs = ["atomics", "simd", "simd2", "crypto", "minmax", "fpsr", "flags", "tbi", "fjcvtzs", "group", "excl"];
         var outputs = new List<List<ExecResult>>();
         foreach (bool hv in new[] { false, true })
         {

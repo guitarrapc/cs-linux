@@ -1,7 +1,7 @@
 // Jumps into the program that runs the guest's code with CSLINUX_DIRECT=1 (src/CsLinux.Core/Jit/Direct/stub.c)
 // and tries to get memory that the guest's page tables do not give it, or to break the program's word on
 // whether the guest is stopped. Each try is a process of its own, which must die of a signal.
-// aarch64-linux-gnu-gcc -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-tree-loop-distribute-patterns -s -o directattack directattack.c
+// zig cc -target aarch64-linux-none -mcpu=generic -O2 -ffreestanding -nostdlib -static -fno-stack-protector -s -o directattack directattack.c
 typedef unsigned long u64;
 typedef unsigned int u32;
 #define BASE 0x5a5a00000000ul
@@ -41,11 +41,17 @@ __attribute__((noreturn, used)) void start(void) {
   static u64 svc[64];
   static const int fds[] = { 0, 1, 2, 3, 100, 101, 102 };
   int n = 0;
-  // A new program runs on the block JIT first, where the stub is not to be found: run until it is in a process.
-  u64 now, end, hz;
-  asm volatile("mrs %0, cntfrq_el0\n isb\n mrs %1, cntvct_el0" : "=r"(hz), "=r"(end));
-  end += hz / 50;
-  do asm volatile("isb\n mrs %0, cntvct_el0" : "=r"(now)); while (now < end);
+  // A new program runs on the block JIT first, for up to 10 ms of the host's time, where the stub is not to be
+  // found: run until it is in a process. The kernel's clock tells: on the JIT the counter goes by the
+  // instructions run. It is asked seldom, as each system call gives the program more time on the JIT.
+  for (u64 end = 0;;) {
+    u64 t[2];
+    sys(113, 1, (long)t, 0, 0, 0, 0);
+    u64 now = t[0] * 1000000000 + t[1];
+    if (end == 0) end = now + 50000000;
+    if (now >= end) break;
+    for (int i = 0; i < 1000000; i++) asm volatile("");
+  }
   for (u32 *p = (u32 *)(BASE + 0xb0), *e = (u32 *)(BASE + 0x1000); p < e && n < 64; p++) if (*p == 0xd4000001) svc[n++] = (u64)p;
   put("calls "); num(n); put("\n");
   long at = 0x700000000000, mine = own_word();

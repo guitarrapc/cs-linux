@@ -100,6 +100,12 @@ internal static class StateLayout
     /// instructions are (<see cref="GuestJitStats.NativeInstructions"/>); it always grows.
     /// </summary>
     public const int Counter = LoopSeg + 8;
+    /// <summary>
+    /// The host's floating point status words as the native code's stubs keep them: the one of
+    /// the entry and the exit (x64: MXCSR), and the one kept over a call into C#.
+    /// </summary>
+    public const int HostFp = Counter + 8;
+    public const int HostFpKept = HostFp + 4;
 
     /// <summary>
     /// The TLB: <see cref="TlbSets"/> sets of {read tag, read page, write tag, write page}, indexed
