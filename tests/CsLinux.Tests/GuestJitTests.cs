@@ -180,6 +180,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         {
             File.WriteAllBytes(Path.Combine(dir, "counter"), GuestElf.Of(code));
             var config = new MachineConfig { Cpus = cpus, Jit = jit, Deterministic = deterministic, ExecTimeout = TimeSpan.FromMinutes(3) };
+            if (deterministic) config.Sandbox = MachineSandbox.None; // the engine's process has no deterministic runs (CSLINUX_SANDBOX=process)
             config.Mounts.Add(new Mount(dir, "/c", readOnly: true));
             using var m = new Machine(config);
             _ = m.RunAsync();
