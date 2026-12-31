@@ -330,7 +330,9 @@ reaches outside itself, each as far as it is given. A host directory
 mount keeps the guest inside the directory: the host serves it over
 9P2000.L, walks paths one name at a time and refuses a symbolic link on
 the way, so no path leads out, not through `..` and not through a
-symbolic link. The guest sees every file as owned by uid 1000.
+symbolic link. The guest sees the host's files as owned by uid 1000. A
+file the guest makes shows the user who made it, and `chown` works, as
+long as the machine runs; the host's owners never change.
 
 The network rules are judged on the host for every connection the guest
 makes. With an allow rule the guest gets eth0 on a virtual subnet of its

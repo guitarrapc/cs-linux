@@ -48,7 +48,7 @@ internal sealed unsafe partial class HostDirFs
     private static readonly int AT_SYMLINK_NOFOLLOW = s_mac ? 0x20 : 0x100;
     private static readonly int AT_REMOVEDIR = s_mac ? 0x80 : 0x200;
     private const int AT_EMPTY_PATH = 0x1000; // Linux only
-    private const uint STATX_BASIC_STATS = 0x7FF;
+    private const uint STATX_BASIC_STATS = 0x7FF, STATX_BTIME = 0x800;
 
     [DllImport("libc", SetLastError = true)] private static extern int openat(int dirfd, byte* path, int flags, uint mode);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
@@ -142,6 +142,8 @@ internal sealed unsafe partial class HostDirFs
         public uint Mode, Nlink;
         public ulong Size, Ino, Dev;
         public DateTime ATime, MTime, CTime;
+        /// <summary>When the file was made, in nanoseconds since the Unix epoch, or 0 if its file system does not say.</summary>
+        public long Born;
     }
 
     /// <summary>The status of a name under a directory descriptor, never following a link at the name.</summary>
@@ -150,7 +152,7 @@ internal sealed unsafe partial class HostDirFs
         var buf = stackalloc byte[256];
         int rc;
         fixed (byte* p = Z(name))
-            rc = s_mac ? MacFstatat(dirfd, p, buf, AT_SYMLINK_NOFOLLOW) : statx(dirfd, p, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, buf);
+            rc = s_mac ? MacFstatat(dirfd, p, buf, AT_SYMLINK_NOFOLLOW) : statx(dirfd, p, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, buf);
         if (rc < 0) { r = default; return false; }
         r = s_mac ? FromStat(buf) : FromStatx(buf);
         return true;
@@ -162,7 +164,7 @@ internal sealed unsafe partial class HostDirFs
         var buf = stackalloc byte[256];
         int rc;
         if (s_mac) rc = MacFstat(fd, buf);
-        else fixed (byte* n = Z("")) rc = statx(fd, n, AT_EMPTY_PATH, STATX_BASIC_STATS, buf);
+        else fixed (byte* n = Z("")) rc = statx(fd, n, AT_EMPTY_PATH, STATX_BASIC_STATS | STATX_BTIME, buf);
         if (rc < 0) throw Fail();
         return s_mac ? FromStat(buf) : FromStatx(buf);
     }
@@ -186,11 +188,14 @@ internal sealed unsafe partial class HostDirFs
             ATime = StatxTime(b[64..]),
             CTime = StatxTime(b[96..]),
             MTime = StatxTime(b[112..]),
+            Born = (BinaryPrimitives.ReadUInt32LittleEndian(b) & STATX_BTIME) != 0
+                ? Nanoseconds(BinaryPrimitives.ReadInt64LittleEndian(b[80..]), BinaryPrimitives.ReadUInt32LittleEndian(b[88..])) : 0,
         };
     }
 
     // macOS struct stat (64-bit inode), by offset: st_dev@0 (i32), st_mode@4 (u16), st_nlink@6 (u16),
-    // st_ino@8 (u64), st_atimespec@32, st_mtimespec@48, st_ctimespec@64, st_size@96 (i64).
+    // st_ino@8 (u64), st_atimespec@32, st_mtimespec@48, st_ctimespec@64, st_birthtimespec@80, st_size@96
+    // (i64).
     private static RawStat FromStat(byte* p)
     {
         var b = new ReadOnlySpan<byte>(p, 160);
@@ -208,6 +213,7 @@ internal sealed unsafe partial class HostDirFs
             ATime = TimespecTime(b[32..]),
             MTime = TimespecTime(b[48..]),
             CTime = TimespecTime(b[64..]),
+            Born = Nanoseconds(BinaryPrimitives.ReadInt64LittleEndian(b[80..]), BinaryPrimitives.ReadInt64LittleEndian(b[88..])),
         };
     }
 
@@ -224,7 +230,10 @@ internal sealed unsafe partial class HostDirFs
         CTime = r.CTime,
         Ino = r.Ino,
         Dev = r.Dev,
+        Id = new P9FileId(r.Dev, r.Ino, 0, r.Born),
     };
+
+    private static long Nanoseconds(long sec, long nsec) => unchecked(sec * 1_000_000_000 + nsec);
 
     private static DateTime StatxTime(ReadOnlySpan<byte> ts)
     {

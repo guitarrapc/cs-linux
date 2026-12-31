@@ -29,9 +29,22 @@ internal struct P9Attr
     public DateTime ATime, MTime, CTime;
     /// <summary>Ino and Dev identify the file. A zero Ino has the server derive one from the path.</summary>
     public ulong Ino, Dev;
+    /// <summary>What tells the file from every other one, later ones included; default where the host cannot tell.</summary>
+    public P9FileId Id;
 }
 
 #pragma warning restore CS0649
+
+/// <summary>
+/// A file of the host: its volume, its number there (128 bits on Windows) and the time it was made,
+/// as the host counts it. A host may give a removed file's number to a new file, but not with the
+/// same time.
+/// </summary>
+internal readonly record struct P9FileId(ulong Dev, ulong Ino, ulong InoHigh, long Born)
+{
+    /// <summary>Whether this names a file: not where the host's file system keeps no creation times.</summary>
+    public bool IsKnown => Born != 0;
+}
 
 /// <summary>One name in a directory.</summary>
 internal readonly record struct P9DirEntry(string Name, P9FileType Type, ulong Ino = 0, ulong Dev = 0);

@@ -6,8 +6,11 @@ machine has mounted at the path of its root (of the image's root, with an
 image) before any of its programs start. As docker's, a volume that is
 empty when it is mounted takes what the image has at that path (its
 files, owner and mode; not with `NoCopy`). Unlike a
-host directory, its owners and modes are the guest's, so a server that
-must own its data directory, as PostgreSQL must, can keep it there.
+host directory, its owners and modes are the guest's and stay with it, so
+a server that must own its data directory, as PostgreSQL must, can keep it
+there. (On a host directory the owners are the machine's to remember: they
+last as long as it runs, and the next one sees uid 1000 until something
+in it runs `chown`, as an image's entrypoint does.)
 
 ```csharp
 var config = new MachineConfig { Image = postgres, MemoryBytes = 512UL << 20 };

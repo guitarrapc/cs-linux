@@ -99,6 +99,41 @@ public sealed class MountTests : IDisposable
     }
 
     [Fact]
+    public async Task HostDirMountShowsWhoMadeAFile()
+    {
+        string root = NewDir("owners");
+        if (!new HostDirFs(root).Stat("/").Id.IsKnown) return; // a host file system without creation times
+        File.WriteAllText(Path.Combine(root, "host"), "");
+        Directory.CreateDirectory(Path.Combine(root, "data"));
+        var vm = Boot(new Mount(root, "/m"), new Mount(root, "/again"));
+        async Task<string> As(string user, string script)
+        {
+            var r = await vm.ExecAsync(new GuestCommand("sh", "-c", script) { User = user, Dir = "/" }, Deadline());
+            Assert.True(r.ExitCode == 0, $"{script}: exit {r.ExitCode}: {r.Stderr}");
+            return r.Stdout;
+        }
+        Task<string> AsRoot(string script) => As("root", script);
+        await AsRoot("echo db:x:70:71::/:/bin/sh >> /etc/passwd && echo db:x:71: >> /etc/group && echo one:x:1000:1000::/:/bin/sh >> /etc/passwd");
+        // As a database's start does: root gives the directory away, and the server's user works in it.
+        // chmod: only the owner can, whatever the bits say.
+        await AsRoot("chown 70:71 /m/data && chmod 700 /m/data && touch /m/root");
+        await As("db", "umask 077; cd /m/data && mkdir d && echo x > d/f && chmod 640 d/f && ln -s f d/l && mv d/f d/g");
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows keeps no permission bits.
+            Assert.Equal("70:71\n70:71\n70:71\n0:0\n1000:1000\n", await AsRoot("stat -c %u:%g /m/data /m/data/d /m/data/d/g /m/root /m/host"));
+            return;
+        }
+        Assert.Equal("70:71 700 /m/data\n70:71 700 /m/data/d\n70:71 640 /m/data/d/g\n70:71 777 /m/data/d/l\n0:0 644 /m/root\n1000:1000 644 /m/host\n",
+            await AsRoot("stat -c '%u:%g %a %n' /m/data /m/data/d /m/data/d/g /m/data/d/l /m/root /m/host"));
+        // The other mount of the directory shows the same.
+        Assert.Equal("70:71\n0:0\n", await AsRoot("stat -c %u:%g /again/data /again/root"));
+        // Another user is kept out of what is not theirs, and the host's files are still those of user 1000.
+        await As("one", "! ls /m/data 2>/dev/null");
+        await As("one", "echo y > /m/host");
+    }
+
+    [Fact]
     public async Task ReadOnlyMountRefusesChanges()
     {
         string root = NewDir("ro");

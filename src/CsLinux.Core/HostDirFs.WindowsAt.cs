@@ -39,7 +39,7 @@ internal sealed unsafe partial class HostDirFs
     // Information classes.
     private const uint FileBasicInformation = 4, FileRenameInformation = 10, FileLinkInformation = 11,
         FileDispositionInformation = 13, FileEndOfFileInformation = 20, FileAttributeTagInformation = 35,
-        FileNetworkOpenInformation = 34, FileFullDirectoryInformation = 2, FileDispositionInformationEx = 64,
+        FileNetworkOpenInformation = 34, FileStandardInformation = 5, FileIdInformation = 59, FileFullDirectoryInformation = 2, FileDispositionInformationEx = 64,
         FileRenameInformationEx = 65;
 
     // NtQueryDirectoryFileEx query flags.
@@ -220,7 +220,9 @@ internal sealed unsafe partial class HostDirFs
             ATime = FromFileTime(n[1]),
             MTime = FromFileTime(n[2]),
             CTime = FromFileTime(n[3]),
+            Id = WinId(h, n[0]),
         };
+        if (type == P9FileType.File) a.Nlink = WinLinks(h);
         switch (type)
         {
             case P9FileType.Symlink:
@@ -236,6 +238,20 @@ internal sealed unsafe partial class HostDirFs
                 break;
         }
         return a;
+    }
+
+    /// <summary>What tells the file of a handle, made at born, from every other one; default on a volume that numbers no files.</summary>
+    private static P9FileId WinId(nint h, long born)
+    {
+        ulong* id = stackalloc ulong[3]; // FILE_ID_INFORMATION: the volume's serial number, then the file's number of 128 bits
+        return NtQueryInformationFile(h, out _, id, 24, FileIdInformation) == STATUS_SUCCESS ? new P9FileId(id[0], id[1], id[2], born) : default;
+    }
+
+    /// <summary>How many names the file of a handle has, or 0 if the volume does not say.</summary>
+    private static uint WinLinks(nint h)
+    {
+        ulong* n = stackalloc ulong[3]; // FILE_STANDARD_INFORMATION: allocation, end of file, then the links (uint)
+        return NtQueryInformationFile(h, out _, n, 24, FileStandardInformation) == STATUS_SUCCESS ? (uint)n[2] : 0;
     }
 
     private static DateTime FromFileTime(long ft) => ft <= 0 ? DateTime.UnixEpoch : DateTime.FromFileTimeUtc(ft);

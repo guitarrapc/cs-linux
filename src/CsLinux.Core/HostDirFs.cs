@@ -553,6 +553,12 @@ internal sealed partial class HostDirFs : IP9FileSystem
                 a.Ino = (ulong)st.Ino;
                 a.Dev = (ulong)st.Dev;
             }
+            if (OperatingSystem.IsWindows())
+            {
+                nint h = Handle.DangerousGetHandle();
+                a.Id = WinId(h, File.GetCreationTimeUtc(Handle).ToFileTimeUtc());
+                a.Nlink = WinLinks(h);
+            }
             return a;
         }
 
