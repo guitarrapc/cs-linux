@@ -81,15 +81,24 @@ public sealed class MachineExecTests : IDisposable
     [Fact]
     public async Task TimeoutHangsTheProgramUp()
     {
-        // The limit bounds every Exec of the machine: the others here take a fraction of it, also on a slow runner.
         var vm = Boot(new MachineConfig { ExecTimeout = TimeSpan.FromSeconds(3) });
+        // The limit bounds every Exec of the machine, and on a busy runner a short program can take as long:
+        // the others here are started processes, which it does not bound.
+        async Task<string> Run(string script)
+        {
+            await using var p = await vm.StartProcessAsync(new GuestCommand("sh", "-c", script), Deadline());
+            p.CloseStdin();
+            string output = await new StreamReader(p.Stdout).ReadToEndAsync(Deadline());
+            await p.Exited.WaitAsync(Deadline());
+            return output;
+        }
         // Bring the guest up first so the limit times the program alone.
-        await vm.ExecAsync(new GuestCommand("true"), Deadline());
+        await Run("true");
         var watch = System.Diagnostics.Stopwatch.StartNew();
         await Assert.ThrowsAsync<TimeoutException>(() => vm.ExecAsync(new GuestCommand("sh", "-c", "while :; do :; done"), Deadline()));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"the timeout took {watch.Elapsed} to take effect");
         // The machine goes on, and the hung-up program is gone.
-        Assert.Equal("0\n", (await vm.ExecAsync(new GuestCommand("sh", "-c", "sleep 0.2; ps | grep -c '[w]hile :'"), Deadline())).Stdout);
+        Assert.Equal("0\n", await Run("sleep 0.2; ps | grep -c '[w]hile :'"));
     }
 
     [Fact]
