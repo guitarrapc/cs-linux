@@ -5,7 +5,7 @@
 # docs/comparison/speed.md.
 #
 #   CSLINUX=path/to/cslinux GOLINUX=path/to/golinux RULIDOT=path/to/rulic KAKUJI=path/to/kakuji \
-#     scripts/bench/compare.sh [-n RUNS] [--dotnet] [--node]
+#     scripts/bench/compare.sh [-n RUNS] [--dotnet] [--node] [--python] [--openssl]
 #
 # Columns, where the tool is given:
 #   cs-linux interpreter / JIT     --jit=none / --jit=block
@@ -32,23 +32,32 @@
 # per run. With them come the ASP.NET Core rows: `dotnet new web`, its build,
 # and `dotnet run` until the app's first answer through a published port
 # (-p WEB_PORT:8080), timed on the host by polling it with curl.
+# --python adds CPython's start and its recursive fib(30), --openssl the MB/s of
+# OpenSSL's own `openssl speed` (hashes and AES-GCM, with the CPU's instructions
+# for them and with NEON alone). Both use python:3.14-slim, which has the openssl
+# command, so the machines need no network.
 set -euo pipefail
 
 RUNS=3
 DOTNET=0
 NODE=0
+PYTHON=0
+OPENSSL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -n) RUNS="$2"; shift 2 ;;
     --dotnet) DOTNET=1; shift ;;
     --node) NODE=1; shift ;;
-    *) echo "usage: $0 [-n RUNS] [--dotnet] [--node]" >&2; exit 2 ;;
+    --python) PYTHON=1; shift ;;
+    --openssl) OPENSSL=1; shift ;;
+    *) echo "usage: $0 [-n RUNS] [--dotnet] [--node] [--python] [--openssl]" >&2; exit 2 ;;
   esac
 done
 
 IMAGE="${BENCH_IMAGE:-public.ecr.aws/docker/library/alpine:3.22}"
 SDK="${BENCH_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:11.0}"
 NODE_IMAGE="${BENCH_NODE_IMAGE:-public.ecr.aws/docker/library/node:22-alpine}"
+PYTHON_IMAGE="${BENCH_PYTHON_IMAGE:-public.ecr.aws/docker/library/python:3.14-slim}"
 MEM=512
 
 declare -A WORK=(
@@ -69,6 +78,15 @@ NODE_ORDER=(node_start node_loop node_json)
 LABEL_node_start='`node -e 0`'
 LABEL_node_loop='node loop, 3e7 iterations'
 LABEL_node_json='node: 300k objects to JSON and back, sorted'
+
+WORK[python_start]='python3 -c 0'
+WORK[python_fib]='python3 -c "
+def fib(n):
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+assert fib(30) == 832040"'
+PYTHON_ORDER=(python_start python_fib)
+LABEL_python_start='`python3 -c 0`'
+LABEL_python_fib='CPython, recursive `fib(30)`'
 
 # cols IMAGE MEM [PORT]: the commands, one per column, into COLS, as
 # "name|command prefix" where the workload is appended as one argument (with
@@ -163,6 +181,59 @@ if [ "$NODE" = 1 ]; then
   for col in "${COLS[@]}"; do ${col#*|} true >/dev/null 2>&1 || true; done
   echo
   table "${NODE_ORDER[@]}"
+fi
+
+if [ "$PYTHON" = 1 ]; then
+  cols "$PYTHON_IMAGE" 512
+  command -v python3 >/dev/null && COLS+=("host|sh -c")
+  for col in "${COLS[@]}"; do ${col#*|} true >/dev/null 2>&1 || true; done
+  echo
+  table "${PYTHON_ORDER[@]}"
+fi
+
+if [ "$OPENSSL" = 1 ]; then
+  # One machine per tool and round, which runs every row; the fastest of RUNS rounds. The speed
+  # is by the clock (-elapsed: openssl's default divides by the guest's processor time). Without
+  # OPENSSL_armcap openssl takes the instructions the guest's CPU has; 1 is NEON alone (an empty
+  # value would read as 0, no NEON either). An x64 host reads another variable, and its rows for
+  # NEON alone are left out.
+  onames=(sha256 sha512 sha1 aes-128-gcm)
+  speed='for cap in "" 1; do for a in '"${onames[*]}"'; do
+env ${cap:+OPENSSL_armcap=$cap} openssl speed -mr -elapsed -seconds 2 -bytes 16384 -evp $a 2>/dev/null |
+  awk -F: "/^\\+F:/ { v = \$4 } END { print v == \"\" ? \"FAIL\" : sprintf(\"%.0f\", v / 1000000) }"
+done; done'
+  cols "$PYTHON_IMAGE" 512
+  command -v openssl >/dev/null && COLS+=("host|sh -c")
+  declare -A MB
+  for col in "${COLS[@]}"; do ${col#*|} true >/dev/null 2>&1 || true; done
+  for _ in $(seq "$RUNS"); do
+    for c in "${!COLS[@]}"; do
+      mapfile -t out < <(${COLS[$c]#*|} "$speed" 2>/dev/null || true)
+      for ((k = 0; k < 2 * ${#onames[@]}; k++)); do
+        v="${out[$k]:-FAIL}"
+        [ "$v" = FAIL ] && continue
+        if [ -z "${MB[$c,$k]:-}" ] || [ "$v" -gt "${MB[$c,$k]}" ]; then MB[$c,$k]=$v; fi
+      done
+    done
+  done
+  echo
+  header="| MB/s |"; rule="| --- |"
+  for col in "${COLS[@]}"; do header+=" ${col%%|*} |"; rule+=" --- |"; done
+  echo "$header"
+  echo "$rule"
+  for ((k = 0; k < 2 * ${#onames[@]}; k++)); do
+    row="| \`openssl speed\` ${onames[$((k % ${#onames[@]}))]}"
+    [ "$k" -ge "${#onames[@]}" ] && row+=", NEON alone"
+    row+=" |"
+    for c in "${!COLS[@]}"; do
+      if [ "${COLS[$c]%%|*}" = host ] && [ "$k" -ge "${#onames[@]}" ] && [ "$(uname -m)" = x86_64 ]; then
+        row+=" - |"
+      else
+        row+=" ${MB[$c,$k]:-FAIL} |"
+      fi
+    done
+    echo "$row"
+  done
 fi
 
 if [ "$DOTNET" = 1 ]; then

@@ -13,6 +13,9 @@
     <None Include="Guest/atomics" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/simd" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/simd2" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/crypto" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/minmax" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Guest/fpsr" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/flags" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/tbi" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Guest/tbidata" CopyToOutputDirectory="PreserveNewest" />

@@ -119,12 +119,24 @@ internal sealed unsafe class NativeCode : IDisposable
     private static readonly bool s_win64 = OperatingSystem.IsWindows();
 
     /// <summary>
-    /// The arena's size: 1 GB, so that `dotnet new` plus `dotnet build` (about 500 MB of code) fit
+    /// The arena's size by default (<see cref="MachineConfig.JitCodeBytes"/>): 1 GiB, so that `dotnet new` plus `dotnet build` (about 500 MB of code) fit
     /// without a reset that throws away every translation (arm64's 512 MB filled during the build).
     /// On arm64 a link whose target is more than 128 MiB away stays at the chain (<see cref="FarLinks"/>).
     /// </summary>
-    /// <summary>The arena's bytes: 1 GiB (CSLINUX_BBJIT_ARENA_MB sets another, at least 64, for tests of a full one).</summary>
-    private static readonly nuint ArenaSize = int.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ARENA_MB"), out int mb) && mb is >= 64 and <= 1024 ? (nuint)mb << 20 : 1u << 30;
+    public const long DefaultSize = 1L << 30;
+
+    /// <summary>The least and the most: links reach across the arena in 32 bits.</summary>
+    public const long MinSize = 64L << 20, MaxSize = 1L << 30;
+
+    /// <summary>CSLINUX_BBJIT_ARENA_MB: a size (MiB) in place of every machine's, for tests of a full arena.</summary>
+    private static readonly long s_size =
+        long.TryParse(Environment.GetEnvironmentVariable("CSLINUX_BBJIT_ARENA_MB"), out long mb) && mb is >= MinSize >> 20 and <= MaxSize >> 20 ? mb << 20 : 0;
+
+    /// <summary>The bytes of an arena for a machine that asks for this many.</summary>
+    public static long SizeFor(long asked) => s_size != 0 ? s_size : asked;
+
+    /// <summary>The arena's bytes.</summary>
+    private readonly nuint ArenaSize;
     /// <summary>Windows: the arena is reserved whole and committed in steps of this many bytes as code fills it.</summary>
     private const int CommitStep = 16 << 20;
     /// <summary>The arena where code runs (read-execute) and where it is written (read-write).</summary>
@@ -135,9 +147,9 @@ internal sealed unsafe class NativeCode : IDisposable
     /// x64: the cold parts of regions (<see cref="X64.Split"/>) fill the arena from here up, the hot
     /// parts (and the stubs) from the start; about 3 bytes of 8 are hot.
     /// </summary>
-    private static readonly int ColdStart = IsArm64 ? (int)ArenaSize : (int)(ArenaSize / 8 * 3);
+    private readonly int ColdStart;
 
-    private int _coldUsed = ColdStart, _coldCommitted = ColdStart;
+    private int _coldUsed, _coldCommitted;
     /// <summary>The links of the code's exits: {target code, link generation} each (data, apart from the code).</summary>
     private readonly ulong* _slots = (ulong*)NativeMemory.AllocZeroed(SlotCount * 16);
     private int _slotsUsed;
@@ -174,8 +186,10 @@ internal sealed unsafe class NativeCode : IDisposable
     /// </summary>
     public bool Shared { get; init; }
 
-    public NativeCode(long miss, long helper)
+    public NativeCode(long miss, long helper, long size = DefaultSize)
     {
+        ArenaSize = (nuint)size;
+        _coldUsed = _coldCommitted = ColdStart = IsArm64 ? (int)ArenaSize : (int)(ArenaSize / 8 * 3);
         long slots = (long)_slots, slotsEnd = (long)(_slots + 2 * SlotCount), zero = (long)_zeroCell;
         _verifier = new(() => new Arm64Verifier(slots, slotsEnd, zero));
         _x64Check = new(() => new X64Verifier(slots, slotsEnd, zero));
@@ -270,6 +284,17 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Call(body);
         a.Jmp(bottom);
         a.Bind(body);
+        // The host's exception flags as the guest's FPSR has them (as the exit adds them, below):
+        // from zero, C#'s first inexact result in a helper would have the stub load another MXCSR
+        // than the host has, which takes it some 50 ns.
+        a.Load(R.Rax, new Mem(R.R15, L.VRegs));
+        a.Load(R.Rax, new Mem(R.Rax, -16), 4);
+        a.Mov(R.Rcx, R.Rax, false);
+        a.AluImm(X64.And, R.Rax, 1, false);
+        a.AluImm(X64.And, R.Rcx, 0x1e, false);
+        a.Lea(R.Rax, new Mem(R.Rax, 0x1f80, R.Rcx, 2), false);
+        a.Store(new Mem(R.R15, L.HostFp), R.Rax, 4);
+        a.Ldmxcsr(new Mem(R.R15, L.HostFp));
         a.Store(new Mem(R.R15, L.HostSp), R.Rsp);
         a.Lea(R.Rax, new Mem(R.Rsp, -16 * CallDepth));
         a.Store(new Mem(R.R15, L.HostLimit), R.Rax);
@@ -282,6 +307,21 @@ internal sealed unsafe class NativeCode : IDisposable
         a.AluImm(X64.Add, R.Rsp, 16);
         for (int g = 0; g < 32; g++)
             if (Map[g] != R.Rsp) a.Store(new Mem(R.R15, L.X + 8 * g), Map[g]);
+        // MXCSR's invalid (0), division by zero (2), overflow, underflow and inexact (5) into
+        // FPSR's (0, then 1-4; the word 16 bytes before the V registers): not its denormal operand
+        // (1), which Arm flags only as it flushes one. rax is the next pc.
+        var clean = a.NewLabel();
+        a.Stmxcsr(new Mem(R.R15, L.HostFp));
+        a.Load(R.Rcx, new Mem(R.R15, L.HostFp), 4);
+        a.Mov(R.Rdx, R.Rcx, false);
+        a.AluImm(X64.And, R.Rcx, 1, false);
+        a.Shift(X64.Shr, R.Rdx, 1, false);
+        a.AluImm(X64.And, R.Rdx, 0x1e, false);
+        a.Alu(X64.Or, R.Rdx, R.Rcx, false);
+        a.J(CC.E, clean);
+        a.Load(R.Rcx, new Mem(R.R15, L.VRegs));
+        a.Alu(X64.Or, new Mem(R.Rcx, -16), R.Rdx, false);
+        a.Bind(clean);
         a.AluImm(X64.Add, R.Rsp, 8);
         for (int k = saved.Length - 1; k >= 0; k--) a.Pop(saved[k]);
         a.Ret();
@@ -905,6 +945,9 @@ internal sealed unsafe class NativeCode : IDisposable
         a.MrsNzcv(10);
         a.StrW(10, S, L.Nzcv);
         a.StrW(Arm64.Zr, S, L.FlagKind);
+        // C# sets the host's exception flags as it likes: not the guest's.
+        a.Emit(0xd53b442a); // mrs x10, fpsr
+        a.StrW(10, S, L.HostFpKept);
         a.Mov(0, S);
         if (miss)
         {
@@ -919,6 +962,8 @@ internal sealed unsafe class NativeCode : IDisposable
         a.MovImm(10, (ulong)fn);
         a.Blr(10);
         a.Mov(16, 0);
+        a.LdrW(10, S, L.HostFpKept);
+        a.Emit(0xd51b442a); // msr fpsr, x10
         a.LdrW(10, S, L.Nzcv);
         a.MsrNzcv(10);
         for (int k = pairs.Length - 1; k >= 0; k--) a.LdpPost(pairs[k].Item1, pairs[k].Item2, 31, 16);
@@ -1245,8 +1290,11 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Mov(R.Rsi, R.Rax);
             a.Mov(R.Rdx, R.R11, false);
         }
+        // C# sets the host's exception flags as it likes: not the guest's.
+        a.Stmxcsr(new Mem(R.R15, L.HostFpKept));
         a.MovImm(R.R11, (ulong)miss);
         a.CallReg(R.R11);
+        a.Ldmxcsr(new Mem(R.R15, L.HostFpKept));
         a.Mov(R.Rdx, R.Rax);
         a.AluImm(X64.Add, R.Rsp, frame);
         foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
@@ -1280,8 +1328,10 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Mov(R.Rdx, R.R11);
             a.Shift(X64.Shr, R.Rdx, 32);
         }
+        a.Stmxcsr(new Mem(R.R15, L.HostFpKept));
         a.MovImm(R.R11, (ulong)helper);
         a.CallReg(R.R11);
+        a.Ldmxcsr(new Mem(R.R15, L.HostFpKept));
         if (s_win64) a.AluImm(X64.Add, R.Rsp, 32);
         foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi]) a.Pop(r);
         a.Ret();
@@ -1366,7 +1416,7 @@ internal sealed unsafe class NativeCode : IDisposable
     private static extern int Madvise(nint addr, nuint length, int advice);
 
     /// <summary>Linux: a view of the memfd's ArenaSize bytes, with <see cref="GuardSize"/> bytes of no access on each side; -1 if refused.</summary>
-    private static nint MapGuarded(int prot, int fd)
+    private nint MapGuarded(int prot, int fd)
     {
         // Reserve room to put the view on a 2 MiB boundary, then give back what lies outside the
         // guards. Aligned and advised, the view can get 2 MiB pages where the host lets shared
@@ -1391,7 +1441,7 @@ internal sealed unsafe class NativeCode : IDisposable
 
     /// <summary>Where the arena (the view code runs from) starts, and its size.</summary>
     public nint ArenaStart => (nint)_arena;
-    public static nuint ArenaBytes => ArenaSize;
+    public nuint ArenaBytes => ArenaSize;
 
     /// <summary>The arena where code runs: whether a host address is in it (a fault's, say).</summary>
     public bool InArena(nint pc) => (nuint)(pc - (nint)_arena) < ArenaSize;

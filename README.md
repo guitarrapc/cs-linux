@@ -176,6 +176,7 @@ in the assembly the way go-linux embeds it with `//go:embed`.
 | `-v NAME:PATH` | `MachineConfig.Volumes` (`Volume.Named(name, guestPath)`, or `new Volume(file, guestPath)`) |
 | `--network`, `--name`, `--network-alias` | `MachineNetwork`, `NetworkConfig.Name`, `NetworkConfig.Aliases` |
 | `--memory` | `MachineConfig.MemoryBytes` |
+| `--cpus` | `MachineConfig.Cpus`, and `MachineConfig.CpuLimit` for a fraction |
 | `--init` | always: a small init is the first process |
 | `-t` | `GuestCommand.Terminal`, `GuestProcess.Resize` |
 | `docker cp` | `vm.CopyToAsync`, `vm.CopyFromAsync` (tar archives), or `WriteFileAsync`/`ReadFileAsync` |
@@ -495,7 +496,7 @@ nuget.org as the package `LinuxWasm2Cs`.
 ```sh
 git clone https://github.com/guitarrapc/cs-linux
 cd cs-linux
-dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~44 MB)
+dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~57 MB)
 out/cslinux
 # ReadyToRun on the .NET runtime instead (the Region JIT needs it):
 #   dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out

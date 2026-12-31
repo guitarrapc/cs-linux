@@ -355,6 +355,12 @@ internal sealed class Arm64
 
     public void MrsNzcv(int rt) => Emit(0xd53b4200 | (uint)rt);
 
+    /// <summary>cmp rn, rm (64 or 32 bits).</summary>
+    public void Cmp(int rn, int rm, bool w64) => Emit((w64 ? 0xeb00001f : 0x6b00001f) | (uint)rm << 16 | (uint)rn << 5);
+
+    /// <summary>csel rd, rn, rm, cond (64 bits).</summary>
+    public void Csel(int rd, int rn, int rm, int cond) => Emit(0x9a800000 | (uint)rm << 16 | (uint)cond << 12 | (uint)rn << 5 | (uint)rd);
+
     public void MsrNzcv(int rt) => Emit(0xd51b4200 | (uint)rt);
 
     public void MrsCtr(int rt) => Emit(0xd53b0020 | (uint)rt);

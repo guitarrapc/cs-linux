@@ -88,6 +88,7 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
             if (_hv) c.InstallHv(_shared);
             else if (_direct) c.InstallDirect(_cpus[0].Direct, _shared);
             else if (_shared != null) c.InstallBlocks(_shared);
+            c.LimitTime();
             if (machine.Exited) throw StackDropped.Instance;
             if (resume) k.kw_secondary_resume(idle);
             else k.kw_secondary_entry(idle);
@@ -127,6 +128,9 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
         // (There already if direct execution was to have it and could not start.)
         if (_cpus[cpu].Blocks == null) _cpus[cpu].InstallBlocks(_shared);
     }
+
+    /// <summary>Puts the stop of a machine's processor time limit, if it has one, before CPU 0's engine; the other CPUs' as they start.</summary>
+    public void LimitCpu0() => _cpus[0].LimitTime();
 
     private bool _hv;
 
@@ -191,6 +195,9 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
                 NativeInstructions = all.NativeInstructions + s.NativeInstructions,
                 InterpretedInstructions = all.InterpretedInstructions + s.InterpretedInstructions,
                 FirstTierInstructions = all.FirstTierInstructions + s.FirstTierInstructions,
+                // The CPUs share one memory for code, unless each has its own.
+                CodeBytes = b.OwnCode ? all.CodeBytes + s.CodeBytes : Math.Max(all.CodeBytes, s.CodeBytes),
+                Resets = all.Resets + s.Resets,
             };
         }
         return all;
@@ -283,6 +290,14 @@ internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, i
         Direct = Jit.Direct.DirectCpu.InstallSmp(machine, Kernel!.__indirect_function_table, (uint)KernelSmp.KwRunSlot, number, first, shared, out var blocks);
         Blocks = blocks;
         return Direct != null;
+    }
+
+    /// <summary>With a limit of the machine's processor time: stops this CPU where it would run user code (<see cref="CpuUse"/>).</summary>
+    public void LimitTime()
+    {
+        if (tasks.Use is not { } use) return;
+        use.Elsewhere = Hv is { } hv ? hv.TakeProcessorTime : Direct is { } direct ? direct.TakeProcessorTime : null;
+        use.HookRun(Kernel!.__indirect_function_table, (uint)KernelSmp.KwRunSlot);
     }
 
     public void FreeHv()

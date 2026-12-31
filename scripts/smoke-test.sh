@@ -24,6 +24,47 @@ for f in region-jit pull network share-symlinks display; do
   case "$out" in *"$f"*) ;; *) fail "info says nothing of the $f" ;; esac
 done
 
+# The guest's code runs on this computer's own processor only when asked (--direct), and then
+# where it can ("direct available" above); elsewhere the run says why and goes on as without.
+# CSLINUX_DIRECT_TRACE=1 has a machine that runs so say what it did: "direct: [cpu N ]runs <count> ...".
+info=$out
+loop='i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo $i'
+# direct_run <want: runs|took|none|why> <options...>: the program's result, and what the trace says.
+direct_run() {
+  local want=$1 err=/tmp/smoke-direct.$$ got code; shift
+  set +e
+  got=$(CSLINUX_DIRECT_TRACE=1 "$bin" --timeout 300 "$@" -c "$loop" 2>$err)
+  code=$?
+  set -e
+  [ $code = 0 ] && [ "$got" = 300000 ] || fail "direct ($*): exit code $code, got '$got': $(head -c 300 $err)"
+  case $want in
+    runs) grep -qE "^direct: (cpu [0-9]+ )?runs [1-9]" $err || fail "direct ($*): no code ran on the host's processor: $(head -c 300 $err)" ;;
+    none) ! grep -q "direct" $err || fail "direct ($*): not asked for, yet: $(grep -m1 direct $err | head -c 300)" ;;
+    # (An engine in a process of its own ends without the trace; the tests ask Machine.RunsDirectly there.)
+    took) ! grep -q "direct execution: " $err || fail "direct ($*): $(grep -m1 "direct execution: " $err | head -c 300)" ;;
+    why) ! grep -q "^direct: " $err || fail "direct ($*): ran where it cannot"
+         grep -q "^cslinux: direct execution: .*; the guest's code runs as without it" $err || fail "direct ($*): did not say why not: $(head -c 300 $err)" ;;
+  esac
+  rm -f $err
+}
+# (Not where the variables choose for every machine: CSLINUX_SANDBOX=process does not go with --deterministic.)
+if [ -z "${CSLINUX_DIRECT:-}" ] && [ -z "${CSLINUX_SANDBOX:-}" ]; then
+  direct_run none
+  direct_run none --cpus 2
+  CSLINUX_DIRECT=1 direct_run none --direct=none
+  direct_run why --direct --deterministic
+  if printf '%s\n' "$info" | grep -qE "^direct +available"; then
+    direct_run runs --direct
+    direct_run runs --direct --cpus 2
+    direct_run runs --direct --jit=none
+    if printf '%s\n' "$info" | grep -qE "^sandbox +available"; then direct_run took --direct --sandbox; fi
+  else
+    direct_run why --direct
+    direct_run why --direct --cpus 2
+    if printf '%s\n' "$info" | grep -qE "^sandbox +available"; then direct_run why --direct --sandbox; fi
+  fi
+fi
+
 set +e
 out=$("$bin" --timeout 120 -c 'echo out; echo err >&2; exit 3' 2>/tmp/smoke-stderr.$$)
 code=$?

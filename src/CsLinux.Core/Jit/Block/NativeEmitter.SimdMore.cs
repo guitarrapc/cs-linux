@@ -8,8 +8,13 @@ namespace CsLinux.Jit.Block;
 /// <remarks>
 /// Floating point keeps the rules of <see cref="ScalarFp"/>: only with FPCR's default modes (FZ
 /// changes even a rounding or a minimum, by flushing a subnormal operand), and
-/// any NaN (an operand or a result) goes to SimdFp from a cold path, before Vd is written. As
-/// there, the cumulative exception bits of FPSR are not kept by the SSE forms.
+/// any NaN (an operand or a result) goes to SimdFp from a cold path, before Vd is written.
+/// FPSR's cumulative exception flags are the host's MXCSR's (the stubs of <see cref="NativeCode"/>
+/// clear them and add them to FPSR), so an instruction here must raise exactly the flags Arm's
+/// does: a 64-bit form computes its two halves alike (<see cref="LoadFp"/>), not what the upper
+/// half holds, and what the host would flag otherwise is looked for first. One case differs: the
+/// host tells underflow after rounding, Arm before, so that an inexact result rounded up to
+/// the least normal number is an underflow only on Arm.
 /// </remarks>
 internal sealed partial class NativeEmitter
 {
@@ -31,6 +36,27 @@ internal sealed partial class NativeEmitter
         _a.Load(R.Rax, new Mem(R.Rcx, -20), 4);
         _a.TestImm(R.Rax, 0x07c00000, false);
         _a.J(CC.NE, slow);
+    }
+
+    /// <summary>x = Vv, or for a 64-bit form its low half twice: the upper elements raise no other flags.</summary>
+    private void LoadFp(int x, int v, bool q)
+    {
+        if (q) LoadV(x, v);
+        else
+        {
+            LoadS(x, v);
+            P(x, x, 0x6c); // punpcklqdq
+        }
+    }
+
+    /// <summary>
+    /// x = the scalar in Vv, for a check of all of its elements: a single in each, not what is
+    /// above it in the register, whose signaling NaN the check would flag.
+    /// </summary>
+    private void LoadFpScalar(int x, int v, bool dbl)
+    {
+        LoadS(x, v);
+        if (!dbl) PImm(x, x, 0, 0x70); // pshufd
     }
 
     /// <summary>To slow if any element (of the low 8 bytes unless q) of x is a NaN; x is kept, X5 used.</summary>
@@ -271,6 +297,56 @@ internal sealed partial class NativeEmitter
         return true;
     }
 
+    /// <summary>AES-NI and PCLMULQDQ (CPUID 1 ECX bits 25 and 1); CSLINUX_BBJIT_AES=0 turns them off.</summary>
+    private static readonly bool s_aes = HostHasAes() && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_AES") != "0";
+
+    private static bool HostHasAes() =>
+        System.Runtime.Intrinsics.X86.X86Base.IsSupported && (System.Runtime.Intrinsics.X86.X86Base.CpuId(1, 0).Ecx & (1 << 25 | 1 << 1)) == (1 << 25 | 1 << 1);
+
+    /// <summary>
+    /// AESE, AESD, AESMC and AESIMC. Arm adds the round key first and mixes the columns apart, x64
+    /// the other way round: AESE is aesenclast of Vd ^ Vn with a zero key (AESD: aesdeclast), and
+    /// AESMC undoes the row shift and the substitution (aesdeclast) that aesenc then does again.
+    /// </summary>
+    private bool Aes(uint op, int rd, int rn)
+    {
+        if (!s_aes || op is < 4 or > 7) return false;
+        Begin();
+        LoadV(X0, rn);
+        if (op == 7)
+        {
+            P(X0, X0, 0x38, 0xdb); // aesimc
+            StoreV(rd, X0);
+            return true;
+        }
+        P(X1, X1, 0xef);
+        if (op == 6)
+        {
+            P(X0, X1, 0x38, 0xdf); // aesdeclast
+            P(X0, X1, 0x38, 0xdc); // aesenc
+        }
+        else
+        {
+            LoadV(X2, rd);
+            P(X0, X2, 0xef);
+            P(X0, X1, 0x38, op == 4 ? (byte)0xdd : (byte)0xdf); // aesenclast, aesdeclast
+        }
+        StoreV(rd, X0);
+        return true;
+    }
+
+    /// <summary>PMULL .1Q (and PMULL2): the 128-bit carry-less product of the low (high) halves, pclmulqdq.</summary>
+    private bool PolyMulQuad(bool q, int rd, int rn, int rm)
+    {
+        if (!s_aes) return false;
+        Begin();
+        LoadV(X0, rn);
+        LoadV(X1, rm);
+        PImm(X0, X1, q ? 0x11 : 0x00, 0x3a, 0x44);
+        StoreV(rd, X0);
+        return true;
+    }
+
     /// <summary>PMULL .8H (and PMULL2): carry-less byte products, a shift and exclusive or per bit of n.</summary>
     private bool PolyMulBytes(bool q, int rd, int rn, int rm)
     {
@@ -446,6 +522,7 @@ internal sealed partial class NativeEmitter
             case (0x1b, true, false): kind = 0; opcode = 0x59; break; // FMUL
             case (0x1f, true, false): kind = 0; opcode = 0x5e; break; // FDIV
             case (0x1a, true, false): kind = 3; opcode = 0x58; break; // FADDP
+            case (0x19, false, _) when s_fma: kind = 4; opcode = hi ? (byte)0xbc : (byte)0xb8; break; // FMLA, FMLS
             case (0x1e, false, _) or (0x18, false, _): kind = 1; opcode = hi ? (byte)0x5d : (byte)0x5f; max = !hi; break; // FMAX(NM), FMIN(NM)
             case (0x1c, false, false): kind = 2; opcode = 0; break; // FCMEQ: cmpeq
             case (0x1c, true, false): kind = 2; opcode = 2; swap = true; break; // FCMGE: m <= n
@@ -455,14 +532,20 @@ internal sealed partial class NativeEmitter
         var (slow, done) = Cold(w);
         Begin();
         FpcrDefault(slow);
-        LoadV(X0, rn);
-        LoadV(X1, rm);
+        LoadFp(X0, rn, q);
+        LoadFp(X1, rm, q);
         switch (kind)
         {
             case 0:
                 Pf(dbl, X0, X1, opcode);
                 IfNaN(dbl, q, X0, slow);
                 End(X0, rd, q);
+                break;
+            case 4:
+                LoadFp(X2, rd, q);
+                a.Fma(opcode, X2, X0, X1, dbl);
+                IfNaN(dbl, q, X2, slow);
+                End(X2, rd, q);
                 break;
             case 3:
             {
@@ -536,7 +619,8 @@ internal sealed partial class NativeEmitter
             (0x19, false, false) => 1, // FRINTM
             (0x18, false, true) => 2, // FRINTP
             (0x19, false, true) => 3, // FRINTZ
-            (0x19, true, true) => 4, // FRINTI (FPCR's mode: the default, nearest)
+            (0x19, true, true) => 0, // FRINTI (FPCR's mode: the default, nearest)
+            (0x19, true, false) => 4, // FRINTX: FRINTI that flags an inexact result
             _ => -1,
         };
         if (round >= 0)
@@ -544,9 +628,22 @@ internal sealed partial class NativeEmitter
             var (slow, done) = Cold(w);
             Begin();
             FpcrDefault(slow); // FZ flushes a subnormal operand first
-            LoadV(X1, rn);
+            LoadFp(X1, rn, q);
             a.Sse(0x66, X0, X1, 0x3a, dbl ? (byte)0x09 : (byte)0x08); // roundps/pd
             a.Byte(round == 4 ? 0 : round | 8);
+            IfNaN(dbl, q, X0, slow);
+            End(X0, rd, q);
+            a.Bind(done);
+            return true;
+        }
+        if (op == 0x1f && u && hi)
+        {
+            // FSQRT: a NaN (of a negative operand too) to SimdFp.
+            var (slow, done) = Cold(w);
+            Begin();
+            FpcrDefault(slow);
+            LoadFp(X1, rn, q);
+            Pf(dbl, X0, X1, 0x51); // sqrtps/pd
             IfNaN(dbl, q, X0, slow);
             End(X0, rd, q);
             a.Bind(done);
@@ -557,22 +654,28 @@ internal sealed partial class NativeEmitter
             // FCVTZS, FCVTZU (to integer, toward zero) of singles.
             var (slow, done) = Cold(w);
             Begin();
-            LoadV(X1, rn);
-            a.Sse(0xf3, X0, X1, 0x5b); // cvttps2dq
+            LoadFp(X1, rn, q);
             if (u)
             {
-                // A negative result (-1 or less, a NaN, 2^31 and up): SimdFp.
+                // Negative, 2^31 and up or a NaN: SimdFp, before the host flags it as a signed one.
+                Const(X2, 0x4effffff4effffff, 0x4effffff4effffff);
+                P(X0, X1, 0x6f);
+                P(X0, X2, 0x66); // pcmpgtd
+                P(X0, X1, 0xeb);
                 MoveMask(false, X0);
+                a.TestImm(R.Rax, 0xf, false);
+                a.J(CC.NE, slow);
             }
-            else
+            a.Sse(0xf3, X0, X1, 0x5b); // cvttps2dq
+            if (!u)
             {
                 // 0x80000000: out of range or a NaN (or exactly -2^31; SimdFp gives the same).
                 Const(X2, 0x8000000080000000, 0x8000000080000000);
                 P(X2, X0, 0x76); // pcmpeqd
                 MoveMask(false, X2);
+                a.TestImm(R.Rax, q ? 0xf : 3, false);
+                a.J(CC.NE, slow);
             }
-            a.TestImm(R.Rax, q ? 0xf : 3, false);
-            a.J(CC.NE, slow);
             End(X0, rd, q);
             a.Bind(done);
             return true;
@@ -583,7 +686,7 @@ internal sealed partial class NativeEmitter
             var (slow, done) = Cold(w);
             Begin();
             FpcrDefault(slow);
-            LoadV(X1, rn);
+            LoadFp(X1, rn, q);
             Ps(X0, X1, 0x5b); // cvtdq2ps
             End(X0, rd, q);
             a.Bind(done);
@@ -593,7 +696,7 @@ internal sealed partial class NativeEmitter
     }
 
     /// <summary>
-    /// Scalar FRINTN, FRINTM, FRINTP, FRINTZ, FRINTI (roundss/sd), FCVT between single and double
+    /// Scalar FRINTN, FRINTM, FRINTP, FRINTZ, FRINTI, FRINTX (roundss/sd), FCVT between single and double
     /// (cvtss2sd, cvtsd2ss), FMAX, FMIN, FMAXNM, FMINNM. A NaN (result, or operand of the min/max)
     /// to SimdFp.
     /// </summary>
@@ -606,14 +709,28 @@ internal sealed partial class NativeEmitter
         if ((w & 0xff3c7c00) == 0x1e244000)
         {
             int mode = (int)(w >> 15 & 7);
-            if (mode is 4 or 6) return false; // FRINTA (ties away), FRINTX (inexact)
+            if (mode == 4) return false; // FRINTA (ties away)
             var (slow, done) = Cold(w);
             Begin();
             FpcrDefault(slow);
             LoadS(X1, rn);
             P(X0, X0, 0xef);
             a.Sse(0x66, X0, X1, 0x3a, dbl ? (byte)0x0b : (byte)0x0a); // roundsd/ss
-            a.Byte(mode switch { 0 => 8, 1 => 10, 2 => 9, 3 => 11, _ => 0 });
+            a.Byte(mode switch { 1 => 10, 2 => 9, 3 => 11, 6 => 0, _ => 8 }); // FRINTX (6) flags an inexact result
+            IfNaN(dbl, false, X0, slow);
+            StoreScalar(X0, rd, dbl);
+            a.Bind(done);
+            return true;
+        }
+        if ((w & 0xff3ffc00) == 0x1e21c000)
+        {
+            // FSQRT
+            var (slow, done) = Cold(w);
+            Begin();
+            FpcrDefault(slow);
+            LoadS(X1, rn);
+            P(X0, X0, 0xef);
+            a.Sse(dbl ? 0xf2 : 0xf3, X0, X1, 0x51); // sqrtsd/ss
             IfNaN(dbl, false, X0, slow);
             StoreScalar(X0, rd, dbl);
             a.Bind(done);
@@ -641,8 +758,8 @@ internal sealed partial class NativeEmitter
             var (slow, done) = Cold(w);
             Begin();
             FpcrDefault(slow);
-            LoadS(X0, rn);
-            LoadS(X1, rm);
+            LoadFpScalar(X0, rn, dbl);
+            LoadFpScalar(X1, rm, dbl);
             IfEitherNaN(dbl, false, X0, X1, slow);
             P(X2, X1, 0x6f);
             a.Sse(dbl ? 0xf2 : 0xf3, X2, X0, max ? (byte)0x5f : (byte)0x5d);
@@ -653,6 +770,75 @@ internal sealed partial class NativeEmitter
             return true;
         }
         return false;
+    }
+
+    /// <summary>FMA3 (CPUID 1 ECX bit 12); CSLINUX_BBJIT_FMA=0 turns it off.</summary>
+    private static readonly bool s_fma = System.Runtime.Intrinsics.X86.Fma.IsSupported && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_FMA") != "0";
+
+    /// <summary>FMADD, FMSUB, FNMADD and FNMSUB with FMA3: a NaN result to SimdFp.</summary>
+    private bool MulAddFp(uint w, int rd, int rn, int rm)
+    {
+        uint type = w >> 22 & 3;
+        if (type > 1 || !s_fma) return false;
+        bool dbl = type == 1;
+        var (slow, done) = Cold(w);
+        Begin();
+        FpcrDefault(slow);
+        LoadFpScalar(X0, (int)(w >> 10 & 31), dbl);
+        LoadS(X1, rn);
+        LoadS(X2, rm);
+        // Va + Vn * Vm, Va - Vn * Vm, -Va - Vn * Vm, -Va + Vn * Vm.
+        int op = ((w >> 21 & 1) != 0, (w >> 15 & 1) != 0) switch { (false, false) => 0xb9, (false, true) => 0xbd, (true, false) => 0xbf, _ => 0xbb };
+        _a.Fma(op, X0, X1, X2, dbl);
+        IfNaN(dbl, false, X0, slow);
+        StoreScalar(X0, rd, dbl);
+        _a.Bind(done);
+        return true;
+    }
+
+    /// <summary>FMUL, FMLA and FMLS by element, vector and scalar (<see cref="SimdFp"/> has FMULX).</summary>
+    private bool FpByElement(uint w, bool u, bool q, int rd, int rn)
+    {
+        uint op = w >> 12 & 15;
+        bool scalar = (w & 0x10000000) != 0, dbl = (w >> 22 & 1) != 0;
+        if (u || op is not (1 or 5 or 9) || op != 9 && !s_fma) return false;
+        bool h = (w >> 11 & 1) != 0, l = (w >> 21 & 1) != 0;
+        if (dbl && (l || !q)) return false;
+        int rm = (int)(w >> 16 & 31), index = dbl ? (h ? 1 : 0) : (h ? 2 : 0) + (l ? 1 : 0);
+        var a = _a;
+        var (slow, done) = Cold(w);
+        Begin();
+        FpcrDefault(slow);
+        LoadV(X1, rm);
+        PImm(X1, X1, dbl ? (h ? 0xee : 0x44) : index * 0x55, 0x70); // pshufd: the element to all
+        if (scalar)
+        {
+            LoadFpScalar(X0, rn, dbl);
+            if (op == 9) a.Sse(dbl ? 0xf2 : 0xf3, X0, X1, 0x59);
+            else
+            {
+                P(X2, X0, 0x6f);
+                LoadFpScalar(X0, rd, dbl);
+                a.Fma(op == 1 ? 0xb9 : 0xbd, X0, X2, X1, dbl);
+            }
+            IfNaN(dbl, false, X0, slow);
+            StoreScalar(X0, rd, dbl);
+        }
+        else
+        {
+            LoadFp(X0, rn, q);
+            if (op == 9) Pf(dbl, X0, X1, 0x59);
+            else
+            {
+                P(X2, X0, 0x6f);
+                LoadFp(X0, rd, q);
+                a.Fma(op == 1 ? 0xb8 : 0xbc, X0, X2, X1, dbl);
+            }
+            IfNaN(dbl, q, X0, slow);
+            End(X0, rd, q);
+        }
+        a.Bind(done);
+        return true;
     }
 
     /// <summary>A scalar result to Vd: its 4 or 8 bytes, the rest zero.</summary>
@@ -679,14 +865,18 @@ internal sealed partial class NativeEmitter
     /// </summary>
     private bool Sha256(uint w, int rd, int rn, int rm)
     {
-        if (!s_sha) return false;
         var a = _a;
         if ((w & 0xfffffc00) == 0x5e282800)
         {
             Begin();
             LoadV(X0, rd);
             LoadV(X1, rn);
-            P38(X0, X1, 0xcc); // sha256msg1
+            if (s_sha) P38(X0, X1, 0xcc); // sha256msg1
+            else
+            {
+                PImm(X1, X0, 4, 0x3a, 0x0f); // palignr: {d1, d2, d3, n0}
+                AddSigma(X0, X1, 7, 18, 3);
+            }
             StoreV(rd, X0);
             return true;
         }
@@ -700,10 +890,20 @@ internal sealed partial class NativeEmitter
             P(X3, X2, 0x6f);
             PImm(X3, X1, 4, 0x3a, 0x0f); // palignr: {n1, n2, n3, m0}
             P(X0, X3, 0xfe); // paddd
-            P38(X0, X2, 0xcd); // sha256msg2
+            if (s_sha) P38(X0, X2, 0xcd); // sha256msg2
+            else
+            {
+                // Elements 0 and 1 take the sigma of m2 and m3, 2 and 3 that of those two results.
+                PImm(3, X2, 8, 0x73);
+                AddSigma(X0, X2, 17, 19, 10);
+                P(X2, X0, 0x6f);
+                PImm(7, X2, 8, 0x73);
+                AddSigma(X0, X2, 17, 19, 10);
+            }
             StoreV(rd, X0);
             return true;
         }
+        if (!s_sha) return false;
         if (op is not (0x5e004000 or 0x5e005000)) return false;
         bool h2 = op == 0x5e005000;
         Begin();
@@ -722,6 +922,240 @@ internal sealed partial class NativeEmitter
         Ps(X3, X4, 0xc6);
         a.Byte(h2 ? 0x11 : 0xbb); // {e, f, g, h} or {a, b, c, d}
         StoreV(rd, X3);
+        return true;
+    }
+
+    /// <summary>
+    /// x += ror(y, r1) ^ ror(y, r2) ^ (y >> shift) in each 32-bit element (64-bit if quad), which
+    /// is 0 for an element of zero. xmm3-xmm5 are clobbered.
+    /// </summary>
+    private void AddSigma(int x, int y, int r1, int r2, int shift, bool quad = false)
+    {
+        byte op = quad ? (byte)0x73 : (byte)0x72;
+        int bits = quad ? 64 : 32;
+        P(X3, y, 0x6f);
+        PImm(2, X3, shift, op);
+        foreach (int n in (ReadOnlySpan<int>)[r1, r2])
+        {
+            P(X4, y, 0x6f);
+            P(X5, y, 0x6f);
+            PImm(2, X4, n, op);
+            PImm(6, X5, bits - n, op);
+            P(X3, X4, 0xef);
+            P(X3, X5, 0xef);
+        }
+        P(x, X3, quad ? (byte)0xd4 : (byte)0xfe);
+    }
+
+    /// <summary>x's 32-bit elements (64-bit if quad) rotated left by n; tmp is clobbered.</summary>
+    private void RotateLeft(int x, int tmp, int n, bool quad = false)
+    {
+        byte op = quad ? (byte)0x73 : (byte)0x72;
+        P(tmp, x, 0x6f);
+        PImm(6, x, n, op);
+        PImm(2, tmp, (quad ? 64 : 32) - n, op);
+        P(x, tmp, 0xeb);
+    }
+
+    /// <summary>
+    /// SHA1H, SHA1SU0 and SHA1SU1 as SSE; SHA1C, SHA1P and SHA1M with SHA-NI's sha1rnds4, which has
+    /// the elements in the other order, takes e in the first word and adds the round constant itself
+    /// (the guest's words have it already).
+    /// </summary>
+    private bool Sha1(uint w, int rd, int rn, int rm)
+    {
+        if ((w & 0xfffffc00) == 0x5e280800)
+        {
+            // SHA1H: rol(Sn, 30).
+            Begin();
+            _a.Load(R.Rax, Vr(rn), 4);
+            _a.Rorx(R.Rax, R.Rax, 2, false);
+            _a.Store(Vr(rd), R.Rax);
+            _a.StoreImm(Vr(rd, 8), 0);
+            return true;
+        }
+        if ((w & 0xfffffc00) == 0x5e281800)
+        {
+            // SHA1SU1: t = Vd ^ (Vn >> 32); rol(t, 1), and rol(t[0], 2) into the last element.
+            Begin();
+            LoadV(X0, rd);
+            LoadV(X1, rn);
+            PImm(3, X1, 4, 0x73);
+            P(X0, X1, 0xef);
+            P(X1, X0, 0x6f);
+            PImm(7, X1, 12, 0x73);
+            RotateLeft(X0, X2, 1);
+            RotateLeft(X1, X2, 2);
+            P(X0, X1, 0xef);
+            StoreV(rd, X0);
+            return true;
+        }
+        uint op = w & 0xffe0fc00;
+        if (op == 0x5e003000)
+        {
+            // SHA1SU0: {d2, d3, n0, n1} ^ Vd ^ Vm.
+            Begin();
+            LoadV(X0, rd);
+            LoadV(X1, rn);
+            LoadV(X2, rm);
+            PImm(X1, X0, 8, 0x3a, 0x0f); // palignr
+            P(X0, X1, 0xef);
+            P(X0, X2, 0xef);
+            StoreV(rd, X0);
+            return true;
+        }
+        if (!s_sha || op is not (0x5e000000 or 0x5e001000 or 0x5e002000)) return false;
+        int f = (int)(w >> 12 & 3);
+        uint k = f switch { 0 => 0x5a827999, 1 => 0x6ed9eba1, _ => 0x8f1bbcdc };
+        Begin();
+        Const(X2, (ulong)k << 32 | k, (ulong)k << 32 | k);
+        LoadV(X1, rm);
+        P(X1, X2, 0xfa); // psubd
+        LoadV(X2, rn);
+        PImm(7, X2, 12, 0x73); // e alone, in the last element
+        PImm(X1, X1, 0x1b, 0x70); // pshufd: the first word last
+        P(X1, X2, 0xfe);
+        LoadV(X0, rd);
+        PImm(X0, X0, 0x1b, 0x70);
+        var a = _a; // sha1rnds4 X0, X1, f
+        a.Byte(0x0f);
+        a.Byte(0x3a);
+        a.Byte(0xcc);
+        a.Byte(0xc0 | X0 << 3 | X1);
+        a.Byte((byte)f);
+        PImm(X0, X0, 0x1b, 0x70);
+        StoreV(rd, X0);
+        return true;
+    }
+
+    /// <summary>SHA512SU0, SHA512SU1 and RAX1 as SSE, SHA512H and SHA512H2 in general registers (rorx).</summary>
+    private bool Sha512(uint w, int rd, int rn, int rm)
+    {
+        var a = _a;
+        if ((w & 0xfffffc00) == 0xcec08000)
+        {
+            // SHA512SU0: Vd + sigma({d1, n0}).
+            Begin();
+            LoadV(X0, rd);
+            LoadV(X1, rn);
+            PImm(X1, X0, 8, 0x3a, 0x0f);
+            AddSigma(X0, X1, 1, 8, 7, true);
+            StoreV(rd, X0);
+            return true;
+        }
+        switch (w >> 10 & 3)
+        {
+            case 2:
+                // SHA512SU1: Vd + Vm + sigma(Vn).
+                Begin();
+                LoadV(X0, rd);
+                LoadV(X1, rn);
+                LoadV(X2, rm);
+                P(X0, X2, 0xd4); // paddq
+                AddSigma(X0, X1, 19, 61, 6, true);
+                StoreV(rd, X0);
+                return true;
+            case 3:
+                // RAX1: Vn ^ rol(Vm, 1).
+                Begin();
+                LoadV(X0, rm);
+                LoadV(X1, rn);
+                RotateLeft(X0, X2, 1, true);
+                P(X0, X1, 0xef);
+                StoreV(rd, X0);
+                return true;
+        }
+        bool h2 = (w >> 10 & 3) == 1;
+        Begin();
+        // Two rounds' half each: the high doubleword's sum first, which the low one's then uses.
+        if (!h2)
+        {
+            // SHA512H: hi = d1 + Ch(m1, n0, n1) + S1(m1); t = hi + m0; lo = d0 + Ch(t, m1, n0) + S1(t).
+            a.Load(R.Rdx, Vr(rm, 8));
+            BigSigma(R.R11, R.Rdx, R.Rax, 14, 18, 41);
+            a.Load(R.Rax, Vr(rn, 8));
+            a.Alu(X64.Xor, R.Rax, Vr(rn));
+            a.Alu(X64.And, R.Rax, R.Rdx);
+            a.Alu(X64.Xor, R.Rax, Vr(rn, 8));
+            a.Alu(X64.Add, R.R11, R.Rax);
+            a.Alu(X64.Add, R.R11, Vr(rd, 8));
+            a.MovqToXmm(X1, R.R11);
+            a.Alu(X64.Add, R.R11, Vr(rm));
+            a.Load(R.Rax, Vr(rn));
+            a.Alu(X64.Xor, R.Rdx, R.Rax);
+            a.Alu(X64.And, R.Rdx, R.R11);
+            a.Alu(X64.Xor, R.Rdx, R.Rax);
+            a.Alu(X64.Add, R.Rdx, Vr(rd));
+            BigSigma(R.Rcx, R.R11, R.Rax, 14, 18, 41);
+            a.Alu(X64.Add, R.Rdx, R.Rcx);
+        }
+        else
+        {
+            // SHA512H2: hi = d1 + Maj(n0, m1, m0) + S0(m0); lo = d0 + Maj(hi, m0, m1) + S0(hi).
+            a.Load(R.Rdx, Vr(rm));
+            BigSigma(R.R11, R.Rdx, R.Rax, 28, 34, 39);
+            a.Alu(X64.Add, R.R11, Vr(rd, 8));
+            a.Load(R.Rax, Vr(rm, 8));
+            a.Alu(X64.Xor, R.Rax, R.Rdx);
+            a.Alu(X64.And, R.Rax, Vr(rn)); // Maj(a, b, c) = (b ^ c) & a ^ b & c
+            a.Alu(X64.And, R.Rdx, Vr(rm, 8));
+            a.Alu(X64.Xor, R.Rax, R.Rdx);
+            a.Alu(X64.Add, R.R11, R.Rax);
+            a.MovqToXmm(X1, R.R11);
+            a.Load(R.Rax, Vr(rm, 8));
+            a.Alu(X64.Xor, R.Rax, Vr(rm));
+            a.Alu(X64.And, R.Rax, R.R11);
+            a.Alu(X64.Xor, R.Rdx, R.Rax);
+            a.Alu(X64.Add, R.Rdx, Vr(rd));
+            BigSigma(R.Rcx, R.R11, R.Rax, 28, 34, 39);
+            a.Alu(X64.Add, R.Rdx, R.Rcx);
+        }
+        a.MovqToXmm(X0, R.Rdx);
+        P(X0, X1, 0x6c); // punpcklqdq
+        Begin();
+        StoreV(rd, X0);
+        return true;
+    }
+
+    /// <summary>dst = ror(src, r1) ^ ror(src, r2) ^ ror(src, r3), 64 bits; tmp is clobbered.</summary>
+    private void BigSigma(R dst, R src, R tmp, int r1, int r2, int r3)
+    {
+        var a = _a;
+        a.Rorx(dst, src, r1);
+        a.Rorx(tmp, src, r2);
+        a.Alu(X64.Xor, dst, tmp);
+        a.Rorx(tmp, src, r3);
+        a.Alu(X64.Xor, dst, tmp);
+    }
+
+    /// <summary>
+    /// CRC32B/H/W/X and CRC32CB/CH/CW/CX with two carry-less products: with v the data xor the
+    /// accumulator (at the top of 64 bits) and p the 33-bit bit-reversed polynomial, t = v / p
+    /// modulo x^64 makes v ^ t * p zero in its low 64 bits, and what is above them is the CRC.
+    /// </summary>
+    private bool Crc(uint w, int rd, int rn, int rm)
+    {
+        if (!s_aes) return false;
+        var a = _a;
+        int bits = 8 << (int)(w >> 10 & 3);
+        bool c = (w >> 12 & 1) != 0;
+        Ld(R.Rax, rn, false, false); // the accumulator, zero-extended
+        Ld(R.Rcx, rm, false, bits == 64);
+        a.Mov(R.Rdx, R.Rax, false);
+        a.Alu(X64.Xor, R.Rax, R.Rcx);
+        if (bits < 64) a.Shift(X64.Shl, R.Rax, 64 - bits);
+        a.MovqToXmm(X0, R.Rax);
+        Const(X1, c ? 0x4869ec38dea713f1 : 0xb4e5b025f7011641, c ? 0x105ec76f1UL : 0x1db710641UL);
+        PImm(X0, X1, 0x00, 0x3a, 0x44); // pclmulqdq: t in the low half
+        PImm(X0, X1, 0x10, 0x3a, 0x44);
+        PImm(X0, X0, 0x0e, 0x70); // pshufd: the high half down
+        a.MovqFromXmm(R.Rax, X0);
+        if (bits < 32)
+        {
+            a.Shift(X64.Shr, R.Rdx, bits, false);
+            a.Alu(X64.Xor, R.Rax, R.Rdx, false);
+        }
+        St(rd, R.Rax);
         return true;
     }
 

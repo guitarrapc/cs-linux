@@ -78,6 +78,8 @@ internal static class EngineWire
         w.Write(s.Refused);
         w.Write(s.WasmBytes);
         w.Write(s.CompileTime.Ticks);
+        w.Write(s.CodeBytes);
+        w.Write(s.Resets);
         w.Write(s.GuestInstructions);
         w.Write(s.NativeInstructions);
         w.Write(s.InterpretedInstructions);
@@ -100,7 +102,7 @@ internal static class EngineWire
     public static GuestJitStats ReadJitStats(BinaryReader r) =>
         new(r.ReadBoolean(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt64(), new TimeSpan(r.ReadInt64()))
         {
-            GuestInstructions = r.ReadInt64(), NativeInstructions = r.ReadInt64(), InterpretedInstructions = r.ReadInt64(), FirstTierInstructions = r.ReadInt64(),
+            CodeBytes = r.ReadInt64(), Resets = r.ReadInt64(), GuestInstructions = r.ReadInt64(), NativeInstructions = r.ReadInt64(), InterpretedInstructions = r.ReadInt64(), FirstTierInstructions = r.ReadInt64(),
         };
 
     public static void Write(BinaryWriter w, MachineSnapshot.BalloonState? balloon)

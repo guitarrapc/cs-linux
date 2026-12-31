@@ -91,6 +91,12 @@ internal sealed unsafe partial class Host(Machine machine, MachineConfig config)
 
     public int clock_time_get(KernelModule m, int id, long precision, int result)
     {
+        machine.Tasks.Use?.LimitKernelCode();
+        return ClockTimeGet(id, result);
+    }
+
+    internal int ClockTimeGet(int id, int result)
+    {
         CheckExited();
         if ((uint)id > ClockThreadCpuTime) return ErrnoInval;
         // A deterministic guest's time moves only when it reads it, and host interrupts wait for its idle.

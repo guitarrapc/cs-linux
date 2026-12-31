@@ -6,7 +6,7 @@ using Wasm2Cs.Runtime;
 namespace CsLinux.Jit.Direct;
 
 /// <summary>
-/// An experiment (CSLINUX_DIRECT=1): the guest CPU on an arm64 Linux host's own, without a
+/// <see cref="MachineConfig.DirectExecution"/>: the guest CPU on an arm64 Linux host's own, without a
 /// hypervisor. The guest's EL0 code runs unchanged in host processes that have only the guest's
 /// pages mapped (stub.c), one for each guest address space. It takes kwemu's kw_run and TLB hooks in
 /// the kernel's function table, as <see cref="Hv.HvCpu"/> does.
@@ -73,6 +73,8 @@ internal sealed unsafe class DirectCpu
         /// <summary>The list's number: the guest is stopped while the attest word is the same.</summary>
         public int Number;
         public long Seq, LastUse;
+        /// <summary>What of its processor time <see cref="TakeProcessorTime"/> has told.</summary>
+        public long Charged;
         /// <summary>At most this many mappings are in the process.</summary>
         public int Maps;
         /// <summary>What it has mapped, by 2 MiB region: offset in the guest's memory | PROT_*, or 0.</summary>
@@ -155,10 +157,9 @@ internal sealed unsafe class DirectCpu
         return prctl(PR_GET_TSC, &tsc, 0, 0, 0) == 0 ? null : HostFeatureLack.NeedsSetup("needs Linux 6.12 or later", "boot a newer kernel");
     }
 
-    public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
 
     /// <summary>
-    /// Takes the UP kernel's kw_run and TLB hooks, or says on stderr why it cannot and returns null. With
+    /// Takes the UP kernel's kw_run and TLB hooks, or leaves why it cannot with the machine (<see cref="Machine.DirectLack"/>) and returns null. With
     /// <paramref name="jit"/>, <paramref name="blocks"/> is the block JIT, installed first: it runs what is new
     /// (see <see cref="OnJit"/>), and everything when null is returned.
     /// </summary>
@@ -179,7 +180,7 @@ internal sealed unsafe class DirectCpu
         blocks = null;
         if ((Zygote.Prepared ? Zygote.PreparedError : WhyNot()?.ToString()) is { } why)
         {
-            Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {why}; the guest's code runs as without it");
+            machine.DirectLack = why;
             return null;
         }
         FuncRef Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : throw new InvalidOperationException($"the kernel's table has no {name} at slot {s}");
@@ -212,7 +213,7 @@ internal sealed unsafe class DirectCpu
         // (Not for a later CPU: kwemu alone there would not see the code that the others' processors changed.)
         catch (Exception e) when (number == 0 && e is (InvalidOperationException or System.ComponentModel.Win32Exception))
         {
-            Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {e.Message}; the guest's code runs as without it");
+            machine.DirectLack = e.Message;
             return null;
         }
     }
@@ -378,7 +379,7 @@ internal sealed unsafe class DirectCpu
 
     /// <summary>
     /// The last few instructions of a budget, on kwemu: false before an IC IVAU, which is to run in the
-    /// process (kwemu's would not reach the host's instruction caches).
+    /// process (kwemu's would not reach the host's instruction caches), and at an instruction kwemu does not have.
     /// </summary>
     private bool Exact(ulong cpu, ulong regs, ref ulong left, out uint ev)
     {
@@ -389,6 +390,12 @@ internal sealed unsafe class DirectCpu
             if (Block.A64.IsIcIvau(Word(cpu, Le64(regs + RegsPc)))) return false;
             Put64(cpu + CpuBudget, 1);
             ev = (uint)((delegate*<object, long, long, int>)_run.Fn)(_run.Instance, (long)cpu, (long)regs);
+            if (ev == EvUndefined)
+            {
+                // The processor may have what kwemu has not: it says what is undefined (OnJit).
+                Put64(cpu + CpuBudget, left);
+                return false;
+            }
             if (ev != EvBudget)
             {
                 Put64(cpu + CpuBudget, left - 1 + Le64(cpu + CpuBudget));
@@ -616,6 +623,27 @@ internal sealed unsafe class DirectCpu
             }
             if (_machine.Exited) throw StackDropped.Instance;
         }
+    }
+
+    /// <summary>The processor time (ns) of the processes of this CPU since the last call, for a limit of it.</summary>
+    public long TakeProcessorTime()
+    {
+        CountTime();
+        long t = _used;
+        _used = 0;
+        return t;
+    }
+
+    private long _used;
+
+    /// <summary>With a limit of the processor time: before another process than _cur's runs.</summary>
+    private void CountTime()
+    {
+        if (_machine.CpuLimit == null || _cur is not { } sp) return;
+        long now = ThreadTime.OfProcess(sp.Pid);
+        if (now <= sp.Charged) return;
+        _used += now - sp.Charged;
+        sp.Charged = now;
     }
 
     private uint RunInProcess(ulong cpu, ulong regs, int* irq, ulong left)
@@ -968,6 +996,7 @@ internal sealed unsafe class DirectCpu
                 c.Seq = _seq;
             }
             c.LastUse = ++_useClock;
+            CountTime();
             _cur = c;
         }
         if (c.Seq != _seq) Revalidate(c);
@@ -1030,6 +1059,7 @@ internal sealed unsafe class DirectCpu
     /// <summary>Ends sp's process: the address space gets a new one when it runs again.</summary>
     private void Kill(Space sp)
     {
+        if (_cur == sp) CountTime();
         Signal(sp.Process, SIGKILL);
         // The slot is free once the process is gone: until then it may write its mailbox (and the pages it
         // had for writing, which stay counted as such: CodePages).

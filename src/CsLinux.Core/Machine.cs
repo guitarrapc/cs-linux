@@ -73,8 +73,11 @@ public sealed unsafe partial class Machine : IDisposable
         ulong pages = ((snapshot?.MemoryBytes ?? _config.MemoryBytes) + PageSize - 1) / PageSize;
         // A restored machine has the saved one's CPUs (Restore checks the config against them).
         _cpus = snapshot?.Cpus ?? _config.Cpus;
+        if (_config.JitCodeBytes is < CsLinux.Jit.Block.NativeCode.MinSize or > CsLinux.Jit.Block.NativeCode.MaxSize) throw new ArgumentException("JitCodeBytes must be 64 MiB to 1 GiB");
         if (!Enum.IsDefined(_config.Jit)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Jit), _config.Jit, "not a GuestJit");
         if (_cpus is < 1 or > MaxCpus) throw new ArgumentException($"Cpus must be 1 to {MaxCpus}");
+        CpuTimeLimit.Check(_config.CpuLimit);
+        if (_config.CpuLimit is not null && IsDeterministic(_config)) throw new ArgumentException("MachineConfig.CpuLimit does not work with Deterministic: it goes by the host's clock");
         bool smp = _cpus > 1;
         bool process = _config.Sandbox == MachineSandbox.Process;
         if (!Enum.IsDefined(_config.Sandbox)) throw new ArgumentOutOfRangeException(nameof(MachineConfig.Sandbox), _config.Sandbox, "not a MachineSandbox");
@@ -127,6 +130,9 @@ public sealed unsafe partial class Machine : IDisposable
                 _engine = new CsLinux.Sandbox.EngineProcess(this, _config, snapshot, _disks, SandboxMemoryBytes, _cpus, _net != null);
                 if (snapshot is not null) _vsock.ContinuePorts(snapshot.Vsock.NextPort);
                 if (snapshot is { Vsock.Ready: true }) _vsock.GuestReady(snapshot.Vsock.GuestCid, snapshot.Vsock.MaxPacket);
+                // (The engine was not asked where this host cannot: it would only find the same.)
+                if (_config.DirectExecution && !RunsDirectly) DirectLack ??= CsLinux.Jit.Direct.DirectCpu.WhyNot()?.ToString();
+                SayDirectLack();
             }
             catch
             {
@@ -180,6 +186,7 @@ public sealed unsafe partial class Machine : IDisposable
         // The region JIT hooks the UP kernel's CPU only; the block JIT hooks every CPU's instance
         // (its kw_run and TLB hooks in the instance's function table).
         _jit = new Jit.JitHost(this, !smp && _config.Jit == GuestJit.Region);
+        _limit = CpuTimeLimit.For(_config.CpuLimit, _cpus);
         _tasks = new Tasks(this);
         if (smp)
         {
@@ -206,8 +213,10 @@ public sealed unsafe partial class Machine : IDisposable
             if (_config.Deterministic) Console.Error.WriteLine("cslinux: --hypervisor is not deterministic; the guest's code runs as without it");
             else if (smp) _smpHv = _smp!.InstallHv(0, _config.Jit == GuestJit.BasicBlock);
             else _hv = CsLinux.Jit.Hv.HvCpu.Install(this);
+            if (_config.DirectExecution) DirectLack = "MachineConfig.Hypervisor was asked for too";
         }
-        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !_config.Deterministic)
+        else if (_config.DirectExecution && _det != null) DirectLack = "a deterministic machine counts instructions, which the host's processor does not";
+        else if (_config.DirectExecution)
         {
             if (!smp) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this, _config.Jit == GuestJit.BasicBlock, out _blocks);
             else if (_smp!.InstallDirect(_config.Jit == GuestJit.BasicBlock)) _direct = _smp.Direct;
@@ -223,9 +232,16 @@ public sealed unsafe partial class Machine : IDisposable
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
             _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
         }
+        if (smp) _smp!.LimitCpu0();
+        else if (_tasks.Use is { } use)
+        {
+            use.Elsewhere = _hv is { } hv ? hv.TakeProcessorTime : _direct is { } direct ? direct.TakeProcessorTime : null;
+            use.HookRun(_kernel!.__indirect_function_table, (uint)CsLinux.Jit.Block.BlockCpu.KwRunSlot);
+        }
         // (All but the kernel's image is still zeros, and with a snapshot that is replaced.)
         _direct?.TakeMemory(snapshot != null ? 0 : imagePages * PageSize);
         if (snapshot != null) ApplySnapshot(snapshot);
+        SayDirectLack();
         }
         catch
         {
@@ -248,6 +264,34 @@ public sealed unsafe partial class Machine : IDisposable
 
     /// <summary>The most CPUs a machine has (the SMP kernel's NR_CPUS).</summary>
     public const int MaxCpus = 16;
+
+    /// <summary>The least processor time a machine can be limited to (<see cref="MachineConfig.CpuLimit"/>).</summary>
+    public const double MinCpuLimit = 0.01;
+
+    /// <summary>What <see cref="MachineConfig.CpuLimit"/> leaves the machine, or null for no limit.</summary>
+    internal CpuTimeLimit? CpuLimit => _limit;
+    private readonly CpuTimeLimit? _limit;
+
+    /// <summary>
+    /// A guest CPU that is stopped for the limit waits until its <paramref name="word"/> of pending
+    /// interrupts is set (true), or the time has passed. It may return early.
+    /// </summary>
+    internal bool WaitForInterrupt(int* word, long waitNs)
+    {
+        if (_smp != null)
+        {
+            // The kernel's own CPUs and the host set the word and notify it (RaiseIrqs).
+            Atomics.WaitWhile(_memory, (byte*)word, () => Volatile.Read(ref *word) == 0 && !Exited, waitNs);
+        }
+        else
+        {
+            DeliverIrqs();
+            if (*word != 0) return true;
+            IdleWait(0, waitNs);
+            DeliverIrqs();
+        }
+        return Volatile.Read(ref *word) != 0;
+    }
 
     /// <summary>Pages of memory the SMP kernel image declares.</summary>
     private const ulong SmpKernelImagePages = LinuxWasm2Cs.KernelBundle.SmpImagePages;
@@ -284,7 +328,30 @@ public sealed unsafe partial class Machine : IDisposable
     /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
     public bool RunsInHypervisor => _hv != null || _smpHv;
 
-    /// <summary>What runs the guest's code in host processes (CSLINUX_DIRECT=1), or null.</summary>
+    /// <summary>
+    /// Whether the guest's user code runs on the host's own processor, in host processes
+    /// (<see cref="MachineConfig.DirectExecution"/> took). A machine that asked for it and runs
+    /// without says why on the standard error stream, once, when it is made.
+    /// </summary>
+    public bool RunsDirectly => _direct != null || _engineDirect;
+
+    /// <summary>The engine's process (<see cref="MachineSandbox.Process"/>) said that it runs the guest's code so.</summary>
+    private bool _engineDirect;
+
+    /// <summary>Why a machine that asked for <see cref="MachineConfig.DirectExecution"/> runs without it, or null.</summary>
+    internal string? DirectLack { get; set; }
+
+    /// <summary>The engine's answer, in the process that made the machine.</summary>
+    internal void EngineSaidDirect(bool runs, string? lack) => (_engineDirect, DirectLack) = (runs, lack);
+
+    /// <summary>Says why direct execution, asked for, did not take. Not in the engine's process, which tells its maker.</summary>
+    private void SayDirectLack()
+    {
+        if (!_config.DirectExecution || RunsDirectly || _config.EnginePort != null) return;
+        Console.Error.WriteLine($"cslinux: direct execution: {DirectLack ?? "it did not start"}; the guest's code runs as without it");
+    }
+
+    /// <summary>What runs the guest's code in host processes (<see cref="MachineConfig.DirectExecution"/>), or null.</summary>
     internal CsLinux.Jit.Direct.DirectCpu? Direct => _direct;
     /// <summary>Those of the guest CPUs that have started, one each.</summary>
     internal IEnumerable<CsLinux.Jit.Direct.DirectCpu> Directs => _smp != null ? _smp.Directs : _direct != null ? [_direct] : [];

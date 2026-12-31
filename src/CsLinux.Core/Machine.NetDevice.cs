@@ -30,7 +30,7 @@ public sealed partial class Machine
             network.Join(cfg.Name, [.. cfg.Aliases], cfg.Disconnected, this);
             backend = new MachineNetwork.Backend(network, cfg.Name, backend);
         }
-        _net = new NetStack(backend, DeliverFrames);
+        _net = new NetStack(backend, DeliverFrames) { ZeroDhcpSums = cfg.ZeroDhcpSums };
     }
 
     /// <summary>Queues frames for the guest and raises the interrupt when the queue was empty; any thread may call it.</summary>

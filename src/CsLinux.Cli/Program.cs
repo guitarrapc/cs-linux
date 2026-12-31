@@ -33,7 +33,9 @@ const string Usage = """
     options:
       -m, --memory <MiB>      guest memory (default: 256)
           --cpus <n>          guest CPUs (default 1, at most 16); more than one runs the SMP kernel,
-                              one instance per CPU on threads of its own (--jit=block on each)
+                              one instance per CPU on threads of its own (--jit=block on each).
+                              A fraction (0.5, 1.5; at least 0.01) limits the processor time the
+                              machine may use, on as many CPUs as that takes
           --trim <seconds>    every <seconds>, give the host memory behind the guest's free pages
                               back to the operating system (pauses the guest a few milliseconds)
           --no-free-page-reporting
@@ -63,10 +65,19 @@ const string Usage = """
                               hot regions through the guest CPU's JIT to .NET code; none: the
                               guest CPU interprets everything (on one CPU, cslinux's own
                               interpreter; CSLINUX_INTERP=kwemu for kwemu's)
+          --jit-memory <MiB>  the most memory the block JIT's machine code may take (64-1024,
+                              default 1024); when it is full, all of it is made again
           --hypervisor        run the guest's code unchanged in a virtual machine (up to 15 CPUs):
                               macOS on Apple silicon (the executable needs the hypervisor
                               entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
                               where there is none, the guest's code runs by --jit
+          --direct            run the guest's own code on this computer's processor, unchanged, in
+                              processes that have the guest's memory and little else; its kernel
+                              runs as always. Several times faster for long work. Linux 6.12 or
+                              later on arm64 with 4 KiB pages (cslinux info says whether here);
+                              elsewhere, and with --hypervisor or --deterministic, it says why not
+                              and the code runs by --jit. The guest then has this processor's
+                              instructions. --direct=none: not even with CSLINUX_DIRECT=1
           --sandbox           run the machine's engine in a process of its own that can open no file,
                               make no connection and start no program (Linux, seccomp and Landlock),
                               a second wall around the guest. Fails where there is no such wall.
@@ -252,6 +263,7 @@ MachineSnapshot? restore = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 bool displayWait = false;
 MachineSandbox? sandbox = null;
+bool? direct = null;
 bool sandboxByDefault = false;
 try
 {
@@ -263,7 +275,8 @@ try
         {
             case "-m" or "--memory": config.MemoryBytes = ulong.Parse(Next()) << 20; break;
             case "--trim": config.TrimInterval = TimeSpan.FromSeconds(double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture)); break;
-            case "--cpus": config.Cpus = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+            case "--cpus": (config.Cpus, config.CpuLimit) = CliArgs.Cpus(Next()); break;
+            case "--jit-memory": config.JitCodeBytes = long.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture) << 20; break;
             case "--cmdline": config.Cmdline = Next(); break;
             case "--no-free-page-reporting": config.FreePageReporting = false; break;
             case "--initrd": config.Initrd = File.ReadAllBytes(Next()); break;
@@ -277,6 +290,8 @@ try
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
             case "--sandbox" or "--sandbox=process": sandbox = MachineSandbox.Process; break;
             case "--sandbox=none": sandbox = MachineSandbox.None; break;
+            case "--direct": direct = true; break;
+            case "--direct=none": direct = false; break;
             case "--hypervisor": config.Hypervisor = true; break;
             case "--deterministic": config.Deterministic = true; break;
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
@@ -380,6 +395,9 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     return e is ArgumentException or FormatException ? 2 : 1;
 }
 
+// Only when asked (CSLINUX_DIRECT=1 asks for every machine; --direct=none is above it).
+if (direct is { } asked) config.DirectExecution = asked;
+
 // An image's program runs behind the process wall where the system has one, unless told otherwise.
 if (sandbox is { } wall) config.Sandbox = wall;
 else if (runMode && OperatingSystem.IsLinux() && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CSLINUX_SANDBOX")))
@@ -401,6 +419,8 @@ var sw = Stopwatch.StartNew();
 // The machine stops without unmounting: write the guest's caches to its disks first.
 bool writable = config.Disks.Any(d => !d.ReadOnly) || config.Volumes.Any(v => !v.ReadOnly);
 config.Console = program == null ? Console.OpenStandardOutput() : showConsole ? Console.OpenStandardError() : null;
+// A fraction limits a restored machine too, which has the saved one's CPUs.
+if (restore != null && config.CpuLimit != null) config.Cpus = 1;
 Machine machine;
 try
 {
