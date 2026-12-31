@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using CsLinux.Jit.Block;
 using Wasm2Cs.Runtime;
 using KernelSmp = LinuxWasm2Cs.KernelSmp;
@@ -88,6 +89,7 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
             if (_hv) c.InstallHv(_shared);
             else if (_direct) c.InstallDirect(_cpus[0].Direct, _shared);
             else if (_shared != null) c.InstallBlocks(_shared);
+            c.KeepCounterInStep();
             c.LimitTime();
             if (machine.Exited) throw StackDropped.Instance;
             if (resume) k.kw_secondary_resume(idle);
@@ -131,6 +133,12 @@ internal sealed unsafe class SmpCpus(Machine machine, Host host, int count, bool
 
     /// <summary>Puts the stop of a machine's processor time limit, if it has one, before CPU 0's engine; the other CPUs' as they start.</summary>
     public void LimitCpu0() => _cpus[0].LimitTime();
+
+    /// <summary>As <see cref="SmpCpu.KeepCounterInStep"/>, for CPU 0; the others' as they start.</summary>
+    public void KeepCounter0InStep() => _cpus[0].KeepCounterInStep();
+
+    /// <summary>The most instructions any CPU had counted when it last ran user code.</summary>
+    internal readonly StrongBox<ulong> Counted = new();
 
     private bool _hv;
 
@@ -290,6 +298,43 @@ internal sealed partial class SmpCpu(Machine machine, Host host, SmpCpus cpus, i
         Direct = Jit.Direct.DirectCpu.InstallSmp(machine, Kernel!.__indirect_function_table, (uint)KernelSmp.KwRunSlot, number, first, shared, out var blocks);
         Blocks = blocks;
         return Direct != null;
+    }
+
+    private FuncRef? _run;
+
+    /// <summary>
+    /// Has no program see CNTVCT_EL0 go back when it moves to another CPU. An emulated CPU's counter is the
+    /// instructions it has run, and each runs its own number: so a CPU that is about to run user code takes the
+    /// most any has counted. (With a virtual or a host's processor the counter is the host's.)
+    /// </summary>
+    public unsafe void KeepCounterInStep()
+    {
+        if (Hv != null || Direct != null) return;
+        var table = Kernel!.__indirect_function_table;
+        const uint slot = (uint)KernelSmp.KwRunSlot;
+        _run = table.Get(slot) as FuncRef ?? throw new InvalidOperationException($"the kernel's table has no kw_run at slot {slot}");
+        table.Set(slot, new FuncRef((nint)(delegate*<object, long, long, int>)&RunEntry, this, _run.TypeId, _run.Name));
+    }
+
+    private static int RunEntry(object self, long cpu, long regs) => Unsafe.As<SmpCpu>(self).Run((ulong)cpu, regs);
+
+    private unsafe int Run(ulong cpu, long regs)
+    {
+        const ulong iCount = 32; // struct kw_cpu's icount (unkernel's kw_emu.h)
+        if (cpu > machine.Memory.Size - 64) throw new InvalidOperationException($"struct kw_cpu at {cpu:x} is outside the memory");
+        ulong* count = (ulong*)(machine.Memory.Base + cpu + iCount);
+        ref ulong most = ref cpus.Counted.Value;
+        ulong all = Volatile.Read(ref most);
+        if (*count < all) *count = all;
+        int ev = ((delegate*<object, long, long, int>)_run!.Fn)(_run.Instance, (long)cpu, regs);
+        ulong mine = *count;
+        for (all = Volatile.Read(ref most); mine > all;)
+        {
+            ulong was = Interlocked.CompareExchange(ref most, mine, all);
+            if (was == all) break;
+            all = was;
+        }
+        return ev;
     }
 
     /// <summary>With a limit of the machine's processor time: stops this CPU where it would run user code (<see cref="CpuUse"/>).</summary>
