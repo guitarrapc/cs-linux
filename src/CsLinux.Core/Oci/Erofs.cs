@@ -185,9 +185,12 @@ internal sealed class ErofsBuilder : IDisposable
         return new ErofsContent(size, block, tailAt);
     }
 
-    private static void Copy(Stream r, long n, Action<ReadOnlySpan<byte>, long> write)
+    /// <summary>One for all files: a buffer of this size is a large object, and one for each file would have the garbage collector run every few files.</summary>
+    private readonly byte[] _buffer = new byte[1 << 20];
+
+    private void Copy(Stream r, long n, Action<ReadOnlySpan<byte>, long> write)
     {
-        var buf = new byte[1 << 20];
+        var buf = _buffer;
         long done = 0;
         while (done < n)
         {
