@@ -86,6 +86,7 @@ internal sealed unsafe partial class HostDirFs
     [DllImport("ntdll")] private static extern int NtSetInformationFile(nint handle, out IO_STATUS_BLOCK iosb, void* info, uint len, uint infoClass);
     [DllImport("ntdll")] private static extern int NtQueryDirectoryFileEx(nint handle, nint evt, nint apc, nint apcCtx, out IO_STATUS_BLOCK iosb, void* info, uint len, uint infoClass, uint flags, nint pattern);
     [DllImport("ntdll")] private static extern int NtFsControlFile(nint handle, nint evt, nint apc, nint apcCtx, out IO_STATUS_BLOCK iosb, uint fsctl, void* inBuf, uint inLen, void* outBuf, uint outLen);
+    [DllImport("kernel32", SetLastError = true)] private static extern int GetVolumeInformationByHandleW(nint file, char* volumeName, uint volumeNameSize, uint* serial, uint* maxComponent, uint* flags, char* fsName, uint fsNameSize);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] private static extern nint CreateFileW(string name, uint access, uint share, nint sa, uint disposition, uint flagsAndAttributes, nint template);
 
     private nint OpenRootHandleWin(string real)
@@ -244,7 +245,18 @@ internal sealed unsafe partial class HostDirFs
     private static P9FileId WinId(nint h, long born)
     {
         ulong* id = stackalloc ulong[3]; // FILE_ID_INFORMATION: the volume's serial number, then the file's number of 128 bits
-        return NtQueryInformationFile(h, out _, id, 24, FileIdInformation) == STATUS_SUCCESS ? new P9FileId(id[0], id[1], id[2], born) : default;
+        return NtQueryInformationFile(h, out _, id, 24, FileIdInformation) == STATUS_SUCCESS ? FileId(id[0], id[1], id[2], born) : default;
+    }
+
+    /// <summary>NTFS counts the uses of a file number in the number, and ReFS never gives one twice.</summary>
+    private static void NoteVolumeWin(nint h)
+    {
+        ulong* id = stackalloc ulong[3];
+        if (NtQueryInformationFile(h, out _, id, 24, FileIdInformation) != STATUS_SUCCESS) return;
+        var name = stackalloc char[32];
+        bool once = GetVolumeInformationByHandleW(h, null, 0, null, null, null, name, 32) != 0
+            && new string(name) is ("NTFS" or "ReFS");
+        NoteVolume(id[0], once);
     }
 
     /// <summary>How many names the file of a handle has, or 0 if the volume does not say.</summary>

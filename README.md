@@ -332,7 +332,8 @@ mount keeps the guest inside the directory: the host serves it over
 the way, so no path leads out, not through `..` and not through a
 symbolic link. The guest sees the host's files as owned by uid 1000. A
 file the guest makes shows the user who made it, and `chown` works, as
-long as the machine runs; the host's owners never change.
+long as the machine runs; the host's owners never change
+([limits](docs/volumes.md#owners-on-a-host-directory)).
 
 The network rules are judged on the host for every connection the guest
 makes. With an allow rule the guest gets eth0 on a virtual subnet of its
