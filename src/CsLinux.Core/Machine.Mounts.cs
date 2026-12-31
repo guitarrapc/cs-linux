@@ -13,6 +13,9 @@ public sealed partial class Machine
     private readonly AsyncLocal<bool> _preparing = new();
     private (Mount Mount, HostDirFs Fs)[] _mounts = [];
     private IDisposable? _p9Listener;
+    private ShareWatch[] _shareWatches = [];
+
+    private const string RepeatProgram = "/usr/lib/cs-linux/repeat";
 
     /// <summary>Checks the configured mounts before anything boots.</summary>
     private void ResolveMounts()
@@ -81,13 +84,36 @@ public sealed partial class Machine
             var thread = new Thread(() => server.Serve(conn, conn.Reset)) { IsBackground = true, Name = "9p server" };
             thread.Start();
         });
+        var edits = new HostEdits(StartRepeatAsync, _done.Token);
+        var watches = new List<ShareWatch>();
         foreach (var (m, fs) in _mounts)
         {
             var export = server.Add(fs, m.ReadOnly);
             string at = ImageRootPrefix + m.GuestPath;
-            string[] args = m.ReadOnly ? ["9p", export.Name, at, "ro"] : ["9p", export.Name, at];
+            if (edits.Add(fs, at) is { } watch)
+            {
+                (export.Watch, export.Edits) = (watch, edits);
+                watches.Add(watch);
+                _shareWatches = [.. watches];
+                if (_done.IsCancellationRequested) watch.Dispose();
+            }
+            // A read-only mount is read-only as a mount, not as a file system, so that the host's changes can be
+            // repeated on it. The server refuses every write to it whatever the guest does.
+            var command = m.ReadOnly
+                ? new GuestCommand("sh", "-c", "\"$0\" 9p \"$1\" \"$2\" && mount -o remount,bind,ro \"$1\" \"$2\"", MountHelper, export.Name, at) { User = "root", Dir = "/", Scope = GuestScope.System }
+                : new GuestCommand(MountHelper, "9p", export.Name, at) { User = "root", Dir = "/", Scope = GuestScope.System };
             await RunFileCommandAsync($"mount {m.HostPath} at {m.GuestPath}",
-                new GuestCommand(MountHelper, args) { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
+                command, null, null, _done.Token).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Starts the guest's program that repeats the host's changes (<see cref="HostEdits"/>).</summary>
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder<>))]
+    private async Task<GuestProcess> StartRepeatAsync(CancellationToken ct)
+    {
+        await RunFileCommandAsync("install the program that repeats the host's changes",
+            new GuestCommand("sh", "-c", InstallProgramFile, "sh", RepeatProgram) { User = "root", Dir = "/", Scope = GuestScope.System },
+            new MemoryStream(HostEdits.Executable(), writable: false), null, ct).ConfigureAwait(false);
+        return await StartProcessAsync(new GuestCommand(RepeatProgram) { User = "root", Dir = "/", Scope = GuestScope.System }, ct).ConfigureAwait(false);
     }
 }

@@ -95,6 +95,21 @@ cslinux --image alpine -v demo-data:/data -c 'cat /data/first-boot'
 
 ![A host directory and a named volume, seen from the guest](images/usage/04-volumes.gif)
 
+What you change on the host reaches the guest's inotify, so a program in
+the guest that watches its files, as development servers do to reload,
+sees what you save in the editor of the host:
+
+```sh
+cslinux run -v ./src:/work -w /work -p 5000:5000 mcr.microsoft.com/dotnet/sdk:11.0 dotnet watch
+```
+
+The directories the guest has opened are watched, up to 32,768 per mount
+on a Linux host. A file that was moved on the host shows as moved if
+the guest knew it. A file that takes the place of another, as many
+editors save, shows as a move from a name like `.host-1`. Nothing of
+this runs in the guest before the first change on the host, and nothing is
+repeated while no program there watches anything.
+
 `--put HOST:DIR` and `--get PATH:HOST` copy a file or a directory in
 before the command and out after it, without a mount.
 

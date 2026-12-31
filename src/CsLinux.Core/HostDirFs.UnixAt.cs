@@ -303,6 +303,21 @@ internal sealed unsafe partial class HostDirFs
         Marshal.SetLastPInvokeError(saved);
     }
 
+    /// <summary>A descriptor of a directory of the share, walked to as every access is; the caller closes it.</summary>
+    internal int OpenDirectoryFd(string path)
+    {
+        int dirfd = _rootFd, fd;
+        string name = ".";
+        if (path != "/") dirfd = Parent(path, out name);
+        try
+        {
+            fixed (byte* n = Z(name)) fd = openat(dirfd, n, O_DIR | O_NOFOLLOW, 0);
+            if (fd < 0) throw Fail();
+        }
+        finally { Release(dirfd); }
+        return fd;
+    }
+
     // ------------------------------------------------------------------ IP9FileSystem on Unix
 
     private P9Attr AtStat(string path)

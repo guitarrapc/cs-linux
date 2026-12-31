@@ -36,6 +36,12 @@ internal sealed class P9Server
     /// </summary>
     public const uint DefaultOwner = 1000;
 
+    /// <summary>
+    /// The guest user that repeats the host's changes (<see cref="HostEdits"/>). It is told what it
+    /// wants to hear, and changes nothing, whoever in the guest acts as it.
+    /// </summary>
+    public const uint RepeatUid = 0xfffffffd;
+
     // Message types of 9P2000.L. A reply is the request's type plus one.
     internal const byte Rlerror = 7, Tstatfs = 8, Tlopen = 12, Tlcreate = 14, Tsymlink = 16, Tmknod = 18,
         Trename = 20, Treadlink = 22, Tgetattr = 24, Tsetattr = 26, Txattrwalk = 30, Txattrcreate = 32,
@@ -67,6 +73,9 @@ internal sealed class P9Server
         public string Name => name;
         public IP9FileSystem Fs => fs;
         public bool ReadOnly => readOnly;
+        /// <summary>Set before the export is mounted: who finds the host's changes in it, and who repeats them. Null: they are not told.</summary>
+        public ShareWatch? Watch;
+        public HostEdits? Edits;
         /// <summary>
         /// Resets the connection that attached; it stays set after the connection ended, so the
         /// export is never attached again.
@@ -375,10 +384,12 @@ internal sealed class P9Server
     /// <summary>
     /// A file's qid. Its version changes when the content does (the guest drops its cached pages
     /// then): it is made of the modification time and the size, and never 0, which would mean the
-    /// guest must not cache the file at all.
+    /// guest must not cache the file at all. The guest caches no content of a directory, and a new version
+    /// would be a new directory to it after it dropped the name from its cache: a watch it has on it would be lost.
     /// </summary>
     internal static Qid QidOf(string path, in P9Attr a)
     {
+        if (a.Type == P9FileType.Dir) return new Qid(QidDir, 1, Inode(path, a.Ino, a.Dev));
         long micro = (a.MTime.Ticks - DateTime.UnixEpoch.Ticks) / 10;
         uint version = (uint)micro ^ unchecked((uint)a.Size * 0x9e3779b1);
         if (version == 0) version = 1;
@@ -398,7 +409,7 @@ internal sealed class P9Server
     // --- A session ----------------------------------------------------------------
 
     /// <summary>The guest's handle on a path.</summary>
-    private sealed class Fid(string path, P9FileType type, uint uid)
+    internal sealed class Fid(string path, P9FileType type, uint uid)
     {
         /// <summary>The guest user the fid acts for (access=client: each has its own attach, and walks from there).</summary>
         public readonly uint Uid = uid;
@@ -408,6 +419,8 @@ internal sealed class P9Server
         public IP9File? File;
         /// <summary>The listing taken when the directory was read from its start, "." and ".." included.</summary>
         public List<P9DirEntry>? Dir;
+        /// <summary>The guest wrote to the open file.</summary>
+        public bool Wrote;
     }
 
     /// <summary>The state of one connection.</summary>
@@ -438,7 +451,26 @@ internal sealed class P9Server
             var file = f.File;
             f.File = null;
             _open--;
-            file.Dispose();
+            try
+            {
+                file.Dispose();
+            }
+            finally
+            {
+                if (f.Wrote)
+                {
+                    f.Wrote = false;
+                    _export?.Watch?.OwnWritten(f);
+                }
+            }
+        }
+
+        /// <summary>The open file of f is about to be written to.</summary>
+        private void Writes(Fid f)
+        {
+            if (f.Wrote || _export!.Watch is null) return;
+            f.Wrote = true;
+            _export.Watch.OwnWrite(f);
         }
 
         private void CloseFileQuietly(Fid f)
@@ -492,6 +524,16 @@ internal sealed class P9Server
 
         public void Handle(byte typ, Reader r, Writer w)
         {
+            // Not for the content of files: a file that is being written to is known for that before.
+            if (_export?.Watch is { } watch && (typ is Tclunk or Tremove or Tlopen || (Changes(typ) && typ != Twrite)))
+            {
+                lock (watch.Gate) HandleOne(typ, r, w);
+            }
+            else HandleOne(typ, r, w);
+        }
+
+        private void HandleOne(byte typ, Reader r, Writer w)
+        {
             if (typ == Tflush)
             {
                 // Every request before this one was answered already.
@@ -529,10 +571,19 @@ internal sealed class P9Server
                 if (a.Type != P9FileType.Dir) throw P9Errno.ENOTDIR.Ex();
                 NewFid(n, "/", P9FileType.Dir, uid);
                 w.Qid(QidOf("/", a));
+                if (uid != RepeatUid) _export.Watch?.Visit("/");
                 return;
             }
             if (_export is null) throw P9Errno.EBADF.Ex();
             var fs = _export.Fs;
+            var watch = _export.Watch;
+
+            if (r.Length >= HeaderSize + 4 && _fids.TryGetValue(BinaryPrimitives.ReadUInt32LittleEndian(r.Buf.AsSpan(HeaderSize)), out var by) && by.Uid == RepeatUid
+                && typ is not (Twalk or Tclunk or Tstatfs or Tgetattr))
+            {
+                HandleRepeat(typ, r, w);
+                return;
+            }
 
             if (_export.ReadOnly)
             {
@@ -576,7 +627,7 @@ internal sealed class P9Server
                         string next;
                         try
                         {
-                            (a, next) = Step(path, ftype, r);
+                            (a, next) = Step(path, ftype, r, f.Uid);
                         }
                         catch (Exception) when (i > 0)
                         {
@@ -585,11 +636,13 @@ internal sealed class P9Server
                         path = next;
                         ftype = a.Type;
                         qids.Add(QidOf(path, a));
+                        if (f.Uid != RepeatUid) watch?.Seen(path, a);
                     }
                     if (qids.Count == count)
                     {
                         // A fid replaced here (newfid in use, or walked in place) closes its open file.
                         NewFid(newfid, path, ftype, f.Uid);
+                        if (ftype == P9FileType.Dir && f.Uid != RepeatUid) watch?.Visit(path);
                     }
                     w.U16((ushort)qids.Count);
                     foreach (var q in qids) w.Qid(q);
@@ -651,7 +704,11 @@ internal sealed class P9Server
                         if (_open >= MaxOpenFiles && f.File is null) throw P9Errno.ENFILE.Ex();
                         var file = fs.Open(f.Path, OpenFlags(flags));
                         SetFile(f, file);
-                        if ((flags & OpenTruncate) != 0) a = file.Stat();
+                        if ((flags & OpenTruncate) != 0)
+                        {
+                            Writes(f);
+                            a = file.Stat();
+                        }
                     }
                     f.Dir = null;
                     w.Qid(QidOf(f.Path, a));
@@ -695,7 +752,11 @@ internal sealed class P9Server
                         try { file.Dispose(); } catch (Exception) { }
                         throw;
                     }
-                    if (made) server._owners.Set(a.Id, f.Uid, gid);
+                    if (made)
+                    {
+                        server._owners.Set(a.Id, f.Uid, gid);
+                        watch?.Own(path, a);
+                    }
                     f.Path = path;
                     f.Type = P9FileType.File;
                     f.Dir = null;
@@ -728,6 +789,7 @@ internal sealed class P9Server
                     }
                     var a = fs.Stat(path);
                     server._owners.Set(a.Id, f.Uid, gid);
+                    watch?.Own(path, a);
                     w.Qid(QidOf(path, a));
                     return;
                 }
@@ -745,6 +807,12 @@ internal sealed class P9Server
                     r.Check();
                     if (f!.Type != P9FileType.File) throw P9Errno.EPERM.Ex();
                     fs.Link(f.Path, Join(d!.Path, name));
+                    if (watch is not null)
+                    {
+                        var a = fs.Stat(f.Path);
+                        watch.Own(f.Path, a);
+                        watch.Own(Join(d.Path, name), a);
+                    }
                     return;
                 }
 
@@ -796,11 +864,8 @@ internal sealed class P9Server
                     fs.Rename(from, to);
                     // A new spelling of the same name, where the host ignores case, replaced nothing.
                     if (replaced.IsKnown && fs.Stat(to).Id != replaced) server._owners.Removed(replaced);
-                    // The fids below the old name follow it.
-                    foreach (var f in _fids.Values)
-                    {
-                        if (Under(f.Path, from)) f.Path = to + f.Path[from.Length..];
-                    }
+                    watch?.OwnMove(from, to);
+                    MoveFids(from, to);
                     return;
                 }
 
@@ -820,7 +885,7 @@ internal sealed class P9Server
                 {
                     var f = GetFid(r.U32(), out var err);
                     Fail(err);
-                    var a = f!.File is not null ? f.File.Stat() : fs.Stat(f.Path);
+                    var a = f!.File is not null ? f.File.Stat() : Look(f.Path, f.Uid);
                     uint format = ModeRegular;
                     ulong nlink = 1;
                     switch (a.Type)
@@ -878,11 +943,13 @@ internal sealed class P9Server
                     {
                         // An open file's size is set through its handle, which works after the
                         // name is gone.
+                        Writes(f);
                         f.File.Truncate(sz);
                         attr.Size = null;
                         if (attr.IsEmpty) return;
                     }
                     fs.SetAttr(f.Path, attr);
+                    if (watch is not null && !f.Wrote) watch.Own(f.Path, fs.Stat(f.Path));
                     return;
                 }
 
@@ -907,6 +974,7 @@ internal sealed class P9Server
                         };
                         dir.AddRange(list);
                         f.Dir = dir;
+                        watch?.Listed(f.Path, list);
                     }
                     int limit = (int)Math.Min(count, _msize - HeaderSize - 4);
                     w.U32(0);
@@ -965,6 +1033,7 @@ internal sealed class P9Server
                     r.Check();
                     if (f!.File is null) throw (f.Type == P9FileType.Dir ? P9Errno.EISDIR : P9Errno.EBADF).Ex();
                     if (offset > long.MaxValue) throw P9Errno.EINVAL.Ex();
+                    Writes(f);
                     int n = f.File.WriteAt(data, (long)offset);
                     w.U32((uint)n);
                     return;
@@ -1014,6 +1083,7 @@ internal sealed class P9Server
             var id = LastName(fs, path);
             fs.Remove(path, dir);
             server._owners.Removed(id);
+            _export!.Watch?.Own(path, null);
         }
 
         /// <summary>The file at path, if this is its only name and the server knows an owner of any file; else default.</summary>
@@ -1032,7 +1102,7 @@ internal sealed class P9Server
         }
 
         /// <summary>Walks one name from path, which is of type type, and returns what is there.</summary>
-        private (P9Attr, string) Step(string path, P9FileType type, Reader r)
+        private (P9Attr, string) Step(string path, P9FileType type, Reader r, uint uid)
         {
             // ".." is the one name that is not a plain path element.
             string raw = r.Text();
@@ -1044,7 +1114,99 @@ internal sealed class P9Server
                 if (NameErrno(raw) is var errno and not P9Errno.None) throw errno.Ex();
                 next = Join(path, raw);
             }
-            return (_export!.Fs.Stat(next), next);
+            return (Look(next, uid), next);
+        }
+
+        /// <summary>The fids of a path and below it follow a move, as the guest's names do.</summary>
+        private void MoveFids(string from, string to)
+        {
+            foreach (var f in _fids.Values)
+            {
+                if (Under(f.Path, from)) f.Path = to + f.Path[from.Length..];
+            }
+        }
+
+        // --- The host's changes, repeated by a program of the guest (HostEdits) ---------------
+
+        /// <summary>The change being repeated on this export, if any.</summary>
+        private Repeat? Repeated => _export!.Edits?.Current is { } c && c.Share == _export.Watch ? c : null;
+
+        /// <summary>What a guest user is told is at a path.</summary>
+        private P9Attr Look(string path, uint uid)
+            => uid == RepeatUid && Repeated is { } c ? c.Stat(path, _export!.Fs) : _export!.Fs.Stat(path);
+
+        /// <summary>
+        /// A request of <see cref="RepeatUid"/> that would change something: it is the change being repeated, which the
+        /// host made already, or refused. No request that comes here acts on the host.
+        /// </summary>
+        private void HandleRepeat(byte typ, Reader r, Writer w)
+        {
+            var c = Repeated;
+            var f = _fids[r.U32()];
+            switch (typ)
+            {
+                case Tlopen:
+                {
+                    var a = Look(f.Path, RepeatUid);
+                    w.Qid(QidOf(f.Path, a));
+                    w.U32(0);
+                    return;
+                }
+                case Tlcreate or Tmkdir or Tsymlink:
+                {
+                    string path = Join(f.Path, r.Name());
+                    r.Check();
+                    var kind = typ switch { Tlcreate => RepeatKind.MakeFile, Tmkdir => RepeatKind.MakeDirectory, _ => RepeatKind.MakeLink };
+                    if (c is null || c.Kind != kind || c.Path != path || c.Done) break;
+                    c.Done = true;
+                    w.Qid(QidOf(path, c.Now));
+                    if (typ != Tlcreate) return;
+                    f.Path = path;
+                    f.Type = P9FileType.File;
+                    w.U32(0);
+                    return;
+                }
+                case Tunlinkat:
+                {
+                    string path = Join(f.Path, r.Name());
+                    r.Check();
+                    if (c is not { Kind: RepeatKind.Remove or RepeatKind.RemoveDirectory } || c.Path != path) break;
+                    c.Done = true;
+                    return;
+                }
+                case Trenameat:
+                {
+                    string from = Join(f.Path, r.Name());
+                    var d = DirFid(r.U32(), out var err);
+                    string name = r.Name();
+                    Fail(err);
+                    r.Check();
+                    if (c is not { Kind: RepeatKind.Move, From: { } was } || was != from || c.Path != Join(d!.Path, name)) break;
+                    c.Done = true;
+                    MoveFids(from, c.Path);
+                    return;
+                }
+                case Tsetattr:
+                    if (c is not { Kind: RepeatKind.Write or RepeatKind.Attributes or RepeatKind.MakeFile } || c.Path != f.Path) break;
+                    if ((r.U32() & (c.Kind == RepeatKind.Attributes ? SetattrMode : SetattrSize)) != 0) c.Done = true;
+                    return;
+                case Twrite:
+                {
+                    r.U64();
+                    uint count = r.U32();
+                    r.Check();
+                    if (c is not { Kind: RepeatKind.Write } || c.Path != f.Path) break;
+                    c.Done = true;
+                    w.U32(count);
+                    return;
+                }
+                case Treadlink:
+                    w.Str(c is { Kind: RepeatKind.MakeLink } && c.Path == f.Path ? c.LinkTarget : _export!.Fs.Readlink(f.Path));
+                    return;
+                case Tfsync:
+                    return;
+            }
+            throw P9Errno.EPERM.Ex();
         }
 
         private static DateTime FromUnix(ulong sec, ulong nsec)

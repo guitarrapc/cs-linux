@@ -210,7 +210,7 @@ jobs:
         with:
           dotnet-version: "11.0.x"
       - name: Host directory share tests, and what the host has (HostFeatures)
-        run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~HostDirFs|FullyQualifiedName~HostFeatures"
+        run: dotnet test tests/CsLinux.Tests -c Release --filter "FullyQualifiedName~HostDirFs|FullyQualifiedName~HostFeatures|FullyQualifiedName~HostEdits"
 
   # Linux arm64: the native block JIT's arm64 back end under NativeAOT, and the JIT tests.
   linux-arm64:

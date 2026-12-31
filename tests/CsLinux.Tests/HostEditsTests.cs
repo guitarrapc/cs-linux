@@ -1,0 +1,271 @@
+using System.Diagnostics;
+using System.Text;
+using Xunit;
+
+namespace CsLinux.Tests;
+
+/// <summary>What the host changes in a mounted directory reaches the guest's inotify, and what the guest changes does so once.</summary>
+public sealed class HostEditsTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("cslinux-edits-").FullName;
+    private readonly List<Machine> _machines = [];
+
+    public void Dispose()
+    {
+        foreach (var vm in _machines) vm.Dispose();
+        Directory.Delete(_root, recursive: true);
+    }
+
+    private static CancellationToken Deadline() => new CancellationTokenSource(TimeSpan.FromMinutes(2)).Token;
+    private string P(string name) => Path.Combine(_root, name);
+
+    private Machine Boot(bool readOnly = false, int cpus = 1)
+    {
+        var config = new MachineConfig { ExecTimeout = TimeSpan.FromMinutes(2), Cpus = cpus };
+        config.Mounts.Add(new Mount(_root, "/m", readOnly));
+        var vm = new Machine(config);
+        _machines.Add(vm);
+        _ = vm.RunAsync();
+        return vm;
+    }
+
+    private static async Task<string> Sh(Machine vm, string script)
+    {
+        var r = await vm.ExecAsync(new GuestCommand("sh", "-c", script) { User = "root", Dir = "/" }, Deadline());
+        Assert.True(r.ExitCode == 0, $"{script}: exit {r.ExitCode}: {r.Stderr}");
+        return r.Stdout;
+    }
+
+    /// <summary>
+    /// busybox's inotifyd: a line per event, its letter, the directory and the name. c: written to, e: attributes, w: closed after
+    /// writing, m/y: moved from/to, n: made, d: removed, D: itself removed.
+    /// </summary>
+    private sealed class Watcher(GuestProcess process)
+    {
+        private readonly StringBuilder _text = new();
+        private int _at;
+
+        public static async Task<Watcher> Start(Machine vm, params string[] paths)
+        {
+            var p = await vm.StartProcessAsync(new GuestCommand("inotifyd", ["-", .. paths.Select(x => x + ":cewmyndD")]) { User = "root", Dir = "/" }, Deadline());
+            var w = new Watcher(p);
+            _ = w.Read();
+            // It watches once a change of the guest's own is told.
+            while (!w.Peek().Contains("\tprobe"))
+            {
+                await Sh(vm, "echo > /m/probe; rm -f /m/probe");
+                await Task.Delay(50);
+            }
+            await Task.Delay(300);
+            w.Take();
+            return w;
+        }
+
+        private async Task Read()
+        {
+            var buf = new byte[4096];
+            int n;
+            while ((n = await process.Stdout.ReadAsync(buf)) > 0) lock (_text) _text.Append(Encoding.UTF8.GetString(buf, 0, n));
+        }
+
+        private string Peek() { lock (_text) return _text.ToString(); }
+
+        private string Take()
+        {
+            lock (_text)
+            {
+                string s = _text.ToString(_at, _text.Length - _at);
+                _at = _text.Length;
+                return s.Replace("\t", " ");
+            }
+        }
+
+        /// <summary>The events until one is told, and whatever comes in the half second after it.</summary>
+        public async Task<string> Until(string line)
+        {
+            string all = "";
+            for (var t = Stopwatch.StartNew(); t.Elapsed < TimeSpan.FromSeconds(20); await Task.Delay(20))
+            {
+                all += Take();
+                if (("\n" + all).Contains("\n" + line + "\n"))
+                {
+                    await Task.Delay(500);
+                    return (all + Take()).TrimEnd('\n').Replace('\n', '|');
+                }
+            }
+            Assert.Fail($"no event '{line}', but:\n{all}");
+            return "";
+        }
+
+        public async Task<string> After(TimeSpan time)
+        {
+            await Task.Delay(time);
+            return Take().TrimEnd('\n').Replace('\n', '|');
+        }
+    }
+
+    /// <summary>Linux tells each change once. Elsewhere one can come in pieces: every event expected is there, whatever else is.</summary>
+    private static void Told(string expected, string events)
+    {
+        if (OperatingSystem.IsLinux()) Assert.Equal(expected, events);
+        else Assert.Empty(expected.Split('|').Except(events.Split('|')));
+    }
+
+    [Fact]
+    public async Task TheGuestsWatchersAreToldOfTheHostsChanges()
+    {
+        Directory.CreateDirectory(P("dir"));
+        File.WriteAllText(P("old"), "1");
+        File.WriteAllText(P("dir/f"), "1");
+        File.WriteAllText(P("save"), "1");
+        var vm = Boot();
+        var w = await Watcher.Start(vm, "/m", "/m/dir");
+        await Sh(vm, "ls /m /m/dir");
+
+        File.WriteAllText(P("new"), "hello");
+        Told("n /m new|c /m new|w /m new", await w.Until("w /m new"));
+        Assert.Equal("hello", await Sh(vm, "cat /m/new"));
+
+        File.AppendAllText(P("old"), "2");
+        Told("c /m old|w /m old", await w.Until("w /m old"));
+        Assert.Equal("12", await Sh(vm, "cat /m/old"));
+
+        // It grows by more pages than the guest has of it: the kernel's netfs must learn that the server has them.
+        File.WriteAllText(P("old"), new string('x', 20000));
+        await w.Until("w /m old");
+        Assert.Equal("20000\n", await Sh(vm, "tr -d '\\0' < /m/old | wc -c"));
+        File.WriteAllText(P("old"), "12");
+        await w.Until("w /m old");
+
+        File.WriteAllText(P("dir/f"), "123");
+        Told("c /m/dir f|w /m/dir f", await w.Until("w /m/dir f"));
+
+        File.Move(P("old"), P("dir/moved"));
+        Told("m /m old|y /m/dir moved", await w.Until("y /m/dir moved"));
+        Assert.Equal("12", await Sh(vm, "cat /m/dir/moved; test ! -e /m/old"));
+
+        // An editor's save: a new file takes the old one's name.
+        File.WriteAllText(P(".tmp"), "22");
+        File.Move(P(".tmp"), P("save"), overwrite: true);
+        Assert.Matches(@"^m /m \.host-[0-9a-f]+\|y /m save$", await w.Until("y /m save"));
+        Assert.Equal("22", await Sh(vm, "cat /m/save"));
+
+        Directory.CreateDirectory(P("made"));
+        Told("n /m made", await w.Until("n /m made"));
+        File.Delete(P("new"));
+        Told("d /m new", await w.Until("d /m new"));
+        Directory.Delete(P("dir"), recursive: true);
+        var gone = await w.Until("d /m dir");
+        Assert.Contains("d /m/dir f", gone);
+        Assert.Contains("d /m/dir moved", gone);
+        Assert.Contains("D /m/dir", gone);
+        Assert.Equal("made\nsave\n", await Sh(vm, "ls /m"));
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(P("save"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Told("e /m save", await w.Until("e /m save"));
+            Assert.Equal("700\n", await Sh(vm, "stat -c %a /m/save"));
+            File.CreateSymbolicLink(P("link"), "save");
+            Told("n /m link", await w.Until("n /m link"));
+            Assert.Equal("save\n", await Sh(vm, "readlink /m/link"));
+        }
+    }
+
+    [Fact]
+    public async Task TheGuestsOwnChangesAreToldOnce()
+    {
+        var vm = Boot();
+        var w = await Watcher.Start(vm, "/m");
+        await Sh(vm, "cd /m; echo a > f; echo b >> f; chmod 600 f; mkdir d; mv f g; ln -s g l; ln g h; rm h; exec 3> long; echo 1 >&3; sleep 0.3; echo 2 >&3; exec 3>&-; rmdir d");
+        string own = await w.After(TimeSpan.FromSeconds(1));
+        Assert.Equal("n /m f|c /m f|w /m f|c /m f|w /m f|e /m f|n /m d|m /m f|y /m g|n /m l|n /m h|d /m h|n /m long|c /m long|c /m long|w /m long|d /m d", own);
+        // The host's change of a file the guest made is the host's.
+        File.AppendAllText(P("g"), "c");
+        Told("c /m g|w /m g", await w.Until("w /m g"));
+    }
+
+    [Fact]
+    public async Task NothingRunsInTheGuestForItsOwnChanges()
+    {
+        var vm = Boot(cpus: 2);
+        await Sh(vm, """
+            cd /m; mkdir n; cp -r /etc n/; mv n m; tar cf t.tar m; mkdir x; tar xf t.tar -C x; find x -exec touch {} +; chmod -R go-w x
+            for i in 1 2 3 4; do
+              (j=0; while [ $j -lt 40 ]; do echo a > p$i; mv p$i q$i; echo b >> q$i; ln q$i r$i; rm q$i r$i; mkdir -p s$i/t; rm -r s$i; j=$((j+1)); done) &
+            done
+            wait; rm -rf m; sleep 0.5
+            """);
+        await Sh(vm, "test ! -e /usr/lib/cs-linux/repeat");
+        // The host's own change starts it.
+        File.WriteAllText(P("t.tar"), "");
+        await Sh(vm, "while [ ! -e /usr/lib/cs-linux/repeat ]; do sleep 0.05; done");
+    }
+
+    [Fact]
+    public async Task AReadOnlyMountTellsToo()
+    {
+        File.WriteAllText(P("f"), "1");
+        var vm = Boot(readOnly: true);
+        var p = await vm.StartProcessAsync(new GuestCommand("inotifyd", "-", "/m:cwn") { User = "root", Dir = "/" }, Deadline());
+        await Sh(vm, "while ! ls -l /proc/[0-9]*/fd 2>/dev/null | grep -q inotify; do sleep 0.05; done; sleep 0.2");
+        File.WriteAllText(P("f"), "23");
+        var buf = new byte[256];
+        int n = 0;
+        while (!Encoding.UTF8.GetString(buf, 0, n).Contains("w\t/m\tf")) n += await p.Stdout.ReadAsync(buf.AsMemory(n), Deadline());
+        Assert.Equal("23", await Sh(vm, "cat /m/f"));
+        await Sh(vm, "! touch /m/x 2>/dev/null && ! echo > /m/f 2>/dev/null");
+        await p.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task AProgramThatHasAFileOpenReadsWhatTheHostAdds()
+    {
+        File.WriteAllText(P("log"), "one\n");
+        var vm = Boot();
+        // Reads to the end, waits for an event, and reads on from there: what tail -f does.
+        await Sh(vm, "mkdir -p /t; printf '#!/bin/sh\\necho \"$1\" >> /t/ev\\n' > /t/h; chmod +x /t/h");
+        await Sh(vm, "(inotifyd /t/h /m/log:c >/dev/null 2>&1 &) ; while ! ls -l /proc/[0-9]*/fd 2>/dev/null | grep -q inotify; do sleep 0.05; done; sleep 0.2");
+        var reader = vm.ExecAsync(new GuestCommand("sh", "-c", "exec < /m/log; cat; echo ready > /t/ready; while [ ! -s /t/ev ]; do sleep 0.01; done; cat") { User = "root", Dir = "/" }, Deadline());
+        await Sh(vm, "while [ ! -s /t/ready ]; do sleep 0.01; done");
+        File.AppendAllText(P("log"), "two\n");
+        Assert.Equal("one\ntwo\n", (await reader).Stdout);
+    }
+
+    [Fact]
+    public async Task ARestoredMachineIsToldOnItsOwnMounts()
+    {
+        File.WriteAllText(P("f"), "1");
+        var vm = Boot();
+        var w = await Watcher.Start(vm, "/m");
+        File.WriteAllText(P("f"), "22");
+        await w.Until("w /m f");
+        // The program that repeats the changes is in the snapshot, with a connection that is gone.
+        var snapshot = await vm.SnapshotAsync(Deadline());
+        vm.Dispose();
+        var config = new MachineConfig { ExecTimeout = TimeSpan.FromMinutes(2) };
+        config.Mounts.Add(new Mount(_root, "/m"));
+        var again = Machine.Restore(snapshot, config);
+        _machines.Add(again);
+        _ = again.RunAsync();
+        Assert.Equal("22", await Sh(again, "cat /m/f"));
+        w = await Watcher.Start(again, "/m");
+        File.WriteAllText(P("f"), "333");
+        await w.Until("w /m f");
+        Assert.Equal("333", await Sh(again, "cat /m/f"));
+    }
+
+    [Fact]
+    public async Task ManyChangesAreAllTold()
+    {
+        var vm = Boot(cpus: 2);
+        var w = await Watcher.Start(vm, "/m");
+        for (int i = 0; i < 300; i++) File.WriteAllText(P($"f{i}"), "x");
+        var made = await w.Until("w /m f299");
+        for (int i = 0; i < 300; i++) Assert.Contains($"n /m f{i}|", made);
+        for (int i = 0; i < 300; i++) File.Delete(P($"f{i}"));
+        string gone = "";
+        for (int i = 0; i < 100 && gone.Split('|').Count(l => l.StartsWith('d')) < 300; i++) gone += "|" + await w.After(TimeSpan.FromMilliseconds(100));
+        for (int i = 0; i < 300; i++) Assert.Contains($"d /m f{i}|", gone + "|");
+    }
+}

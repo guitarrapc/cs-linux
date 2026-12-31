@@ -203,7 +203,8 @@ public sealed class Volume
 /// for as long as the machine runs; the host's owner never changes, and another machine (one
 /// restored from a snapshot too) sees uid 1000 again. Where the host's file system keeps no
 /// creation times, every file shows uid 1000. A change made on the host shows in the guest
-/// within about a second; each write of the guest reaches the host before it returns.
+/// within about a second, and at once to a program that watches the file or its directory with
+/// inotify; each write of the guest reaches the host before it returns.
 /// </remarks>
 public sealed class Mount
 {

@@ -537,6 +537,7 @@ public sealed unsafe partial class Machine : IDisposable
         _kernel?.Interrupt();
         _smp?.Interrupt();
         _p9Listener?.Dispose();
+        foreach (var w in _shareWatches) w.Dispose();
         ClosePublished();
         _programListener?.Dispose();
         _gl?.Dispose();
