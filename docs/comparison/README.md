@@ -21,7 +21,7 @@ They are updated together with the code. The comparison of wasm2go and wasm2cs i
 | goccy/go-linux | ab9d964 (2026-12-29, release v0.4.1), linuxwasm2go v0.5.0 (the wasm64 SMP kernel, from unkernel's branch `x86-exp`) |
 | goccy/linux-wasm | 0fbefae (2026-12-12) |
 | mayuki/Rulidot | 4bce5e9 (2026-12-22, release v0.3.0) for [rulidot-cs-linux.md](rulidot-cs-linux.md), which is not kept up with newer versions; [speed.md](speed.md) names the version each measurement used |
-| nwtgck/kakuji | 4d07066 (`develop`, 2026-12-29, release v0.5.0 = 163218d) for [kakuji-cs-linux.md](kakuji-cs-linux.md); [speed.md](speed.md) names the version each measurement used |
+| nwtgck/kakuji | 9bf8efa (`develop`, 2026-12-30, after release v0.5.0 = 163218d) for [kakuji-cs-linux.md](kakuji-cs-linux.md); [speed.md](speed.md) names the version each measurement used |
 | cs-linux | this repository as it is (the kernel: the LinuxWasm2Cs package it references) |
 
 ## Symbols
