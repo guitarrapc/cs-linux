@@ -98,14 +98,14 @@ internal sealed class ShareWatch : IDisposable
     /// <summary>The files the guest has open and wrote to: their changes are its own until it closes them.</summary>
     private readonly HashSet<P9Server.Fid> _writing = [];
     private readonly Dictionary<string, (HostChange First, HostChange All)> _pending = new(StringComparer.Ordinal);
-    private bool _pumping, _stopped;
+    private bool _pumping, _dropped, _stopped;
 
     /// <param name="inOrder"><see cref="HostWatcher.InOrder"/>, or what a test has instead.</param>
     public ShareWatch(HostDirFs fs, Func<IReadOnlyList<Repeat>, Task> tell, bool? inOrder = null)
     {
         _fs = fs;
         _tell = tell;
-        _watcher = OperatingSystem.IsLinux() ? new InotifyWatcher(fs) { Changed = OnChanged } : new TreeWatcher(fs.Root) { Changed = OnChanged };
+        _watcher = OperatingSystem.IsLinux() ? new InotifyWatcher(fs) { Changed = OnChanged, Dropped = OnDropped } : new TreeWatcher(fs.Root) { Changed = OnChanged, Dropped = OnDropped };
         _inOrder = inOrder ?? _watcher.InOrder;
     }
 
@@ -194,7 +194,11 @@ internal sealed class ShareWatch : IDisposable
         {
             foreach (var (p, k) in _known)
             {
-                if (now - k.At > s_known.TotalMilliseconds) _known.Remove(p);
+                if (now - k.At <= s_known.TotalMilliseconds) continue;
+                _known.Remove(p);
+                // What the guest was told of it before is out of date.
+                if (k.Attr is not { } last) _seen.Remove(p);
+                else if (_seen.ContainsKey(p)) _seen[p] = last;
             }
             _sweepAt = Math.Max(KnownKept, _known.Count * 2);
         }
@@ -223,6 +227,18 @@ internal sealed class ShareWatch : IDisposable
         _ = Task.Run(PumpAsync);
     }
 
+    private void OnDropped()
+    {
+        lock (_lock)
+        {
+            if (_stopped) return;
+            _dropped = true;
+            if (_pumping) return;
+            _pumping = true;
+        }
+        _ = Task.Run(PumpAsync);
+    }
+
     [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(CoreTaskBuilder))]
     private async Task PumpAsync()
     {
@@ -230,19 +246,22 @@ internal sealed class ShareWatch : IDisposable
         {
             await Task.Delay(s_gather).ConfigureAwait(false);
             KeyValuePair<string, (HostChange First, HostChange All)>[] batch;
+            bool dropped;
             lock (_lock)
             {
-                if (_stopped || _pending.Count == 0)
+                if (_stopped || (_pending.Count == 0 && !_dropped))
                 {
                     _pumping = false;
                     return;
                 }
                 batch = [.. _pending];
                 _pending.Clear();
+                dropped = _dropped;
+                _dropped = false;
             }
             try
             {
-                var changes = Find(batch);
+                var changes = Find([.. batch, .. Untold(batch, dropped)]);
                 if (changes.Count > 0) await _tell(changes).ConfigureAwait(false);
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
@@ -250,6 +269,51 @@ internal sealed class ShareWatch : IDisposable
                 // The machine stops, or its guest's end of this is gone: these changes are not told.
             }
         }
+    }
+
+    /// <summary>
+    /// What changed of the files the guest knows without the host telling it: anywhere if it dropped changes, else
+    /// beside a name that came or went on macOS, which now and then tells only one of the names of a move.
+    /// <see cref="Find"/> looks again, so a change of the guest's own that comes between does no harm.
+    /// </summary>
+    internal List<KeyValuePair<string, (HostChange First, HostChange All)>> Untold(IReadOnlyCollection<KeyValuePair<string, (HostChange First, HostChange All)>> batch, bool dropped)
+    {
+        var untold = new List<KeyValuePair<string, (HostChange First, HostChange All)>>();
+        if (_inOrder && !dropped) return untold;
+        var directories = batch.Where(b => (b.Value.All & (HostChange.Appeared | HostChange.Vanished)) != 0).Select(b => P9Server.Parent(b.Key)).ToHashSet(StringComparer.Ordinal);
+        if (directories.Count == 0 && !dropped) return untold;
+        var told = batch.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        var names = new List<(string Path, P9Attr? Before)>();
+        lock (_lock)
+        {
+            bool IsAsked(string path) => path != "/" && (dropped || directories.Contains(P9Server.Parent(path))) && !told.Contains(path);
+            foreach (var (path, k) in _known)
+            {
+                if (IsAsked(path)) names.Add((path, k.Attr));
+            }
+            foreach (var (path, seen) in _seen)
+            {
+                if (IsAsked(path) && !_known.ContainsKey(path)) names.Add((path, seen));
+            }
+        }
+        foreach (var (path, before) in names)
+        {
+            var change = HostChange.None;
+            P9Attr? now = StatOrNull(path);
+            if (before is not { } b)
+            {
+                if (now is not null) change = HostChange.Appeared;
+            }
+            else if (now is not { } n) change = HostChange.Vanished;
+            else if (SameFile(b, n) == false) change = HostChange.Appeared;
+            else if (b.MTime != default) // a name of a listing says no more than which file it is
+            {
+                if (b.Type == P9FileType.File && (b.Size != n.Size || b.MTime != n.MTime)) change |= HostChange.Content;
+                if (b.Mode != n.Mode) change |= HostChange.Attributes;
+            }
+            if (change != HostChange.None) untold.Add(new(path, (change, change)));
+        }
+        return untold;
     }
 
     /// <summary>What the host changed, of what it told: in the order to repeat it.</summary>

@@ -27,6 +27,9 @@ internal abstract class HostWatcher : IDisposable
     /// <summary>Tells of a change of a name in a directory; called on a thread of the watcher's.</summary>
     public required Action<string, string, HostChange> Changed { get; init; }
 
+    /// <summary>Tells that the host dropped changes: there were too many at once.</summary>
+    public required Action Dropped { get; init; }
+
     /// <summary>
     /// Whether changes are told in the order they came, each for itself. macOS gives one set of flags for all that
     /// happened to a file of late: a file made a while ago is told as made with each change, and as changed first.
@@ -53,7 +56,7 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
     internal int Capacity { get; init; } = DefaultCapacity;
 
     private const uint IN_MODIFY = 0x2, IN_ATTRIB = 0x4, IN_MOVED_FROM = 0x40, IN_MOVED_TO = 0x80, IN_CREATE = 0x100, IN_DELETE = 0x200,
-        IN_IGNORED = 0x8000, IN_ONLYDIR = 0x1000000, IN_EXCL_UNLINK = 0x4000000, IN_ISDIR = 0x40000000;
+        IN_Q_OVERFLOW = 0x4000, IN_IGNORED = 0x8000, IN_ONLYDIR = 0x1000000, IN_EXCL_UNLINK = 0x4000000, IN_ISDIR = 0x40000000;
     private const int IN_CLOEXEC = 0x80000, ENOSPC = 28;
 
     private sealed class Watched(int wd, string path)
@@ -204,6 +207,11 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
                 int len = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(at + 12));
                 var raw = buf.AsSpan(at + 16, len);
                 at += 16 + len;
+                if ((mask & IN_Q_OVERFLOW) != 0)
+                {
+                    Dropped();
+                    continue;
+                }
                 string dir;
                 lock (_lock)
                 {
@@ -282,6 +290,7 @@ internal sealed class TreeWatcher : HostWatcher
                     Tell(e.OldName, HostChange.Vanished);
                     Tell(e.Name, HostChange.Appeared);
                 };
+                _watcher.Error += (_, _) => Dropped();
                 _watcher.EnableRaisingEvents = true;
             }
             catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or PlatformNotSupportedException)

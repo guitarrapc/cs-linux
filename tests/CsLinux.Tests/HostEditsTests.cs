@@ -324,4 +324,42 @@ public sealed class HostEditsTests : IDisposable
         Assert.Equal("u /f", Found("f", HostChange.Vanished));
         Assert.Equal("", Found("came-and-went", HostChange.Vanished));
     }
+
+    /// <summary>macOS may tell one name of a move only, and any host drops changes when there are too many.</summary>
+    [Fact]
+    public void ChangesNotToldAreFoundByWhatIsThere()
+    {
+        var fs = new HostDirFs(_root);
+        string Found(ShareWatch share, bool dropped, params (string Path, HostChange Change)[] told)
+        {
+            var batch = told.Select(t => KeyValuePair.Create(t.Path, (t.Change, t.Change))).ToList();
+            return string.Join('|', share.Find([.. batch, .. share.Untold(batch, dropped)]).Select(r => $"{(char)r.Kind} {r.Path}").Order());
+        }
+
+        Directory.CreateDirectory(P("d"));
+        foreach (var n in (string[])["save", "same", "listed", "d/f"]) File.WriteAllText(P(n), "1");
+        using var mac = new ShareWatch(fs, _ => Task.CompletedTask, inOrder: false);
+        using var other = new ShareWatch(fs, _ => Task.CompletedTask, inOrder: true);
+        foreach (var share in (ShareWatch[])[mac, other])
+        {
+            share.Listed("/", fs.ReadDir("/"));
+            foreach (var n in (string[])["/", "/save", "/same", "/d", "/d/f"]) share.Seen(n, fs.Stat(n));
+        }
+        // An editor's save, told by the name it leaves.
+        File.WriteAllText(P(".tmp"), "22");
+        File.Move(P(".tmp"), P("save"), overwrite: true);
+        File.Delete(P("d/f"));
+        Assert.Equal("u /.tmp|v /save", Found(mac, false, ("/.tmp", HostChange.Vanished)));
+        Assert.Equal("w /same", Found(mac, false, ("/same", HostChange.Content)));
+        // Where each change is told, nothing else is looked for, until some are dropped.
+        Assert.Equal("u /.tmp", Found(other, false, ("/.tmp", HostChange.Vanished)));
+        File.AppendAllText(P("same"), "2");
+        File.Delete(P("listed"));
+        Assert.Equal("u /d/f|u /listed|v /save|w /same", Found(other, true));
+        Assert.Equal("", Found(other, true));
+        // The guest's own changes are known.
+        File.WriteAllText(P("own"), "1");
+        other.Own("/own", fs.Stat("/own"));
+        Assert.Equal("", Found(other, true));
+    }
 }
