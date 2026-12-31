@@ -3,6 +3,18 @@ namespace CsLinux.Cli;
 /// <summary>The values of cslinux's options, parsed (the tests call these as go-linux's call its parsers).</summary>
 internal static class CliArgs
 {
+    /// <summary>
+    /// <c>--cpus</c>: a whole number is that many guest CPUs; one with a fraction the processor time the
+    /// machine may use, on as many CPUs as that takes (as docker's).
+    /// </summary>
+    internal static (int Cpus, double? Limit) Cpus(string s)
+    {
+        double n = double.Parse(s, System.Globalization.NumberStyles.AllowDecimalPoint | System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture);
+        if (!(Math.Abs(n) <= int.MaxValue)) throw new FormatException($"--cpus {s}: want a number of CPUs");
+        int cpus = (int)Math.Ceiling(n);
+        return (cpus, n == cpus ? null : n);
+    }
+
     /// <summary>Parses <c>host[:port]</c> or <c>*</c>; an IPv6 address or prefix goes in brackets with a port.</summary>
     internal static CsLinux.NetworkRule ParseRule(string option, string spec, bool allowPrivate)
     {
@@ -40,13 +52,6 @@ internal static class CliArgs
             // Sound, the GPU and the rest need a display too.
             _ => "--display does not work with it",
         };
-
-    /// <summary>Why a machine of this configuration would not run the guest's code on the host's processor (<see cref="CsLinux.MachineConfig.DirectExecution"/>), or null.</summary>
-    internal static string? NoDirect(CsLinux.MachineConfig config)
-        => config.Hypervisor ? "--hypervisor runs the guest's code"
-            : CsLinux.Machine.IsDeterministic(config) ? "--deterministic does not work with it"
-            : CsLinux.HostFeatures.Check(CsLinux.HostFeatureKind.DirectExecution) is { IsAvailable: false } f ? f.Reason
-            : null;
 
     /// <summary>An HTTP proxy's URL: http://[user:password@]host[:port].</summary>
     internal static Uri ParseProxy(string spec)

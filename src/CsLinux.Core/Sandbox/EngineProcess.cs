@@ -316,12 +316,14 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             w.Write(typeof(EngineProcess).Assembly.ManifestModule.ModuleVersionId.ToByteArray());
             w.Write(memoryBytes);
             w.Write(cpus);
+            w.Write(c.CpuLimit ?? 0);
             w.Write(c.Cmdline is not null);
             w.Write(c.Cmdline ?? "");
             w.Write(c.RandomizeAddresses);
             w.Write(c.FreePageReporting);
             w.Write((int)c.Jit);
             w.Write(c.JitWarmup);
+            w.Write(c.JitCodeBytes);
             w.Write(network);
             w.Write(c.Console is not null);
             w.Write(c.Initrd?.Length ?? -1);
@@ -509,8 +511,14 @@ internal sealed unsafe partial class EngineProcess : IDisposable
                 break;
             }
             case EngineWire.Ready:
+            {
+                using var r = EngineWire.Reader(body);
+                bool direct = r.ReadBoolean();
+                string lack = Clean(EngineWire.ReadText(r));
+                _machine.EngineSaidDirect(direct, lack.Length == 0 ? null : lack);
                 _ready.TrySetResult();
                 break;
+            }
             case EngineWire.Failed:
             {
                 using var r = EngineWire.Reader(body);

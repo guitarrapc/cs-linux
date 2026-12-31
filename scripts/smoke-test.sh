@@ -24,22 +24,42 @@ for f in region-jit pull network share-symlinks display; do
   case "$out" in *"$f"*) ;; *) fail "info says nothing of the $f" ;; esac
 done
 
-# Where the guest's code can run on this computer's own processor it does, unless told otherwise
-# (CSLINUX_DIRECT_TRACE=1 has such a machine say what it did).
-direct() { CSLINUX_DIRECT_TRACE=1 "$bin" --timeout 120 "$@" -- true 2>&1 | grep -c "^direct: " || true; }
+# The guest's code runs on this computer's own processor only when asked (--direct), and then
+# where it can ("direct available" above); elsewhere the run says why and goes on as without.
+# CSLINUX_DIRECT_TRACE=1 has a machine that runs so say what it did: "direct: [cpu N ]runs <count> ...".
+info=$out
+loop='i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo $i'
+# direct_run <want: runs|none|why> <options...>: the program's result, and what the trace says.
+direct_run() {
+  local want=$1 err=/tmp/smoke-direct.$$ got code; shift
+  set +e
+  got=$(CSLINUX_DIRECT_TRACE=1 "$bin" --timeout 300 "$@" -c "$loop" 2>$err)
+  code=$?
+  set -e
+  [ $code = 0 ] && [ "$got" = 300000 ] || fail "direct ($*): exit code $code, got '$got': $(head -c 300 $err)"
+  case $want in
+    runs) grep -qE "^direct: (cpu [0-9]+ )?runs [1-9]" $err || fail "direct ($*): no code ran on the host's processor: $(head -c 300 $err)" ;;
+    none) ! grep -q "direct" $err || fail "direct ($*): not asked for, yet: $(grep -m1 direct $err | head -c 300)" ;;
+    why) ! grep -q "^direct: " $err || fail "direct ($*): ran where it cannot"
+         grep -q "^cslinux: direct execution: .*; the guest's code runs as without it" $err || fail "direct ($*): did not say why not: $(head -c 300 $err)" ;;
+  esac
+  rm -f $err
+}
 if [ -z "${CSLINUX_DIRECT:-}" ]; then
-  if printf '%s\n' "$out" | grep -qE "^direct +available"; then
-    [ "$(direct)" != 0 ] || fail "direct: the guest's code did not run on the host's processor by default"
-    [ "$(direct --cpus 2)" != 0 ] || fail "direct: not by default with --cpus 2"
+  direct_run none
+  direct_run none --cpus 2
+  CSLINUX_DIRECT=1 direct_run none --direct=none
+  direct_run why --direct --deterministic
+  if printf '%s\n' "$info" | grep -qE "^direct +available"; then
+    direct_run runs --direct
+    direct_run runs --direct --cpus 2
+    direct_run runs --direct --jit=none
+    if printf '%s\n' "$info" | grep -qE "^sandbox +available"; then direct_run runs --direct --sandbox; fi
   else
-    [ "$(direct)" = 0 ] || fail "direct: ran where info says it cannot"
-    [ "$(direct --direct)" = 0 ] || fail "direct: --direct ran where info says it cannot"
-    "$bin" --timeout 120 --direct -- true 2>&1 | grep -q -- "--direct: " || fail "direct: --direct did not say why it cannot"
-    [ -z "$("$bin" --timeout 120 -- true 2>&1)" ] || fail "direct: a run without the option said something"
+    direct_run why --direct
+    direct_run why --direct --cpus 2
+    if printf '%s\n' "$info" | grep -qE "^sandbox +available"; then direct_run why --direct --sandbox; fi
   fi
-  for o in --direct=none --jit=none --deterministic; do
-    [ "$(direct $o)" = 0 ] || fail "direct: ran with $o"
-  done
 fi
 
 set +e

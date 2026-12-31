@@ -3,12 +3,12 @@
     {
       "repository": "goccy/go-linux",
       "branch": "main",
-      "commit": "cc773b77b229061c84f7f67659b3261e5a1771c9"
+      "commit": "ab9d964d499db5b80bd94c258f3cd13611910639"
     },
     {
       "repository": "nwtgck/kakuji",
       "branch": "develop",
-      "commit": "6dc4b85e3e754a1ddeff23e831065162c714f736",
+      "commit": "4d07066f669baa602aa0ab8a34083edba0ffca42",
       "kind": "competitor",
       "doc": "docs/comparison/kakuji-cs-linux.md",
       "speed": "docs/comparison/speed.md"
@@ -16,13 +16,13 @@
     {
       "repository": "pithings/unkernel",
       "branch": "main",
-      "commit": "5c62e135ccf8a176fc003bb63af22331f11aef23",
+      "commit": "3aa13b15fb25da369d3ce861cd1b6f6ae491624d",
       "kind": "kernel"
     }
   ],
   "reviewed": {
-    "commit": "9ebf595b643ab6e5b180b77943b1ed0c2d334488",
-    "date": "2026-12-24",
+    "commit": "2af3cadc7a26f863c597a2e927ac710e96106cf7",
+    "date": "2026-12-31",
     "note": "this repository's main, up to which merged pull requests were checked against these documents"
   }
 }

@@ -105,9 +105,14 @@ internal sealed partial class NativeEmitter
         int size = (int)(w >> 22 & 3), es = 1 << size;
         int rd = (int)(w & 31), rn = (int)(w >> 5 & 31), rm = (int)(w >> 16 & 31);
         if ((w & 0xffa0fc00) == 0x7ea0d400) return ScalarFp(w, rd, rn, rm);
-        if ((w & 0xff208c00) == 0x5e000000 || (w & 0xfffffc00) == 0x5e282800) return Sha256(w, rd, rn, rm);
+        if ((w & 0xffff0c00) == 0x4e280800) return Aes(w >> 12 & 15, rd, rn);
+        if (i.Hop == Hop.Crc) return Crc(w, rd, rn, rm);
+        if (i.Hop is Hop.Sha3 or Hop.Sha2) return Sha1(w, rd, rn, rm) || Sha256(w, rd, rn, rm);
+        if (i.Hop == Hop.Sha512) return Sha512(w, rd, rn, rm);
         if ((w & 0x7f800000) == 0x1e000000)
             return FpCompareConvert(w, rd, rn, rm) || (w & 0x80000000) == 0 && (ScalarFp(w, rd, rn, rm) || ScalarFpMore(w, rd, rn, rm));
+        if ((w & 0x7f000000) == 0x1f000000) return MulAddFp(w, rd, rn, rm);
+        if ((w & 0x9f800400) == 0x0f800000 || (w & 0xdf800400) == 0x5f800000 && !u) { if (FpByElement(w, u, q, rd, rn)) return true; }
         if ((w & 0x9f200c00) == 0x0e200000) return ThreeDiff(w >> 12 & 15, u, q, size, rd, rn, rm);
         if ((w & 0x9f200400) == 0x0e200400)
         {
@@ -395,6 +400,7 @@ internal sealed partial class NativeEmitter
     private bool ThreeDiff(uint op, bool u, bool q, int size, int rd, int rn, int rm)
     {
         if (op == 0x0e && size == 0 && !u) return PolyMulBytes(q, rd, rn, rm);
+        if (op == 0x0e && size == 3 && !u) return PolyMulQuad(q, rd, rn, rm);
         if (op is 0x08 or 0x0a or 0x0c && size <= 1) return MulLong(op, u, q, size, rd, rn, rm);
         if (op > 3 || size == 3) return false;
         int es = 1 << size;
@@ -1054,13 +1060,17 @@ internal sealed partial class NativeEmitter
             a.MovImm(R.Rdx, 0x8000000000000000);
             a.Alu(X64.Cmp, R.R11, R.Rdx);
             a.J(CC.E, slow);
-            a.SseWide(0xf2, (int)R.Rax, X0, true, 0x2c);
+            // The truncated value converted, and the operand to 32 bits for its flags alone: invalid
+            // past an int32, else inexact if it is not an integer, as here.
+            P(X2, X2, 0xef);
+            a.Sse(0x66, X2, X0, 0x3a, 0x0b); // roundsd, toward zero
+            a.Byte(11);
+            a.SseWide(0xf2, (int)R.R11, X0, false, 0x2c);
+            a.SseWide(0xf2, (int)R.Rax, X2, true, 0x2c);
             a.Alu(X64.Cmp, R.Rax, R.Rdx);
             a.J(CC.E, slow);
-            // Exact: converted back, the same double (no NaN gets here); and within int32.
-            P(X1, X1, 0xef);
-            a.SseWide(0xf2, X1, (int)R.Rax, true, 0x2a);
-            a.SseWide(0x66, X1, X0, false, 0x2e);
+            // Exact: truncated, the same double (no NaN gets here); and within int32.
+            a.SseWide(0x66, X2, X0, false, 0x2e);
             a.Set(CC.E, R.Rdx);
             a.Movsxd(R.R11, R.Rax);
             a.Alu(X64.Cmp, R.R11, R.Rax);

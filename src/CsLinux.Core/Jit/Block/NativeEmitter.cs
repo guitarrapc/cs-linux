@@ -136,6 +136,9 @@ internal sealed partial class NativeEmitter
     /// <summary>What the block being emitted took from the budget at its start (<see cref="BudgetCharges"/>): 0, none, and none to give back.</summary>
     private int _charge;
 
+    /// <summary>What a way from the block's start runs at most before it leaves the region or comes to a block that charges: charged already as it starts.</summary>
+    private int _onward;
+
     private NativeEmitter(NativeCode code, long jump, (ulong Pc, Insn[] Code)[] blocks)
     {
         _code = code;
@@ -515,7 +518,8 @@ internal sealed partial class NativeEmitter
         Span<bool> check = _blocks.Length <= 256 ? stackalloc bool[_blocks.Length] : new bool[_blocks.Length];
         BudgetChecks(_blocks, _returns, check);
         Span<int> charges = _blocks.Length <= 256 ? stackalloc int[_blocks.Length] : new int[_blocks.Length];
-        BudgetCharges(_blocks, check, charges);
+        Span<int> onward = _blocks.Length <= 256 ? stackalloc int[_blocks.Length] : new int[_blocks.Length];
+        BudgetCharges(_blocks, check, charges, onward);
         for (_bi = 0; _bi < _blocks.Length; _bi++)
         {
             (_pc0, _insns) = _blocks[_bi];
@@ -543,7 +547,7 @@ internal sealed partial class NativeEmitter
             }
             int nob = a.NewLabel();
             ulong pc0 = _pc0;
-            _charge = charges[_bi];
+            (_charge, _onward) = (charges[_bi], onward[_bi]);
             if (_charge > 0) a.AluImm(X64.Sub, S(L.Budget), _charge);
             if (check[_bi])
             {
@@ -624,7 +628,7 @@ internal sealed partial class NativeEmitter
     /// (CSLINUX_BBJIT_VERIFY) and CSLINUX_BBJIT_BUDGET=all check and charge every block's own
     /// instructions.
     /// </summary>
-    internal static void BudgetCharges((ulong Pc, Insn[] Code)[] blocks, ReadOnlySpan<bool> check, Span<int> charges)
+    internal static void BudgetCharges((ulong Pc, Insn[] Code)[] blocks, ReadOnlySpan<bool> check, Span<int> charges, Span<int> onward)
     {
         for (int b = blocks.Length - 1; b >= 0; b--)
         {
@@ -639,6 +643,7 @@ internal sealed partial class NativeEmitter
             // Here charges holds, for a block that does not look, what a way from its start runs.
             charges[b] = code.Length + most;
         }
+        charges.CopyTo(onward);
         for (int b = 0; b < blocks.Length; b++)
             if (!check[b]) charges[b] = 0;
     }
@@ -1892,6 +1897,14 @@ internal sealed partial class NativeEmitter
                         a.Load(R.Rax, S(L.VRegs));
                         a.Load(R.Rax, new Mem(R.Rax, -20), 4);
                         break;
+                    case 5:
+                        // CNTVCT_EL0: the counter word - the budget - what is charged from here on (the
+                        // host flags stay: they may hold the guest's).
+                        a.Load(R.Rcx, S(L.Budget));
+                        a.Not(R.Rcx);
+                        a.Load(R.Rax, S(L.Counter));
+                        a.Lea(R.Rax, new Mem(R.Rax, 1 - (_onward - _k), R.Rcx));
+                        break;
                     default:
                         a.MovImm(R.Rax, i.Const);
                         break;
@@ -2617,6 +2630,15 @@ internal sealed partial class NativeEmitter
         // rax = the old value, rcx = the new one; again until no other thread changed it between.
         a.Load(R.Rax, m, bytes);
         var src = In(R.R11, i.Rs);
+        bool signed = i.Mode2 is 4 or 5;
+        if (bytes < 4 && i.Mode2 is >= 4 and <= 7)
+        {
+            // Compared as 32 bits: the operand's low bytes extended (and, in the loop, the old value's).
+            if (bytes == 1) { if (signed) a.Movsx8(R.R11, src, false); else a.Movzx8(R.R11, src); }
+            else if (signed) a.Movsx16(R.R11, src, false);
+            else a.Movzx16(R.R11, src);
+            src = R.R11;
+        }
         int again = a.NewLabel();
         a.Bind(again);
         switch (i.Mode2)
@@ -2637,6 +2659,16 @@ internal sealed partial class NativeEmitter
             case 3:
                 a.Mov(R.Rcx, src);
                 a.Alu(X64.Or, R.Rcx, R.Rax);
+                break;
+            case >= 4 and <= 7:
+                // LDSMAX, LDSMIN, LDUMAX, LDUMIN: the operand where it is the greater (the less).
+                if (signed && bytes == 1) a.Movsx8(R.Rcx, R.Rax, false);
+                else if (signed && bytes == 2) a.Movsx16(R.Rcx, R.Rax, false);
+                else if (bytes == 1) a.Movzx8(R.Rcx, R.Rax);
+                else if (bytes == 2) a.Movzx16(R.Rcx, R.Rax);
+                else a.Mov(R.Rcx, R.Rax);
+                a.Alu(X64.Cmp, R.Rcx, src, bytes == 8);
+                a.Cmov(i.Mode2 switch { 4 => CC.L, 5 => CC.G, 6 => CC.B, _ => CC.A }, R.Rcx, src);
                 break;
             default:
                 a.Mov(R.Rcx, src);

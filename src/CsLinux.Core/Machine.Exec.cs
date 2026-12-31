@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace CsLinux;
 
 // Running programs in the guest: AF_VSOCK connections and the guest's session service.
@@ -8,6 +10,7 @@ public sealed partial class Machine
     public async Task<VsockConnection> DialVsockAsync(uint port, CancellationToken cancellationToken = default)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _done.Token);
+        long start = Stopwatch.GetTimestamp();
         while (true)
         {
             try
@@ -26,9 +29,17 @@ public sealed partial class Machine
             {
                 throw Stopped();
             }
-            await Task.Delay(2, linked.Token).ConfigureAwait(false);
+            await Task.Delay(RedialAfter(Stopwatch.GetElapsedTime(start)), linked.Token).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// How long to wait before the guest is dialed again that has refused for
+    /// <paramref name="waited"/>. The guest's kernel answers each dial, so the waits grow with that
+    /// time: a guest with little processor time would else use it for the answers instead of coming up.
+    /// </summary>
+    internal static TimeSpan RedialAfter(TimeSpan waited) =>
+        TimeSpan.FromMilliseconds(Math.Max(2, Math.Floor(waited.TotalMilliseconds / 100)));
 
     /// <summary>Takes the guest's connections to a host vsock port; accept runs on the thread pool.</summary>
     public IDisposable ListenVsock(uint port, Action<VsockConnection> accept) => _vsock.Listen(port, accept);

@@ -24,9 +24,7 @@ instruction the JIT does not take), and that JIT works on x64 hosts
 too, where go-linux's JITs are for arm64 hosts only. A machine can have
 up to 16 CPUs (go-linux: one), and on arm64 hosts `--hypervisor`
 runs the guest's programs unchanged in a Hypervisor.framework (macOS) or
-KVM (Linux) virtual machine (opt-in). On arm64 Linux hosts (6.12 or
-later) the `cslinux` command runs them on the host's own processor without
-KVM (`--direct`, [docs/speed.md](docs/speed.md)). `cslinux --jit=none` on one CPU runs
+KVM (Linux) virtual machine (opt-in). `cslinux --jit=none` on one CPU runs
 an interpreter of its own (about twice kwemu's speed; `CSLINUX_INTERP=kwemu` for kwemu's).
 The library's default, like go-linux's, is kwemu with no JIT.
 
@@ -178,6 +176,7 @@ in the assembly the way go-linux embeds it with `//go:embed`.
 | `-v NAME:PATH` | `MachineConfig.Volumes` (`Volume.Named(name, guestPath)`, or `new Volume(file, guestPath)`) |
 | `--network`, `--name`, `--network-alias` | `MachineNetwork`, `NetworkConfig.Name`, `NetworkConfig.Aliases` |
 | `--memory` | `MachineConfig.MemoryBytes` |
+| `--cpus` | `MachineConfig.Cpus`, and `MachineConfig.CpuLimit` for a fraction |
 | `--init` | always: a small init is the first process |
 | `-t` | `GuestCommand.Terminal`, `GuestProcess.Resize` |
 | `docker cp` | `vm.CopyToAsync`, `vm.CopyFromAsync` (tar archives), or `WriteFileAsync`/`ReadFileAsync` |
@@ -497,7 +496,7 @@ nuget.org as the package `LinuxWasm2Cs`.
 ```sh
 git clone https://github.com/guitarrapc/cs-linux
 cd cs-linux
-dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~44 MB)
+dotnet publish src/CsLinux.Cli -c Release -r linux-x64 -o out   # one native binary (NativeAOT, ~57 MB)
 out/cslinux
 # ReadyToRun on the .NET runtime instead (the Region JIT needs it):
 #   dotnet publish src/CsLinux.Cli -c Release -r linux-x64 --self-contained false -p:PublishAot=false -o out

@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace CsLinux.Net;
 
 // What the tests (tests/CsLinux.Tests/NetStack*Tests.cs) look at inside the stack, as go-linux's
@@ -34,6 +36,23 @@ internal sealed partial class NetStack
         {
             lock (_mu) return _udpSweep != null;
         }
+    }
+
+    /// <summary>
+    /// Every DHCP reply has the UDP checksum 0, as one transaction ID in 65536 makes it: the reply's
+    /// flags, which the client does not read, are what the checksum is without them.
+    /// </summary>
+    internal bool ZeroDhcpSums { get; init; }
+
+    private static void ZeroSum(byte[] reply)
+    {
+        var p = new byte[8 + reply.Length];
+        BinaryPrimitives.WriteUInt16BigEndian(p, 67);
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(2), 68);
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(4), (ushort)p.Length);
+        reply.CopyTo(p, 8);
+        p.AsSpan(8 + 10, 2).Clear();
+        BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(10), TransportSum(p, GatewayIP, Broadcast, ProtoUdp));
     }
 
     internal bool HasFlow(ushort guestPort, uint ip, ushort port)

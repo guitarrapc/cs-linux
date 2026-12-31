@@ -477,6 +477,19 @@ internal sealed class X64
         Byte(imm);
     }
 
+    /// <summary>
+    /// The FMA3 form op (0xb8-0xbf: x = ±(y * z) ± x) of packed (even) or the low (odd) singles, or
+    /// doubles if dbl: VEX.128.66.0F38.W0/W1 op /r.
+    /// </summary>
+    public void Fma(int op, int x, int y, int z, bool dbl)
+    {
+        Byte(0xc4);
+        Byte((x >= 8 ? 0 : 0x80) | 0x40 | (z >= 8 ? 0 : 0x20) | 0x02);
+        Byte((dbl ? 0x80 : 0) | (~y & 15) << 3 | 0x01);
+        Byte(op);
+        ModRR(x, z);
+    }
+
     public void Shift(int op, R r, int imm, bool w = true)
     {
         RexRR(w, 0, (int)r);
@@ -532,6 +545,10 @@ internal sealed class X64
         Byte(0xae);
         Byte(0xf0);
     }
+
+    /// <summary>ldmxcsr / stmxcsr m32.</summary>
+    public void Ldmxcsr(Mem m) => RM(false, 0xae, 2, m, twoByte: true);
+    public void Stmxcsr(Mem m) => RM(false, 0xae, 3, m, twoByte: true);
 
     public void Cmov(CC cc, R dst, R src, bool w = true) => RR(w, 0x40 + (int)cc, dst, src, twoByte: true);
 

@@ -89,15 +89,6 @@ public class CliArgsTests
     }
 
     [Fact]
-    public void TheGuestsCodeRunsOnTheHostsProcessorOnlyWhereItCan()
-    {
-        Assert.Contains("--hypervisor", CliArgs.NoDirect(new MachineConfig { Hypervisor = true }));
-        Assert.Contains("--deterministic", CliArgs.NoDirect(new MachineConfig { Deterministic = true }));
-        var feature = HostFeatures.Check(HostFeatureKind.DirectExecution);
-        Assert.Equal(feature.IsAvailable ? null : feature.Reason, CliArgs.NoDirect(new MachineConfig()));
-    }
-
-    [Fact]
     public void HintForAShellWithoutNetwork()
     {
         // `cslinux --image debian -t` runs the image's bash: apt there needs --allow, as at the console.
@@ -109,6 +100,17 @@ public class CliArgsTests
         // A program or a shell given a command or a script says nothing.
         foreach (var program in new[] { ["sh", "-c", "ls"], ["bash", "-lc", "ls"], ["bash", "run.sh"], ["nginx", "-g", "daemon off;"], new[] { "python3" } })
             Assert.Null(CliArgs.Hint(false, false, program));
+    }
+
+    /// <summary>A whole number is that many guest CPUs; a fraction limits their processor time too, on as many as it takes.</summary>
+    [Fact]
+    public void ParseCpus()
+    {
+        Assert.Equal((2, null), CliArgs.Cpus("2"));
+        Assert.Equal((2, null), CliArgs.Cpus("2.0"));
+        Assert.Equal((2, 1.5), CliArgs.Cpus("1.5"));
+        Assert.Equal((1, 0.5), CliArgs.Cpus(".5"));
+        foreach (string s in new[] { "", "two", "1,5", "1e400", "NaN" }) Assert.Throws<FormatException>(() => CliArgs.Cpus(s));
     }
 
     [Fact]

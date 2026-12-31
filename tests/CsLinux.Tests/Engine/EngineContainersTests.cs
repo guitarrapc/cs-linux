@@ -37,6 +37,31 @@ public class EngineContainersTests
         Assert.Equal("128 MiB or less\n", (await d.Logs(small)).Stdout);
     }
 
+    /// <summary>
+    /// A container has as many processors as the processor time it asks for takes, and one when it asks
+    /// for none; one that asks for more than a machine can have, or less than it can run on, is refused.
+    /// </summary>
+    [Fact]
+    public async Task ContainerHasTheProcessorsItAsksFor()
+    {
+        using var d = new TestDaemon();
+        foreach (var (name, nano, processors) in new[] { ("none", 0L, "1\n"), ("two", 2_000_000_000, "2\n"), ("one-and-a-half", 1_500_000_000, "2\n"), ("half", 500_000_000, "1\n") })
+        {
+            string id = await d.Create(name, new JsonObject
+            {
+                // The other CPUs come up once the machine first idles.
+                ["Cmd"] = Json.Array("i=0; while [ $(busybox nproc) != " + processors.Trim() + " ] && [ $i -lt 100 ]; do busybox sleep 0.1; i=$((i+1)); done; busybox nproc"),
+                ["HostConfig"] = new JsonObject { ["NanoCpus"] = nano },
+            });
+            Assert.Equal(nano, (await d.Ask("GET", $"/containers/{id}/json"))["HostConfig"]!["NanoCpus"]!.GetValue<long>());
+            await d.Start(id);
+            Assert.Equal(0, await d.Wait(id));
+            Assert.Equal(processors, (await d.Logs(id)).Stdout);
+        }
+        foreach (var (nano, status) in new[] { (-1L, HttpStatusCode.BadRequest), (9_999_999, HttpStatusCode.BadRequest), (10_000_000, HttpStatusCode.Created), (16_000_000_000, HttpStatusCode.Created), (16_000_000_001, HttpStatusCode.BadRequest) })
+            Assert.Equal(status, (await d.Do("POST", "/containers/create", new JsonObject { ["Image"] = d.Image, ["HostConfig"] = new JsonObject { ["NanoCpus"] = nano } })).Status);
+    }
+
     /// <summary>A start that cannot be done is refused with the reason, and leaves the container created, to be removed.</summary>
     [Fact]
     public async Task StartRefusesWhatCannotRun()

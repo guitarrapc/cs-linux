@@ -53,9 +53,9 @@ internal enum Hop : byte
 /// executor of its own, written from the Arm ARM pseudocode. <see cref="Classify"/> takes the
 /// encodings it runs exactly (others stay with kwemu); <see cref="Exec"/> returns 1 where the
 /// instruction is left to kwemu after all (FPCR other than the default, half precision, ...).
-/// FPSR's cumulative exception flags are not kept (QC is).
+/// FPSR's QC and cumulative exception flags are kept (SimdFp.Flags.cs).
 /// </summary>
-internal static unsafe class SimdFp
+internal static unsafe partial class SimdFp
 {
     /// <summary>Flags of <see cref="Insn.HFlags"/>: reads NZCV, writes NZCV.</summary>
     public const int ReadsFlags = 1, WritesFlags = 2;
@@ -460,7 +460,7 @@ internal static unsafe class SimdFp
     private const int FAdd = 0, FSub = 1, FMul = 2, FDiv = 3, FMax = 4, FMin = 5, FMaxNm = 6, FMinNm = 7, FMulX = 8, FAbd = 9, FNMul = 10;
 
     /// <summary>A two-operand floating-point operation on es-byte values.</summary>
-    private static ulong Bin(int op, ulong a, ulong b, int es)
+    private static ulong Bin(Ctx* c, int op, ulong a, ulong b, int es)
     {
         if (op is FMaxNm or FMinNm)
         {
@@ -471,6 +471,7 @@ internal static unsafe class SimdFp
         }
         if (IsNaN(a, es) || IsNaN(b, es))
         {
+            if (IsSNaN(a, es) || IsSNaN(b, es)) Raise(c, Ioc);
             ulong n = NaNs(a, b, es);
             return op switch
             {
@@ -482,16 +483,33 @@ internal static unsafe class SimdFp
         double x = Dbl(a, es), y = Dbl(b, es);
         switch (op)
         {
-            case FAdd: return Arith(es == 8 ? x + y : (float)x + (float)y, es);
-            case FSub: return Arith(es == 8 ? x - y : (float)x - (float)y, es);
-            case FMul: return Arith(es == 8 ? x * y : (float)x * (float)y, es);
-            case FNMul: return Arith(es == 8 ? x * y : (float)x * (float)y, es) ^ SignBit(es);
+            case FAdd:
+            case FSub:
+            case FAbd:
+            {
+                if (op != FAdd) y = -y;
+                double r = es == 8 ? x + y : (float)x + (float)y;
+                AddFlags(c, x, y, r, es);
+                ulong v = Arith(r, es);
+                return op == FAbd ? v & ~SignBit(es) : v;
+            }
+            case FMulX when IsInf(a, es) && IsZero(b, es) || IsZero(a, es) && IsInf(b, es):
+                return Raw(2.0, es) | ((a ^ b) & SignBit(es));
+            case FMul:
             case FMulX:
-                if (IsInf(a, es) && IsZero(b, es) || IsZero(a, es) && IsInf(b, es))
-                    return Raw(2.0, es) | ((a ^ b) & SignBit(es));
-                return Arith(es == 8 ? x * y : (float)x * (float)y, es);
-            case FDiv: return Arith(es == 8 ? x / y : (float)x / (float)y, es);
-            case FAbd: return Arith(es == 8 ? x - y : (float)x - (float)y, es) & ~SignBit(es);
+            case FNMul:
+            {
+                double r = es == 8 ? x * y : (float)x * (float)y;
+                MulFlags(c, x, y, r, es);
+                ulong v = Arith(r, es);
+                return op == FNMul ? v ^ SignBit(es) : v;
+            }
+            case FDiv:
+            {
+                double r = es == 8 ? x / y : (float)x / (float)y;
+                DivFlags(c, x, y, r, es);
+                return Arith(r, es);
+            }
             case FMax:
                 if (IsZero(a, es) && IsZero(b, es)) return a & b;
                 return x > y ? a : b;
@@ -502,16 +520,28 @@ internal static unsafe class SimdFp
     }
 
     /// <summary>FPMulAdd: addend + n * m, fused.</summary>
-    private static ulong MulAdd(ulong add, ulong n, ulong m, int es)
+    private static ulong MulAdd(Ctx* c, ulong add, ulong n, ulong m, int es)
     {
         bool invalidProduct = IsInf(n, es) && IsZero(m, es) || IsZero(n, es) && IsInf(m, es);
         if (IsNaN(add, es) || IsNaN(n, es) || IsNaN(m, es))
         {
-            if (IsNaN(add, es) && !IsSNaN(add, es) && invalidProduct && !IsSNaN(n, es) && !IsSNaN(m, es)) return DefNaN(es);
+            if (IsNaN(add, es) && !IsSNaN(add, es) && invalidProduct && !IsSNaN(n, es) && !IsSNaN(m, es))
+            {
+                Raise(c, Ioc);
+                return DefNaN(es);
+            }
+            if (IsSNaN(add, es) || IsSNaN(n, es) || IsSNaN(m, es)) Raise(c, Ioc);
             return NaNs3(add, n, m, es);
         }
-        if (es == 8) return Arith(Math.FusedMultiplyAdd(Dbl(n, 8), Dbl(m, 8), Dbl(add, 8)), 8);
-        return Arith(MathF.FusedMultiplyAdd((float)Dbl(n, 4), (float)Dbl(m, 4), (float)Dbl(add, 4)), 4);
+        return Fused(c, Dbl(n, es), Dbl(m, es), Dbl(add, es), es);
+    }
+
+    /// <summary>n * m + a, rounded once, with its flags; none is a NaN.</summary>
+    private static ulong Fused(Ctx* c, double n, double m, double a, int es)
+    {
+        double r = es == 8 ? Math.FusedMultiplyAdd(n, m, a) : MathF.FusedMultiplyAdd((float)n, (float)m, (float)a);
+        MulAddFlags(c, n, m, a, r, es);
+        return Arith(r, es);
     }
 
     /// <summary>The least magnitudes that halve exactly (2^-1021, 2^-125).</summary>
@@ -519,32 +549,36 @@ internal static unsafe class SimdFp
     private static readonly float s_halvableF = MathF.ScaleB(1f, -125);
 
     /// <summary>FRECPS (3 - 1 = 2) and FRSQRTS: (k - n * m) (halved for FRSQRTS), fused.</summary>
-    private static ulong Step(ulong n, ulong m, int es, bool rsqrt)
+    private static ulong Step(Ctx* c, ulong n, ulong m, int es, bool rsqrt)
     {
         n ^= SignBit(es);
-        if (IsNaN(n, es) || IsNaN(m, es)) return NaNs(n, m, es);
-        if (IsInf(n, es) && IsZero(m, es) || IsZero(n, es) && IsInf(m, es)) return Raw(rsqrt ? 1.5 : 2.0, es);
-        if (es == 8)
+        if (IsNaN(n, es) || IsNaN(m, es))
         {
-            double a = Dbl(n, 8), b = Dbl(m, 8);
-            if (!rsqrt) return Arith(Math.FusedMultiplyAdd(a, b, 2.0), 8);
-            // (3 + a b) / 2 rounded once: halve an operand that halves exactly (a normal one), so
-            // that neither a second rounding nor an overflow before the halving changes the result.
-            if (Math.Abs(a) >= s_halvable) return Arith(Math.FusedMultiplyAdd(a * 0.5, b, 1.5), 8);
-            if (Math.Abs(b) >= s_halvable) return Arith(Math.FusedMultiplyAdd(a, b * 0.5, 1.5), 8);
-            return Arith(Math.FusedMultiplyAdd(a, b, 3.0) / 2, 8);
+            if (IsSNaN(n, es) || IsSNaN(m, es)) Raise(c, Ioc);
+            return NaNs(n, m, es);
         }
-        float x = (float)Dbl(n, 4), y = (float)Dbl(m, 4);
-        if (!rsqrt) return Arith(MathF.FusedMultiplyAdd(x, y, 2f), 4);
-        if (MathF.Abs(x) >= s_halvableF) return Arith(MathF.FusedMultiplyAdd(x * 0.5f, y, 1.5f), 4);
-        if (MathF.Abs(y) >= s_halvableF) return Arith(MathF.FusedMultiplyAdd(x, y * 0.5f, 1.5f), 4);
-        return Arith(MathF.FusedMultiplyAdd(x, y, 3f) / 2, 4);
+        if (IsInf(n, es) && IsZero(m, es) || IsZero(n, es) && IsInf(m, es)) return Raw(rsqrt ? 1.5 : 2.0, es);
+        double a = Dbl(n, es), b = Dbl(m, es);
+        if (!rsqrt) return Fused(c, a, b, 2.0, es);
+        // (3 + a b) / 2 rounded once: halve an operand that halves exactly (a normal one), so
+        // that neither a second rounding nor an overflow before the halving changes the result.
+        double halvable = es == 8 ? s_halvable : s_halvableF;
+        if (Math.Abs(a) >= halvable) return Fused(c, a * 0.5, b, 1.5, es);
+        if (Math.Abs(b) >= halvable) return Fused(c, a, b * 0.5, 1.5, es);
+        // A product far below 3's last bit, or a zero.
+        if (a != 0 && b != 0) Raise(c, Ixc);
+        return Raw(1.5, es);
     }
 
     /// <summary>FCMEQ/FCMGE/FCMGT (0, 1, 2) and FACGE/FACGT (3, 4): all ones or zero.</summary>
-    private static ulong FCmp(int op, ulong a, ulong b, int es)
+    private static ulong FCmp(Ctx* c, int op, ulong a, ulong b, int es)
     {
-        if (IsNaN(a, es) || IsNaN(b, es)) return 0;
+        if (IsNaN(a, es) || IsNaN(b, es))
+        {
+            // Equality takes a quiet NaN without a flag, an order does not.
+            if (op != 0 || IsSNaN(a, es) || IsSNaN(b, es)) Raise(c, Ioc);
+            return 0;
+        }
         double x = Dbl(a, es), y = Dbl(b, es);
         if (op >= 3)
         {
@@ -610,17 +644,17 @@ internal static unsafe class SimdFp
             {
                 byte* src = k < lanes / 2 ? a2 : b2;
                 int j = 2 * (k % (lanes / 2));
-                r = Bin(op, Get(src, j, es), Get(src, j + 1, es), es);
+                r = Bin(c, op, Get(src, j, es), Get(src, j + 1, es), es);
             }
             else
             {
                 ulong x = Get(a2, k, es), y = Get(b2, k, es);
                 r = kind switch
                 {
-                    0 => Bin(op, x, y, es),
-                    1 => FCmp(op, x, y, es),
-                    2 => MulAdd(Get(d2, k, es), op == 1 ? x ^ SignBit(es) : x, y, es),
-                    _ => Step(x, y, es, op == 1),
+                    0 => Bin(c, op, x, y, es),
+                    1 => FCmp(c, op, x, y, es),
+                    2 => MulAdd(c, Get(d2, k, es), op == 1 ? x ^ SignBit(es) : x, y, es),
+                    _ => Step(c, x, y, es, op == 1),
                 };
             }
             Set(res, k, es, r);
@@ -780,41 +814,50 @@ internal static unsafe class SimdFp
         _ => Math.Round(x, MidpointRounding.AwayFromZero),
     };
 
-    /// <summary>FRINT*: x rounded to an integral value, the sign of a zero result kept.</summary>
-    private static ulong RoundInt(ulong v, int es, int mode)
+    /// <summary>FRINT*: x rounded to an integral value, the sign of a zero result kept; FRINTX (exact) flags a change.</summary>
+    private static ulong RoundInt(Ctx* c, ulong v, int es, int mode, bool exact = false)
     {
-        if (IsNaN(v, es)) return IsSNaN(v, es) ? Quiet(v, es) : v;
+        if (IsNaN(v, es))
+        {
+            if (IsSNaN(v, es)) Raise(c, Ioc);
+            return Quiet(v, es);
+        }
         if (IsInf(v, es) || IsZero(v, es)) return v;
         double r = RoundMode(Dbl(v, es), mode);
+        if (exact && r != Dbl(v, es)) Raise(c, Ixc);
         ulong b = Raw(r, es);
         if (r == 0) b = (b & ~SignBit(es)) | (v & SignBit(es));
         return b;
     }
 
     /// <summary>FCVT*S / FCVT*U: v to an integer of ibits, rounded per mode, saturated (NaN: 0).</summary>
-    private static ulong ToInt(ulong v, int es, int mode, int ibits, bool unsigned, int fbits = 0)
+    private static ulong ToInt(Ctx* c, ulong v, int es, int mode, int ibits, bool unsigned, int fbits = 0)
     {
-        if (IsNaN(v, es)) return 0;
+        if (IsNaN(v, es))
+        {
+            Raise(c, Ioc);
+            return 0;
+        }
         double x = Dbl(v, es);
         if (fbits != 0) x = Math.ScaleB(x, fbits);
-        x = RoundMode(x, mode);
-        if (unsigned)
+        double t = RoundMode(x, mode);
+        // Out of range is invalid, not inexact.
+        double low = unsigned ? 0 : -Math.ScaleB(1.0, ibits - 1), high = Math.ScaleB(1.0, unsigned ? ibits : ibits - 1);
+        if (t < low || t >= high)
         {
-            if (x <= 0) return 0;
-            double max = Math.ScaleB(1.0, ibits);
-            if (x >= max) return ibits == 64 ? ulong.MaxValue : (1UL << ibits) - 1;
-            return (ulong)x;
+            Raise(c, Ioc);
+            if (unsigned) return t < low ? 0 : ibits == 64 ? ulong.MaxValue : (1UL << ibits) - 1;
+            return t < low ? 1UL << (ibits - 1) : (1UL << (ibits - 1)) - 1;
         }
-        double lim = Math.ScaleB(1.0, ibits - 1);
-        if (x >= lim) return ibits == 64 ? (ulong)long.MaxValue : (1UL << (ibits - 1)) - 1;
-        if (x < -lim) return ibits == 64 ? 1UL << 63 : (ulong)(-(1L << (ibits - 1))) & ((1UL << ibits) - 1);
-        long r = (long)x;
-        return ibits == 64 ? (ulong)r : (ulong)r & ((1UL << ibits) - 1);
+        if (t != x) Raise(c, Ixc);
+        ulong r = unsigned ? (ulong)t : (ulong)(long)t;
+        return ibits == 64 ? r : r & ((1UL << ibits) - 1);
     }
 
     /// <summary>SCVTF / UCVTF: an integer (fbits fraction bits) to es bytes, rounded to nearest once.</summary>
-    private static ulong FromInt(ulong v, bool unsigned, int es, int fbits = 0)
+    private static ulong FromInt(Ctx* c, ulong v, bool unsigned, int es, int fbits = 0)
     {
+        IntegerFlags(c, unsigned || (long)v >= 0 ? v : (ulong)-(long)v, es);
         if (es == 8)
         {
             double r = unsigned && v > long.MaxValue ? (double)(long)((v >> 1) | (v & 1)) * 2.0 : (double)(long)v;
@@ -827,25 +870,40 @@ internal static unsafe class SimdFp
         return BitConverter.SingleToUInt32Bits(f);
     }
 
-    private static ulong Sqrt(ulong v, int es)
+    private static ulong Sqrt(Ctx* c, ulong v, int es)
     {
-        if (IsNaN(v, es)) return IsSNaN(v, es) ? Quiet(v, es) : v;
+        if (IsNaN(v, es))
+        {
+            if (IsSNaN(v, es)) Raise(c, Ioc);
+            return Quiet(v, es);
+        }
         if (IsZero(v, es)) return v;
-        if ((v & SignBit(es)) != 0) return DefNaN(es);
-        return Raw(es == 8 ? Math.Sqrt(Dbl(v, 8)) : MathF.Sqrt((float)Dbl(v, 4)), es);
+        if ((v & SignBit(es)) != 0)
+        {
+            Raise(c, Ioc);
+            return DefNaN(es);
+        }
+        double x = Dbl(v, es), r = es == 8 ? Math.Sqrt(x) : MathF.Sqrt((float)x);
+        SqrtFlags(c, x, r);
+        return Raw(r, es);
     }
 
     /// <summary>FCVT between single (4) and double (8) precision.</summary>
-    private static ulong Convert(ulong v, int from, int to)
+    private static ulong Convert(Ctx* c, ulong v, int from, int to)
     {
         if (IsNaN(v, from))
         {
+            if (IsSNaN(v, from)) Raise(c, Ioc);
             ulong sign = (v & SignBit(from)) != 0 ? SignBit(to) : 0;
             if (from == 8)
                 return sign | 0x7fc00000 | (v >> 29 & 0x3fffff);
             return sign | 0x7ff8000000000000 | ((v & 0x3fffff) << 29);
         }
-        return to == 8 ? BitConverter.DoubleToUInt64Bits(BitConverter.UInt32BitsToSingle((uint)v)) : BitConverter.SingleToUInt32Bits((float)BitConverter.UInt64BitsToDouble(v));
+        double x = Dbl(v, from);
+        if (to == 8) return BitConverter.DoubleToUInt64Bits(x);
+        float r = (float)x;
+        NarrowFlags(c, x, r, 4);
+        return BitConverter.SingleToUInt32Bits(r);
     }
 
     private static int FpTwoMisc(uint w, Ctx* c, bool scalar, bool q, bool u, int d, int n)
@@ -890,17 +948,27 @@ internal static unsafe class SimdFp
         new Span<byte>(res, 16).Clear();
         if (kind == 7)
         {
-            // FCVTN (double to single into the low or high half) and FCVTL (single to double from either half).
-            if (!sz) return 1; // half precision
-            if (opc == 0x16)
+            // FCVTN (to elements of half the size, into the low or high half) and FCVTL (from either half).
+            if (!sz && opc == 0x16)
             {
                 if (q) *(ulong*)res = *(ulong*)Reg(c, d);
-                for (int k = 0; k < 2; k++) Set(res + (q ? 8 : 0), k, 4, Convert(Get(a, k, 8), 8, 4));
+                for (int k = 0; k < 4; k++) Set(res + (q ? 8 : 0), k, 2, ToHalf(c, Get(a, k, 4), 4));
+                Put(c, d, res, q ? 16 : 8);
+            }
+            else if (!sz)
+            {
+                for (int k = 0; k < 4; k++) Set(res, k, 4, FromHalf(c, (ushort)Get(a + (q ? 8 : 0), k, 2), 4));
+                Put(c, d, res, 16);
+            }
+            else if (opc == 0x16)
+            {
+                if (q) *(ulong*)res = *(ulong*)Reg(c, d);
+                for (int k = 0; k < 2; k++) Set(res + (q ? 8 : 0), k, 4, Convert(c, Get(a, k, 8), 8, 4));
                 Put(c, d, res, q ? 16 : 8);
             }
             else
             {
-                for (int k = 0; k < 2; k++) Set(res, k, 8, Convert(Get(a + (q ? 8 : 0), k, 4), 4, 8));
+                for (int k = 0; k < 2; k++) Set(res, k, 8, Convert(c, Get(a + (q ? 8 : 0), k, 4), 4, 8));
                 Put(c, d, res, 16);
             }
             return 0;
@@ -914,16 +982,16 @@ internal static unsafe class SimdFp
                 case 1:
                     r = op switch
                     {
-                        5 => FCmp(1, 0, x, es), // 0 >= x
-                        6 => FCmp(2, 0, x, es), // 0 > x
-                        _ => FCmp(op, x, 0, es),
+                        5 => FCmp(c, 1, 0, x, es), // 0 >= x
+                        6 => FCmp(c, 2, 0, x, es), // 0 > x
+                        _ => FCmp(c, op, x, 0, es),
                     };
                     break;
                 case 2: r = op == 0 ? x & ~SignBit(es) : x ^ SignBit(es); break;
-                case 3: r = RoundInt(x, es, op); break;
-                case 4: r = ToInt(x, es, op switch { 0 => 0, 1 => 1, 2 => 2, 3 => 3, _ => 4 }, 8 * es, u); break;
-                case 5: r = FromInt(es == 8 ? x : (u ? x : (ulong)(long)(int)x), u, es); break;
-                default: r = Sqrt(x, es); break;
+                case 3: r = RoundInt(c, x, es, op, u && !hi && opc == 0x19); break;
+                case 4: r = ToInt(c, x, es, op switch { 0 => 0, 1 => 1, 2 => 2, 3 => 3, _ => 4 }, 8 * es, u); break;
+                case 5: r = FromInt(c, es == 8 ? x : (u ? x : (ulong)(long)(int)x), u, es); break;
+                default: r = Sqrt(c, x, es); break;
             }
             Set(res, k, es, r);
         }
@@ -945,7 +1013,7 @@ internal static unsafe class SimdFp
             if (c == null) return 0;
             int op = opc == 0x0c ? (size == 0 ? FMaxNm : FMinNm) : (size == 0 ? FMax : FMin);
             byte* v = Reg(c, n);
-            ulong r = Bin(op, Bin(op, Get(v, 0, 4), Get(v, 1, 4), 4), Bin(op, Get(v, 2, 4), Get(v, 3, 4), 4), 4);
+            ulong r = Bin(c, op, Bin(c, op, Get(v, 0, 4), Get(v, 1, 4), 4), Bin(c, op, Get(v, 2, 4), Get(v, 3, 4), 4), 4);
             byte* rr = stackalloc byte[16];
             new Span<byte>(rr, 16).Clear();
             Set(rr, 0, 4, r);
@@ -1010,7 +1078,7 @@ internal static unsafe class SimdFp
         }
         if (c == null) return 0;
         byte* a = Reg(c, n);
-        r = Bin(op, Get(a, 0, es), Get(a, 1, es), es);
+        r = Bin(c, op, Get(a, 0, es), Get(a, 1, es), es);
         ulong* p = (ulong*)Reg(c, d);
         p[0] = r;
         p[1] = 0;
@@ -1325,10 +1393,10 @@ internal static unsafe class SimdFp
                 case 0x0c: r = SatU(c, (Int128)sx << left, es); break; // SQSHLU
                 case 0x0e: r = u ? SatU(c, (Int128)x << left, es) : SatS(c, (Int128)sx << left, es); break;
                 case 0x1c:
-                    r = FromInt(es == 8 ? x : u ? x : (ulong)(long)(int)x, u, es, right);
+                    r = FromInt(c, es == 8 ? x : u ? x : (ulong)(long)(int)x, u, es, right);
                     break;
                 default:
-                    r = ToInt(x, es, 3, bits, u, right);
+                    r = ToInt(c, x, es, 3, bits, u, right);
                     break;
             }
             Set(res, k, es, r & Mask(es));
@@ -1384,9 +1452,9 @@ internal static unsafe class SimdFp
                 ulong x = Get(a, k, es);
                 ulong r = opc switch
                 {
-                    1 => MulAdd(Get(dd, k, es), x, y, es),
-                    5 => MulAdd(Get(dd, k, es), x ^ SignBit(es), y, es),
-                    _ => Bin(u ? FMulX : FMul, x, y, es),
+                    1 => MulAdd(c, Get(dd, k, es), x, y, es),
+                    5 => MulAdd(c, Get(dd, k, es), x ^ SignBit(es), y, es),
+                    _ => Bin(c, u ? FMulX : FMul, x, y, es),
                 };
                 Set(res, k, es, r);
             }
@@ -1449,16 +1517,51 @@ internal static unsafe class SimdFp
         p[1] = 0;
     }
 
+    /// <summary>A half-precision number as a single (es 4) or a double (8): exact; a NaN made quiet, its payload at the top.</summary>
+    private static ulong FromHalf(Ctx* c, ushort v, int es)
+    {
+        if ((v & 0x7fff) > 0x7c00)
+        {
+            if ((v & 0x200) == 0) Raise(c, Ioc);
+            return es == 8
+                ? (ulong)(v & 0x8000) << 48 | 0x7ff8000000000000 | (ulong)(v & 0x3ff) << 42
+                : (uint)(v & 0x8000) << 16 | 0x7fc00000u | (uint)(v & 0x3ff) << 13;
+        }
+        Half h = BitConverter.UInt16BitsToHalf(v);
+        return es == 8 ? BitConverter.DoubleToUInt64Bits((double)h) : BitConverter.SingleToUInt32Bits((float)h);
+    }
+
+    /// <summary>A single (es 4) or double (8) rounded to half precision, to nearest even; a NaN made quiet, the top of its payload kept.</summary>
+    private static ulong ToHalf(Ctx* c, ulong v, int es)
+    {
+        if (IsNaN(v, es))
+        {
+            if (IsSNaN(v, es)) Raise(c, Ioc);
+            return es == 8 ? v >> 48 & 0x8000 | 0x7e00 | v >> 42 & 0x3ff : v >> 16 & 0x8000 | 0x7e00 | v >> 13 & 0x3ff;
+        }
+        double x = Dbl(v, es);
+        Half r = (Half)x;
+        NarrowFlags(c, x, (double)r, 2);
+        return BitConverter.HalfToUInt16Bits(r);
+    }
+
     private static int FpDp1(uint w, Ctx* c)
     {
         int es = Ftype(w), d = (int)(w & 31), n = (int)Bits(w, 9, 5);
         uint opc = Bits(w, 20, 15);
+        if (Bits(w, 31, 24) == 0x1e && Bits(w, 23, 22) == 3 && opc is 4 or 5)
+        {
+            // FCVT from half precision.
+            if (c != null) PutScalar(c, d, FromHalf(c, (ushort)Get(Reg(c, n), 0, 2), opc == 4 ? 4 : 8));
+            return 0;
+        }
         if (es == 0 || Bits(w, 31, 24) != 0x1e) return 1;
         bool ok = opc switch
         {
             0 or 1 or 2 or 3 => true,
             4 => es == 8,
             5 => es == 4,
+            7 => true, // to half precision
             8 or 9 or 0x0a or 0x0b or 0x0c or 0x0e or 0x0f => true,
             _ => false,
         };
@@ -1471,15 +1574,16 @@ internal static unsafe class SimdFp
             case 0: r = x; break;
             case 1: r = x & ~SignBit(es); break;
             case 2: r = x ^ SignBit(es); break;
-            case 3: r = Sqrt(x, es); break;
-            case 4: r = Convert(x, 8, 4); oes = 4; break;
-            case 5: r = Convert(x, 4, 8); oes = 8; break;
-            case 8: r = RoundInt(x, es, 0); break;
-            case 9: r = RoundInt(x, es, 1); break;
-            case 0x0a: r = RoundInt(x, es, 2); break;
-            case 0x0b: r = RoundInt(x, es, 3); break;
-            case 0x0c: r = RoundInt(x, es, 4); break;
-            default: r = RoundInt(x, es, 0); break;
+            case 3: r = Sqrt(c, x, es); break;
+            case 4: r = Convert(c, x, 8, 4); oes = 4; break;
+            case 7: r = ToHalf(c, x, es); oes = 2; break;
+            case 5: r = Convert(c, x, 4, 8); oes = 8; break;
+            case 8: r = RoundInt(c, x, es, 0); break;
+            case 9: r = RoundInt(c, x, es, 1); break;
+            case 0x0a: r = RoundInt(c, x, es, 2); break;
+            case 0x0b: r = RoundInt(c, x, es, 3); break;
+            case 0x0c: r = RoundInt(c, x, es, 4); break;
+            default: r = RoundInt(c, x, es, 0, opc == 0x0e); break;
         }
         PutScalar(c, d, r & Mask(oes));
         return 0;
@@ -1492,7 +1596,7 @@ internal static unsafe class SimdFp
         if (es == 0 || Bits(w, 31, 24) != 0x1e || opc > 8) return 1;
         if (c == null) return 0;
         int op = opc switch { 0 => FMul, 1 => FDiv, 2 => FAdd, 3 => FSub, 4 => FMax, 5 => FMin, 6 => FMaxNm, 7 => FMinNm, _ => FNMul };
-        PutScalar(c, d, Bin(op, Get(Reg(c, n), 0, es), Get(Reg(c, m), 0, es), es));
+        PutScalar(c, d, Bin(c, op, Get(Reg(c, n), 0, es), Get(Reg(c, m), 0, es), es));
         return 0;
     }
 
@@ -1505,14 +1609,18 @@ internal static unsafe class SimdFp
         ulong va = Get(Reg(c, a), 0, es), vn = Get(Reg(c, n), 0, es), vm = Get(Reg(c, m), 0, es);
         if (o1) va ^= SignBit(es);
         if (o0 != o1) vn ^= SignBit(es);
-        PutScalar(c, d, MulAdd(va, vn, vm, es));
+        PutScalar(c, d, MulAdd(c, va, vn, vm, es));
         return 0;
     }
 
-    /// <summary>FCMP's NZCV for a and b.</summary>
-    private static uint CompareFlags(ulong a, ulong b, int es)
+    /// <summary>FCMP's NZCV for a and b; FCMPE (signaling) takes no NaN without a flag.</summary>
+    private static uint CompareFlags(Ctx* c, ulong a, ulong b, int es, bool signaling)
     {
-        if (IsNaN(a, es) || IsNaN(b, es)) return 0x30000000;
+        if (IsNaN(a, es) || IsNaN(b, es))
+        {
+            if (signaling || IsSNaN(a, es) || IsSNaN(b, es)) Raise(c, Ioc);
+            return 0x30000000;
+        }
         double x = Dbl(a, es), y = Dbl(b, es);
         if (x == y) return 0x60000000;
         return x < y ? 0x80000000 : 0x20000000;
@@ -1549,7 +1657,7 @@ internal static unsafe class SimdFp
         bool zero = Bits(w, 3, 3) == 1;
         if (es == 0 || zero && m != 0) return 1;
         if (c == null) return 0;
-        SetNzcv(c, CompareFlags(Get(Reg(c, n), 0, es), zero ? 0 : Get(Reg(c, m), 0, es), es));
+        SetNzcv(c, CompareFlags(c, Get(Reg(c, n), 0, es), zero ? 0 : Get(Reg(c, m), 0, es), es, Bits(w, 4, 4) == 1));
         return 0;
     }
 
@@ -1559,7 +1667,7 @@ internal static unsafe class SimdFp
         if (es == 0) return 1;
         if (c == null) return 0;
         uint cond = Bits(w, 15, 12);
-        SetNzcv(c, Holds(Nzcv(c), cond) ? CompareFlags(Get(Reg(c, n), 0, es), Get(Reg(c, m), 0, es), es) : Bits(w, 3, 0) << 28);
+        SetNzcv(c, Holds(Nzcv(c), cond) ? CompareFlags(c, Get(Reg(c, n), 0, es), Get(Reg(c, m), 0, es), es, Bits(w, 4, 4) == 1) : Bits(w, 3, 0) << 28);
         return 0;
     }
 
@@ -1607,8 +1715,11 @@ internal static unsafe class SimdFp
                 double t = Math.Truncate(v), m = t % 4294967296.0;
                 if (m < 0) m += 4294967296.0;
                 js = (uint)m;
+                if (t < int.MinValue || t > int.MaxValue) Raise(c, Ioc);
+                else if (t != v) Raise(c, Ixc);
                 z = t == v && t >= int.MinValue && t <= int.MaxValue && !(v == 0 && double.IsNegative(v));
             }
+            else Raise(c, Ioc);
             int rd = (int)(w & 31);
             if (rd != 31) c->X[rd] = js;
             SetNzcv(c, z ? 1u << 30 : 0);
@@ -1626,11 +1737,11 @@ internal static unsafe class SimdFp
         {
             ulong v = n == 31 ? 0 : c->X[n];
             if (!sf) v = opc == 2 ? (ulong)(long)(int)v : (uint)v;
-            PutScalar(c, d, FromInt(v, opc == 3, es));
+            PutScalar(c, d, FromInt(c, v, opc == 3, es));
             return 0;
         }
         int mode = opc >= 4 ? 4 : rmode switch { 0 => 0, 1 => 1, 2 => 2, _ => 3 };
-        ulong r = ToInt(Get(Reg(c, n), 0, es), es, mode, sf ? 64 : 32, (opc & 1) == 1);
+        ulong r = ToInt(c, Get(Reg(c, n), 0, es), es, mode, sf ? 64 : 32, (opc & 1) == 1);
         if (d != 31) c->X[d] = r;
         return 0;
     }
@@ -1649,10 +1760,10 @@ internal static unsafe class SimdFp
         {
             ulong v = n == 31 ? 0 : c->X[n];
             if (!sf) v = opc == 2 ? (ulong)(long)(int)v : (uint)v;
-            PutScalar(c, d, FromInt(v, opc == 3, es, fbits));
+            PutScalar(c, d, FromInt(c, v, opc == 3, es, fbits));
             return 0;
         }
-        ulong r = ToInt(Get(Reg(c, n), 0, es), es, 3, sf ? 64 : 32, opc == 1, fbits);
+        ulong r = ToInt(c, Get(Reg(c, n), 0, es), es, 3, sf ? 64 : 32, opc == 1, fbits);
         if (d != 31) c->X[d] = r;
         return 0;
     }
@@ -1706,70 +1817,80 @@ internal static unsafe class SimdFp
         if (opc == 7 || Bits(w, 23, 22) != 0) return 1;
         if (c == null) return 0;
         int d = (int)(w & 31), n = (int)Bits(w, 9, 5), m = (int)Bits(w, 20, 16);
-        uint* x = stackalloc uint[4], y = stackalloc uint[4], wv = stackalloc uint[4];
-        Buffer.MemoryCopy(Reg(c, d), x, 16, 16);
-        Buffer.MemoryCopy(Reg(c, n), y, 16, 16);
-        Buffer.MemoryCopy(Reg(c, m), wv, 16, 16);
-        uint* r = stackalloc uint[4];
+        // The words in locals, not arrays: a hash spends most of its time here.
+        uint* pd = (uint*)Reg(c, d), pn = (uint*)Reg(c, n), pm = (uint*)Reg(c, m);
+        uint x0 = pd[0], x1 = pd[1], x2 = pd[2], x3 = pd[3], y0 = pn[0], y1 = pn[1], y2 = pn[2], y3 = pn[3];
+        uint w0 = pm[0], w1 = pm[1], w2 = pm[2], w3 = pm[3];
         switch (opc)
         {
-            case 0: case 1: case 2:
-            {
-                // SHA1C, SHA1P, SHA1M: four rounds; Sn holds e.
-                uint e = y[0];
-                for (int k = 0; k < 4; k++)
-                {
-                    uint t = opc switch { 0 => Sha1Choose(x[1], x[2], x[3]), 1 => Sha1Parity(x[1], x[2], x[3]), _ => Sha1Majority(x[1], x[2], x[3]) };
-                    e += BitOperations.RotateLeft(x[0], 5) + t + wv[k];
-                    x[1] = BitOperations.RotateLeft(x[1], 30);
-                    (x[0], x[1], x[2], x[3], e) = (e, x[0], x[1], x[2], x[3]);
-                }
-                Buffer.MemoryCopy(x, r, 16, 16);
+            case 0:
+                // SHA1C, SHA1P, SHA1M: four rounds; Sn holds e. Each round's result goes to the
+                // register that is e of the next, so that nothing moves but the names.
+                y0 += BitOperations.RotateLeft(x0, 5) + Sha1Choose(x1, x2, x3) + w0; x1 = BitOperations.RotateLeft(x1, 30);
+                x3 += BitOperations.RotateLeft(y0, 5) + Sha1Choose(x0, x1, x2) + w1; x0 = BitOperations.RotateLeft(x0, 30);
+                x2 += BitOperations.RotateLeft(x3, 5) + Sha1Choose(y0, x0, x1) + w2; y0 = BitOperations.RotateLeft(y0, 30);
+                x1 += BitOperations.RotateLeft(x2, 5) + Sha1Choose(x3, y0, x0) + w3; x3 = BitOperations.RotateLeft(x3, 30);
+                (pd[0], pd[1], pd[2], pd[3]) = (x1, x2, x3, y0);
                 break;
-            }
+            case 1:
+                y0 += BitOperations.RotateLeft(x0, 5) + Sha1Parity(x1, x2, x3) + w0; x1 = BitOperations.RotateLeft(x1, 30);
+                x3 += BitOperations.RotateLeft(y0, 5) + Sha1Parity(x0, x1, x2) + w1; x0 = BitOperations.RotateLeft(x0, 30);
+                x2 += BitOperations.RotateLeft(x3, 5) + Sha1Parity(y0, x0, x1) + w2; y0 = BitOperations.RotateLeft(y0, 30);
+                x1 += BitOperations.RotateLeft(x2, 5) + Sha1Parity(x3, y0, x0) + w3; x3 = BitOperations.RotateLeft(x3, 30);
+                (pd[0], pd[1], pd[2], pd[3]) = (x1, x2, x3, y0);
+                break;
+            case 2:
+                y0 += BitOperations.RotateLeft(x0, 5) + Sha1Majority(x1, x2, x3) + w0; x1 = BitOperations.RotateLeft(x1, 30);
+                x3 += BitOperations.RotateLeft(y0, 5) + Sha1Majority(x0, x1, x2) + w1; x0 = BitOperations.RotateLeft(x0, 30);
+                x2 += BitOperations.RotateLeft(x3, 5) + Sha1Majority(y0, x0, x1) + w2; y0 = BitOperations.RotateLeft(y0, 30);
+                x1 += BitOperations.RotateLeft(x2, 5) + Sha1Majority(x3, y0, x0) + w3; x3 = BitOperations.RotateLeft(x3, 30);
+                (pd[0], pd[1], pd[2], pd[3]) = (x1, x2, x3, y0);
+                break;
             case 3:
-                // SHA1SU0: (Vd[1]:Vd[0]... ) ^ Vd ^ Vm
-                r[0] = x[2] ^ x[0] ^ wv[0];
-                r[1] = x[3] ^ x[1] ^ wv[1];
-                r[2] = y[0] ^ x[2] ^ wv[2];
-                r[3] = y[1] ^ x[3] ^ wv[3];
+                // SHA1SU0: Vn[0..1]:Vd[2..3] ^ Vd ^ Vm
+                (pd[0], pd[1], pd[2], pd[3]) = (x2 ^ x0 ^ w0, x3 ^ x1 ^ w1, y0 ^ x2 ^ w2, y1 ^ x3 ^ w3);
                 break;
             case 4:
-            case 5:
-            {
-                // SHA256H (Qd = X ABCD, Qn = Y EFGH) and SHA256H2 (the other half).
-                uint* xs = stackalloc uint[4], ys = stackalloc uint[4];
-                Buffer.MemoryCopy(opc == 4 ? x : y, xs, 16, 16);
-                Buffer.MemoryCopy(opc == 4 ? y : x, ys, 16, 16);
-                for (int k = 0; k < 4; k++)
-                {
-                    uint chs = (ys[0] & ys[1]) ^ (~ys[0] & ys[2]);
-                    uint maj = (xs[0] & xs[1]) | ((xs[0] | xs[1]) & xs[2]);
-                    uint t = ys[3] + (Ror(ys[0], 6) ^ Ror(ys[0], 11) ^ Ror(ys[0], 25)) + chs + wv[k];
-                    xs[3] += t;
-                    ys[3] = t + (Ror(xs[0], 2) ^ Ror(xs[0], 13) ^ Ror(xs[0], 22)) + maj;
-                    // ROL the 256-bit Y:X by 32.
-                    uint ty = ys[3], tx = xs[3];
-                    ys[3] = ys[2]; ys[2] = ys[1]; ys[1] = ys[0]; ys[0] = tx;
-                    xs[3] = xs[2]; xs[2] = xs[1]; xs[1] = xs[0]; xs[0] = ty;
-                }
-                Buffer.MemoryCopy(opc == 4 ? xs : ys, r, 16, 16);
+                // SHA256H: Qd is {a, b, c, d}, Qn {e, f, g, h}.
+                Sha256Rounds(ref x0, ref x1, ref x2, ref x3, ref y0, ref y1, ref y2, ref y3, w0, w1, w2, w3);
+                (pd[0], pd[1], pd[2], pd[3]) = (x0, x1, x2, x3);
                 break;
-            }
+            case 5:
+                // SHA256H2: the other half, with the two exchanged.
+                Sha256Rounds(ref y0, ref y1, ref y2, ref y3, ref x0, ref x1, ref x2, ref x3, w0, w1, w2, w3);
+                (pd[0], pd[1], pd[2], pd[3]) = (x0, x1, x2, x3);
+                break;
             default:
             {
                 // SHA256SU1.
-                uint s1(uint v) => Ror(v, 17) ^ Ror(v, 19) ^ (v >> 10);
-                uint t0 = x[0] + y[1] + 0, t1 = x[1] + y[2], t2 = x[2] + y[3], t3 = x[3] + wv[0];
-                r[0] = t0 + s1(wv[2]);
-                r[1] = t1 + s1(wv[3]);
-                r[2] = t2 + s1(r[0]);
-                r[3] = t3 + s1(r[1]);
+                static uint S1(uint v) => Ror(v, 17) ^ Ror(v, 19) ^ (v >> 10);
+                uint r0 = x0 + y1 + S1(w2), r1 = x1 + y2 + S1(w3);
+                (pd[0], pd[1], pd[2], pd[3]) = (r0, r1, x2 + y3 + S1(r0), x3 + w0 + S1(r1));
                 break;
             }
         }
-        Buffer.MemoryCopy(r, Reg(c, d), 16, 16);
         return 0;
+    }
+
+    /// <summary>Four SHA-256 rounds on a..h: after them d is the new a and h the new e, two rounds back and so on.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sha256Rounds(ref uint a, ref uint b, ref uint c, ref uint d, ref uint e, ref uint f, ref uint g, ref uint h, uint w0, uint w1, uint w2, uint w3)
+    {
+        uint a0 = a, b0 = b, c0 = c, d0 = d, e0 = e, f0 = f, g0 = g, h0 = h;
+        Sha256Round(a0, b0, c0, ref d0, e0, f0, g0, ref h0, w0);
+        Sha256Round(h0, a0, b0, ref c0, d0, e0, f0, ref g0, w1);
+        Sha256Round(g0, h0, a0, ref b0, c0, d0, e0, ref f0, w2);
+        Sha256Round(f0, g0, h0, ref a0, b0, c0, d0, ref e0, w3);
+        (a, b, c, d, e, f, g, h) = (e0, f0, g0, h0, a0, b0, c0, d0);
+    }
+
+    /// <summary>One round: h gets the new a, d the new e.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sha256Round(uint a, uint b, uint c, ref uint d, uint e, uint f, uint g, ref uint h, uint wk)
+    {
+        uint t = h + (Ror(e, 6) ^ Ror(e, 11) ^ Ror(e, 25)) + (((f ^ g) & e) ^ g) + wk;
+        d += t;
+        h = t + (Ror(a, 2) ^ Ror(a, 13) ^ Ror(a, 22)) + ((a & b) | ((a | b) & c));
     }
 
     /// <summary>SDOT, UDOT (vector): each 32-bit lane of Vd adds the four products of its bytes in Vn and Vm.</summary>

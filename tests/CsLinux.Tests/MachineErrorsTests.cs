@@ -47,6 +47,20 @@ public sealed class MachineErrorsTests : IDisposable
         }
     }
 
+    /// <summary>The guest is dialed again soon at first and less often the longer it takes: the host's dials are not what a slow guest spends its time on.</summary>
+    [Fact]
+    public void SlowGuestsAreDialedLessOften()
+    {
+        int dials = 0;
+        for (var waited = TimeSpan.Zero; waited < TimeSpan.FromMinutes(1); dials++)
+        {
+            var again = Machine.RedialAfter(waited);
+            Assert.InRange(again, TimeSpan.FromMilliseconds(2), TimeSpan.FromMilliseconds(Math.Max(2, waited.TotalMilliseconds / 100)));
+            waited += again;
+        }
+        Assert.InRange(dials, 100, 1000);
+    }
+
     /// <summary>A kernel that panics stops the machine: what ran, and what comes after, fail as on a stopped machine.</summary>
     [Fact]
     public async Task KernelPanicStopsTheMachine()

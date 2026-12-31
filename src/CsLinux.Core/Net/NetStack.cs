@@ -259,8 +259,10 @@ internal sealed partial class NetStack
         BinaryPrimitives.WriteUInt16BigEndian(p[2..], dstPort);
         BinaryPrimitives.WriteUInt16BigEndian(p[4..], (ushort)(8 + data.Length));
         data.CopyTo(p[8..]);
-        ushort sum = TransportSum(p, src, dst, ProtoUdp);
-        BinaryPrimitives.WriteUInt16BigEndian(p[6..], sum == 0 ? (ushort)0xffff : sum);
+        // A sum of 0 stays 0, which says that the datagram has none, though RFC 768 sends it as
+        // 0xffff: busybox's DHCP client drops a reply with that, and as it asks again with the same
+        // transaction ID, every reply has the same sum (one ID in 65536).
+        BinaryPrimitives.WriteUInt16BigEndian(p[6..], TransportSum(p, src, dst, ProtoUdp));
         Emit(f);
     }
 
@@ -562,6 +564,7 @@ internal sealed partial class NetStack
         p[28..44].CopyTo(r.AsSpan(28)); // the client's hardware address
         BinaryPrimitives.WriteUInt32BigEndian(r.AsSpan(236), Magic);
         opts.CopyTo(r, 240);
+        if (ZeroDhcpSums) ZeroSum(r);
         SendUdp([255, 255, 255, 255, 255, 255], GatewayIP, 67, Broadcast, 68, r);
         if (reply == Ack) p[28..34].CopyTo(_guestMac);
     }

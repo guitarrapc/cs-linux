@@ -42,7 +42,8 @@ namespace CsLinux.Jit.Block;
 internal sealed unsafe partial class BlockCpu
 {
     private const ulong RegsFpcr = 268, RegsFpsr = 272;
-    private const uint FpsrQc = 1u << 27;
+    /// <summary>FPSR's QC and cumulative exception flags.</summary>
+    private const uint FpsrFlags = 0x0800009f;
 
     private static readonly string? s_verifyEnv = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_VERIFY");
 
@@ -235,6 +236,7 @@ internal sealed unsafe partial class BlockCpu
         ClearFilled();
         _snaps = [];
         Budget = lim;
+        *(ulong*)(_s + L.Counter) = Le64(cpu + CpuICount) + (ulong)lim;
         ulong next;
         List<Snap> snaps;
         try
@@ -352,8 +354,9 @@ internal sealed unsafe partial class BlockCpu
         if (t.Nzcv != k.Nzcv && (ignore >> 32 & 1) == 0) diffs.Add($"nzcv: {t.Nzcv:x8} kwemu {k.Nzcv:x8}");
         if (t.Tpidr != k.Tpidr) diffs.Add($"tpidr: {t.Tpidr:x} kwemu {k.Tpidr:x}");
         if (t.Fpcr != k.Fpcr) diffs.Add($"fpcr: {t.Fpcr:x8} kwemu {k.Fpcr:x8}");
-        // The translated code keeps QC of FPSR, not the cumulative exception flags (SimdFp).
-        if ((t.Fpsr & FpsrQc) != (k.Fpsr & FpsrQc)) diffs.Add($"fpsr.qc: {t.Fpsr:x8} kwemu {k.Fpsr:x8}");
+        // An x64 host misses the underflow (3) of a result rounded up to the least normal number.
+        uint flags = !NativeCode.IsArm64 && (k.Fpsr & 8) != 0 ? FpsrFlags & ~8u : FpsrFlags;
+        if (((t.Fpsr ^ k.Fpsr) & flags) != 0) diffs.Add($"fpsr: {t.Fpsr:x8} kwemu {k.Fpsr:x8}");
         for (int v = 0; v < 32; v++)
             if (!t.V.AsSpan(16 * v, 16).SequenceEqual(k.V.AsSpan(16 * v, 16)))
                 diffs.Add($"v{v}: {Hex(t.V.AsSpan(16 * v, 16))} kwemu {Hex(k.V.AsSpan(16 * v, 16))}");

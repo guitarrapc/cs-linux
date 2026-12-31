@@ -26,15 +26,15 @@ interpreter with `--cpus 2` ran 2-4x slower than with one CPU (x64, loop
 one; with it 10.9 s). Under `dotnet run` set
 `DOTNET_JitMaxLocalsToTrack=16384` for the same.
 
-### Guest code in host processes (arm64 Linux)
+### Guest code in host processes (opt-in, arm64 Linux)
 
-On an arm64 Linux host that can (Linux 6.12 or later, 4 KiB pages; `cslinux
-info` says), the `cslinux` command runs the guest's user code this way unless
-told otherwise: `--direct=none` or `CSLINUX_DIRECT=0` turn it off, and
-`--jit=none`, `--jit=region`, `--hypervisor` and `--deterministic` run without
-it. The library does not by default: `MachineConfig.DirectExecution` asks for
-it, and `CSLINUX_DIRECT=1` for every machine of a process. Where the host
-cannot, the machine runs as without it.
+`cslinux --direct`, or `MachineConfig.DirectExecution` in the library, asks
+for it; `CSLINUX_DIRECT=1` asks for every machine of a process, and
+`--direct=none` (`DirectExecution = false`) is above that. It needs an arm64
+Linux host with Linux 6.12 or later and 4 KiB pages (`cslinux info` says), and
+does not go with `--hypervisor` or `--deterministic`: a machine that asked and
+runs without says why on stderr, and `Machine.RunsDirectly` tells which. The
+machine that boots for a boot template never runs so.
 
 Direct execution runs the guest's user code on the
 host's own CPU, unchanged and without `/dev/kvm`: the code is neither
@@ -116,8 +116,7 @@ in Docker too, and is a little slower with more CPUs.
 Limits:
 
 - arm64 Linux 6.12 or later (reads of the counter must trap) with 4 KiB pages,
-  and seccomp. Elsewhere the machine runs as without it (`--direct` and
-  `CSLINUX_DIRECT=1` say why).
+  and seccomp. Elsewhere the machine says so and runs as without it.
 - Not `--deterministic`: time is the host's, not a count of instructions.
 - The guest's memory is a file in memory of its own, so machines restored from
   one snapshot do not share its pages.
@@ -317,12 +316,18 @@ rounds: this host's slow memory phases, described below.)
   first tests that the group's bytes lie in the page it found (else it
   runs alone and the block is left after it), the others take their
   offset in that page from the base register (`CSLINUX_BBJIT_GROUP=<bytes>`
-  sets the span, 0 turns groups off). AdvSIMD, floating
-  point, AES, SHA-1/SHA-256 and CRC32 instructions the x64 code calls out
-  for to a C# implementation on the same registers (FPCR other than the default
-  goes to the guest CPU, and FPSR's exception flags are not kept). What
-  it does not translate (SIMD loads and stores of structures, system
-  instructions, faults and system calls) runs on the guest CPU. Native
+  sets the span, 0 turns groups off). AdvSIMD,
+  floating point and crypto instructions are SSE, FMA3, AES-NI, PCLMULQDQ
+  (PMULL, CRC32), SHA-NI and `rorx` (SHA-512) code on x64; for the rarer
+  forms, and for the rounds of SHA-1 and SHA-256 on a host without
+  SHA-NI, it calls out to a C# implementation on the same registers (FPCR other than the default
+  goes to the guest CPU). FPSR's exception flags are kept: they are the
+  host's own, which each entry to and exit from translated code moves
+  from and to FPSR (one difference: x64 tells underflow after rounding and Arm
+  before, so a result rounded up to the least normal number underflows
+  only on Arm). What
+  it does not translate (compare-and-swap of pairs, CASP; system
+  instructions; faults and system calls) runs on the guest CPU. Native
   code is made and checked on threads of their own while the guest CPU
   runs the block (three per guest CPU with four or more host CPUs on x64,
   two with one guest CPU on arm64, else one; `CSLINUX_BBJIT_WORKERS=<n>`
@@ -361,7 +366,7 @@ rounds: this host's slow memory phases, described below.)
   CPU's jump cache and link slots at fixed offsets past its state, links
   across pages through those slots, and is guarded only when its page
   changes. A full arena is replaced by a new one (each CPU moves over at
-  its next reset; `CSLINUX_BBJIT_ARENA_MB` sets the size, 64-1024). On
+  its next reset; `MachineConfig.JitCodeBytes` sets the size, below). On
   `--cpus 4`: node runs that land on a CPU that has not run node yet take
   0.55-0.75 s instead of 0.9-1.1 s, and SDK `dotnet new` / `build` took
   22.1 / 25.9 s instead of 25.6 / 29.0 s. One guest CPU pinned with
@@ -409,6 +414,46 @@ rounds: this host's slow memory phases, described below.)
   compiles would hold back its recompiling of the kernel's hot methods
   (it waits for 100 ms without a new method), so the CLI and the bench
   set `System.Runtime.TieredCompilation.CallCountingDelayMs` to 0.
+
+### Reading the clock and crypto in translated code
+
+A guest reads the time by MRS CNTVCT_EL0 (the vDSO's `clock_gettime`, which Go's runtime calls all the
+time). The counter is the number of instructions the guest ran, which translated code knows from the
+budget it charges, so it makes the number itself: exactly kwemu's, also in deterministic runs.
+
+OpenSSL's own `openssl speed -evp`, 16 KiB blocks, MB/s, one guest CPU on a cloud x64 box (Xeon with
+AES-NI but no SHA-NI), with NativeAOT; and a loop of nothing but clock reads:
+
+| | before | now |
+| --- | ---: | ---: |
+| AES-128-GCM | 20 | 188 |
+| SHA-512 | 23 | 180 |
+| SHA-1 | 24 | 106 |
+| SHA-256 | 22 | 54 |
+| 7.8 million reads of CNTVCT_EL0 | 1.92 s | 0.70 s |
+
+`CSLINUX_BBJIT_AES=0` and `CSLINUX_BBJIT_SHA=0` leave the hosts' instructions out.
+
+### The memory of the block JIT's code
+
+Machine code is about 100 bytes for each guest instruction on x64, and it is kept until a guest page
+changes or a machine stops. `MachineConfig.JitCodeBytes` (`cslinux --jit-memory <MiB>`) bounds it: 64
+MiB to 1 GiB, the default. The memory is reserved whole and taken page by page as code is made, so a
+lower bound changes nothing for a guest that never reaches it. With `--cpus` 2 or more it is one bound for
+all the guest CPUs together. An arena that is full is dropped whole and what still runs is translated
+again (go-linux drops the oldest 32 MiB). `Machine.JitStats` has the code's size (`CodeBytes`) and how
+often it was dropped (`Resets`). `dotnet new console`, `restore` and `build` with the .NET 10 SDK, one
+guest CPU, on a cloud x64 box:
+
+| Bound | Dropped | new | restore and build |
+| --- | --- | --- | --- |
+| 1024 MiB | 0 times | 14 s | 121 s |
+| 256 MiB | 3 | 15 s | 116 s |
+| 128 MiB | 12 | 15 s | 130 s |
+| 64 MiB | 89 | 17 s | 205 s |
+
+One run each, so a few seconds are noise: 256 MiB cost nothing here, and below 128 MiB the
+translator works more for the same code. Shells and small servers stay far below 64 MiB.
 
 ## Security and the block JIT
 
@@ -481,7 +526,7 @@ it keeps a record that reproduces the disagreement without the workload:
 - **Shadow runs** (`CSLINUX_BBJIT_VERIFY`). A shadow run runs a
   translation from the current state, puts the registers and every word
   of memory it changed back, has kwemu run as many instructions, and
-  compares registers, NZCV, FPCR, FPSR.QC, the V registers, the pc it
+  compares registers, NZCV, FPCR, FPSR, the V registers, the pc it
   left at and every page it touched. The guest keeps kwemu's result, so a
   wrong translation never reaches it in a checked run. The pages are
   found through the TLB, which is emptied first, so that each page's

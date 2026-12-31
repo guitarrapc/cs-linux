@@ -60,16 +60,25 @@ public class HostFeaturesTests(ITestOutputHelper output)
     [Fact]
     public void DirectExecutionRunsAMachineWhereItIsAvailable()
     {
-        // (The engine in this process: in one of its own, the machine's CPUs are not here to ask.)
-        // Asked for, a host that cannot runs the machine as without it (and says nothing).
+        // Asked for, a host that cannot runs the machine as without it (and says why on stderr).
+        bool can = HostFeatures.Check(HostFeatureKind.DirectExecution).IsAvailable;
         using var vm = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Sandbox = MachineSandbox.None });
-        Assert.Equal(HostFeatures.Check(HostFeatureKind.DirectExecution).IsAvailable, vm.Direct != null);
-        // Not asked for (CSLINUX_DIRECT=1 asks for every machine of this process), no machine has it.
-        if (new MachineConfig().DirectExecution) return;
-        using var plain = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, Sandbox = MachineSandbox.None });
-        Assert.Null(plain.Direct);
+        Assert.Equal(can, vm.RunsDirectly);
+        Assert.Equal(can, vm.DirectLack is null);
+        // Not asked for, no machine has it, whatever CSLINUX_DIRECT says; nor has one that repeats its runs.
+        using var plain = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = false, Sandbox = MachineSandbox.None });
+        Assert.False(plain.RunsDirectly);
+        Assert.Null(plain.DirectLack);
         using var repeatable = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Deterministic = true, Sandbox = MachineSandbox.None });
-        Assert.Null(repeatable.Direct);
+        Assert.False(repeatable.RunsDirectly);
+        Assert.NotNull(repeatable.DirectLack);
+        // The machine that boots for a template is the kernel's work alone.
+        Assert.False(BootTemplates.MakerConfig(new MachineConfig { DirectExecution = true }).DirectExecution);
+        // The engine in a process of its own tells its maker.
+        if (!HostFeatures.Check(HostFeatureKind.ProcessSandbox).IsAvailable) return;
+        using var walled = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Sandbox = MachineSandbox.Process });
+        Assert.Equal(can && Sandbox.SeccompFilter.LandlockVersion() >= 6, walled.RunsDirectly);
+        Assert.Equal(walled.RunsDirectly, walled.DirectLack is null);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -100,6 +101,7 @@ public sealed partial class Machine
     private async Task<VsockConnection> DialForwarderAsync(CancellationToken ct)
     {
         bool started = false;
+        long start = 0;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -134,8 +136,9 @@ public sealed partial class Machine
                     _forwarderStart.Release();
                 }
                 started = true;
+                start = Stopwatch.GetTimestamp();
             }
-            await Task.Delay(2, ct).ConfigureAwait(false);
+            await Task.Delay(RedialAfter(Stopwatch.GetElapsedTime(start)), ct).ConfigureAwait(false);
         }
     }
 

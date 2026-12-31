@@ -58,8 +58,7 @@ which it can only read.
   take. Opening a file, making a socket, starting a program, a new
   namespace, `ptrace`, `io_uring`, `bpf` and everything not on the list
   fail; calls of another architecture end the process.
-- With direct execution (`--direct`, the default of the `cslinux` command on
-  an arm64 Linux host that can), the guest's user code runs in
+- With direct execution (`--direct`, opt-in, arm64 Linux hosts), the guest's user code runs in
   processes of its own, each with system call rules of a few lines
   (`src/CsLinux.Core/Jit/Direct/stub.c`). The engine starts the one that
   forks them before its filter is on, so it still can start no program

@@ -12,7 +12,7 @@ measurement; earlier ones are in the git history of this file. Charts show the t
 | Hosts | GitHub's `ubuntu-latest` (linux-x64, AMD EPYC 9V45 this run) and `ubuntu-24.04-arm` (linux-arm64), 4 cores each |
 | Versions | cs-linux bd20548 (main), go-linux 9e9fbe8, Rulidot 186eef8 (v0.2.0 + 36, the wasm64 kernel), kakuji v0.2.0 |
 | Builds | cs-linux and Rulidot (`rulic`) are Native AOT; go-linux is `go build ./cmd/golinux` with [golinux-jit.patch](../../scripts/bench/golinux-jit.patch) on arm64 (its CLI has no JIT flag); kakuji is its latest release binary |
-| Images | `public.ecr.aws/docker/library/alpine:3.22` (512 MiB of guest memory) for the shell rows; `public.ecr.aws/docker/library/node:22-alpine` (1 GiB) for the JavaScript rows; `mcr.microsoft.com/dotnet/sdk:11.0` (2 GiB) for the .NET SDK and ASP.NET Core rows |
+| Images | `public.ecr.aws/docker/library/alpine:3.22` (512 MiB of guest memory) for the shell rows; `public.ecr.aws/docker/library/node:22-alpine` (1 GiB) for the JavaScript rows; `public.ecr.aws/docker/library/python:3.14-slim` (512 MiB) for the CPython and OpenSSL rows, which are not in this run yet; `mcr.microsoft.com/dotnet/sdk:11.0` (2 GiB) for the .NET SDK and ASP.NET Core rows |
 | Host column | the same command on the runner itself, with its own tools and .NET SDK 11.0 |
 | Timing | wall clock of the whole command (boot, workload, stop). Shell rows: the fastest of 3 runs, the columns taking turns. SDK rows: one run, each step timed inside the guest. ASP.NET Core: `dotnet run` until the first answer on a published port, then one more request |
 | Warm-up | one `true` per column first (image pulled and converted, kernels compiled, caches filled) |
@@ -21,7 +21,7 @@ Engines, one column each:
 
 | | interpreter | JIT | hypervisor |
 | --- | --- | --- | --- |
-| cs-linux | `--jit=none` (kwemu) | `--jit=block` (the CLI's default) | `--hypervisor`: Hypervisor.framework on macOS, KVM on Linux arm64 (no `/dev/kvm` on GitHub's runners) |
+| cs-linux | `--jit=none` (kwemu in this run; since #355 the command runs its own interpreter there, and `CSLINUX_INTERP=kwemu` gives kwemu) | `--jit=block` (the CLI's default) | `--hypervisor`: Hypervisor.framework on macOS, KVM on Linux arm64 (no `/dev/kvm` on GitHub's runners) |
 | go-linux | its CLI (kwemu) | BasicBlockJIT, `GOLINUX_JIT=block` with the patch; arm64 only | none |
 | Rulidot | `RULIDOT_CPU_BACKEND=none` | its default engine | `RULIDOT_HYPERVISOR=required` (KVM on the x64 runner) |
 | kakuji | `kakuji run` (its only engine) | none | none |

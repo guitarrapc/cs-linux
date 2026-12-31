@@ -798,7 +798,7 @@ internal sealed class Arm64Verifier
                 if (bytes != 8) v = Secret;
                 else v = off switch
                 {
-                    L.Nzcv or L.Tpidr or L.Budget or L.Reason or L.Epoch or L.ExAddr or L.ExVal or L.Gen or L.LinkGen => Public,
+                    L.Nzcv or L.Tpidr or L.Budget or L.Reason or L.Epoch or L.ExAddr or L.ExVal or L.Gen or L.LinkGen or L.Counter => Public,
                     L.VRegs => new V(K.VRegs, 0),
                     L.A64Exit or L.A64Miss or L.A64MissW or L.A64Helper or L.A64Stale => new V(K.Stub, off),
                     _ => Secret,

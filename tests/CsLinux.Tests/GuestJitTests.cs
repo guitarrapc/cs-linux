@@ -101,6 +101,9 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [InlineData("atomics", "d8b5607f129ce689\n")]
     [InlineData("simd", "f4dd75c2cb76300c\n")]
     [InlineData("simd2", "229b4e7d94307c97\n")]
+    [InlineData("crypto", "9f79161dc29d74d4\n")]
+    [InlineData("minmax", "0836d459f488a718\n")]
+    [InlineData("fpsr", "5b70db539b308e0f\n")]
     [InlineData("flags", "a5e5697c693a8756\n")]
     [InlineData("tbi", "tbi ok 6000\n")]
     [InlineData("tbidata", "tbidata ok 16008\n")]
@@ -132,6 +135,70 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     }
 
     /// <summary>
+    /// Reads of CNTVCT_EL0 are made in translated code (go-linux's TestCounterReads): each is later than
+    /// the one before, also past a skipped instruction, around a loop and into a register kept in memory.
+    /// </summary>
+    [Theory]
+    [InlineData(1, GuestJit.None, false)]
+    [InlineData(1, GuestJit.BasicBlock, false)]
+    [InlineData(2, GuestJit.BasicBlock, false)]
+    [InlineData(1, GuestJit.BasicBlock, true)]
+    public async Task TheCounterOnlyGrows(int cpus, GuestJit jit, bool deterministic) =>
+        Assert.Equal(0UL, await CounterProgramAsync(cpus, jit, deterministic,
+            // x0 counts the reads that are not greater than the one before (x2).
+            r => [0xd53be040 | r, 0xeb02001f | r << 5, 0x9a808400, 0xaa0003e2 | r << 16])); // mrs xr; cmp xr, x2; csinc x0, x0, x0, hi; mov x2, xr
+
+    /// <summary>In a deterministic run a read is the same number whether the code is translated or not.</summary>
+    [Fact]
+    public async Task TheCounterIsTheInterpretersInDeterministicRuns()
+    {
+        // x0 = the difference to the read before ^ ror(x0, 7).
+        static uint[] Mix(uint r) => [0xd53be040 | r, 0xcb020004 | r << 5, 0xcac01c80, 0xaa0003e2 | r << 16];
+        ulong want = await CounterProgramAsync(1, GuestJit.None, true, Mix);
+        Assert.NotEqual(0UL, want);
+        Assert.Equal(want, await CounterProgramAsync(1, GuestJit.BasicBlock, true, Mix));
+    }
+
+    private static async Task<ulong> CounterProgramAsync(int cpus, GuestJit jit, bool deterministic, Func<uint, uint[]> read)
+    {
+        var code = new List<uint>
+        {
+            0xd2800000, // mov x0, #0
+            0xd53be042, // mrs x2, cntvct_el0
+            0xd2a00061, // mov x1, #3 << 16
+        };
+        int loop = code.Count;
+        code.AddRange(read(3));
+        code.Add(0x36000041); // tbz w1, #0, over the next
+        code.Add(0xd503201f); // nop
+        code.AddRange(read(3));
+        code.AddRange(read(24));
+        code.Add(0xf1000421); // subs x1, x1, #1
+        code.Add(0x54000001 | (uint)(loop - code.Count & 0x7ffff) << 5); // b.ne loop
+        code.AddRange(GuestElf.WriteX0AndExit);
+        string dir = Directory.CreateTempSubdirectory("cslinux-counter-").FullName;
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "counter"), GuestElf.Of(code));
+            var config = new MachineConfig { Cpus = cpus, Jit = jit, Deterministic = deterministic, ExecTimeout = TimeSpan.FromMinutes(3) };
+            if (deterministic) config.Sandbox = MachineSandbox.None; // the engine's process has no deterministic runs (CSLINUX_SANDBOX=process)
+            config.Mounts.Add(new Mount(dir, "/c", readOnly: true));
+            using var m = new Machine(config);
+            _ = m.RunAsync();
+            string run = string.Join(" & ", Enumerable.Repeat("/tmp/counter | od -An -tx8 -N8", cpus));
+            var r = await m.ExecAsync(new GuestCommand("sh", "-c", $"cp /c/counter /tmp/counter; chmod +x /tmp/counter; ({run}; wait)"));
+            Assert.Equal(0, r.ExitCode);
+            var lines = r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            Assert.Equal(cpus, lines.Length);
+            return lines.Select(l => Convert.ToUInt64(l, 16)).Aggregate((a, b) => a | b);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// An empty entry of the jump caches has the tag 0 and a block's is its pc XOR the epoch, so no
     /// untagged pc may equal an epoch: a jump there would take the empty entry for a block's.
     /// </summary>
@@ -159,7 +226,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         // elsewhere the machine says why it has none and this test has nothing to check.
         if (!CsLinux.Jit.Hv.HvCpu.Supported) return;
         string dir = Path.Combine(AppContext.BaseDirectory, "Guest");
-        string[] programs = ["atomics", "simd", "simd2", "flags", "tbi", "fjcvtzs", "group", "excl"];
+        string[] programs = ["atomics", "simd", "simd2", "crypto", "minmax", "fpsr", "flags", "tbi", "fjcvtzs", "group", "excl"];
         var outputs = new List<List<ExecResult>>();
         foreach (bool hv in new[] { false, true })
         {
