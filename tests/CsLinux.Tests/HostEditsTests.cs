@@ -31,7 +31,21 @@ public sealed class HostEditsTests : IDisposable
 
     private static async Task<string> Sh(Machine vm, string script)
     {
-        var r = await vm.ExecAsync(new GuestCommand("sh", "-c", script) { User = "root", Dir = "/" }, Deadline());
+        GuestCommand Command(string text) => new("sh", "-c", text) { User = "root", Dir = "/" };
+        ExecResult r;
+        try
+        {
+            r = await vm.ExecAsync(Command(script), Deadline());
+        }
+        catch (OperationCanceledException)
+        {
+            // What the guest waits for, if it answers at all.
+            string state;
+            try { state = (await vm.ExecAsync(Command("cat /proc/loadavg; ps; for p in /proc/[0-9]*; do echo $p $(cat $p/wchan); done; ls -l /m | tail -40"), new CancellationTokenSource(TimeSpan.FromSeconds(20)).Token)).Stdout; }
+            catch (OperationCanceledException) { state = "it does not run another program either"; }
+            Assert.Fail($"{script}: not done in time; the guest:\n{state}");
+            throw;
+        }
         Assert.True(r.ExitCode == 0, $"{script}: exit {r.ExitCode}: {r.Stderr}");
         return r.Stdout;
     }
