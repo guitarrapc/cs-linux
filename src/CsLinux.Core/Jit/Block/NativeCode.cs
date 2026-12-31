@@ -186,7 +186,7 @@ internal sealed unsafe class NativeCode : IDisposable
     /// </summary>
     public bool Shared { get; init; }
 
-    public NativeCode(long miss, long helper, long size = DefaultSize, long fail = 0)
+    public NativeCode(long miss, long helper, long size = DefaultSize)
     {
         ArenaSize = (nuint)size;
         _coldUsed = _coldCommitted = ColdStart = IsArm64 ? (int)ArenaSize : (int)(ArenaSize / 8 * 3);
@@ -336,18 +336,16 @@ internal sealed unsafe class NativeCode : IDisposable
             missAt[w] = a.Length;
             EmitMissStub(a, w == 1, miss);
         }
-        int failLabel = a.NewLabel();
-        a.Bind(failLabel);
-        EmitFailStub(a, fail);
-        // The TLB look-ups translated code calls (NativeEmitter.Access): one per size, way to
-        // fail, write and address register, LookupStride bytes apart.
+        // The TLB look-ups translated code calls (NativeEmitter.Access): one per size, write and
+        // address register, LookupStride bytes apart.
         while ((a.Length & (LookupStride - 1)) != 0) a.Byte(0xcc);
         int lookupAt = a.Length;
         for (int k = 0; k < LookupSizes.Length; k++)
-            for (int form = 0; form < LookupForms; form++)
+            for (int inRcx = 0; inRcx < 2; inRcx++)
+                for (int w = 0; w < 2; w++)
                 {
-                    int at = a.Length, w = form & 1;
-                    EmitLookupStub(a, w == 1, LookupSizes[k], (form & 2) != 0, missLabel[w], (form & 4) != 0 ? failLabel : -1);
+                    int at = a.Length;
+                    EmitLookupStub(a, w == 1, LookupSizes[k], inRcx == 1, missLabel[w]);
                     if (a.Length - at > LookupStride) throw new InvalidOperationException("bbjit: TLB look-up stub too long");
                     while (a.Length - at < LookupStride) a.Byte(0xcc);
                 }
@@ -1026,24 +1024,9 @@ internal sealed unsafe class NativeCode : IDisposable
     }
 
     /// <summary>Copies x64 code in, its cold part (if any) apart: where it starts, 0 if the arena is full.</summary>
-    public nint Add(X64 code, ulong pc, out nint cold) => Add(code, pc, null, out cold);
-
-    /// <summary>
-    /// The same, with the exits of its look-up calls that do not return without a page: {the offset
-    /// of the call's rel32, the offset of the exit}, in order, as the checker was given them.
-    /// </summary>
-    public nint Add(X64 code, ulong pc, List<(int At, int Exit)>? fails, out nint cold)
+    public nint Add(X64 code, ulong pc, out nint cold)
     {
-        lock (_addLock)
-        {
-            nint at = AddLocked(code, pc, out cold);
-            if (at == 0 || fails == null) return at;
-            // The arena fills upwards and is emptied whole (Clear, under this lock too): the
-            // calls of a region come after all recorded ones.
-            foreach (var (call, exit) in fails)
-                _fails.Add(((int)(code.RunAt(call + 4, at, cold) - (long)_arena), (int)(code.RunAt(exit, at, cold) - (long)_arena)));
-            return at;
-        }
+        lock (_addLock) return AddLocked(code, pc, out cold);
     }
 
     private nint AddLocked(X64 code, ulong pc, out nint cold)
@@ -1083,11 +1066,7 @@ internal sealed unsafe class NativeCode : IDisposable
     {
         lock (_sites) _sites.Clear();
         _siteNext = 0;
-        lock (_addLock)
-        {
-            _fails.Clear();
-            (_used, _slotsUsed, _coldUsed, _window, _a64Bytes) = (_stubsEnd, 0, ColdStart, -1, 0);
-        }
+        (_used, _slotsUsed, _coldUsed, _window, _a64Bytes) = (_stubsEnd, 0, ColdStart, -1, 0);
         Generation++;
     }
 
@@ -1229,9 +1208,6 @@ internal sealed unsafe class NativeCode : IDisposable
     /// <summary>The sizes of accesses that have look-up stubs (<see cref="LookupStub"/>).</summary>
     internal static ReadOnlySpan<int> LookupSizes => [1, 2, 4, 8, 16, 32, 64];
 
-    /// <summary>The look-up stubs of a size: 1 writes, 2 takes the address in rcx, 4 goes to the call's failure exit instead of returning 0.</summary>
-    internal const int LookupForms = 8;
-
     /// <summary>The bytes between look-up stubs.</summary>
     internal const int LookupStride = 128;
 
@@ -1243,16 +1219,14 @@ internal sealed unsafe class NativeCode : IDisposable
     /// the guest address in rax (inRcx: in rcx, and rax is lost) as the inline sequence does, and
     /// on a miss goes on into the miss stub: rdx the guest page's host address (0: none), rcx the
     /// offset in it, r11 lost. Translated code then keeps a call instead of the whole sequence.
-    /// exits: where there is no page, the stub does not return but goes on at the exit recorded for
-    /// the call (<see cref="Add(X64, ulong, List{ValueTuple{int, int}}, out nint)"/>).
     /// </summary>
-    public long LookupStub(int bytes, bool write, bool inRcx, bool exits = false)
+    public long LookupStub(int bytes, bool write, bool inRcx)
     {
         int k = LookupSizes.IndexOf(bytes);
-        return k < 0 || LookupStubs == 0 ? 0 : LookupStubs + LookupStride * (LookupForms * k + (exits ? 4 : 0) + (inRcx ? 2 : 0) + (write ? 1 : 0));
+        return k < 0 || LookupStubs == 0 ? 0 : LookupStubs + LookupStride * (4 * k + 2 * (inRcx ? 1 : 0) + (write ? 1 : 0));
     }
 
-    private static void EmitLookupStub(X64 a, bool write, int bytes, bool inRcx, int missLabel, int failLabel)
+    private static void EmitLookupStub(X64 a, bool write, int bytes, bool inRcx, int missLabel)
     {
         int h = write ? 16 : 0;
         var miss = a.NewLabel();
@@ -1279,78 +1253,7 @@ internal sealed unsafe class NativeCode : IDisposable
         a.Bind(miss);
         // The miss stub's inputs: rax the address, rdx the tag, r11 the size and whether it writes.
         a.MovImm(R.R11, (ulong)(bytes | (write ? 1 << 16 : 0)));
-        if (failLabel < 0)
-        {
-            a.Jmp(missLabel);
-            return;
-        }
-        // The miss stub expects rsp as a call from translated code leaves it.
-        a.AluImm(X64.Sub, R.Rsp, 8);
-        a.Call(missLabel);
-        a.AluImm(X64.Add, R.Rsp, 8);
-        a.Test(R.Rdx, R.Rdx);
-        a.J(CC.E, failLabel);
-        a.Ret();
-    }
-
-    /// <summary>
-    /// A look-up found no page: on at the exit recorded for the call it returns to
-    /// (<see cref="FailureExit"/>), the frame dropped. Keeps every register but rcx, rdx and r11.
-    /// </summary>
-    private static void EmitFailStub(X64 a, long fail)
-    {
-        // As the miss stub calls C#: the return address, six registers and 8 bytes.
-        int frame = s_win64 ? 8 + 32 : 8;
-        a.Load(R.Rdx, new Mem(R.Rsp));
-        foreach (var r in (ReadOnlySpan<R>)[R.Rax, R.Rsi, R.Rdi, R.R8, R.R9, R.R10]) a.Push(r);
-        a.AluImm(X64.Sub, R.Rsp, frame);
-        if (s_win64)
-        {
-            a.Lea(R.Rcx, new Mem(R.R15, 0));
-        }
-        else
-        {
-            a.Lea(R.Rdi, new Mem(R.R15, 0));
-            a.Mov(R.Rsi, R.Rdx);
-        }
-        a.Stmxcsr(new Mem(R.R15, L.HostFpKept));
-        a.MovImm(R.R11, (ulong)fail);
-        a.CallReg(R.R11);
-        a.Ldmxcsr(new Mem(R.R15, L.HostFpKept));
-        a.Mov(R.R11, R.Rax);
-        a.AluImm(X64.Add, R.Rsp, frame);
-        foreach (var r in (ReadOnlySpan<R>)[R.R10, R.R9, R.R8, R.Rdi, R.Rsi, R.Rax]) a.Pop(r);
-        a.AluImm(X64.Add, R.Rsp, 8);
-        a.JmpReg(R.R11);
-    }
-
-    /// <summary>
-    /// x64: {the offset after a look-up call, the offset of its exit}, in the arena, by the first:
-    /// what the checker saw of each region (under <see cref="_addLock"/>).
-    /// </summary>
-    private readonly List<(int Return, int Exit)> _fails = [];
-
-    /// <summary>The exit of the look-up call that returns to a host address; 0 if none is recorded.</summary>
-    public nint FailureExit(nint returns)
-    {
-        lock (_addLock)
-        {
-            int at = FailIndex((int)(returns - (nint)_arena));
-            return at < _fails.Count && _arena + _fails[at].Return == (byte*)returns ? (nint)(_arena + _fails[at].Exit) : 0;
-        }
-    }
-
-    /// <summary>The first recorded call that returns at an arena offset or after it.</summary>
-    private int FailIndex(int offset)
-    {
-        int lo = 0, hi = _fails.Count;
-        while (lo < hi)
-        {
-            int m = (lo + hi) >>> 1;
-            if (_fails[m].Return < offset) lo = m + 1;
-            else hi = m;
-        }
-        return lo;
+        a.Jmp(missLabel);
     }
 
     private static void EmitMissStub(X64 a, bool write, long miss)
