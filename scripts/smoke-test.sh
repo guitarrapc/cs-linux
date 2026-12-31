@@ -29,7 +29,7 @@ done
 # CSLINUX_DIRECT_TRACE=1 has a machine that runs so say what it did: "direct: [cpu N ]runs <count> ...".
 info=$out
 loop='i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo $i'
-# direct_run <want: runs|none|why> <options...>: the program's result, and what the trace says.
+# direct_run <want: runs|took|none|why> <options...>: the program's result, and what the trace says.
 direct_run() {
   local want=$1 err=/tmp/smoke-direct.$$ got code; shift
   set +e
@@ -40,6 +40,8 @@ direct_run() {
   case $want in
     runs) grep -qE "^direct: (cpu [0-9]+ )?runs [1-9]" $err || fail "direct ($*): no code ran on the host's processor: $(head -c 300 $err)" ;;
     none) ! grep -q "direct" $err || fail "direct ($*): not asked for, yet: $(grep -m1 direct $err | head -c 300)" ;;
+    # (An engine in a process of its own ends without the trace; the tests ask Machine.RunsDirectly there.)
+    took) ! grep -q "direct execution: " $err || fail "direct ($*): $(grep -m1 "direct execution: " $err | head -c 300)" ;;
     why) ! grep -q "^direct: " $err || fail "direct ($*): ran where it cannot"
          grep -q "^cslinux: direct execution: .*; the guest's code runs as without it" $err || fail "direct ($*): did not say why not: $(head -c 300 $err)" ;;
   esac
@@ -54,7 +56,7 @@ if [ -z "${CSLINUX_DIRECT:-}" ]; then
     direct_run runs --direct
     direct_run runs --direct --cpus 2
     direct_run runs --direct --jit=none
-    if printf '%s\n' "$info" | grep -qE "^sandbox +available"; then direct_run runs --direct --sandbox; fi
+    if printf '%s\n' "$info" | grep -qE "^sandbox +available"; then direct_run took --direct --sandbox; fi
   else
     direct_run why --direct
     direct_run why --direct --cpus 2
