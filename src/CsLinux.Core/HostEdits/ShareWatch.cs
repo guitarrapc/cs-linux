@@ -261,7 +261,7 @@ internal sealed class ShareWatch : IDisposable
             }
             try
             {
-                var changes = Find([.. batch, .. Untold(batch, dropped)]);
+                var changes = Find(dropped ? [.. batch, .. Untold(batch)] : batch);
                 if (changes.Count > 0) await _tell(changes).ConfigureAwait(false);
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
@@ -272,21 +272,17 @@ internal sealed class ShareWatch : IDisposable
     }
 
     /// <summary>
-    /// What changed of the files the guest knows without the host telling it: anywhere if it dropped changes, else
-    /// beside a name that came or went on macOS, which now and then tells only one of the names of a move.
+    /// What changed of the files the guest knows and is not in the batch, for when the host dropped changes.
     /// <see cref="Find"/> looks again, so a change of the guest's own that comes between does no harm.
     /// </summary>
-    internal List<KeyValuePair<string, (HostChange First, HostChange All)>> Untold(IReadOnlyCollection<KeyValuePair<string, (HostChange First, HostChange All)>> batch, bool dropped)
+    internal List<KeyValuePair<string, (HostChange First, HostChange All)>> Untold(IReadOnlyCollection<KeyValuePair<string, (HostChange First, HostChange All)>> batch)
     {
         var untold = new List<KeyValuePair<string, (HostChange First, HostChange All)>>();
-        if (_inOrder && !dropped) return untold;
-        var directories = batch.Where(b => (b.Value.All & (HostChange.Appeared | HostChange.Vanished)) != 0).Select(b => P9Server.Parent(b.Key)).ToHashSet(StringComparer.Ordinal);
-        if (directories.Count == 0 && !dropped) return untold;
         var told = batch.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
         var names = new List<(string Path, P9Attr? Before)>();
         lock (_lock)
         {
-            bool IsAsked(string path) => path != "/" && (dropped || directories.Contains(P9Server.Parent(path))) && !told.Contains(path);
+            bool IsAsked(string path) => path != "/" && !told.Contains(path);
             foreach (var (path, k) in _known)
             {
                 if (IsAsked(path)) names.Add((path, k.Attr));
@@ -383,8 +379,7 @@ internal sealed class ShareWatch : IDisposable
                 removed.RemoveAt(from);
             }
             else if (replaced)
-                // An editor that saves a file writes another and moves it there. What it was called for that moment is not known any more.
-                moves.Add(new Repeat(this, RepeatKind.Move, path) { From = P9Server.Join(P9Server.Parent(path), $".host-{Interlocked.Increment(ref s_moves):x}"), MadeUp = true, Now = now, Before = before });
+                moves.Add(Replace(path, now, before));
             else (now.Type == P9FileType.Dir ? ordered : files).Add(Make(path, now));
         }
         var gone = removed.OrderByDescending(r => Depth(r.Path)).ToList();
@@ -401,6 +396,15 @@ internal sealed class ShareWatch : IDisposable
     }
 
     private static int s_moves;
+
+    /// <summary>
+    /// Another file took the place of one, as an editor saves: it writes a new file and moves it there. What that was
+    /// called for the moment is not known any more.
+    /// </summary>
+    internal Repeat Replace(string path, in P9Attr now, P9Attr? before) => new(this, RepeatKind.Move, path)
+    {
+        From = P9Server.Join(P9Server.Parent(path), $".host-{Interlocked.Increment(ref s_moves):x}"), MadeUp = true, Now = now, Before = before,
+    };
 
     internal Repeat Make(string path, in P9Attr now)
     {

@@ -36,6 +36,9 @@ internal sealed class HostEdits(Func<CancellationToken, Task<GuestProcess>> star
     /// <summary>The change being repeated, for the file server's answers.</summary>
     public Repeat? Current => Volatile.Read(ref _current);
 
+    /// <summary>Told of each change repeated and what came of it, for the tests.</summary>
+    internal static Action<string>? Told;
+
     /// <summary>The program's executable.</summary>
     internal static byte[] Executable()
     {
@@ -87,6 +90,7 @@ internal sealed class HostEdits(Func<CancellationToken, Task<GuestProcess>> star
     private async ValueTask TellAsync(Repeat c)
     {
         int errno = await RepeatAsync(c).ConfigureAwait(false);
+        Told?.Invoke($"{(char)c.Kind} {c.From} {c.Path}: errno {errno}, done {c.Done}");
         switch (c.Kind)
         {
             case RepeatKind.MakeFile when errno == EEXIST:
@@ -97,8 +101,9 @@ internal sealed class HostEdits(Func<CancellationToken, Task<GuestProcess>> star
                 await RepeatAsync(new Repeat(c.Share, RepeatKind.Attributes, c.Path) { Now = c.Now }).ConfigureAwait(false);
                 break;
             case RepeatKind.Move when !c.Done:
-                // Likewise: the kernel knows the file by its new name already, or the old one is gone for it.
-                await TellAsync(c.Share.Make(c.Path, c.Now)).ConfigureAwait(false);
+                // Likewise: the kernel knows the file by its new name already, or the old one is gone for it. That is so
+                // when the file moved on while it was being told as new. What it replaced is there, and is told as such.
+                await TellAsync(c is { Before: not null, MadeUp: false } ? c.Share.Replace(c.Path, c.Now, c.Before) : c.Share.Make(c.Path, c.Now)).ConfigureAwait(false);
                 if (c.MadeUp) break;
                 await TellAsync(new Repeat(c.Share, c.Now.Type == P9FileType.Dir ? RepeatKind.RemoveDirectory : RepeatKind.Remove, c.From!) { Before = c.Now }).ConfigureAwait(false);
                 break;
