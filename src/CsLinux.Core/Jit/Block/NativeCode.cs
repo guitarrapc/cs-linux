@@ -360,6 +360,11 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Byte(0x0f); a.Byte(0x01); a.Byte(0xe8);
             a.Ret();
         }
+        else if (X86Base.IsSupported && s_iret)
+        {
+            serializeAt = a.Length;
+            EmitIretStub(a);
+        }
         a.CopyTo(_write, _arena);
         if (NativeEmitter.s_insnCount) NativeEmitter.s_stubs = ((long)_arena, a.Code.ToArray());
         if (serializeAt >= 0) _serialize = (nint)(_arena + serializeAt);
@@ -703,8 +708,51 @@ internal sealed unsafe class NativeCode : IDisposable
     private nint _flush, _isb, _serialize;
 
     /// <summary>
+    /// CSLINUX_BBJIT_IRET=0: CPUID where the CPU has no SERIALIZE, as on macOS (Rosetta may run
+    /// the process there).
+    /// </summary>
+    private static readonly bool s_iret = !OperatingSystem.IsMacOS() && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_IRET") != "0";
+
+    /// <summary>
+    /// A serializing instruction for CPUs without SERIALIZE: IRETQ to the next instruction. It is
+    /// one of the serializing instructions a program may run (Intel SDM volume 3, "Serializing
+    /// Instructions"; AMD APM volume 2, "Serializing Instructions"), and a hypervisor does not
+    /// intercept it: about 0.1 us, where CPUID took 10 us on a cloud VM. With a shadow stack IRETQ
+    /// would fault for want of a frame there: CPUID then.
+    /// </summary>
+    private static void EmitIretStub(X64 a)
+    {
+        int cpuid = a.NewLabel();
+        Bytes(0x31, 0xc0); // xor eax, eax
+        Bytes(0xf3, 0x48, 0x0f, 0x1e, 0xc8); // rdsspq rax: the shadow stack; no operation without one
+        a.Test(R.Rax, R.Rax);
+        a.J(CC.NE, cpuid);
+        a.Mov(R.Rax, R.Rsp);
+        Bytes(0x8c, 0xd1); // mov ecx, ss
+        a.Push(R.Rcx);
+        a.Push(R.Rax);
+        Bytes(0x9c); // pushfq
+        Bytes(0x8c, 0xc9); // mov ecx, cs
+        a.Push(R.Rcx);
+        Bytes(0x48, 0x8d, 0x0d, 3, 0, 0, 0); // lea rcx, [rip + 3]: the ret
+        a.Push(R.Rcx);
+        Bytes(0x48, 0xcf); // iretq
+        a.Ret();
+        a.Bind(cpuid);
+        a.Push(R.Rbx);
+        Bytes(0x31, 0xc0, 0x31, 0xc9, 0x0f, 0xa2); // xor eax, eax; xor ecx, ecx; cpuid
+        a.Pop(R.Rbx);
+        a.Ret();
+
+        void Bytes(params ReadOnlySpan<byte> code)
+        {
+            foreach (byte b in code) a.Byte(b);
+        }
+    }
+
+    /// <summary>
     /// Makes this thread see the code another thread added since it last ran any (cross-modifying
-    /// code): ISB on arm64, a serializing CPUID on x64.
+    /// code): ISB on arm64; SERIALIZE, IRETQ or CPUID on x64.
     /// </summary>
     public void Synchronize()
     {
