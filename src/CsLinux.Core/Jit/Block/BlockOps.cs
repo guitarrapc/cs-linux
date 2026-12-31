@@ -12,11 +12,15 @@ namespace CsLinux.Jit.Block;
 internal static class StateLayout
 {
     // The fields x64 code reads most come first, then the guest registers, so that the most of
-    // them are in a byte's displacement from the state register (128 bytes): 4 bytes of code an
-    // access instead of 7.
+    // them are in a byte's displacement from the state register: x64 code's r15 points Bias bytes
+    // past the state's start, so that a disp8 reaches offsets 0-255 (4 bytes of code an access
+    // instead of 7).
 
-    /// <summary>The flush generation: a jump cache entry runs while its page's cell holds it.</summary>
-    public const int Gen = 0;
+    /// <summary>x64: how far past the state's start r15 points (the assembler takes it off every r15 displacement).</summary>
+    public const int Bias = 128;
+
+    /// <summary>Instructions left: a block charges its own on entry and returns if they do not fit.</summary>
+    public const int Budget = 0;
     /// <summary>
     /// What set the flags, when <see cref="Nzcv"/> does not hold them yet (a 32-bit word): 0 for
     /// NZCV, else <see cref="BlockOps.FlagKind"/>: a subtraction or addition of FlagA and FlagB,
@@ -36,10 +40,10 @@ internal static class StateLayout
     /// <summary>NZCV in bits 31-28 (a 32-bit word).</summary>
     public const int Nzcv = X + 256;
     public const int Tpidr = Nzcv + 8;
-    /// <summary>Instructions left: a block charges its own on entry and returns if they do not fit.</summary>
-    public const int Budget = Tpidr + 8;
+    /// <summary>The flush generation: a jump cache entry runs while its page's cell holds it.</summary>
+    public const int Gen = Tpidr + 8;
     /// <summary>Why the block returned (<see cref="Exit"/>; 0 for a branch), a 32-bit word.</summary>
-    public const int Reason = Budget + 8;
+    public const int Reason = Gen + 8;
     /// <summary>The host address of the interrupt word.</summary>
     public const int Irq = Reason + 8;
     /// <summary>The host address of struct kw_regs's V registers.</summary>
