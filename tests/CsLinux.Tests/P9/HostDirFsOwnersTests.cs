@@ -115,6 +115,92 @@ public sealed class HostDirFsOwnersTests
         Assert.Equal(70u, c.Getattr(2).Uid);
     }
 
+    /// <summary>Makes and removes so many files that no removed one is kept but those still open.</summary>
+    private static void ForgetTheRemoved(P9Client c, uint root)
+    {
+        for (int i = 0; i <= P9Owners.RemovedKept; i++)
+        {
+            Create(c, root, "x", 70);
+            c.Ok(T.Tunlinkat, 0u, "x", 0u);
+        }
+    }
+
+    [Fact]
+    public void AnOpenFileKeepsItsOwnerHoweverManyOthersAreRemoved()
+    {
+        using var d = new ServedDir();
+        if (!Remembers(d)) return;
+        var c = d.Attached();
+        AttachAs(c, d, 1, 70);
+        // Two users of the file: the owner stays until the last of them closes it.
+        c.Walk(1, 2);
+        c.Ok(T.Tlcreate, 2u, "f", 0x82u, 0x1a4u, 71u);
+        c.Walk(0, 3, "f");
+        c.Ok(T.Tlopen, 3u, 0u);
+        c.Ok(T.Tunlinkat, 0u, "f", 0u);
+        ForgetTheRemoved(c, 1);
+        Assert.Equal((70u, 71u), (c.Getattr(3).Uid, c.Getattr(3).Gid));
+        c.Ok(T.Tclunk, 2u);
+        ForgetTheRemoved(c, 1);
+        Assert.Equal((70u, 71u), (c.Getattr(3).Uid, c.Getattr(3).Gid));
+        // A rename over an open file takes its last name too.
+        c.Walk(1, 2);
+        c.Ok(T.Tlcreate, 2u, "g", 0x82u, 0x1a4u, 72u);
+        Create(c, 1, "h", 73);
+        c.Ok(T.Trenameat, 0u, "h", 0u, "g");
+        ForgetTheRemoved(c, 1);
+        Assert.Equal((70u, 72u), (c.Getattr(2).Uid, c.Getattr(2).Gid));
+        Assert.Equal((70u, 73u), Owner(c, 0, "g"));
+    }
+
+    /// <summary>Has the host take a renamed file away before the server looks at it again.</summary>
+    private sealed class TakenAfterRename(IP9FileSystem fs) : Wrapped(fs)
+    {
+        public override void Rename(string from, string to)
+        {
+            base.Rename(from, to);
+            StatErrors[to] = P9Errno.ENOENT.Ex();
+        }
+    }
+
+    [Fact]
+    public void ARenameSucceedsWhateverTheHostDoesToTheFileNext()
+    {
+        using var d = new ServedDir();
+        if (!Remembers(d)) return;
+        var fs = new TakenAfterRename(new HostDirFs(d.Root));
+        using var c = new P9Client(d.Server);
+        c.Attach(d.Server.Add(fs, false));
+        Create(c, 0, "a", 70);
+        Create(c, 0, "b", 71);
+        c.Walk(0, 5, "a");
+        c.Ok(T.Trenameat, 0u, "a", 0u, "b");
+        fs.StatErrors.Clear();
+        // The fid follows the file to its new name.
+        Assert.Equal(70u, c.Getattr(5).Gid);
+    }
+
+    [Fact]
+    public void AChangeThatFailsLeavesTheOwner()
+    {
+        using var d = new ServedDir();
+        if (!Remembers(d)) return;
+        var c = d.Attached();
+        c.Ok(T.Tmkdir, 0u, "dir", 0x1edu, 70u);
+        c.Walk(0, 2, "dir");
+        c.FailsWithSomeErrno(T.Tsetattr, 2u, Uid | Gid | Msg.SetSize, 0u, 80u, 81u, 5UL, 0UL, 0UL, 0UL, 0UL);
+        Assert.Equal((0u, 70u), Owner(c, 0, "dir"));
+        // One that does not fail changes the owner with the rest, by the open file and by the name.
+        c.Walk(0, 3);
+        c.Ok(T.Tlcreate, 3u, "f", 0x82u, 0x1a4u, 70u);
+        c.Ok(T.Tsetattr, 3u, Uid | Msg.SetSize, 0u, 80u, 0u, 5UL, 0UL, 0UL, 0UL, 0UL);
+        var a = c.Getattr(3);
+        Assert.Equal((80u, 70u, 5UL), (a.Uid, a.Gid, a.Size));
+        c.Ok(T.Tsetattr, 3u, Gid | Msg.SetMTime | Msg.SetMTimeSet, 0u, 0u, 82u, 0UL, 0UL, 0UL, 1000UL, 0UL);
+        a = c.Getattr(3);
+        Assert.Equal((80u, 82u, DateTime.UnixEpoch.AddSeconds(1000)), (a.Uid, a.Gid, a.MTime));
+    }
+
     [Fact]
     public void ARenameWithinTheSameNameForgetsNoOwner()
     {
@@ -125,12 +211,93 @@ public sealed class HostDirFsOwnersTests
         AttachAs(c, d, 1, 70);
         Create(c, 1, "f", 70);
         c.Ok(T.Trenameat, 0u, "f", 0u, "F");
-        for (int i = 0; i <= P9Owners.RemovedKept; i++)
-        {
-            Create(c, 1, "x", 70);
-            c.Ok(T.Tunlinkat, 0u, "x", 0u);
-        }
+        ForgetTheRemoved(c, 1);
         Assert.Equal((70u, 70u), Owner(c, 0, "F"));
+    }
+
+    [Fact]
+    public void AChangedCreationTimeLeavesTheOwner()
+    {
+        // Windows lets a program set the time; macOS moves it with an earlier modification time, as an unpacked archive's.
+        using var d = new ServedDir();
+        if (!Remembers(d) || OperatingSystem.IsLinux()) return;
+        var c = d.Attached();
+        AttachAs(c, d, 1, 70);
+        Create(c, 1, "f", 71);
+        c.Walk(0, 2, "f");
+        c.Ok(T.Tsetattr, 2u, Msg.SetMTime | Msg.SetMTimeSet, 0u, 0u, 0u, 0UL, 0UL, 0UL, 1000UL, 0UL);
+        Assert.Equal((70u, 71u), Owner(c, 0, "f"));
+        File.SetCreationTimeUtc(d.P("f"), DateTime.UnixEpoch.AddYears(20));
+        Assert.Equal((70u, 71u), Owner(c, 0, "f"));
+    }
+
+    [Fact]
+    public void AnOwnerThereIsNoRoomForIsAnError()
+    {
+        using var d = new ServedDir();
+        if (!Remembers(d)) return;
+        var server = new T(new P9Owners(capacity: 2));
+        using var c = new P9Client(server);
+        c.Attach(server.Add(new HostDirFs(d.Root), false));
+        foreach (var n in (string[])["a", "b", "c"]) d.WriteFile(n, "");
+        Chown(c, 0, "a", Uid, 70, 0);
+        Chown(c, 0, "b", Uid, 71, 0);
+        // It says so, and changes nothing else.
+        c.Walk(0, 2, "c");
+        c.Fails(P9Errno.ENOSPC, T.Tsetattr, 2u, Uid | Msg.SetSize, 0u, 72u, 0u, 5UL, 0UL, 0UL, 0UL, 0UL);
+        Assert.Equal(0UL, c.Getattr(2).Size);
+        // What needs no room goes on: the default owner, another one for a file it knows, and new files.
+        Chown(c, 0, "c", Uid, T.DefaultOwner, 0);
+        Chown(c, 0, "b", Uid, 73, 0);
+        Create(c, 0, "new", 70);
+        Assert.Equal((T.DefaultOwner, T.DefaultOwner), Owner(c, 0, "new"));
+        // A removed file makes room at once, one that is open only when it is closed.
+        c.Walk(0, 3, "a");
+        c.Ok(T.Tlopen, 3u, 0u);
+        c.Ok(T.Tunlinkat, 0u, "a", 0u);
+        c.Fails(P9Errno.ENOSPC, T.Tsetattr, 2u, Uid, 0u, 72u, 0u, 0UL, 0UL, 0UL, 0UL, 0UL);
+        Assert.Equal(70u, c.Getattr(3).Uid);
+        c.Ok(T.Tclunk, 3u);
+        Chown(c, 0, "c", Uid, 72, 0);
+        Assert.Equal(72u, Owner(c, 0, "c").Item1);
+        Assert.Equal(73u, Owner(c, 0, "b").Item1);
+    }
+
+    [Fact]
+    public void AFileMetAgainWasNotGone()
+    {
+        // The host moved another file to the name between the server's look at it and the removal.
+        var owners = new P9Owners();
+        var id = new P9FileId(1, 1, 0, 1);
+        owners.Set(id, 70, 71);
+        owners.Removed(id);
+        Assert.Equal((70u, 71u), owners.Of(id, byName: true));
+        for (ulong i = 2; i <= P9Owners.RemovedKept + 2; i++)
+        {
+            owners.Set(new P9FileId(1, i, 0, 1), 70, 70);
+            owners.Removed(new P9FileId(1, i, 0, 1));
+        }
+        Assert.Equal((70u, 71u), owners.Of(id, byName: true));
+    }
+
+    [Fact]
+    public void ManyThreadsOpenAndRemoveFiles()
+    {
+        // Mounts are served in parallel and share the table: nothing is left of files that all are done with.
+        var owners = new P9Owners(capacity: P9Owners.RemovedKept + 8);
+        Parallel.For(0, 8, new ParallelOptions { MaxDegreeOfParallelism = 8 }, t =>
+        {
+            for (ulong i = 0; i < 5000; i++)
+            {
+                var id = new P9FileId((ulong)t, i, 0, 1);
+                Assert.True(owners.Set(id, 70, (uint)t));
+                owners.Opened(id);
+                owners.Removed(id);
+                Assert.Equal((70u, (uint)t), owners.Of(id, byName: false));
+                owners.Closed(id);
+            }
+        });
+        Assert.InRange(owners.Count, 1, P9Owners.RemovedKept);
     }
 
     [Fact]
@@ -139,17 +306,17 @@ public sealed class HostDirFsOwnersTests
         var owners = new P9Owners(capacity: 10);
         for (ulong i = 1; i <= 20; i++) owners.Set(new P9FileId(1, i, 0, 1), 70, 70);
         Assert.Equal(10, owners.Count);
-        Assert.Equal((70u, 70u), owners.Of(new P9FileId(1, 10, 0, 1)));
-        Assert.Equal((T.DefaultOwner, T.DefaultOwner), owners.Of(new P9FileId(1, 11, 0, 1)));
+        Assert.Equal((70u, 70u), owners.Of(new P9FileId(1, 10, 0, 1), byName: true));
+        Assert.Equal((T.DefaultOwner, T.DefaultOwner), owners.Of(new P9FileId(1, 11, 0, 1), byName: true));
         // One it knows can still change, and what goes back to the default makes room.
         owners.Set(new P9FileId(1, 10, 0, 1), 71, null);
-        Assert.Equal((71u, 70u), owners.Of(new P9FileId(1, 10, 0, 1)));
+        Assert.Equal((71u, 70u), owners.Of(new P9FileId(1, 10, 0, 1), byName: true));
         owners.Set(new P9FileId(1, 10, 0, 1), T.DefaultOwner, T.DefaultOwner);
         owners.Set(new P9FileId(1, 11, 0, 1), 72, null);
-        Assert.Equal((72u, T.DefaultOwner), owners.Of(new P9FileId(1, 11, 0, 1)));
+        Assert.Equal((72u, T.DefaultOwner), owners.Of(new P9FileId(1, 11, 0, 1), byName: true));
         // A file the host cannot tell from others is never given an owner.
         owners.Set(default, 70, 70);
-        Assert.Equal((T.DefaultOwner, T.DefaultOwner), owners.Of(default));
+        Assert.Equal((T.DefaultOwner, T.DefaultOwner), owners.Of(default, byName: true));
     }
 
     [Fact]

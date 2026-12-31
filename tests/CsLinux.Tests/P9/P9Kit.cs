@@ -367,7 +367,7 @@ internal class Wrapped(IP9FileSystem fs) : IP9FileSystem
     public void Mkdir(string path, uint perm) => fs.Mkdir(path, perm);
     public void Symlink(string path, string target) => fs.Symlink(path, target);
     public void Remove(string path, bool dir) => fs.Remove(path, dir);
-    public void Rename(string from, string to) => fs.Rename(from, to);
+    public virtual void Rename(string from, string to) => fs.Rename(from, to);
     public void Link(string target, string path) => fs.Link(target, path);
     public void SetAttr(string path, P9SetAttr attr) => fs.SetAttr(path, attr);
 }

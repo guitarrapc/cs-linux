@@ -56,7 +56,11 @@ internal sealed class P9Server
     private readonly object _lock = new();
     private readonly Dictionary<string, Export> _exports = [];
     private int _next = 1;
-    private readonly P9Owners _owners = new();
+    private readonly P9Owners _owners;
+
+    public P9Server() : this(new P9Owners()) { }
+
+    internal P9Server(P9Owners owners) => _owners = owners;
 
     /// <summary>
     /// One file system the server offers. The first connection that attaches to it owns it; any
@@ -406,6 +410,8 @@ internal sealed class P9Server
         public P9FileType Type = type;
         /// <summary>The open file of a fid opened as a regular file.</summary>
         public IP9File? File;
+        /// <summary>What <see cref="File"/> was opened as, whose owner is kept until it is closed.</summary>
+        public P9FileId FileId;
         /// <summary>The listing taken when the directory was read from its start, "." and ".." included.</summary>
         public List<P9DirEntry>? Dir;
     }
@@ -438,6 +444,7 @@ internal sealed class P9Server
             var file = f.File;
             f.File = null;
             _open--;
+            server._owners.Closed(f.FileId);
             file.Dispose();
         }
 
@@ -447,10 +454,12 @@ internal sealed class P9Server
         }
 
         /// <summary>Makes file the open file of f, in place of the one it has.</summary>
-        private void SetFile(Fid f, IP9File file)
+        private void SetFile(Fid f, IP9File file, in P9FileId id)
         {
             CloseFileQuietly(f);
             f.File = file;
+            f.FileId = id;
+            server._owners.Opened(id);
             _open++;
         }
 
@@ -650,8 +659,19 @@ internal sealed class P9Server
                     {
                         if (_open >= MaxOpenFiles && f.File is null) throw P9Errno.ENFILE.Ex();
                         var file = fs.Open(f.Path, OpenFlags(flags));
-                        SetFile(f, file);
-                        if ((flags & OpenTruncate) != 0) a = file.Stat();
+                        P9Attr opened;
+                        try
+                        {
+                            // The file itself: the host may have changed what the name is.
+                            opened = file.Stat();
+                        }
+                        catch (Exception)
+                        {
+                            try { file.Dispose(); } catch (Exception) { }
+                            throw;
+                        }
+                        SetFile(f, file, opened.Id);
+                        if ((flags & OpenTruncate) != 0) a = opened;
                     }
                     f.Dir = null;
                     w.Qid(QidOf(f.Path, a));
@@ -695,11 +715,12 @@ internal sealed class P9Server
                         try { file.Dispose(); } catch (Exception) { }
                         throw;
                     }
+                    // With no room to remember its owner, a file made has the default one.
                     if (made) server._owners.Set(a.Id, f.Uid, gid);
                     f.Path = path;
                     f.Type = P9FileType.File;
                     f.Dir = null;
-                    SetFile(f, file);
+                    SetFile(f, file, a.Id);
                     w.Qid(QidOf(path, a));
                     w.U32(0);
                     return;
@@ -792,10 +813,12 @@ internal sealed class P9Server
                         return;
                     }
                     if (Under(to, from)) throw P9Errno.EINVAL.Ex();
+                    // Asked before the rename, which once done is not to fail, whatever the host does next.
                     var replaced = LastName(fs, to);
+                    // A new spelling of the same name, where the host ignores case, replaces nothing.
+                    if (replaced.IsKnown && LastName(fs, from) == replaced) replaced = default;
                     fs.Rename(from, to);
-                    // A new spelling of the same name, where the host ignores case, replaced nothing.
-                    if (replaced.IsKnown && fs.Stat(to).Id != replaced) server._owners.Removed(replaced);
+                    server._owners.Removed(replaced);
                     // The fids below the old name follow it.
                     foreach (var f in _fids.Values)
                     {
@@ -834,7 +857,7 @@ internal sealed class P9Server
                     w.U64(GetattrBasic);
                     w.Qid(QidOf(f.Path, a));
                     w.U32(format | a.Mode & 0xFFF);
-                    var (uid, gid) = server._owners.Of(a.Id);
+                    var (uid, gid) = server._owners.Of(a.Id, byName: f.File is null);
                     w.U32(uid);
                     w.U32(gid);
                     w.U64(nlink);
@@ -861,28 +884,31 @@ internal sealed class P9Server
                     ulong atimeSec = r.U64(), atimeNsec = r.U64(), mtimeSec = r.U64(), mtimeNsec = r.U64();
                     Fail(err);
                     r.Check();
-                    if ((valid & (SetattrUid | SetattrGid)) != 0)
-                    {
-                        // The host's owner stays: whom the guest gave the file to is the machine's to know.
-                        var a = f!.File is not null ? f.File.Stat() : fs.Stat(f.Path);
-                        server._owners.Set(a.Id, (valid & SetattrUid) != 0 ? uid : null, (valid & SetattrGid) != 0 ? gid : null);
-                    }
                     var attr = new P9SetAttr();
                     if ((valid & SetattrMode) != 0) attr.Mode = mode & 0xFFF;
                     if ((valid & SetattrSize) != 0) attr.Size = size;
                     var now = DateTime.UtcNow;
                     if ((valid & SetattrATime) != 0) attr.ATime = (valid & SetattrATimeSet) != 0 ? FromUnix(atimeSec, atimeNsec) : now;
                     if ((valid & SetattrMTime) != 0) attr.MTime = (valid & SetattrMTimeSet) != 0 ? FromUnix(mtimeSec, mtimeNsec) : now;
-                    if (attr.IsEmpty) return;
+
+                    // The host's owner stays: whom the guest gave the file to is the machine's to know.
+                    // It changes last, once nothing else can fail, and only if it can be remembered.
+                    uint? newUid = (valid & SetattrUid) != 0 ? uid : null, newGid = (valid & SetattrGid) != 0 ? gid : null;
+                    P9FileId id = default;
+                    if (newUid is not null || newGid is not null)
+                    {
+                        id = (f!.File is not null ? f.File.Stat() : fs.Stat(f.Path)).Id;
+                        if (!server._owners.HasRoom(id, newUid, newGid)) throw P9Errno.ENOSPC.Ex();
+                    }
                     if (f!.File is not null && attr.Size is ulong sz)
                     {
                         // An open file's size is set through its handle, which works after the
                         // name is gone.
                         f.File.Truncate(sz);
                         attr.Size = null;
-                        if (attr.IsEmpty) return;
                     }
-                    fs.SetAttr(f.Path, attr);
+                    if (!attr.IsEmpty) fs.SetAttr(f.Path, attr);
+                    if (!server._owners.Set(id, newUid, newGid)) throw P9Errno.ENOSPC.Ex();
                     return;
                 }
 
@@ -1016,10 +1042,10 @@ internal sealed class P9Server
             server._owners.Removed(id);
         }
 
-        /// <summary>The file at path, if this is its only name and the server knows an owner of any file; else default.</summary>
+        /// <summary>The file at path, if this is its only name and its owner may be known; else default.</summary>
         private P9FileId LastName(IP9FileSystem fs, string path)
         {
-            if (server._owners.Count == 0) return default;
+            if (!server._owners.MindsRemovals) return default;
             try
             {
                 var a = fs.Stat(path);
