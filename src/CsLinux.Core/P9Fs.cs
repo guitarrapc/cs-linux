@@ -38,12 +38,16 @@ internal struct P9Attr
 /// <summary>
 /// A file of the host: its volume, its number there (128 bits on Windows) and the time it was made,
 /// as the host counts it. A host may give a removed file's number to a new file, but not with the
-/// same time.
+/// same time. On a volume that never gives a number twice the time says nothing more, and is
+/// <see cref="NumberIsEnough"/>: on Windows and macOS a program may change it.
 /// </summary>
 internal readonly record struct P9FileId(ulong Dev, ulong Ino, ulong InoHigh, long Born)
 {
     /// <summary>Whether this names a file: not where the host's file system keeps no creation times.</summary>
     public bool IsKnown => Born != 0;
+
+    /// <summary>In place of the time a file was made, where its number alone tells it from every other one.</summary>
+    public const long NumberIsEnough = 1;
 }
 
 /// <summary>One name in a directory.</summary>

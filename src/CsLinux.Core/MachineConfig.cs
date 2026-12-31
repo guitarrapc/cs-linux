@@ -201,8 +201,12 @@ public sealed class Volume
 /// The guest sees a file of the host as owned by uid and gid 1000: host and guest ids mean
 /// different users. A file the guest makes shows the guest user who made it, and a chown is kept,
 /// for as long as the machine runs; the host's owner never changes, and another machine (one
-/// restored from a snapshot too) sees uid 1000 again. Where the host's file system keeps no
-/// creation times, every file shows uid 1000. A change made on the host shows in the guest
+/// restored from a snapshot too) sees uid 1000 again. A machine remembers the owners of up to
+/// 1,048,576 files, those of uid and gid 1000 not counted. Beyond that a chown fails with ENOSPC,
+/// and a file the guest makes shows uid 1000. A removed file makes room, unless the host
+/// removes it from a directory the guest never looked at. Where the host's file system keeps no creation times, every file shows uid
+/// 1000 and a chown does nothing; on one other than NTFS, ReFS and APFS, a file whose creation
+/// time is changed shows uid 1000 again. A change made on the host shows in the guest
 /// within about a second, and at once to a program that watches the file or its directory with
 /// inotify; each write of the guest reaches the host before it returns.
 /// </remarks>

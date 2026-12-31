@@ -93,6 +93,19 @@ internal sealed unsafe partial class HostDirFs
     private static nint MacFdopendir(int fd) => s_macx64 ? mac_fdopendir64(fd) : mac_fdopendir(fd);
     private static nint MacReaddir(nint dir) => s_macx64 ? mac_readdir64(dir) : mac_readdir(dir);
 
+    [DllImport("libc", EntryPoint = "fstatfs", SetLastError = true)] private static extern int mac_fstatfs(int fd, byte* buf);
+    [DllImport("libc", EntryPoint = "fstatfs$INODE64", SetLastError = true)] private static extern int mac_fstatfs64(int fd, byte* buf);
+
+    /// <summary>APFS counts its file numbers up and never gives one twice. (An earlier modification time moves a file's creation time there.)</summary>
+    private static void NoteVolumeMac(int fd)
+    {
+        const int size = 2168, typeName = 72; // struct statfs: f_fstypename, 16 bytes
+        var buf = stackalloc byte[size];
+        bool apfs = (s_macx64 ? mac_fstatfs64(fd, buf) : mac_fstatfs(fd, buf)) == 0
+            && new ReadOnlySpan<byte>(buf + typeName, 16).StartsWith("apfs\0"u8);
+        NoteVolume(StatFd(fd).Dev, apfs);
+    }
+
     private static byte[] Z(ReadOnlySpan<char> s)
     {
         var b = new byte[Encoding.UTF8.GetByteCount(s) + 1];
@@ -230,7 +243,7 @@ internal sealed unsafe partial class HostDirFs
         CTime = r.CTime,
         Ino = r.Ino,
         Dev = r.Dev,
-        Id = new P9FileId(r.Dev, r.Ino, 0, r.Born),
+        Id = FileId(r.Dev, r.Ino, 0, r.Born),
     };
 
     private static long Nanoseconds(long sec, long nsec) => unchecked(sec * 1_000_000_000 + nsec);

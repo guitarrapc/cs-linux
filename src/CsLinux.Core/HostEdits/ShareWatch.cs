@@ -148,6 +148,12 @@ internal sealed class ShareWatch : IDisposable
         lock (_lock) Know(path, attr);
     }
 
+    /// <summary>The guest changed what is at a path, which the host may have changed again since.</summary>
+    public void OwnNow(string path)
+    {
+        lock (_lock) Know(path, StatOrNull(path));
+    }
+
     /// <summary>The guest moved a path.</summary>
     public void OwnMove(string from, string to)
     {

@@ -10,7 +10,8 @@ host directory, its owners and modes are the guest's and stay with it, so
 a server that must own its data directory, as PostgreSQL must, can keep it
 there. (On a host directory the owners are the machine's to remember: they
 last as long as it runs, and the next one sees uid 1000 until something
-in it runs `chown`, as an image's entrypoint does.)
+in it runs `chown`, as an image's entrypoint does.
+[More](#owners-on-a-host-directory).)
 
 ```csharp
 var config = new MachineConfig { Image = postgres, MemoryBytes = 512UL << 20 };
@@ -55,3 +56,26 @@ volumes:
 ```
 
 [Back to the README](../README.md)
+
+## Owners on a host directory
+
+A host directory (`-v /host/dir:/guest/dir`, `Mount`) shows its files as
+owned by uid and gid 1000. A file the guest makes shows the user who made
+it, and a `chown` is kept, in the machine's memory: the host's owners
+never change, and a machine that starts later, or is restored from a
+snapshot, sees uid 1000 again.
+
+- An owner follows its file through renames and hard links, and stays
+  while the file has a name or is open.
+- A machine remembers up to 1,048,576 files, over all its host
+  directories (about 64 bytes each). Files of uid and gid 1000 are not
+  counted, and a removed file makes room, unless the host removes it from
+  a directory the guest never looked at: the machine is not told of that.
+- With no room left, `chown` fails with `ENOSPC` and changes nothing. A
+  new file is still made, and shows uid and gid 1000.
+- Where the host's file system keeps no creation times (some network
+  ones), the machine cannot tell a file from a later one of the same
+  inode number: every file shows uid 1000, and `chown` has no effect.
+- On Windows and macOS, on a file system other than NTFS, ReFS and APFS, a
+  program that changes a file's creation time makes it another file here:
+  it shows uid 1000 again.

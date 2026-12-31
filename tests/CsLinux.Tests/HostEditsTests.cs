@@ -173,6 +173,29 @@ public sealed class HostEditsTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatTheHostRemovesMakesRoomForOtherOwners()
+    {
+        var vm = Boot();
+        var w = await Watcher.Start(vm, "/m");
+        await Sh(vm, "cd /m; mkdir d; touch f g h; chown 70 d f g h; ls -l");
+        var owners = vm.HostFileOwners;
+        int gone = owners.GoneCount; // the watcher's probes, which the guest removed
+        Assert.Equal(4, owners.Count - gone);
+        File.Delete(P("f"));
+        Directory.Delete(P("d"));
+        File.WriteAllText(P(".tmp"), "");
+        File.Move(P(".tmp"), P("g"), overwrite: true);
+        await w.Until("y /m g");
+        for (var t = Stopwatch.StartNew(); owners.GoneCount < gone + 3 && t.Elapsed < TimeSpan.FromSeconds(20);) await Task.Delay(20);
+        Assert.Equal((gone + 4, gone + 3), (owners.Count, owners.GoneCount));
+        // One the host only moved is still the user's.
+        File.Move(P("h"), P("i"));
+        await w.Until("y /m i");
+        Assert.Equal("70\n", await Sh(vm, "stat -c %u /m/i"));
+        Assert.Equal(gone + 3, owners.GoneCount);
+    }
+
+    [Fact]
     public async Task TheGuestsOwnChangesAreToldOnce()
     {
         var vm = Boot();

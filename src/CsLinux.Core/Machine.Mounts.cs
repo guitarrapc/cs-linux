@@ -4,6 +4,9 @@ namespace CsLinux;
 // helper run as root after boot. A port of go-linux's mount.go (MIT, Copyright (c) goccy).
 public sealed partial class Machine
 {
+    /// <summary>Whom the guest's files on the host directories belong to.</summary>
+    internal P9Owners HostFileOwners { get; } = new();
+
     /// <summary>The guest's tool box: <c>kwbox 9p NAME PATH [ro]</c> connects to the host's file server and mounts the export NAME.</summary>
     private const string MountHelper = "/usr/bin/kwbox";
 
@@ -77,7 +80,7 @@ public sealed partial class Machine
 
     private async Task MountAllAsync()
     {
-        var server = new P9Server();
+        var server = new P9Server(HostFileOwners);
         _p9Listener = ListenVsock(P9Server.Port, conn =>
         {
             // Each mount is one connection, answered on its own thread until it ends.
