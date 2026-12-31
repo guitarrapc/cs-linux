@@ -246,10 +246,11 @@ public sealed class HostEditsTests : IDisposable
     {
         File.WriteAllText(P("log"), "one\n");
         var vm = Boot();
-        // Reads to the end, waits for an event, and reads on from there: what tail -f does.
+        // Reads to the end, waits for an event, and reads on from there: what tail -f does. macOS may first tell
+        // of the file's making, which was before the machine's boot.
         await Sh(vm, "mkdir -p /t; printf '#!/bin/sh\\necho \"$1\" >> /t/ev\\n' > /t/h; chmod +x /t/h");
         await Sh(vm, "(inotifyd /t/h /m/log:c >/dev/null 2>&1 &) ; while ! ls -l /proc/[0-9]*/fd 2>/dev/null | grep -q inotify; do sleep 0.05; done; sleep 0.2");
-        var reader = vm.ExecAsync(new GuestCommand("sh", "-c", "exec < /m/log; cat; echo ready > /t/ready; while [ ! -s /t/ev ]; do sleep 0.01; done; cat") { User = "root", Dir = "/" }, Deadline());
+        var reader = vm.ExecAsync(new GuestCommand("sh", "-c", "exec < /m/log; cat > /t/out; echo ready > /t/ready; until grep -q two /t/out; do while [ ! -s /t/ev ]; do sleep 0.01; done; : > /t/ev; cat >> /t/out; done; cat /t/out") { User = "root", Dir = "/" }, Deadline());
         await Sh(vm, "while [ ! -s /t/ready ]; do sleep 0.01; done");
         File.AppendAllText(P("log"), "two\n");
         Assert.Equal("one\ntwo\n", (await reader).Stdout);
