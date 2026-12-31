@@ -435,9 +435,9 @@ internal sealed partial class NativeEmitter
             e._a.Resolve();
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             // Code that fails never runs: kwemu runs the region instead.
-            if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1], code.LookupStubs), jump), "x64", blocks[0].Pc)) return 0;
+            if (!CodeCheck.Done(start, v.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1], code.LookupStubs), jump, e.Fails()), "x64", blocks[0].Pc)) return 0;
         }
-        nint at = code.Add(e._a, blocks[0].Pc, out nint cold);
+        nint at = code.Add(e._a, blocks[0].Pc, e._fails, out nint cold);
         if (at != 0 && e._pending.Count > 0)
             lock (s_counted)
                 foreach (var (pc, counter, from, bytes) in e._pending) s_counted.Add((pc, counter, at + from, bytes));
@@ -455,7 +455,7 @@ internal sealed partial class NativeEmitter
         var e = new NativeEmitter(code, jump, blocks);
         e.EmitAll();
         e._a.Resolve();
-        return code.X64Checker.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1], code.LookupStubs), jump);
+        return code.X64Checker.Verify(e._a.Code, e._a.Absolutes, new X64Verifier.Stubs(code.Exit, code.StaleStub, code.Flags, code.HelperStub, code.MissStub[0], code.MissStub[1], code.LookupStubs), jump, e.Fails());
     }
 
     /// <summary>The no-op every region's code starts with (nopl 0(rax,rax)), as long as a jmp rel32.</summary>
@@ -570,6 +570,7 @@ internal sealed partial class NativeEmitter
         if (_code.Shared && s_split) a.AlignRel32(0);
         int hotEnd = a.Length;
         if (s_split) a.MarkCold();
+        _inCold = true;
         for (int i = 0; i < _cold.Count; i++) EmitCold(_cold[i]);
         _stale = a.NewLabel();
         a.Bind(_stale);
@@ -2205,6 +2206,13 @@ internal sealed partial class NativeEmitter
         {
             // The look-up out of line: a call instead of the sequence (front-end bound code).
             Count(16);
+            if (s_tlbExit && exit < 0 && !_inCold)
+            {
+                // The stub itself goes to the exit where there is no page (NativeCode.FailureExit).
+                a.CallTo(_code.LookupStub(bytes, write, inRcx, exits: true));
+                _fails.Add((a.Length - 4, ExitHere()));
+                return;
+            }
             a.CallTo(stub);
             a.Test(R.Rdx, R.Rdx);
             if (exit < 0) exit = ExitHere();
@@ -2304,6 +2312,24 @@ internal sealed partial class NativeEmitter
     /// the inline sequence is about 48 (SDK commands: code -24%, IPC 1.24 -> 1.51).
     /// </summary>
     private static readonly bool s_tlbCall = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TLBCALL") != "0";
+
+    /// <summary>
+    /// CSLINUX_BBJIT_TLBEXIT=1: a look-up call has no test after it; the stub goes to the exit
+    /// recorded for the call (5 bytes an access instead of 14).
+    /// </summary>
+    private static readonly bool s_tlbExit = Environment.GetEnvironmentVariable("CSLINUX_BBJIT_TLBEXIT") == "1";
+
+    /// <summary>The look-up calls that do not return without a page: {offset of the rel32, label of the exit}; offsets once <see cref="Fails"/> ran.</summary>
+    private readonly List<(int At, int Exit)> _fails = [];
+    private bool _inCold;
+
+    /// <summary>The calls' exits as offsets in the code, for the checker (labels before).</summary>
+    private ReadOnlySpan<(int At, int Exit)> Fails()
+    {
+        var fails = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_fails);
+        foreach (ref var f in fails) f.Exit = _a.Offset(f.Exit);
+        return fails;
+    }
 
     private static readonly bool s_bmi2 = System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_BMI2") != "0";
 

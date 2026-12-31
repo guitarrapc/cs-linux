@@ -136,9 +136,11 @@ internal sealed class X64Verifier
 
     /// <summary>
     /// Null if the code keeps the rules, else why not (with the byte offset). abs: the jumps and
-    /// calls to absolute addresses, {offset of the rel32, target}.
+    /// calls to absolute addresses, {offset of the rel32, target}. fails: the exits of the calls to
+    /// look-up stubs that do not return without a page, {offset of the rel32, offset of the exit}, in order:
+    /// each such call has one, checked as a jump from the call, and nothing else has.
     /// </summary>
-    public string? Verify(ReadOnlySpan<byte> code, ReadOnlySpan<(int At, long Target)> abs, in Stubs stubs, long jump)
+    public string? Verify(ReadOnlySpan<byte> code, ReadOnlySpan<(int At, long Target)> abs, in Stubs stubs, long jump, ReadOnlySpan<(int At, int Exit)> fails = default)
     {
         (_jump, _exit, _stale, _flagsStub, _helper, _missR, _missW, _lookups) = (jump, stubs.Exit, stubs.Stale, stubs.Flags, stubs.Helper, stubs.MissRead, stubs.MissWrite, stubs.Lookups);
         int n = code.Length;
@@ -147,12 +149,20 @@ internal sealed class X64Verifier
         if (_leaderOf.Length < n + 1) _leaderOf = new int[Math.Max(n + 1, 2 * _leaderOf.Length)];
         var isStart = _leaderOf.AsSpan(0, n + 1);
         isStart.Clear();
-        int ni = 0, absAt = 0, matched = 0, jumps = 0;
+        int ni = 0, absAt = 0, matched = 0, jumps = 0, failAt = 0;
         for (int at = 0; at < n;)
         {
             if (ni == _insns.Length) Array.Resize(ref _insns, Math.Max(256, 2 * ni));
             ref var d = ref _insns[ni];
             if (!Decode(code, at, abs, ref absAt, ref d)) return $"{at}: undecoded ({Hex(code, at)})";
+            d.Fail = -1;
+            if (d.Op == 0xe8 && LookupForm(d.Abs, out _, out _, out bool exits) && exits)
+            {
+                if (failAt == fails.Length || fails[failAt].At != at + d.Len - 4) return $"{at}: look-up call without its exit";
+                d.Fail = fails[failAt++].Exit;
+                if (d.Fail < 0) return $"{at}: look-up call without its exit";
+                jumps++;
+            }
             isStart[at] = 1;
             ni++;
             at += d.Len;
@@ -163,14 +173,16 @@ internal sealed class X64Verifier
         var insns = _insns.AsSpan(0, ni);
         // Every absolute fix-up is a jump's or call's rel32 (none patches other bytes on the copy).
         if (matched != abs.Length) return "absolute fix-up not on a jump";
+        if (failAt != fails.Length) return "exit of no look-up call";
         // Jump targets: instruction starts, made leaders (2).
         if (jumps > 0)
             foreach (ref readonly var d in insns)
-                if (d.Target >= 0)
-                {
-                    if (d.Target >= n || isStart[d.Target] == 0) return $"{d.At}: jump into no instruction";
-                    isStart[d.Target] = 2;
-                }
+            {
+                int to = d.Target >= 0 ? d.Target : d.Fail;
+                if (to < 0) continue;
+                if (to >= n || isStart[to] == 0) return $"{d.At}: jump into no instruction";
+                isStart[to] = 2;
+            }
         if (CheckIdioms(insns, isStart) is { } bad) return bad;
         // Leaders: the first instruction, jump targets, and those after jumps; numbered in order,
         // each target's byte then holding 2 + its number.
@@ -227,6 +239,14 @@ internal sealed class X64Verifier
                 }
                 ref readonly var d = ref insns[i];
                 if (!(d.Idiom == Idiom.None ? Step(d, code) : StepIdiom(d))) return $"{d.At}: {_why} ({Hex(code, d.At)})";
+                if (d.Fail >= 0)
+                {
+                    // No page: on at the exit, with the page and the offset lost.
+                    var (page, offset) = (_r[Rdx], _r[Rcx]);
+                    _r[Rdx] = _r[Rcx] = Secret;
+                    Merge(isStart[d.Fail] - 2);
+                    (_r[Rdx], _r[Rcx]) = (page, offset);
+                }
                 if (d.Target >= 0)
                 {
                     Merge(isStart[d.Target] - 2);
@@ -337,6 +357,14 @@ internal sealed class X64Verifier
         return Fail("idiom");
     }
 
+    /// <summary>Whether an address is a TLB look-up stub's (<see cref="NativeCode.LookupStub"/>), and which.</summary>
+    private bool LookupForm(long at, out bool write, out bool inRcx, out bool exits)
+    {
+        long o = at - _lookups, k = o / NativeCode.LookupStride;
+        (write, inRcx, exits) = ((k & 1) != 0, (k & 2) != 0, (k & 4) != 0);
+        return _lookups != 0 && o >= 0 && k < NativeCode.LookupForms * NativeCode.LookupSizes.Length && o % NativeCode.LookupStride == 0;
+    }
+
     private static string Hex(ReadOnlySpan<byte> code, int at) => Convert.ToHexString(code.Slice(at, Math.Min(8, code.Length - at)));
 
     private void Merge(int b)
@@ -439,6 +467,8 @@ internal sealed class X64Verifier
         /// <summary>A jump's target in the code, else -1; an absolute target (Abs) otherwise.</summary>
         public int Target;
         public long Abs;
+        /// <summary>Where a call to a look-up stub goes instead of returning if there is no page, else -1.</summary>
+        public int Fail;
         public bool Falls, Ends;
         /// <summary>Its part in a guest call or return on the host stack (<see cref="Idiom"/>), else None.</summary>
         public Idiom Idiom;
@@ -1028,13 +1058,10 @@ internal sealed class X64Verifier
                     _r[Rcx] = new V(K.Bits, 12);
                     _r[Rdx] = new V(K.Page, d.Abs == _missW ? 1 : 0);
                 }
-                else if (_lookups != 0 && d.Abs >= _lookups && d.Abs < _lookups + NativeCode.LookupStride * 4 * NativeCode.LookupSizes.Length
-                    && (d.Abs - _lookups) % NativeCode.LookupStride == 0)
+                else if (LookupForm(d.Abs, out bool write, out bool inRcx, out _))
                 {
                     // A TLB look-up stub (NativeCode.LookupStub): the address in rax, or in rcx
                     // (then copied to rax); gives what the miss stub gives.
-                    long k = (d.Abs - _lookups) / NativeCode.LookupStride;
-                    bool write = (k & 1) != 0, inRcx = (k & 2) != 0;
                     var addr = inRcx ? _r[Rcx] : _r[Rax];
                     if (IsSecret(addr)) return Fail("look-up stub with a secret address");
                     _r[Rax] = addr;

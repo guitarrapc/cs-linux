@@ -76,6 +76,52 @@ public class X64VerifierTests
         a.Jmp(hit2);
     }
 
+    /// <summary>
+    /// The look-up stubs that go to a recorded exit instead of returning without a page: each call
+    /// needs its exit, on an instruction the checker saw, and is checked as a jump there.
+    /// </summary>
+    [Fact]
+    public void LookupCallsNeedTheirExits()
+    {
+        const long Lookups = 0x7000_1000;
+        var stubs = s_stubs with { Lookups = Lookups };
+        // Eight bytes at rax: read (4) or write (5), going to the exit; 0, returning.
+        long At(int form) => Lookups + NativeCode.LookupStride * (NativeCode.LookupForms * NativeCode.LookupSizes.IndexOf(8) + form);
+        string? Run(int form, bool store, Func<int, int, int, (int, int)[]> fails, Action<X64>? atExit = null)
+        {
+            var a = new X64();
+            a.Mov(R.Rax, NativeCode.Map[1]);
+            a.CallTo(At(form));
+            int call = a.Length - 4;
+            if (store) a.Store(new Mem(R.Rdx, 0, R.Rcx), NativeCode.Map[2]);
+            else a.Load(NativeCode.Map[0], new Mem(R.Rdx, 0, R.Rcx));
+            a.MovImm(R.Rax, 0x400000);
+            a.JmpTo(s_stubs.Exit);
+            int exit = a.Length;
+            atExit?.Invoke(a);
+            a.MovImm(R.Rax, 0x400004);
+            a.JmpTo(s_stubs.Exit);
+            a.Resolve();
+            return new X64Verifier(Slots, SlotsEnd, ZeroCell).Verify(a.Code, a.Absolutes, stubs, Jump, fails(call, exit, a.Length));
+        }
+        Assert.Null(Run(4, false, (c, e, _) => [(c, e)]));
+        Assert.Null(Run(5, true, (c, e, _) => [(c, e)]));
+        // A read's page takes no store.
+        Assert.NotNull(Run(4, true, (c, e, _) => [(c, e)]));
+        // No exit, one for another place, two, one into an instruction, outside the code, or for a stub that returns.
+        Assert.Contains("without its exit", Run(4, false, (_, _, _) => []));
+        Assert.Contains("without its exit", Run(4, false, (c, e, _) => [(c + 1, e)]));
+        Assert.Contains("without its exit", Run(4, false, (c, _, _) => [(c, -1)]));
+        Assert.Contains("no look-up call", Run(4, false, (c, e, _) => [(c, e), (c, e)]));
+        Assert.Contains("jump into no instruction", Run(4, false, (c, e, _) => [(c, e + 1)]));
+        Assert.Contains("jump into no instruction", Run(4, false, (c, _, n) => [(c, n)]));
+        Assert.Contains("no look-up call", Run(0, false, (c, e, _) => [(c, e)]));
+        // At the exit neither the page nor the offset is there to use, and the exit's code is checked.
+        Assert.NotNull(Run(4, false, (c, e, _) => [(c, e)], a => a.Load(NativeCode.Map[0], new Mem(R.Rdx))));
+        Assert.NotNull(Run(4, false, (c, e, _) => [(c, e)], a => a.Mov(NativeCode.Map[0], R.Rdx)));
+        Assert.NotNull(Run(4, false, (c, e, _) => [(c, e)], a => a.Mov(NativeCode.Map[0], R.Rcx)));
+    }
+
     [Fact]
     public void EmitterShapedCodePasses()
     {
