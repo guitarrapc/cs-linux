@@ -81,6 +81,7 @@ internal sealed class ShareWatch : IDisposable
 
     private readonly IP9FileSystem _fs;
     private readonly HostWatcher _watcher;
+    private readonly bool _inOrder;
     private readonly Func<IReadOnlyList<Repeat>, Task> _tell;
 
     private readonly object _lock = new();
@@ -99,11 +100,13 @@ internal sealed class ShareWatch : IDisposable
     private readonly Dictionary<string, (HostChange First, HostChange All)> _pending = new(StringComparer.Ordinal);
     private bool _pumping, _stopped;
 
-    public ShareWatch(HostDirFs fs, Func<IReadOnlyList<Repeat>, Task> tell)
+    /// <param name="inOrder"><see cref="HostWatcher.InOrder"/>, or what a test has instead.</param>
+    public ShareWatch(HostDirFs fs, Func<IReadOnlyList<Repeat>, Task> tell, bool? inOrder = null)
     {
         _fs = fs;
         _tell = tell;
         _watcher = OperatingSystem.IsLinux() ? new InotifyWatcher(fs) { Changed = OnChanged } : new TreeWatcher(fs.Root) { Changed = OnChanged };
+        _inOrder = inOrder ?? _watcher.InOrder;
     }
 
     // --- The guest's side, called by the file server -----------------------------------
@@ -258,7 +261,10 @@ internal sealed class ShareWatch : IDisposable
                 P9Attr? before = isKnown ? k.Attr : _seen.TryGetValue(path, out var seen) ? seen : null;
                 if (now is { } w && _writing.Any(f => f.Path == path && Same(w, f.File))) continue;
                 // Unknown to the guest: what the host said first tells whether something was there.
-                bool existed = isKnown ? k.Attr is not null : (first & HostChange.Appeared) == 0 || (before is { } b && now is { } n && SameFile(b, n) == false);
+                // Where that says nothing, a file the guest was told of was there, and any other that was made of late is new to it.
+                bool existed = isKnown ? k.Attr is not null
+                    : !_inOrder ? before is not null || (all & HostChange.Appeared) == 0
+                    : (first & HostChange.Appeared) == 0 || (before is { } b && now is { } n && SameFile(b, n) == false);
                 Know(path, now);
                 if (now is not { } a)
                 {
@@ -272,7 +278,7 @@ internal sealed class ShareWatch : IDisposable
                     continue;
                 }
                 bool again = (all & HostChange.Appeared) != 0; // something was put there
-                if (!(before is { } old ? SameFile(old, a) ?? !again : !again))
+                if (!(before is { } old ? SameFile(old, a) ?? (!again || !_inOrder) : !again))
                 {
                     if (before is { } o && (o.Type == P9FileType.Dir || a.Type == P9FileType.Dir))
                     {

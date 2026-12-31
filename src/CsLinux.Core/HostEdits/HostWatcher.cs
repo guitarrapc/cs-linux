@@ -27,6 +27,12 @@ internal abstract class HostWatcher : IDisposable
     /// <summary>Tells of a change of a name in a directory; called on a thread of the watcher's.</summary>
     public required Action<string, string, HostChange> Changed { get; init; }
 
+    /// <summary>
+    /// Whether changes are told in the order they came, each for itself. macOS gives one set of flags for all that
+    /// happened to a file of late: a file made a while ago is told as made with each change, and as changed first.
+    /// </summary>
+    public virtual bool InOrder => true;
+
     /// <summary>Has the changes of a directory told from now on. Cheap for a directory that is watched already.</summary>
     public abstract void Watch(string directory);
 
@@ -252,6 +258,8 @@ internal sealed class TreeWatcher : HostWatcher
     private bool _stopped;
 
     public TreeWatcher(string root) => _root = root;
+
+    public override bool InOrder => !OperatingSystem.IsMacOS();
 
     public override void Watch(string directory)
     {

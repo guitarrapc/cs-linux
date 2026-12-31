@@ -268,4 +268,36 @@ public sealed class HostEditsTests : IDisposable
         for (int i = 0; i < 100 && gone.Split('|').Count(l => l.StartsWith('d')) < 300; i++) gone += "|" + await w.After(TimeSpan.FromMilliseconds(100));
         for (int i = 0; i < 300; i++) Assert.Contains($"d /m f{i}|", gone + "|");
     }
+
+    /// <summary>
+    /// macOS tells all that happened to a file of late at once, "changed" before "made" (.NET's FileSystemWatcher
+    /// makes two events of it): what is there says what it was.
+    /// </summary>
+    [Fact]
+    public void ChangesToldOutOfOrderAreFoundByWhatIsThere()
+    {
+        const HostChange first = HostChange.Content | HostChange.Attributes, all = first | HostChange.Appeared;
+        var fs = new HostDirFs(_root);
+        using var share = new ShareWatch(fs, _ => Task.CompletedTask, inOrder: false);
+        string Found(string name, HostChange also = HostChange.None)
+            => string.Join('|', share.Find([new("/" + name, (first, all | also))]).Select(r => $"{(char)r.Kind} {r.Path}"));
+
+        File.WriteAllText(P("f"), "1");
+        File.WriteAllText(P("listed"), "1");
+        share.Listed("/", [.. fs.ReadDir("/").Where(e => e.Name == "listed")]);
+        // New to the guest, then changed; one it knows is changed, though it is told as made too.
+        Assert.Equal("c /f", Found("f"));
+        File.AppendAllText(P("f"), "2");
+        Assert.Equal("w /f", Found("f"));
+        Assert.Equal("", Found("f"));
+        File.AppendAllText(P("listed"), "2");
+        Assert.Equal("w /listed", Found("listed"));
+        // An editor's save, and removals.
+        File.WriteAllText(P(".tmp"), "333");
+        File.Move(P(".tmp"), P("f"), overwrite: true);
+        Assert.Equal("v /f", Found("f"));
+        File.Delete(P("f"));
+        Assert.Equal("u /f", Found("f", HostChange.Vanished));
+        Assert.Equal("", Found("came-and-went", HostChange.Vanished));
+    }
 }
