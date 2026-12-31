@@ -9,6 +9,9 @@ public sealed class HostEditsTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cslinux-edits-").FullName;
     private readonly List<Machine> _machines = [];
+    private static readonly System.Collections.Concurrent.ConcurrentQueue<string> s_told = new();
+
+    static HostEditsTests() => HostEdits.Told = s_told.Enqueue;
 
     public void Dispose()
     {
@@ -95,7 +98,7 @@ public sealed class HostEditsTests : IDisposable
         }
 
         /// <summary>The events until one is told, and whatever comes in the half second after it.</summary>
-        public async Task<string> Until(string line)
+        public async Task<string> Until(string line, int after = 500)
         {
             string all = "";
             for (var t = Stopwatch.StartNew(); t.Elapsed < TimeSpan.FromMinutes(1); await Task.Delay(20))
@@ -103,11 +106,11 @@ public sealed class HostEditsTests : IDisposable
                 all += Take();
                 if (("\n" + all).Contains("\n" + line + "\n"))
                 {
-                    await Task.Delay(500);
+                    await Task.Delay(after);
                     return (all + Take()).TrimEnd('\n').Replace('\n', '|');
                 }
             }
-            Assert.Fail($"no event '{line}', but:\n{all}");
+            Assert.Fail($"no event '{line}', but:\n{all}\nrepeated:\n{string.Join('\n', s_told.TakeLast(30))}");
             return "";
         }
 
@@ -161,7 +164,8 @@ public sealed class HostEditsTests : IDisposable
         // An editor's save: a new file takes the old one's name.
         File.WriteAllText(P(".tmp"), "22");
         File.Move(P(".tmp"), P("save"), overwrite: true);
-        Assert.Matches(@"^m /m \.host-[0-9a-f]+\|y /m save$", await w.Until("y /m save"));
+        string saved = await w.Until("y /m save");
+        if (OperatingSystem.IsLinux()) Assert.Matches(@"^m /m \.host-[0-9a-f]+\|y /m save$", saved);
         Assert.Equal("22", await Sh(vm, "cat /m/save"));
 
         Directory.CreateDirectory(P("made"));
@@ -184,6 +188,27 @@ public sealed class HostEditsTests : IDisposable
             Told("n /m link", await w.Until("n /m link"));
             Assert.Equal("save\n", await Sh(vm, "readlink /m/link"));
         }
+    }
+
+    /// <summary>
+    /// An editor writes a new file and moves it over the old one. The move can come while the new file is being told, which
+    /// the guest's kernel then does not find: the old file's name is told as moved to all the same.
+    /// </summary>
+    [Fact]
+    public async Task ASaveIsToldWhereverItsMoveComes()
+    {
+        File.WriteAllText(P("save"), "1");
+        var vm = Boot();
+        var w = await Watcher.Start(vm, "/m");
+        for (int i = 0; i < 48; i++)
+        {
+            await Sh(vm, "cat /m/save");
+            File.WriteAllText(P(".tmp"), "22");
+            await Task.Delay(28 + i % 24);
+            File.Move(P(".tmp"), P("save"), overwrite: true);
+            await w.Until("y /m save", 50);
+        }
+        Assert.Equal("22", await Sh(vm, "cat /m/save; test ! -e /m/.tmp"));
     }
 
     [Fact]
@@ -340,15 +365,15 @@ public sealed class HostEditsTests : IDisposable
         Assert.Equal("", Found("came-and-went", HostChange.Vanished));
     }
 
-    /// <summary>macOS may tell one name of a move only, and any host drops changes when there are too many.</summary>
+    /// <summary>Any host drops changes when there are too many.</summary>
     [Fact]
     public void ChangesNotToldAreFoundByWhatIsThere()
     {
         var fs = new HostDirFs(_root);
-        string Found(ShareWatch share, bool dropped, params (string Path, HostChange Change)[] told)
+        string Found(ShareWatch share, params (string Path, HostChange Change)[] told)
         {
             var batch = told.Select(t => KeyValuePair.Create(t.Path, (t.Change, t.Change))).ToList();
-            return string.Join('|', share.Find([.. batch, .. share.Untold(batch, dropped)]).Select(r => $"{(char)r.Kind} {r.Path}").Order());
+            return string.Join('|', share.Find([.. batch, .. share.Untold(batch)]).Select(r => $"{(char)r.Kind} {r.Path}").Order());
         }
 
         Directory.CreateDirectory(P("d"));
@@ -360,21 +385,20 @@ public sealed class HostEditsTests : IDisposable
             share.Listed("/", fs.ReadDir("/"));
             foreach (var n in (string[])["/", "/save", "/same", "/d", "/d/f"]) share.Seen(n, fs.Stat(n));
         }
-        // An editor's save, told by the name it leaves.
+        // An editor's save, of which only the name it leaves is told.
         File.WriteAllText(P(".tmp"), "22");
         File.Move(P(".tmp"), P("save"), overwrite: true);
         File.Delete(P("d/f"));
-        Assert.Equal("u /.tmp|v /save", Found(mac, false, ("/.tmp", HostChange.Vanished)));
-        Assert.Equal("w /same", Found(mac, false, ("/same", HostChange.Content)));
-        // Where each change is told, nothing else is looked for, until some are dropped.
-        Assert.Equal("u /.tmp", Found(other, false, ("/.tmp", HostChange.Vanished)));
         File.AppendAllText(P("same"), "2");
         File.Delete(P("listed"));
-        Assert.Equal("u /d/f|u /listed|v /save|w /same", Found(other, true));
-        Assert.Equal("", Found(other, true));
+        foreach (var share in (ShareWatch[])[mac, other])
+        {
+            Assert.Equal("u /.tmp|u /d/f|u /listed|v /save|w /same", Found(share, ("/.tmp", HostChange.Vanished)));
+            Assert.Equal("", Found(share));
+        }
         // The guest's own changes are known.
         File.WriteAllText(P("own"), "1");
         other.Own("/own", fs.Stat("/own"));
-        Assert.Equal("", Found(other, true));
+        Assert.Equal("", Found(other));
     }
 }
