@@ -227,6 +227,19 @@ each time. `Machine.StartedFromTemplate` says which happened. A machine
 from a template has the template's kernel log and
 `/proc/sys/kernel/random/boot_id`; its random numbers are its own.
 
+The first run of an image makes a template too. `cslinux` boots it while the
+image is downloaded and converted, and so does a program that names the
+machine's config in `OciOptions.BootAhead`:
+
+```csharp
+var config = new MachineConfig();
+config.Image = await OciImage.PullAsync("python:3.13-slim", new OciOptions { BootAhead = config });
+using var machine = new Machine(config);
+```
+
+An image that cannot be prepared starts no machine. For this the guest sees
+every OCI image on a disk of 64 GiB (`/dev/wda`), zeros after the image's file system.
+
 On Linux and macOS a machine maps the template's file copy-on-write instead of reading it: the
 file keeps the memory in chunks of whole 64 KiB pages, each mapped privately at its guest
 address, so the guest reads a page from the file (the page cache, shared by every machine of the

@@ -257,6 +257,7 @@ var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 608
 bool displayWait = false;
 MachineSandbox? sandbox = null;
 bool sandboxByDefault = false;
+string? noSandbox = null, imageName = null;
 try
 {
     if (runMode) config.MemoryBytes = 512UL << 20;
@@ -275,8 +276,8 @@ try
             case "--disk": config.Disks.Add(new Disk(File.Open(Next(), FileMode.Open, FileAccess.ReadWrite))); break;
             case "--disk-ro": config.Disks.Add(new Disk(File.OpenRead(Next()), readOnly: true)); break;
             case "--data": config.Disks.Add(Disk.Data(Next())); break;
-            case "--image": config.Image = OpenImage(Next()); break;
-            case "--distro": config.Image = DistroImage.Open(DistroPath(Next())); break;
+            case "--image": (config.Image, imageName) = (null, Next()); break;
+            case "--distro": (config.Image, imageName) = (DistroImage.Open(DistroPath(Next())), null); break;
             case "--jit" or "--jit=region": config.Jit = GuestJit.Region; break;
             case "--jit=block": config.Jit = GuestJit.BasicBlock; break;
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
@@ -331,7 +332,7 @@ try
             case "-i" or "--interactive" when runMode: break;
             case var a when runMode && (!a.StartsWith('-') || (a == "--" && i + 1 < args.Length)):
                 if (a == "--") i++;
-                config.Image = OpenImage(args[i]);
+                imageName = args[i];
                 runArgs = args[(i + 1)..];
                 i = args.Length;
                 break;
@@ -339,6 +340,18 @@ try
             default: throw new ArgumentException($"unknown argument {args[i]}");
         }
     }
+    foreach (var spec in allow) config.Network.Allow.Add(CliArgs.ParseRule("--allow", spec, allowPrivate));
+    foreach (var spec in deny) config.Network.Deny.Add(CliArgs.ParseRule("--deny", spec, false));
+    if (sandbox is { } wall) config.Sandbox = wall;
+    else if (runMode && OperatingSystem.IsLinux() && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CSLINUX_SANDBOX")))
+    {
+        // An image's program runs behind the process wall where the system has one, unless told otherwise.
+        string? why = CliArgs.NoSandbox(config);
+        if (why is null) (config.Sandbox, sandboxByDefault) = (MachineSandbox.Process, true);
+        else noSandbox = $"cslinux: running without the process sandbox: {why} (--sandbox=none leaves this line out)";
+    }
+    // The options say what machine it is: its base system boots while an image that is not in the cache is prepared.
+    if (imageName != null) config.Image = OpenImage(imageName, showConsole || restore != null ? null : config);
     if (runMode)
     {
         if (config.Image is not CsLinux.Oci.OciImage runImage || runArgs is null) throw new ArgumentException("run needs an image");
@@ -354,8 +367,6 @@ try
         program = [.. c.Entrypoint, .. c.Cmd];
         if (program.Length == 0) throw new ArgumentException("the image names no program (no Entrypoint or Cmd): give one with -c or --");
     }
-    foreach (var spec in allow) config.Network.Allow.Add(CliArgs.ParseRule("--allow", spec, allowPrivate));
-    foreach (var spec in deny) config.Network.Deny.Add(CliArgs.ParseRule("--deny", spec, false));
     if (allowPrivate && allow.Count == 0) throw new ArgumentException("--allow-private-ip needs --allow");
     if (config.Network.Proxy is not null && allow.Count == 0) throw new ArgumentException("--proxy needs --allow");
     if (displayListen.Port != 6080 || !displayListen.Address.Equals(System.Net.IPAddress.Loopback))
@@ -385,14 +396,7 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     return e is ArgumentException or FormatException ? 2 : 1;
 }
 
-// An image's program runs behind the process wall where the system has one, unless told otherwise.
-if (sandbox is { } wall) config.Sandbox = wall;
-else if (runMode && OperatingSystem.IsLinux() && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CSLINUX_SANDBOX")))
-{
-    string? why = CliArgs.NoSandbox(config);
-    if (why is null) (config.Sandbox, sandboxByDefault) = (MachineSandbox.Process, true);
-    else Console.Error.WriteLine($"cslinux: running without the process sandbox: {why} (--sandbox=none leaves this line out)");
-}
+if (noSandbox != null) Console.Error.WriteLine(noSandbox);
 
 // Where Android or a package manager would not work, say why once (on stderr, before the machine starts).
 string? hint = CliArgs.AndroidHint(asInit, config.Cpus, program) ?? CliArgs.Hint(config.Image is null, allow.Count > 0, program);
@@ -804,8 +808,9 @@ static void PrintLoaded(IReadOnlyList<CsLinux.Oci.LoadedImage> loaded)
     }
 }
 
-static CsLinux.Oci.OciOptions ImageOptions() => new()
+static CsLinux.Oci.OciOptions ImageOptions(MachineConfig? bootAhead = null) => new()
 {
+    BootAhead = bootAhead,
     CacheDirectory = Environment.GetEnvironmentVariable("CSLINUX_IMAGE_CACHE"),
     Username = Environment.GetEnvironmentVariable("CSLINUX_REGISTRY_USER"),
     Password = Environment.GetEnvironmentVariable("CSLINUX_REGISTRY_PASSWORD"),
@@ -885,9 +890,9 @@ static string DistroPath(string value)
         .GetAwaiter().GetResult();
 }
 
-static CsLinux.Oci.OciImage OpenImage(string path)
+static CsLinux.Oci.OciImage OpenImage(string path, MachineConfig? bootAhead = null)
 {
-    var options = ImageOptions();
+    var options = ImageOptions(bootAhead);
     if (!File.Exists(path) && !Directory.Exists(path))
     {
         // A path (/dir, ./dir, ../dir, C:\dir) names a file, never an image to pull.

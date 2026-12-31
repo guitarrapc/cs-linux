@@ -52,7 +52,10 @@ public sealed partial class Machine
     private string ImageRootPrefix => OciRoot is null ? "" : ImageRoot;
 
     /// <summary>The OCI image the machine's programs run in; null for the base system or a distribution.</summary>
-    private Oci.OciImage? OciRoot => _config.Image as Oci.OciImage;
+    private Oci.OciImage? OciRoot => _config.Image as Oci.OciImage ?? (_config.Image as PendingImage)?.Image;
+
+    /// <summary>Whether the machine's programs run in an OCI image, which may not be there yet.</summary>
+    private bool HasImageRoot => _config.Image is Oci.OciImage or PendingImage;
 
     private Task EnterImageAsync()
         => RunFileCommandAsync("the image's root",

@@ -15,7 +15,7 @@ namespace CsLinux;
 internal static class BootTemplates
 {
     /// <summary>Changes when what a template holds or how it is named changes, so older files are not read.</summary>
-    internal const int Format = 3;
+    internal const int Format = 4;
     /// <summary>The template files a directory keeps; the ones used longest ago go first.</summary>
     private const int MaxFiles = 8;
     /// <summary>Templates kept in this process.</summary>
@@ -46,10 +46,8 @@ internal static class BootTemplates
     /// </summary>
     public static MachineSnapshot? For(MachineConfig config)
     {
-        string? kind = Key(config);
-        if (kind is null) return null;
-        string dir = config.BootTemplateDirectory ?? DefaultDirectory;
-        string path = Path.Combine(dir, kind + ".tmpl");
+        if (KindOf(config) is not { } kind) return null;
+        string path = kind.PathFor(config.Image), dir = kind.Directory;
         // The process's templates are those of a directory: one the config names afresh starts empty.
         string key = path;
         lock (s_lock)
@@ -63,6 +61,12 @@ internal static class BootTemplates
                 return r.Snapshot;
             }
             if (s_failed.Contains(key)) return null;
+        }
+        if (FromAhead(path) is { } ahead)
+        {
+            if (WriteFile(dir, path, ahead)) ahead = ReadFile(path) ?? ahead;
+            Keep(key, ahead);
+            return ahead;
         }
         var sw = Stopwatch.StartNew();
         var snapshot = ReadFile(path);
@@ -86,20 +90,90 @@ internal static class BootTemplates
             // Read back, the memory as the file's: the process then maps it as any later one does.
             if (WriteFile(dir, path, snapshot)) snapshot = ReadFile(path) ?? snapshot;
         }
-        lock (s_lock)
-        {
-            s_recent.Insert(0, new Recent(key, snapshot));
-            while (s_recent.Count > MaxInProcess) s_recent.RemoveAt(s_recent.Count - 1);
-        }
+        Keep(key, snapshot);
         return snapshot;
     }
 
+    private static void Keep(string key, MachineSnapshot snapshot)
+    {
+        lock (s_lock)
+        {
+            s_recent.RemoveAll(r => r.Key == key);
+            s_recent.Insert(0, new Recent(key, snapshot));
+            while (s_recent.Count > MaxInProcess) s_recent.RemoveAt(s_recent.Count - 1);
+        }
+    }
+
+    /// <summary>The templates machines that booted before their image was there are to become (<see cref="BootAhead"/>), by path.</summary>
+    private static readonly Dictionary<string, Task<MachineSnapshot>> s_ahead = [];
+
+    /// <summary>Says that <paramref name="made"/> will be the template at a path: a machine of the kind waits for it instead of making its own.</summary>
+    internal static void Expect(string path, Task<MachineSnapshot> made)
+    {
+        // One no machine asks for within a while is let go, with its memory.
+        lock (s_lock) s_ahead[path] = made;
+        _ = Task.Delay(AheadKept).ContinueWith(_ => Forget(path, made), TaskScheduler.Default);
+    }
+
+    /// <summary>Whether a template booted ahead waits for a machine of the config; for tests.</summary>
+    internal static bool Expects(MachineConfig config)
+    {
+        string? path = KindOf(config)?.PathFor(config.Image);
+        lock (s_lock) return path != null && s_ahead.ContainsKey(path);
+    }
+
+    private static readonly TimeSpan AheadKept = TimeSpan.FromMinutes(1);
+
+    private static void Forget(string path, Task<MachineSnapshot> made)
+    {
+        lock (s_lock)
+            if (s_ahead.TryGetValue(path, out var now) && now == made) s_ahead.Remove(path);
+    }
+
+    private static MachineSnapshot? FromAhead(string path)
+    {
+        Task<MachineSnapshot>? made;
+        lock (s_lock)
+            if (!s_ahead.TryGetValue(path, out made)) return null;
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var snapshot = made.GetAwaiter().GetResult();
+            Trace($"waited {sw.Elapsed.TotalMilliseconds:F1} ms for a template booted ahead ({snapshot.StoredBytes >> 10} KiB)");
+            return snapshot;
+        }
+        catch (Exception e)
+        {
+            // Made again, as if nothing had booted.
+            Trace($"no template from the boot ahead: {e.Message}");
+            return null;
+        }
+        finally
+        {
+            Forget(path, made);
+        }
+    }
+
+    /// <summary>A kind of machine but for its image: the directory of its template, and what the template's name says before the image.</summary>
+    internal sealed record Kind(string Directory, string Name)
+    {
+        public string PathFor(MachineImage? image) => Path.Combine(Directory, KeyFor(image) + ".tmpl");
+
+        public string KeyFor(MachineImage? image)
+        {
+            var id = MachineSnapshot.ImageIdentity.Of(image);
+            return BootTemplates.Name(Encoding.UTF8.GetBytes($"{Name}image={(id is null ? "" : $"{id.Size}:{id.Head}")}\n"));
+        }
+    }
+
+    internal static string? Key(MachineConfig c) => KindOf(c)?.KeyFor(c.Image);
+
     /// <summary>
-    /// The name of the template of a config's machine, from everything the guest's boot depends on;
+    /// The kind of a config's machine, from everything the guest's boot depends on;
     /// null for a machine that boots each time: one whose devices or disks a snapshot cannot carry
     /// over, one with a console that would show the boot, and a deterministic one.
     /// </summary>
-    internal static string? Key(MachineConfig c)
+    internal static Kind? KindOf(MachineConfig c)
     {
         if (!c.BootTemplate || Environment.GetEnvironmentVariable("CSLINUX_TEMPLATE") == "0") return null;
         if (c.Deterministic || Environment.GetEnvironmentVariable("CSLINUX_DETERMINISTIC") == "1"
@@ -107,7 +181,6 @@ internal static class BootTemplates
             || c.Display != null || c.Sound || c.Shm || c.Wayland || c.Gpu || c.Gl || c.Va
             || c.Console != null || c.Disks.Count > 0 || c.Volumes.Count > 0
             || c.Network.Join != null || c.Network.Name != null) return null;
-        var image = MachineSnapshot.ImageIdentity.Of(c.Image);
         var s = new StringBuilder();
         s.Append("format=").Append(Format).Append('\n');
         // The host's side of the guest's devices is this build's: another build may speak to them otherwise.
@@ -120,10 +193,9 @@ internal static class BootTemplates
         s.Append("initrd=").Append(c.Initrd is null ? "" : Convert.ToHexStringLower(SHA256.HashData(c.Initrd))).Append('\n');
         s.Append("reporting=").Append(c.FreePageReporting).Append('\n');
         s.Append("network=").Append(c.Network.Enabled).Append('\n');
-        s.Append("image=").Append(image is null ? "" : $"{image.Size}:{image.Head}").Append('\n');
         // An engine process's template came out of one: a machine without one does not start from it.
         if (c.Sandbox != MachineSandbox.None) s.Append("sandbox=").Append(c.Sandbox).Append('\n');
-        return Name(Encoding.UTF8.GetBytes(s.ToString()));
+        return new Kind(c.BootTemplateDirectory ?? DefaultDirectory, s.ToString());
     }
 
     /// <summary>
@@ -143,8 +215,10 @@ internal static class BootTemplates
         return h.ToString("x32");
     }
 
-    /// <summary>Boots a machine of the config's kind, with nothing of its own, and saves it once its base system is up.</summary>
-    private static async Task<MachineSnapshot> MakeAsync(MachineConfig c)
+    private static Task<MachineSnapshot> MakeAsync(MachineConfig c) => BootAsync(MachineOf(c, c.Image), Task.CompletedTask);
+
+    /// <summary>The config of the machine a template is made from: one of the config's kind, with nothing of its own.</summary>
+    internal static MachineConfig MachineOf(MachineConfig c, MachineImage? image)
     {
         var config = new MachineConfig
         {
@@ -153,7 +227,7 @@ internal static class BootTemplates
             Cmdline = c.Cmdline,
             RandomizeAddresses = c.RandomizeAddresses,
             Initrd = c.Initrd,
-            Image = c.Image,
+            Image = image,
             FreePageReporting = c.FreePageReporting,
             // The boot is short: interpreting it is faster than translating it.
             Jit = GuestJit.None,
@@ -162,8 +236,15 @@ internal static class BootTemplates
         };
         // A guest booted with a network keeps its device; this one reaches nothing.
         if (c.Network.Enabled) config.Network.Permit = static (_, _) => ValueTask.FromResult(false);
+        return config;
+    }
+
+    /// <summary>Boots a template's machine, and saves it once its base system is up and its image, if it waits for one, is in place.</summary>
+    internal static async Task<MachineSnapshot> BootAsync(MachineConfig config, Task image)
+    {
         using var machine = new Machine(config);
         var run = machine.RunAsync();
+        await image.ConfigureAwait(false);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {

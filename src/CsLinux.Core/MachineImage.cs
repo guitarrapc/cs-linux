@@ -16,6 +16,9 @@ public abstract class MachineImage
 
     /// <summary>A stream of its own over the file system, for one machine's disk.</summary>
     internal abstract Stream OpenFileSystem();
+
+    /// <summary>A stream of its own for one machine's disk: the file system, and what the disk has after it.</summary>
+    internal virtual Stream OpenDisk() => OpenFileSystem();
 }
 
 /// <summary>
