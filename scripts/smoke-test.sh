@@ -47,7 +47,8 @@ direct_run() {
   esac
   rm -f $err
 }
-if [ -z "${CSLINUX_DIRECT:-}" ]; then
+# (Not where the variables choose for every machine: CSLINUX_SANDBOX=process does not go with --deterministic.)
+if [ -z "${CSLINUX_DIRECT:-}" ] && [ -z "${CSLINUX_SANDBOX:-}" ]; then
   direct_run none
   direct_run none --cpus 2
   CSLINUX_DIRECT=1 direct_run none --direct=none
