@@ -12,7 +12,7 @@ public enum HostFeatureKind
     /// <summary><see cref="MachineConfig.Hypervisor"/>: the guest's code in a virtual machine of the host's hypervisor.</summary>
     Hypervisor,
 
-    /// <summary>CSLINUX_DIRECT=1: the guest's code in processes of the host (docs/speed.md).</summary>
+    /// <summary><see cref="MachineConfig.DirectExecution"/>: the guest's code in processes of the host (docs/speed.md).</summary>
     DirectExecution,
 
     /// <summary><see cref="MachineConfig.Cpus"/> above 1. Every host; whether the CPUs have the block JIT depends on it.</summary>
