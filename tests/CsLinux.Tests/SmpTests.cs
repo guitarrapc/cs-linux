@@ -156,13 +156,17 @@ public sealed class SmpTests
             string before = await ShAsync(r, "cat /tmp/spin1 /tmp/spin2 /tmp/spin3 /tmp/spin4");
             await ShAsync(r, $"echo mine-{i} > /tmp/note; sleep 2");
             Assert.Equal($"mine-{i}\n", await ShAsync(r, "cat /tmp/note"));
-            // The processes of the saved machine run on, on every CPU.
-            // The one that sleeps may take seconds to come round on a busy host; one whose timer was lost never does.
-            for (var t = Stopwatch.StartNew(); (await ShAsync(r, "cat /tmp/ticks")).Length <= ticks; await Task.Delay(100))
-                Assert.True(t.Elapsed < TimeSpan.FromMinutes(1), "the process that sleeps does not go on: " + await ShAsync(r, "ps -o pid,stat,args; cat /proc/uptime"));
-            var after = (await ShAsync(r, "cat /tmp/spin1 /tmp/spin2 /tmp/spin3 /tmp/spin4")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            // The processes of the saved machine run on, on every CPU, and so does the one that sleeps. On a busy host
+            // each may take seconds to come round; one on a CPU that stopped, or whose timer was lost, never does.
             var was = before.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            for (int p = 0; p < 4; p++) Assert.True(long.Parse(after[p]) > long.Parse(was[p]), $"spinner {p + 1}: {was[p]} -> {after[p]}");
+            for (var t = Stopwatch.StartNew(); ; await Task.Delay(100))
+            {
+                int now = (await ShAsync(r, "cat /tmp/ticks")).Length;
+                var after = (await ShAsync(r, "cat /tmp/spin1 /tmp/spin2 /tmp/spin3 /tmp/spin4")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                if (now > ticks && Enumerable.Range(0, 4).All(p => long.Parse(after[p]) > long.Parse(was[p]))) break;
+                if (t.Elapsed > TimeSpan.FromMinutes(1))
+                    Assert.Fail($"not all go on: spinners {string.Join(' ', was)} -> {string.Join(' ', after)}, ticks {ticks} -> {now}\n{await ShAsync(r, "ps -o pid,stat,args; cat /proc/uptime")}");
+            }
             string stat = await ShAsync(r,
                 "for i in 1 2 3 4; do (i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done) & done; wait; grep '^cpu[0-9]' /proc/stat");
             Assert.Equal(4, stat.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
