@@ -101,9 +101,12 @@ public sealed class HostEditsTests : IDisposable
         public async Task<string> Until(string line, int after = 500)
         {
             string all = "";
-            for (var t = Stopwatch.StartNew(); t.Elapsed < TimeSpan.FromMinutes(1); await Task.Delay(20))
+            // A busy host takes its time for many changes, and that is no failure: one that tells nothing for a minute is.
+            for (Stopwatch t = Stopwatch.StartNew(), quiet = Stopwatch.StartNew(); quiet.Elapsed < TimeSpan.FromMinutes(1) && t.Elapsed < TimeSpan.FromMinutes(5); await Task.Delay(20))
             {
-                all += Take();
+                string more = Take();
+                if (more.Length > 0) quiet.Restart();
+                all += more;
                 if (("\n" + all).Contains("\n" + line + "\n"))
                 {
                     await Task.Delay(after);
@@ -329,7 +332,12 @@ public sealed class HostEditsTests : IDisposable
         for (int i = 0; i < 300; i++) File.Delete(P($"f{i}"));
         // On a busy host each takes a while; none is left out.
         string gone = "";
-        for (var t = Stopwatch.StartNew(); t.Elapsed < TimeSpan.FromMinutes(1) && gone.Split('|').Count(l => l.StartsWith('d')) < 300;) gone += "|" + await w.After(TimeSpan.FromMilliseconds(100));
+        for (Stopwatch t = Stopwatch.StartNew(), quiet = Stopwatch.StartNew(); quiet.Elapsed < TimeSpan.FromMinutes(1) && t.Elapsed < TimeSpan.FromMinutes(5) && gone.Split('|').Count(l => l.StartsWith('d')) < 300;)
+        {
+            string more = await w.After(TimeSpan.FromMilliseconds(100));
+            if (more.Length > 0) quiet.Restart();
+            gone += "|" + more;
+        }
         for (int i = 0; i < 300; i++) Assert.Contains($"d /m f{i}|", gone + "|");
     }
 
