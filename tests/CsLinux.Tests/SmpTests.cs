@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Xunit;
 
 namespace CsLinux.Tests;
@@ -156,7 +157,9 @@ public sealed class SmpTests
             await ShAsync(r, $"echo mine-{i} > /tmp/note; sleep 2");
             Assert.Equal($"mine-{i}\n", await ShAsync(r, "cat /tmp/note"));
             // The processes of the saved machine run on, on every CPU.
-            Assert.True((await ShAsync(r, "cat /tmp/ticks")).Length > ticks);
+            // The one that sleeps may take seconds to come round on a busy host; one whose timer was lost never does.
+            for (var t = Stopwatch.StartNew(); (await ShAsync(r, "cat /tmp/ticks")).Length <= ticks; await Task.Delay(100))
+                Assert.True(t.Elapsed < TimeSpan.FromMinutes(1), "the process that sleeps does not go on: " + await ShAsync(r, "ps -o pid,stat,args; cat /proc/uptime"));
             var after = (await ShAsync(r, "cat /tmp/spin1 /tmp/spin2 /tmp/spin3 /tmp/spin4")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
             var was = before.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             for (int p = 0; p < 4; p++) Assert.True(long.Parse(after[p]) > long.Parse(was[p]), $"spinner {p + 1}: {was[p]} -> {after[p]}");
