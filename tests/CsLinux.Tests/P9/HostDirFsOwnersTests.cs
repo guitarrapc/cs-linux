@@ -216,19 +216,55 @@ public sealed class HostDirFsOwnersTests
     }
 
     [Fact]
-    public void AChangedCreationTimeLeavesTheOwner()
+    public void AChangedCreationTimeLeavesTheOwnerWhereTheNumberIsEnough()
     {
         // Windows lets a program set the time; macOS moves it with an earlier modification time, as an unpacked archive's.
         using var d = new ServedDir();
-        if (!Remembers(d) || OperatingSystem.IsLinux()) return;
+        if (!Remembers(d)) return;
+        var fs = new HostDirFs(d.Root);
         var c = d.Attached();
         AttachAs(c, d, 1, 70);
         Create(c, 1, "f", 71);
+        var made = fs.Stat("/f").Id;
+        bool numberIsEnough = made.Born == P9FileId.NumberIsEnough;
+        // Elsewhere the time is part of what the file is known by, and another one makes it another file.
+        void Check()
+        {
+            bool same = fs.Stat("/f").Id == made;
+            if (numberIsEnough) Assert.True(same);
+            Assert.Equal(same ? (70u, 71u) : (T.DefaultOwner, T.DefaultOwner), Owner(c, 0, "f"));
+        }
         c.Walk(0, 2, "f");
         c.Ok(T.Tsetattr, 2u, Msg.SetMTime | Msg.SetMTimeSet, 0u, 0u, 0u, 0UL, 0UL, 0UL, 1000UL, 0UL);
-        Assert.Equal((70u, 71u), Owner(c, 0, "f"));
+        Check();
         File.SetCreationTimeUtc(d.P("f"), DateTime.UnixEpoch.AddYears(20));
-        Assert.Equal((70u, 71u), Owner(c, 0, "f"));
+        Check();
+    }
+
+    /// <summary>A volume whose files are known by their creation times too.</summary>
+    private sealed class Dated(IP9FileSystem fs) : Wrapped(fs)
+    {
+        public long Born = 1000;
+
+        public override P9Attr Stat(string path)
+        {
+            var a = base.Stat(path);
+            a.Id = a.Id with { Born = Born };
+            return a;
+        }
+    }
+
+    [Fact]
+    public void AChangedCreationTimeMakesAnotherFileElsewhere()
+    {
+        using var d = new ServedDir();
+        var fs = new Dated(new HostDirFs(d.Root));
+        using var c = new P9Client(d.Server);
+        c.Attach(d.Server.Add(fs, false));
+        c.Ok(T.Tmkdir, 0u, "dir", 0x1edu, 71u);
+        Assert.Equal((0u, 71u), Owner(c, 0, "dir"));
+        fs.Born = 2000;
+        Assert.Equal((T.DefaultOwner, T.DefaultOwner), Owner(c, 0, "dir"));
     }
 
     [Fact]
@@ -278,6 +314,38 @@ public sealed class HostDirFsOwnersTests
             owners.Removed(new P9FileId(1, i, 0, 1));
         }
         Assert.Equal((70u, 71u), owners.Of(id, byName: true));
+    }
+
+    [Fact]
+    public void AnOwnerThatIsOnItsWayHasItsRoom()
+    {
+        var owners = new P9Owners(capacity: 1);
+        P9FileId a = new(1, 1, 0, 1), b = new(1, 2, 0, 1);
+        // No other file gets the room, also not when this one's owner goes back to the default meanwhile.
+        Assert.True(owners.Set(a, 70, null, () =>
+        {
+            Assert.False(owners.Set(b, 71, null));
+            Assert.Equal((T.DefaultOwner, T.DefaultOwner), owners.Of(a, byName: true));
+            Assert.True(owners.Set(a, 72, 73));
+            Assert.True(owners.Set(a, T.DefaultOwner, T.DefaultOwner));
+            Assert.False(owners.Set(b, 71, null, () => Assert.Fail("there is no room")));
+        }));
+        Assert.Equal((70u, T.DefaultOwner), owners.Of(a, byName: true));
+        // A change that fails leaves the owner, whoever gave it, and the room if there is none.
+        Assert.Throws<IOException>(() => owners.Set(a, 80, 80, () => throw new IOException()));
+        Assert.Equal((70u, T.DefaultOwner), owners.Of(a, byName: true));
+        Assert.True(owners.Set(a, T.DefaultOwner, null));
+        Assert.Throws<IOException>(() => owners.Set(a, 80, 80, () => throw new IOException()));
+        Assert.Equal(0, owners.Count);
+        // A file that goes while its owner is on its way: nothing stays of it if the change fails.
+        Assert.Throws<IOException>(() => owners.Set(a, 80, 80, () =>
+        {
+            owners.Removed(a);
+            Assert.False(owners.Set(b, 71, null));
+            throw new IOException();
+        }));
+        Assert.Equal(0, owners.Count);
+        Assert.True(owners.Set(b, 71, null));
     }
 
     [Fact]
