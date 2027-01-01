@@ -169,9 +169,11 @@ public class DirectCpuTests
         using var m = Start(cpus, jit);
         if (m == null) return;
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-        // It reads the stub's own pages to find the calls. The guest's page tables do not have them, so a
-        // read that kwemu runs (it runs the last instructions of a slice) is a SIGSEGV, as it should be.
-        // The program then ends before its first try; once it has begun, it only jumps.
+        // It reads the stub's own pages to find the calls, so it must be in a process by then and not on the
+        // block JIT, where a new program starts and, with every core of the host busy (other tests' machines),
+        // may stay: it runs an undefined instruction first, which moves it for good. The guest's page tables
+        // do not have the stub's pages, so a read that kwemu runs (it runs the last instructions of a slice)
+        // is a SIGSEGV, as it should be. The program then ends before its first try; once it has begun, it only jumps.
         var r = await m.ExecAsync(new GuestCommand("/g/directattack"), cts.Token);
         for (int again = 0; again < 10 && r.ExitCode != 0 && !r.Stdout.Contains("tries", StringComparison.Ordinal) && !r.Stdout.Contains("lived", StringComparison.Ordinal); again++)
             r = await m.ExecAsync(new GuestCommand("/g/directattack"), cts.Token);
