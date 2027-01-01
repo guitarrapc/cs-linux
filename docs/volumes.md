@@ -71,6 +71,9 @@ snapshot, sees uid 1000 again.
   directories (about 64 bytes each). Files of uid and gid 1000 are not
   counted, and a removed file makes room, unless the host removes it from
   a directory the guest never looked at: the machine is not told of that.
+- This holds as well while several mounts show the same files and work on
+  them at once. What the host does to a file at the same moment is not
+  held back.
 - With no room left, `chown` fails with `ENOSPC` and changes nothing. A
   new file is still made, and shows uid and gid 1000.
 - Where the host's file system keeps no creation times (some network

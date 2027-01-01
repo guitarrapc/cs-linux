@@ -363,13 +363,13 @@ internal class Wrapped(IP9FileSystem fs) : IP9FileSystem
     public P9StatFs StatFs() => StatFsError is { } e ? throw e : fs.StatFs();
     public List<P9DirEntry> ReadDir(string path) => fs.ReadDir(path);
     public virtual IP9File Open(string path, P9OpenFlags flags) => fs.Open(path, flags);
-    public IP9File Create(string path, uint perm) => fs.Create(path, perm);
-    public void Mkdir(string path, uint perm) => fs.Mkdir(path, perm);
-    public void Symlink(string path, string target) => fs.Symlink(path, target);
-    public void Remove(string path, bool dir) => fs.Remove(path, dir);
+    public virtual IP9File Create(string path, uint perm) => fs.Create(path, perm);
+    public virtual void Mkdir(string path, uint perm) => fs.Mkdir(path, perm);
+    public virtual void Symlink(string path, string target) => fs.Symlink(path, target);
+    public virtual void Remove(string path, bool dir) => fs.Remove(path, dir);
     public virtual void Rename(string from, string to) => fs.Rename(from, to);
-    public void Link(string target, string path) => fs.Link(target, path);
-    public void SetAttr(string path, P9SetAttr attr) => fs.SetAttr(path, attr);
+    public virtual void Link(string target, string path) => fs.Link(target, path);
+    public virtual void SetAttr(string path, P9SetAttr attr) => fs.SetAttr(path, attr);
 }
 
 /// <summary>Counts the files open of the file system it wraps.</summary>
