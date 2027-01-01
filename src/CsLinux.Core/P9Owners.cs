@@ -18,7 +18,7 @@ namespace CsLinux;
 ///
 /// Each method is one step to the other threads. What a request finds out of a file before it calls
 /// one (that a name is its last, or names it at all) holds only while no other request takes names
-/// away: that is <see cref="P9Names"/>' to see to.
+/// away: <see cref="P9Volume"/> sees to that.
 /// </remarks>
 internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
 {
