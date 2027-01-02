@@ -157,7 +157,10 @@ static long add_mount(int i, const char *at) {
   // A read-only mount is one to the guest's programs: the copy here is only used to tell of changes.
   struct { u64 set, clear, propagation, userns; } attr = { 0, 1 /* MOUNT_ATTR_RDONLY */, 0, 0 };
   r = sys(NR_mount_setattr, fd, (long)"", AT_EMPTY_PATH, (long)&attr, sizeof attr);
-  if (r < 0) return r;
+  if (r < 0) {
+    sys(NR_close, fd, 0, 0, 0, 0);
+    return r;
+  }
   mounts[i] = fd;
   return 0;
 }

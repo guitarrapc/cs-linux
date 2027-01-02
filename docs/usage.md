@@ -110,6 +110,15 @@ editors save, shows as a move from a name like `.host-1`. Nothing of
 this runs in the guest before the first change on the host, and nothing is
 repeated while no program there watches anything.
 
+What the host writes to a file that a program in the guest has open for
+writing is told too. Whose a change is follows from the file's size and
+times before and after each write of the guest's. So a change of the
+host's is not told if it comes during such a write (or within the few
+milliseconds the host's clock for files counts in) and leaves the size as
+that write does. Where the guest and the host append to one file at the
+same time, one can go over what the other wrote: the guest learns of the
+file's new end about a second later, or when it is told of the change.
+
 `--put HOST:DIR` and `--get PATH:HOST` copy a file or a directory in
 before the command and out after it, without a mount.
 

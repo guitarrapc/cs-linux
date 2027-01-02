@@ -57,7 +57,8 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
 
     private const uint IN_MODIFY = 0x2, IN_ATTRIB = 0x4, IN_MOVED_FROM = 0x40, IN_MOVED_TO = 0x80, IN_CREATE = 0x100, IN_DELETE = 0x200,
         IN_Q_OVERFLOW = 0x4000, IN_IGNORED = 0x8000, IN_ONLYDIR = 0x1000000, IN_EXCL_UNLINK = 0x4000000, IN_ISDIR = 0x40000000;
-    private const int IN_CLOEXEC = 0x80000, ENOSPC = 28;
+    private const int IN_CLOEXEC = 0x80000, EFD_CLOEXEC = 0x80000, ENOSPC = 28, EINTR = 4;
+    private const short POLLIN = 1;
 
     private sealed class Watched(int wd, string path)
     {
@@ -70,8 +71,16 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
     private readonly Dictionary<int, LinkedListNode<Watched>> _byWd = [];
     /// <summary>The watched directories, the one the guest came by last at the end.</summary>
     private readonly LinkedList<Watched> _order = new();
-    private int _fd = -1;
-    private bool _stopped;
+    /// <summary>The inotify instance, and an eventfd that ends the reader's wait. The reader closes them, once it runs.</summary>
+    private int _fd = -1, _end = -1;
+    private bool _reading, _stopped;
+    /// <summary>In place of inotify_add_watch's result, for the tests.</summary>
+    internal Func<int, int>? Added { get; init; }
+    /// <summary>Whether the descriptors are closed and no thread reads them.</summary>
+    internal bool IsIdle
+    {
+        get { lock (_lock) return !_reading && _fd < 0; }
+    }
 
     internal int Count
     {
@@ -95,12 +104,13 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
             if (_fd < 0)
             {
                 _fd = inotify_init1(IN_CLOEXEC);
-                if (_fd < 0)
+                _end = _fd < 0 ? -1 : eventfd(0, EFD_CLOEXEC);
+                if (_end < 0)
                 {
+                    Close();
                     _stopped = true; // the host's user has no instance left: the guest is told nothing
                     return;
                 }
-                new Thread(Read) { IsBackground = true, Name = "host edits" }.Start();
             }
             while (_order.Count >= Capacity) Drop(_order.First!);
             int wd = Add(directory);
@@ -110,13 +120,30 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
                 for (int i = _order.Count / 8; i > 0; i--) Drop(_order.First!);
                 wd = Add(directory);
             }
-            if (wd < 0) return;
+            if (wd < 0)
+            {
+                if (!_reading) Close(); // nothing to read, and the next directory tries again
+                return;
+            }
+            if (!_reading)
+            {
+                _reading = true;
+                new Thread(Read) { IsBackground = true, Name = "host edits" }.Start();
+            }
             // The directory can be known by another path, which a move changed.
             if (_byWd.TryGetValue(wd, out var other)) Remove(other);
             var node = _order.AddLast(new Watched(wd, directory));
             _byWd[wd] = node;
             _byPath[directory] = node;
         }
+    }
+
+    /// <summary>Closes the descriptors, which no thread reads (any more).</summary>
+    private void Close()
+    {
+        if (_fd >= 0) close(_fd);
+        if (_end >= 0) close(_end);
+        _fd = _end = -1;
     }
 
     /// <summary>Adds the watch by a descriptor walked from the share's root, so that no link leads elsewhere.</summary>
@@ -130,7 +157,8 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
             fixed (byte* p = Encoding.ASCII.GetBytes($"/proc/self/fd/{dir}\0"))
             {
                 int wd = inotify_add_watch(_fd, p, IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_ONLYDIR | IN_EXCL_UNLINK);
-                return wd >= 0 ? wd : -Marshal.GetLastPInvokeError();
+                if (wd < 0) wd = -Marshal.GetLastPInvokeError();
+                return Added?.Invoke(wd) ?? wd;
             }
         }
         finally { close(dir); }
@@ -184,22 +212,40 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
 
     private void Read()
     {
-        var buf = new byte[65536];
-        (uint Cookie, string Path) moving = default;
-        while (true)
+        try
         {
-            nint n;
-            fixed (byte* p = buf) n = read(_fd, p, (nuint)buf.Length);
-            if (n < 0 && Marshal.GetLastPInvokeError() == 4 /* EINTR */) continue;
+            ReadAll(_fd, _end);
+        }
+        finally
+        {
             lock (_lock)
             {
-                if (_stopped || n <= 0)
-                {
-                    _stopped = true;
-                    close(_fd);
-                    return;
-                }
+                _stopped = true;
+                _reading = false;
+                Close();
             }
+        }
+    }
+
+    private void ReadAll(int fd, int end)
+    {
+        var buf = new byte[65536];
+        (uint Cookie, string Path) moving = default;
+        var wait = stackalloc PollFd[2];
+        while (true)
+        {
+            wait[0] = new() { Fd = fd, Events = POLLIN };
+            wait[1] = new() { Fd = end, Events = POLLIN };
+            if (poll(wait, 2, -1) < 0)
+            {
+                if (Marshal.GetLastPInvokeError() == EINTR) continue;
+                return;
+            }
+            if (wait[1].Revents != 0) return;
+            nint n;
+            fixed (byte* p = buf) n = read(fd, p, (nuint)buf.Length);
+            if (n < 0 && Marshal.GetLastPInvokeError() == EINTR) continue;
+            if (n <= 0) return;
             for (int at = 0; at < n;)
             {
                 int wd = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(at));
@@ -223,8 +269,8 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
                     }
                     dir = node.Value.Path;
                 }
-                int end = raw.IndexOf((byte)0);
-                string name = Encoding.UTF8.GetString(end < 0 ? raw : raw[..end]);
+                int zero = raw.IndexOf((byte)0);
+                string name = Encoding.UTF8.GetString(zero < 0 ? raw : raw[..zero]);
                 if (name.Length == 0) continue; // of the directory itself: its parent's watch tells it
                 bool isDir = (mask & IN_ISDIR) != 0;
                 if (isDir && (mask & IN_MOVED_FROM) != 0) moving = (cookie, P9Server.Join(dir, name));
@@ -245,27 +291,42 @@ internal sealed unsafe class InotifyWatcher(HostDirFs fs) : HostWatcher
         {
             if (_stopped) return;
             _stopped = true;
-            // The end of a watch is an event, which wakes the reader; it closes the descriptor.
-            if (_fd >= 0) inotify_rm_watch(_fd, _order.First is { } n ? n.Value.Wd : Add("/"));
+            if (!_reading)
+            {
+                Close();
+                return;
+            }
+            ulong one = 1;
+            write(_end, &one, sizeof(ulong)); // the reader ends, and closes the descriptors
         }
+    }
+
+    private struct PollFd
+    {
+        public int Fd;
+        public short Events, Revents;
     }
 
     [DllImport("libc", SetLastError = true)] private static extern int inotify_init1(int flags);
     [DllImport("libc", SetLastError = true)] private static extern int inotify_add_watch(int fd, byte* path, uint mask);
     [DllImport("libc", SetLastError = true)] private static extern int inotify_rm_watch(int fd, int wd);
     [DllImport("libc", SetLastError = true)] private static extern nint read(int fd, byte* buf, nuint count);
+    [DllImport("libc", SetLastError = true)] private static extern nint write(int fd, void* buf, nuint count);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
+    [DllImport("libc", SetLastError = true)] private static extern int eventfd(uint initial, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int poll(PollFd* fds, nuint count, int timeout);
 }
 
 /// <summary>macOS and Windows: the host watches the whole tree, and what is told of directories the guest has not come by is dropped.</summary>
 internal sealed class TreeWatcher : HostWatcher
 {
-    private readonly string _root;
-    private readonly HashSet<string> _known = new(StringComparer.Ordinal);
+    private readonly HostDirFs _fs;
+    /// <summary>The directories the guest came by, and which they are on the host.</summary>
+    private readonly Dictionary<string, P9FileId> _known = new(StringComparer.Ordinal);
     private FileSystemWatcher? _watcher;
     private bool _stopped;
 
-    public TreeWatcher(string root) => _root = root;
+    public TreeWatcher(HostDirFs fs) => _fs = fs;
 
     public override bool InOrder => !OperatingSystem.IsMacOS();
 
@@ -273,20 +334,31 @@ internal sealed class TreeWatcher : HostWatcher
     {
         lock (_known)
         {
-            if (_stopped || !_known.Add(directory) || _watcher is not null) return;
+            if (_stopped || _known.ContainsKey(directory)) return;
+        }
+        var id = IdOf(directory);
+        lock (_known)
+        {
+            if (_stopped || !_known.TryAdd(directory, id) || _watcher is not null) return;
             try
             {
-                _watcher = new FileSystemWatcher(_root)
+                _watcher = new FileSystemWatcher(_fs.Root)
                 {
                     IncludeSubdirectories = true,
                     InternalBufferSize = 65536,
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.Attributes,
                 };
-                _watcher.Created += (_, e) => Tell(e.Name, HostChange.Appeared);
+                _watcher.Created += (_, e) =>
+                {
+                    FindMoved(PathOf(e.Name));
+                    Tell(e.Name, HostChange.Appeared);
+                };
                 _watcher.Deleted += (_, e) => Tell(e.Name, HostChange.Vanished);
                 _watcher.Changed += (_, e) => Tell(e.Name, HostChange.Content | HostChange.Attributes);
                 _watcher.Renamed += (_, e) =>
                 {
+                    if (PathOf(e.OldName) is { } from && PathOf(e.Name) is { } to) Moved(from, to);
+                    else FindMoved(PathOf(e.Name));
                     Tell(e.OldName, HostChange.Vanished);
                     Tell(e.Name, HostChange.Appeared);
                 };
@@ -301,21 +373,66 @@ internal sealed class TreeWatcher : HostWatcher
         }
     }
 
+    private static string? PathOf(string? relative)
+        => string.IsNullOrEmpty(relative) ? null : "/" + (OperatingSystem.IsWindows() ? relative.Replace('\\', '/') : relative);
+
+    private P9FileId IdOf(string directory)
+    {
+        try { return _fs.Stat(directory) is { Type: P9FileType.Dir } a ? a.Id : default; }
+        catch (IOException) { return default; }
+    }
+
+    /// <summary>
+    /// The host tells a move from one directory to another as a removal and a new name (Windows always does, macOS
+    /// mostly): a new name can be a directory that is known by another.
+    /// </summary>
+    private void FindMoved(string? path)
+    {
+        if (path is null) return;
+        var id = IdOf(path);
+        if (!id.IsKnown) return;
+        string? from = null;
+        lock (_known)
+        {
+            foreach (var (p, known) in _known)
+            {
+                if (known == id && p != path) from = p;
+            }
+        }
+        // By two names it is one that the host's links or a second mount give it: it did not move.
+        if (from is not null && IdOf(from) != id) Moved(from, path);
+    }
+
+    /// <summary>A directory moved, and what the guest came by below it: that goes on being watched.</summary>
+    private void Moved(string from, string to)
+    {
+        lock (_known)
+        {
+            var moved = _known.Where(k => P9Server.Under(k.Key, from)).ToList();
+            if (moved.Count == 0) return;
+            foreach (var p in _known.Keys.Where(p => P9Server.Under(p, to) && !P9Server.Under(p, from)).ToList()) _known.Remove(p); // what the move replaced
+            foreach (var (p, _) in moved) _known.Remove(p);
+            foreach (var (p, id) in moved) _known[to + p[from.Length..]] = id;
+        }
+    }
+
     private void Tell(string? relative, HostChange change)
     {
-        if (string.IsNullOrEmpty(relative)) return;
-        string path = "/" + (OperatingSystem.IsWindows() ? relative.Replace('\\', '/') : relative);
+        if (PathOf(relative) is not { } path) return;
         string dir = P9Server.Parent(path);
         lock (_known)
         {
-            if (_stopped || !_known.Contains(dir)) return;
+            if (_stopped || !_known.ContainsKey(dir)) return;
         }
         Changed(dir, path[(path.LastIndexOf('/') + 1)..], change);
     }
 
     public override void Forget(string directory)
     {
-        lock (_known) _known.RemoveWhere(p => P9Server.Under(p, directory));
+        lock (_known)
+        {
+            foreach (var p in _known.Keys.Where(p => P9Server.Under(p, directory)).ToList()) _known.Remove(p);
+        }
     }
 
     public override void Dispose()
