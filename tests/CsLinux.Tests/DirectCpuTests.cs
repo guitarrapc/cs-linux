@@ -10,6 +10,39 @@ namespace CsLinux.Tests;
 /// </summary>
 public class DirectCpuTests
 {
+    /// <summary>
+    /// The CPUs of an engine's process take their zygotes at the same time: each gets one of its own,
+    /// and none is left. (Two CPUs with one zygote shared its mailboxes: the guest's programs died at random.)
+    /// </summary>
+    [Fact]
+    public void PreparedThingsAreTakenOnceEach()
+    {
+        const int Takers = 3;
+        for (int round = 0; round < 10_000; round++)
+        {
+            var prepared = new Prepared<object>();
+            for (int i = 0; i < Takers; i++) prepared.Add(new object());
+            var taken = new object?[Takers];
+            using var go = new Barrier(Takers);
+            var threads = new Thread[Takers];
+            for (int i = 0; i < Takers; i++)
+            {
+                int n = i;
+                threads[i] = new Thread(() =>
+                {
+                    go.SignalAndWait();
+                    taken[n] = prepared.Take();
+                });
+                threads[i].Start();
+            }
+            foreach (var t in threads) t.Join();
+            Assert.DoesNotContain(null, taken);
+            Assert.Equal(Takers, taken.Distinct().Count());
+            Assert.Null(prepared.Take());
+            Assert.Empty(prepared.All());
+        }
+    }
+
     // The stub's own addresses (stub.c).
     private const ulong Base = 0x5a5a_0000_0000, End = Base + 0x20_0000;
 
