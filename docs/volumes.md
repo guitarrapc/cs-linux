@@ -76,6 +76,11 @@ snapshot, sees uid 1000 again.
   never what has the old name now. Of the links a guest makes, 16,384
   names are remembered (those of open files first); opening one beyond
   that can fail with `ESTALE` in that case.
+  Where the host tells no file from another (neither an id nor an inode
+  number, as on some Windows volumes), such an open always fails with
+  `ESTALE`, also for a hard link made while the file is open: what has a
+  name cannot be known to be the file. Opening a name the guest looked up
+  itself works as ever.
 - This holds as well while several mounts show the same files and work on
   them at once. What the host does to a file at the same moment is not
   held back.

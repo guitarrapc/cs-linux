@@ -17,13 +17,17 @@ public sealed class FidsOfOpenFilesTests : IDisposable
     private string P(string name) => Path.Join(_root, name);
 
     /// <summary>A host directory, maybe of a file system that keeps no creation times, and what the host does once after a look at a file.</summary>
-    private sealed class Host(string root, bool ids) : Wrapped(new HostDirFs(root))
+    /// <summary>How the host tells its files apart: by an id, by an inode number alone, or not at all.</summary>
+    public enum Tells { Ids, Inodes, Nothing }
+
+    private sealed class Host(string root, Tells tells) : Wrapped(new HostDirFs(root))
     {
         public Action? AfterStat;
 
         private P9Attr Of(P9Attr a)
         {
-            if (!ids) a.Id = default;
+            if (tells != Tells.Ids) a.Id = default;
+            if (tells == Tells.Nothing) a.Ino = a.Dev = 0;
             return a;
         }
 
@@ -50,30 +54,39 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         }
     }
 
-    private (P9Client, Host) Mount(bool ids, int links = 16384)
+    private (P9Client, Host) Mount(Tells tells, int links = 16384)
     {
         var server = new T(new P9Owners(P9Owners.DefaultCapacity)) { LinksKept = links };
-        var fs = new Host(_root, ids);
+        var fs = new Host(_root, tells);
         var c = new P9Client(server);
         c.Attach(server.Add(fs, false));
         return (c, fs);
     }
 
+    /// <summary>Whether the host under the test tells files as the test wants it to.</summary>
+    private static bool Can(Host fs, Tells tells)
+    {
+        var a = fs.Stat("/a");
+        return tells switch { Tells.Ids => a.Id.IsKnown, Tells.Inodes => a.Ino != 0, _ => true };
+    }
+
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnotherFileIsNotTaken(bool ids)
+    [InlineData(Tells.Ids)]
+    [InlineData(Tells.Inodes)]
+    [InlineData(Tells.Nothing)]
+    public void AnotherFileIsNotTaken(Tells tells)
     {
         File.WriteAllText(P("a"), "old");
-        var (c, fs) = Mount(ids);
+        var (c, fs) = Mount(tells);
         using var _ = c;
-        if (fs.Stat("/a") is var a && (ids ? !a.Id.IsKnown : a.Ino == 0)) return;
+        if (!Can(fs, tells)) return;
         c.Walk(0, 1, "a");
         c.Ok(T.Tlopen, 1u, ORead);
         // No name is left.
         c.Walk(1, 2);
         c.Ok(T.Tunlinkat, 0u, "a", 0u);
-        c.Fails(P9Errno.ENOENT, T.Tlopen, 2u, Msg.ORdwr | OTrunc);
+        // Where the host tells no file from another, the file cannot be known to be the one even while its name is there.
+        c.Fails(tells == Tells.Nothing ? P9Errno.ESTALE : P9Errno.ENOENT, T.Tlopen, 2u, Msg.ORdwr | OTrunc);
         // It is another file's.
         File.WriteAllText(P("a"), "new");
         c.Fails(P9Errno.ESTALE, T.Tlopen, 2u, Msg.ORdwr | OTrunc);
@@ -88,15 +101,16 @@ public sealed class FidsOfOpenFilesTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AFidOfAReplacedNameIsOfTheOldFile(bool ids)
+    [InlineData(Tells.Ids)]
+    [InlineData(Tells.Inodes)]
+    [InlineData(Tells.Nothing)]
+    public void AFidOfAReplacedNameIsOfTheOldFile(Tells tells)
     {
         File.WriteAllText(P("a"), "old");
         File.WriteAllText(P("n"), "new");
-        var (c, fs) = Mount(ids);
+        var (c, fs) = Mount(tells);
         using var _ = c;
-        if (fs.Stat("/a") is var a && (ids ? !a.Id.IsKnown : a.Ino == 0)) return;
+        if (!Can(fs, tells)) return;
         c.Walk(0, 1, "a"); // the name's
         c.Walk(1, 2);      // the open file's
         c.Ok(T.Tlopen, 2u, ORead);
@@ -114,7 +128,7 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         if (OperatingSystem.IsWindows()) return; // an open file is not replaced there
         File.WriteAllText(P("a"), "old");
         File.WriteAllText(P("n"), "new");
-        var (c, fs) = Mount(ids: true);
+        var (c, fs) = Mount(Tells.Ids);
         using var _ = c;
         if (!fs.Stat("/a").Id.IsKnown) return;
         c.Walk(0, 1, "a");
@@ -130,7 +144,7 @@ public sealed class FidsOfOpenFilesTests : IDisposable
     public void ManyLinksOfOtherFilesDoNotPushOutThoseOfAnOpenOne()
     {
         File.WriteAllText(P("a"), "old");
-        var (c, fs) = Mount(ids: true, links: 100);
+        var (c, fs) = Mount(Tells.Ids, links: 100);
         using var _ = c;
         if (!fs.Stat("/a").Id.IsKnown) return;
         c.Walk(0, 1, "a");
@@ -150,5 +164,37 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         c.Ok(T.Tclunk, 1u);
         c.Ok(T.Tclunk, 2u);
         Assert.Equal(("new", ""), (File.ReadAllText(P("a")), File.ReadAllText(P("b"))));
+    }
+
+    /// <summary>
+    /// Where the host tells no file from another, a fid that stands for an open file opens, links and changes nothing:
+    /// what has the name could be another file. The name itself works as ever.
+    /// </summary>
+    [Fact]
+    public void AFileThatCannotBeToldFromOthersIsOnlyOpenedByItsName()
+    {
+        File.WriteAllText(P("a"), "old");
+        var (c, _) = Mount(Tells.Nothing);
+        using var __ = c;
+        c.Walk(0, 1, "a");
+        c.Walk(1, 2);
+        c.Ok(T.Tlopen, 2u, Msg.ORdwr);
+        // The name is there and is the file, which cannot be known.
+        c.Walk(2, 3);
+        c.Fails(P9Errno.ESTALE, T.Tlopen, 3u, Msg.ORdwr | OTrunc);
+        c.Fails(P9Errno.ESTALE, T.Tlink, 0u, 3u, "b");
+        c.Fails(P9Errno.ESTALE, T.Tsetattr, Msg.SetattrBody(3, 1, 0x180, 0, default, default));
+        c.Fails(P9Errno.ESTALE, T.Tgetattr, 3u, 0x7ffUL);
+        Assert.Equal("old", File.ReadAllText(P("a")));
+        Assert.False(File.Exists(P("b")));
+        // By the name, and through the open file.
+        c.Ok(T.Tlink, 0u, 1u, "b");
+        c.Ok(T.Tsetattr, Msg.SetattrBody(2, 8, 0, 1, default, default));
+        c.Ok(T.Tclunk, 2u);
+        Assert.Equal("o", File.ReadAllText(P("b")));
+        c.Walk(0, 4, "b");
+        c.Ok(T.Tlopen, 4u, Msg.ORdwr | OTrunc);
+        c.Ok(T.Tclunk, 4u);
+        Assert.Equal("", File.ReadAllText(P("a")));
     }
 }

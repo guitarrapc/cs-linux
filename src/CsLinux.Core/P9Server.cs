@@ -808,7 +808,9 @@ internal sealed class P9Server
                     r.Check();
                     // Until the owner is known to be that of an open file.
                     using var names = f!.At.Keep();
-                    var a = Find(f);
+                    // A fid that is open already is opened again by its name, as it was.
+                    bool ofFile = f.OfFile;
+                    var a = Find(f, ofFile);
                     // A fid is a directory from its walk on, or never: a name that changed
                     // between the two was changed on the host.
                     if ((a.Type == P9FileType.Dir) != (f.Type == P9FileType.Dir)) throw P9Errno.ESTALE.Ex();
@@ -818,14 +820,14 @@ internal sealed class P9Server
                         if (_open >= MaxOpenFiles && f.File is null) throw P9Errno.ENFILE.Ex();
                         var how = OpenFlags(flags);
                         // Of a file that has to be a certain one nothing is cut off before it is known to be that.
-                        bool cut = f.OfFile && how.Truncate;
+                        bool cut = ofFile && how.Truncate;
                         var file = fs.Open(f.Path, cut ? how with { Truncate = false, Write = true } : how);
                         P9Attr opened;
                         try
                         {
                             // The file itself: the host may have changed what the name is.
                             opened = file.Stat();
-                            if (f.OfFile && f.Key.IsKnown && FileKey.Of(opened) != f.Key) throw P9Errno.ESTALE.Ex();
+                            if (ofFile && FileKey.Of(opened) != f.Key) throw P9Errno.ESTALE.Ex();
                             if (cut)
                             {
                                 file.Truncate(0);
@@ -942,7 +944,7 @@ internal sealed class P9Server
                     r.Check();
                     if (f!.Type != P9FileType.File) throw P9Errno.EPERM.Ex();
                     using var names = d!.Inside.Keep();
-                    var key = FileKey.Of(Find(f));
+                    var key = FileKey.Of(Find(f, f.OfFile || f.File is not null));
                     watch?.Before(f.Path);
                     fs.Link(f.Path, Join(d.Path, name));
                     Linked(key, f.Path);
@@ -1277,6 +1279,8 @@ internal sealed class P9Server
         {
             open = f.File is null ? null : f;
             if (open is not null) return open.File!.Stat();
+            // It is of a certain file, and the host tells no file from another: nothing is said of, or done to, what has its name.
+            if (f.OfFile && !f.Key.IsKnown && f.Uid != RepeatUid) throw P9Errno.ESTALE.Ex();
             P9Attr a;
             try
             {
@@ -1297,7 +1301,7 @@ internal sealed class P9Server
             if (FileKey.Of(a) == f.Key || f.Uid == RepeatUid) return a;
             open = OpenFid(f);
             if (open is not null) return open.File!.Stat();
-            return f.OfFile ? Find(f) : a;
+            return f.OfFile ? Find(f, true) : a;
         }
 
         /// <summary>
@@ -1344,12 +1348,15 @@ internal sealed class P9Server
         /// <summary>
         /// The attributes of the file f is to be opened or linked by, at its path. A fid that stands for its file
         /// (<see cref="Fid.OfFile"/>) is given another name of that if its own is gone or another file's, and if none is
-        /// known, the request fails: it is never done to another file.
+        /// known, the request fails: it is never done to another file. Nor to one that cannot be told from others.
         /// </summary>
-        private P9Attr Find(Fid f)
+        /// <param name="ofFile">Whether the request is for the file of f, and not for what is at its path.</param>
+        private P9Attr Find(Fid f, bool ofFile)
         {
             var fs = _export!.Fs;
-            if (!(f.OfFile || f.File is not null) || !f.Key.IsKnown) return fs.Stat(f.Path);
+            if (!ofFile) return fs.Stat(f.Path);
+            // Where the host tells no file from another, what is at the path cannot be known to be the file.
+            if (!f.Key.IsKnown) throw P9Errno.ESTALE.Ex();
             P9Attr a;
             try
             {
