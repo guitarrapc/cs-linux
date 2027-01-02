@@ -169,6 +169,31 @@ public sealed class SnapshotRestoreTests : IDisposable
         Assert.Equal("first\nfirst\n", await Output(vm, "cat /work/name /gone/name"));
     }
 
+    /// <summary>A volume inside of a host directory is still there after a restore, which mounts the directory anew.</summary>
+    [Fact]
+    public async Task RestoreKeepsAVolumeInsideOfADirectory()
+    {
+        string first = Directory.CreateDirectory(Path.Combine(_temp, "outer")).FullName;
+        string disk = Path.Combine(_temp, "inner.img");
+        MachineConfig Config(string volume)
+        {
+            var c = new MachineConfig();
+            c.Volumes.Add(new Volume(volume, "/work/vol"));
+            c.Mounts.Add(new Mount(first, "/work"));
+            return c;
+        }
+        var vm = Boot(Config(disk));
+        await Output(vm, "echo kept > /work/vol/note; sync");
+        var snap = await Snap(vm);
+        // The restored machine has the disk as it was saved, in a file of its own.
+        vm.Dispose();
+        string copy = Path.Combine(_temp, "copy.img");
+        File.Copy(disk, copy);
+        var restored = Restore(snap, Config(copy));
+        Assert.Equal("kept\n", await Output(restored, "cat /work/vol/note"));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(first, "vol")));
+    }
+
     [Fact]
     public async Task RestoredMachineFollowsItsOwnNetworkConfig()
     {

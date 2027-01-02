@@ -37,6 +37,13 @@ before the machine stops.
 
 ## With docker compose
 
+Volumes and host directories are mounted from the outside in, whatever
+order they are written in: with `-v deps:/app/node_modules -v .:/app`
+the volume is at `/app/node_modules`, over the host directory's. As
+docker's, an empty volume there takes what the image has at the path, not
+what the host directory has, and a mount point the outer directory does
+not have is made in it, on the host (a read-only one must have it).
+
 `cslinux dockerd` serves volumes too (`docker volume`, `-v NAME:PATH`,
 `--mount type=volume`, and compose's `volumes:`), kept where
 `cslinux -v NAME:PATH` keeps them (`EngineOptions.VolumeDirectory`). A
