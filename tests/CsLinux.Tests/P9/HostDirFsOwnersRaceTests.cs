@@ -34,14 +34,14 @@ public sealed class HostDirFsOwnersRaceTests
         {
             var f = base.Open(path, flags);
             Tell("open", path);
-            return f;
+            return new HookedFile(f, this, path);
         }
 
         public override IP9File Create(string path, uint perm)
         {
             var f = base.Create(path, perm);
             Tell("create", path);
-            return f;
+            return new HookedFile(f, this, path);
         }
 
         public override void Mkdir(string path, uint perm)
@@ -66,6 +66,22 @@ public sealed class HostDirFsOwnersRaceTests
         {
             Tell("remove", path);
             base.Remove(path, dir);
+        }
+
+        private sealed class HookedFile(IP9File f, Hooked fs, string path) : IP9File
+        {
+            public int ReadAt(Span<byte> buffer, long offset) => f.ReadAt(buffer, offset);
+            public int WriteAt(ReadOnlySpan<byte> data, long offset) => f.WriteAt(data, offset);
+            public P9Attr Stat() => f.Stat();
+            public void Truncate(ulong size) => f.Truncate(size);
+            public void Sync() => f.Sync();
+            public void Dispose() => f.Dispose();
+
+            public void SetAttr(P9SetAttr attr)
+            {
+                fs.Tell("setattr", path);
+                f.SetAttr(attr);
+            }
         }
     }
 
@@ -187,6 +203,32 @@ public sealed class HostDirFsOwnersRaceTests
         m.Join();
         Assert.Equal((0u, 70u), m.Owner("saved"));
         Assert.Equal((0u, 80u), m.Owner("d"));
+    }
+
+    [Theory]
+    [InlineData("mkdir")]
+    [InlineData("symlink")]
+    [InlineData("create")]
+    public void WhatIsBeingMadeHasItsRoom(string call)
+    {
+        using var m = new TwoMounts(capacity: 1);
+        if (!m.Remembers) return;
+        File.WriteAllText(m.P("b"), "");
+        m.B.Walk(0, 1, "b");
+        m.Meanwhile(call, "/a", b => b.Fails(P9Errno.ENOSPC, T.Tsetattr, Setattr(1, Uid, 71, 0)));
+        switch (call)
+        {
+            case "mkdir": m.A.Ok(T.Tmkdir, 0u, "a", 0x1edu, 70u); break;
+            case "symlink": m.A.Ok(T.Tsymlink, 0u, "a", "b", 70u); break;
+            default:
+                m.A.Walk(0, 2);
+                m.A.Ok(T.Tlcreate, 2u, "a", Msg.ORdwr, 0x1a4u, 70u);
+                break;
+        }
+        m.Join();
+        m.A.Walk(0, 3, "a");
+        Assert.Equal(70u, m.A.Getattr(3).Gid);
+        Assert.Equal(1, m.Owners.Count);
     }
 
     [Fact]

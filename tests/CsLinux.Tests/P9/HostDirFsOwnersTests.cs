@@ -202,6 +202,84 @@ public sealed class HostDirFsOwnersTests
     }
 
     [Fact]
+    public void AnOpenFileIsChangedAndNotTheOneThatHasItsNameNow()
+    {
+        using var d = new ServedDir();
+        if (!Remembers(d)) return;
+        var c = d.Attached();
+        AttachAs(c, d, 1, 70);
+        c.Walk(1, 2);
+        c.Ok(T.Tlcreate, 2u, "x", 0x82u, 0x1a4u, 70u);
+        c.Ok(T.Tunlinkat, 0u, "x", 0u);
+        Create(c, 1, "x", 71);
+        c.Walk(0, 3, "x");
+        var other = c.Getattr(3);
+        // By the open file, with its owner and without.
+        c.Ok(T.Tsetattr, 2u, Uid | Msg.SetMTime | Msg.SetMTimeSet, 0u, 80u, 0u, 0UL, 0UL, 0UL, 1000UL, 0UL);
+        c.Ok(T.Tsetattr, 2u, Msg.SetMode, 0x124u, 0u, 0u, 0UL, 0UL, 0UL, 0UL, 0UL);
+        c.Ok(T.Tsetattr, 2u, Msg.SetATime | Msg.SetATimeSet, 0u, 0u, 0u, 0UL, 2000UL, 0UL, 0UL, 0UL);
+        var a = c.Getattr(2);
+        Assert.Equal((80u, 70u), (a.Uid, a.Gid));
+        Assert.Equal(DateTime.UnixEpoch.AddSeconds(1000), a.MTime);
+        Assert.Equal(DateTime.UnixEpoch.AddSeconds(2000), a.ATime);
+        Assert.Equal(0x124u, a.Mode & 0x1B6);
+        var now = c.Getattr(3);
+        Assert.Equal((other.Uid, other.Gid, other.Mode, other.MTime), (now.Uid, now.Gid, now.Mode, now.MTime));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnOpenFileWithoutANameIsReachedByAnyFidOfIt(bool replaced)
+    {
+        // The guest's kernel answers fchmod by a fid it walked to the file with, not by the one it opened.
+        using var d = new ServedDir();
+        if (!Remembers(d)) return;
+        d.WriteFile("x", "abc");
+        var c = d.Attached();
+        c.Walk(0, 2, "x");
+        c.Walk(0, 3, "x");
+        c.Ok(T.Tlopen, 3u, 0u);
+        c.Ok(T.Tunlinkat, 0u, "x", 0u);
+        if (replaced) d.WriteFile("x", "other");
+        c.Ok(T.Tsetattr, 2u, Uid | Msg.SetMTime | Msg.SetMTimeSet, 0u, 80u, 0u, 0UL, 0UL, 0UL, 1000UL, 0UL);
+        Assert.Equal((80u, DateTime.UnixEpoch.AddSeconds(1000), 3UL), (c.Getattr(2).Uid, c.Getattr(2).MTime, c.Getattr(2).Size));
+        Assert.Equal(DateTime.UnixEpoch.AddSeconds(1000), c.Getattr(3).MTime);
+        if (replaced)
+        {
+            c.Walk(0, 4, "x");
+            var now = c.Getattr(4);
+            Assert.Equal((T.DefaultOwner, 5UL), (now.Uid, now.Size));
+            Assert.True(now.MTime > DateTime.UnixEpoch.AddYears(40));
+        }
+        // With no handle left, the name is all there is.
+        c.Ok(T.Tclunk, 3u);
+        if (replaced) Assert.Equal(5UL, c.Getattr(2).Size);
+        else c.Fails(P9Errno.ENOENT, T.Tgetattr, 2u, 0x7ffUL);
+    }
+
+    [Fact]
+    public void AFileOpenForReadingIsChangedToo()
+    {
+        using var d = new ServedDir();
+        d.WriteFile("f", "abc");
+        var c = d.Attached();
+        c.Walk(0, 2, "f");
+        c.Ok(T.Tlopen, 2u, 0u);
+        c.Ok(T.Tsetattr, 2u, Msg.SetMode | Msg.SetMTime | Msg.SetMTimeSet, 0x124u, 0u, 0u, 0UL, 0UL, 0UL, 1000UL, 0UL);
+        Assert.Equal(DateTime.UnixEpoch.AddSeconds(1000), File.GetLastWriteTimeUtc(d.P("f")));
+        Assert.Equal(0x124u, c.Getattr(2).Mode & 0x1B6);
+        c.Ok(T.Tsetattr, 2u, Msg.SetMode, 0x1a4u, 0u, 0u, 0UL, 0UL, 0UL, 0UL, 0UL);
+        // The time set does not stay when the file is written to by another handle or the one it was set by.
+        c.Walk(0, 3, "f");
+        c.Ok(T.Tlopen, 3u, Msg.ORdwr);
+        c.Ok(T.Tsetattr, 3u, Msg.SetMTime | Msg.SetMTimeSet, 0u, 0u, 0u, 0UL, 0UL, 0UL, 1000UL, 0UL);
+        c.Ok(T.Twrite, 3u, 0UL, 1u, "x"u8.ToArray());
+        c.Ok(T.Tclunk, 3u);
+        Assert.True(File.GetLastWriteTimeUtc(d.P("f")) > DateTime.UnixEpoch.AddYears(40));
+    }
+
+    [Fact]
     public void ARenameWithinTheSameNameForgetsNoOwner()
     {
         // On a host that ignores case, "F" is there before the rename: the file itself.
@@ -282,11 +360,9 @@ public sealed class HostDirFsOwnersTests
         c.Walk(0, 2, "c");
         c.Fails(P9Errno.ENOSPC, T.Tsetattr, 2u, Uid | Msg.SetSize, 0u, 72u, 0u, 5UL, 0UL, 0UL, 0UL, 0UL);
         Assert.Equal(0UL, c.Getattr(2).Size);
-        // What needs no room goes on: the default owner, another one for a file it knows, and new files.
+        // What needs no room goes on: the default owner, and another one for a file it knows.
         Chown(c, 0, "c", Uid, T.DefaultOwner, 0);
         Chown(c, 0, "b", Uid, 73, 0);
-        Create(c, 0, "new", 70);
-        Assert.Equal((T.DefaultOwner, T.DefaultOwner), Owner(c, 0, "new"));
         // A removed file makes room at once, one that is open only when it is closed.
         c.Walk(0, 3, "a");
         c.Ok(T.Tlopen, 3u, 0u);
@@ -297,6 +373,70 @@ public sealed class HostDirFsOwnersTests
         Chown(c, 0, "c", Uid, 72, 0);
         Assert.Equal(72u, Owner(c, 0, "c").Item1);
         Assert.Equal(73u, Owner(c, 0, "b").Item1);
+    }
+
+    [Fact]
+    public void WhatIsMadeWithoutRoomForItsOwnerIsNotMade()
+    {
+        // It would be another user's, and its maker could not even change its mode.
+        using var d = new ServedDir();
+        if (!Remembers(d)) return;
+        var server = new T(new P9Owners(capacity: 1));
+        using var c = new P9Client(server);
+        var export = server.Add(new HostDirFs(d.Root), false);
+        c.Attach(export);
+        c.Ok(T.Tattach, 1u, Msg.NoFid, "user", export.Name, T.DefaultOwner);
+        d.WriteFile("old", "abc");
+        d.WriteFile("there", "abc");
+        Chown(c, 0, "old", Uid, 70, 0);
+        c.Walk(0, 2);
+        c.Fails(P9Errno.ENOSPC, T.Tlcreate, 2u, "f", Msg.OExcl | Msg.ORdwr, 0x1a4u, 70u);
+        c.Fails(P9Errno.ENOSPC, T.Tlcreate, 2u, "f", Msg.ORdwr, 0x1a4u, 70u);
+        c.Fails(P9Errno.ENOSPC, T.Tmkdir, 0u, "f", 0x1edu, 70u);
+        c.Fails(P9Errno.ENOSPC, T.Tsymlink, 0u, "f", "target", 70u);
+        d.Gone("f");
+        // A name that is there is that before anything else, and opens without O_EXCL.
+        c.Fails(P9Errno.EEXIST, T.Tmkdir, 0u, "there", 0x1edu, 70u);
+        c.Fails(P9Errno.EEXIST, T.Tsymlink, 0u, "there", "target", 70u);
+        c.Fails(P9Errno.EEXIST, T.Tlcreate, 2u, "there", Msg.OExcl | Msg.ORdwr, 0x1a4u, 70u);
+        c.Ok(T.Tlcreate, 2u, "there", Msg.ORdwr, 0x1a4u, 70u);
+        Assert.Equal("abc", c.Read(2, 0, 10));
+        c.Ok(T.Tclunk, 2u);
+        // The default owner's need no room.
+        Create(c, 1, "theirs", T.DefaultOwner);
+        c.Ok(T.Tmkdir, 1u, "dir", 0x1edu, T.DefaultOwner);
+        // A making that fails gives its room back, and one that does not takes it.
+        c.Ok(T.Tunlinkat, 0u, "old", 0u);
+        c.Fails(P9Errno.EEXIST, T.Tmkdir, 0u, "there", 0x1edu, 70u);
+        c.Ok(T.Tmkdir, 0u, "made", 0x1edu, 70u);
+        Assert.Equal((0u, 70u), Owner(c, 0, "made"));
+        c.Fails(P9Errno.ENOSPC, T.Tmkdir, 0u, "more", 0x1edu, 70u);
+    }
+
+    /// <summary>A volume that keeps no creation times.</summary>
+    private sealed class Undated(IP9FileSystem fs) : Wrapped(fs)
+    {
+        public override P9Attr Stat(string path)
+        {
+            var a = base.Stat(path);
+            a.Id = a.Id with { Born = 0 };
+            return a;
+        }
+    }
+
+    [Fact]
+    public void WhereNoOwnerIsKeptNoRoomIsNeeded()
+    {
+        using var d = new ServedDir();
+        if (!Remembers(d)) return;
+        var server = new T(new P9Owners(capacity: 1));
+        using var c = new P9Client(server);
+        c.Attach(server.Add(new HostDirFs(d.Root), false));
+        Create(c, 0, "f", 70);
+        using var other = new P9Client(server);
+        other.Attach(server.Add(new Undated(new HostDirFs(d.Root)), false));
+        other.Ok(T.Tmkdir, 0u, "dir", 0x1edu, 70u);
+        Assert.Equal((T.DefaultOwner, T.DefaultOwner), Owner(other, 0, "dir"));
     }
 
     [Fact]

@@ -65,6 +65,7 @@ internal sealed unsafe partial class HostDirFs
     [DllImport("libc", SetLastError = true)] private static extern nint pwrite(int fd, byte* buf, nuint count, long offset);
     [DllImport("libc", SetLastError = true)] private static extern int fsync(int fd);
     [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);
+    [DllImport("libc", SetLastError = true)] private static extern int futimens(int fd, long* times);
 
     // Linux file status.
     [DllImport("libc", SetLastError = true)] private static extern int statx(int dirfd, byte* path, int flags, uint mask, byte* buf);
@@ -96,7 +97,7 @@ internal sealed unsafe partial class HostDirFs
     [DllImport("libc", EntryPoint = "fstatfs", SetLastError = true)] private static extern int mac_fstatfs(int fd, byte* buf);
     [DllImport("libc", EntryPoint = "fstatfs$INODE64", SetLastError = true)] private static extern int mac_fstatfs64(int fd, byte* buf);
 
-    /// <summary>APFS counts its file numbers up and never gives one twice. (An earlier modification time moves a file's creation time there.)</summary>
+    /// <summary>APFS counts its file numbers up, so none is expected twice. (An earlier modification time moves a file's creation time there.)</summary>
     private static void NoteVolumeMac(int fd)
     {
         const int size = 2168, typeName = 72; // struct statfs: f_fstypename, 16 bytes
@@ -597,12 +598,8 @@ internal sealed unsafe partial class HostDirFs
             }
             if (attr.ATime is not null || attr.MTime is not null)
             {
-                // UTIME_OMIT differs: macOS -2, Linux (1<<30)-2. The Linux value fed to macOS was taken as
-                // a literal nanosecond count, so the "unchanged" time was overwritten with ~1.07 s.
-                long UTIME_OMIT = s_mac ? -2L : (1L << 30) - 2;
                 long* times = stackalloc long[4];
-                (times[0], times[1]) = attr.ATime is DateTime at ? ToTimespec(at) : (0, UTIME_OMIT);
-                (times[2], times[3]) = attr.MTime is DateTime mt ? ToTimespec(mt) : (0, UTIME_OMIT);
+                Times(attr, times);
                 int rc;
                 fixed (byte* n = Z(name)) rc = utimensat(dirfd, n, times, AT_SYMLINK_NOFOLLOW);
                 if (rc < 0) throw Fail();
@@ -616,6 +613,16 @@ internal sealed unsafe partial class HostDirFs
         int r;
         fixed (byte* n = Z(name)) r = fchmodat(dirfd, n, mode & 0xFFF, 0);
         if (r < 0) throw Fail();
+    }
+
+    /// <summary>The two times of utimensat and futimens; one the request does not change is left as it is.</summary>
+    private static void Times(in P9SetAttr attr, long* times)
+    {
+        // UTIME_OMIT differs: macOS -2, Linux (1<<30)-2. The Linux value fed to macOS was taken as
+        // a literal nanosecond count, so the "unchanged" time was overwritten with ~1.07 s.
+        long UTIME_OMIT = s_mac ? -2L : (1L << 30) - 2;
+        (times[0], times[1]) = attr.ATime is DateTime at ? ToTimespec(at) : (0, UTIME_OMIT);
+        (times[2], times[3]) = attr.MTime is DateTime mt ? ToTimespec(mt) : (0, UTIME_OMIT);
     }
 
     private static (long Sec, long Nsec) ToTimespec(DateTime t)
@@ -669,6 +676,16 @@ internal sealed unsafe partial class HostDirFs
             int d = Fd();
             if (size > long.MaxValue) throw P9Errno.EFBIG.Ex();
             if (ftruncate(d, (long)size) < 0) throw Fail();
+        }
+
+        public void SetAttr(P9SetAttr attr)
+        {
+            int d = Fd();
+            if (attr.Mode is uint mode && fchmod(d, mode & 0xFFF) < 0) throw Fail();
+            if (attr.ATime is null && attr.MTime is null) return;
+            long* times = stackalloc long[4];
+            Times(attr, times);
+            if (futimens(d, times) < 0) throw Fail();
         }
 
         public void Sync()

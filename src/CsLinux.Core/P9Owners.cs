@@ -41,6 +41,34 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
         public bool IsDefault => (Uid, Gid) == s_default;
     }
 
+    /// <summary>
+    /// The owner of a file that is about to be made, whose room is kept until it is given to the file
+    /// or this is disposed of.
+    /// </summary>
+    internal sealed class NewFile(P9Owners owners, uint uid, uint gid, bool room) : IDisposable
+    {
+        private bool _room = room;
+
+        /// <summary>The file is made: it is this one.</summary>
+        public void Is(in P9FileId id)
+        {
+            lock (owners._lock)
+            {
+                Dispose();
+                owners.Set(id, uid, gid);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (owners._lock)
+            {
+                if (_room) owners._promised--;
+                _room = false;
+            }
+        }
+    }
+
     private sealed class OpenFile
     {
         public int Count;
@@ -53,6 +81,8 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
     private readonly Dictionary<P9FileId, OpenFile> _open = [];
     /// <summary>The gone files, the oldest first; a file met again since is still in it, and its entry says so.</summary>
     private readonly Queue<P9FileId> _gone = new();
+    /// <summary>How many files are being made that room is kept for.</summary>
+    private int _promised;
 
     internal int Count
     {
@@ -130,6 +160,21 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
         }
     }
 
+    /// <summary>The owner of a file that is about to be made, or null if there is no room to remember it.</summary>
+    public NewFile? Expect(uint uid, uint gid)
+    {
+        bool room = !After(s_unknown, uid, gid).IsDefault;
+        lock (_lock)
+        {
+            if (room)
+            {
+                if (!Room()) return null;
+                _promised++;
+            }
+            return new NewFile(this, uid, gid, room);
+        }
+    }
+
     /// <summary>Told of a file opened by a name of it: its owner is kept until <see cref="Closed"/>.</summary>
     public void Opened(in P9FileId id)
     {
@@ -181,11 +226,12 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
         else _owners[id] = owner;
     }
 
-    private bool Room(in P9FileId id)
+    private bool Room(in P9FileId id) => _owners.ContainsKey(id) || Room();
+
+    private bool Room()
     {
-        if (_owners.ContainsKey(id)) return true;
-        while (_owners.Count >= capacity && _gone.Count > 0) ForgetOldest();
-        return _owners.Count < capacity;
+        while (_owners.Count + _promised >= capacity && _gone.Count > 0) ForgetOldest();
+        return _owners.Count + _promised < capacity;
     }
 
     private void HasName(in P9FileId id)
