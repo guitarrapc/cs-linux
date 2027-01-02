@@ -144,7 +144,7 @@ or apt, would find no package manager or no network.
 | `--display-vnc <port>` | for guests that draw for a VNC server of their own (Android, Xvnc, wayvnc) and not on `/dev/fb0`: once a server without a password listens on that TCP port of the guest, the display's page shows its picture, at its size, and sends it the keys (as a US keyboard's) and the pointer; no `-p` and no network needed. Implies `--display` ([Android](android.md)) |
 | `--display-listen [<ip>:]<port>` | where that page is served (default `127.0.0.1:6080`; port 0: any free port) |
 | `--display-wait` | boot only once a page shows the display: GL (`--gl`) and video decoding (`--va`) are the page's, so a program that starts with the machine (a compositor, a browser) without a page falls back to the CPU for good |
-| `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's |
+| `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become cslinux's. When nobody reads the output any more (`\| head`) the command gets SIGPIPE, as in a shell's pipe (exit code 141); one that ignores it and writes on is stopped 2 s later |
 | `-- <program> [args...]` | run a program in the guest the same way |
 | `-e KEY=VALUE` / `-w <dir>` / `-u <user>` | environment, working directory and user of the command |
 | `-t, --tty` | run the command on a terminal (pty) of the guest |

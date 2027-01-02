@@ -424,6 +424,37 @@ public class CliTests
         }
     }
 
+    /// <summary>
+    /// A command whose output nobody reads any more ends as in a shell's pipe: by SIGPIPE, also one that is
+    /// not the first process; as it chooses if it takes the signal; and by force if it ignores it and writes on.
+    /// One that ignores it and writes no more goes on to its end.
+    /// </summary>
+    [Theory]
+    [InlineData("yes", 141, "")]
+    [InlineData("yes | cat; echo not reached >&2", 141, "")]
+    [InlineData("trap 'echo taken >&2; exit 7' PIPE; while :; do echo y; done", 7, "taken\n")]
+    [InlineData("trap '' PIPE; while :; do echo y; done", 141, "")]
+    [InlineData("trap '' PIPE; echo y; read line; echo y; sleep 3; echo done >&2; exit 3", 3, "done\n")]
+    public async Task ACommandEndsWhenNobodyReadsItsOutput(string script, int code, string stderr)
+    {
+        using var cli = new CliRun();
+        using var p = Process.Start(cli.StartInfo("-c", script))!;
+        try
+        {
+            Assert.Equal("y", await p.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(2)));
+            p.StandardOutput.Close();
+            p.StandardInput.Write("go on\n");
+            p.StandardInput.Close();
+            string errors = await p.StandardError.ReadToEndAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            await p.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            Assert.True(p.ExitCode == code && errors == stderr, $"exit code {p.ExitCode}, stderr {errors}");
+        }
+        finally
+        {
+            if (!p.HasExited) p.Kill(entireProcessTree: true);
+        }
+    }
+
     /// <summary>What run cannot do it tells, and ends with 2 for a wrong argument or 1 for an image it cannot have.</summary>
     [Fact]
     public void RunRefusesWhatItCannotDo()
