@@ -94,7 +94,7 @@ internal sealed unsafe partial class EngineProcess : IDisposable
             if (stored is not null) memory = OpenReadOnly(stored.Handle);
             launcher = LauncherFile();
             SafeFileHandle.CreateAnonymousPipe(out errors, out errorsEnd, false, false);
-            process = StartEngine(launcher, engineControl, engineDisks, memory, errorsEnd, out settings, direct: Jit.Direct.DirectCpu.Enabled ? cpus : 0);
+            process = StartEngine(launcher, engineControl, engineDisks, memory, errorsEnd, out settings, direct: config.DirectExecution && Jit.Direct.DirectCpu.WhyNot() is null ? cpus : 0);
             _process = process;
             _control = control;
             _diskSocket = diskSocket;
@@ -511,8 +511,14 @@ internal sealed unsafe partial class EngineProcess : IDisposable
                 break;
             }
             case EngineWire.Ready:
+            {
+                using var r = EngineWire.Reader(body);
+                bool direct = r.ReadBoolean();
+                string lack = Clean(EngineWire.ReadText(r));
+                _machine.EngineSaidDirect(direct, lack.Length == 0 ? null : lack);
                 _ready.TrySetResult();
                 break;
+            }
             case EngineWire.Failed:
             {
                 using var r = EngineWire.Reader(body);

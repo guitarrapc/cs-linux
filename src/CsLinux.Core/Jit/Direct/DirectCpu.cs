@@ -6,7 +6,7 @@ using Wasm2Cs.Runtime;
 namespace CsLinux.Jit.Direct;
 
 /// <summary>
-/// An experiment (CSLINUX_DIRECT=1): the guest CPU on an arm64 Linux host's own, without a
+/// <see cref="MachineConfig.DirectExecution"/>: the guest CPU on an arm64 Linux host's own, without a
 /// hypervisor. The guest's EL0 code runs unchanged in host processes that have only the guest's
 /// pages mapped (stub.c), one for each guest address space. It takes kwemu's kw_run and TLB hooks in
 /// the kernel's function table, as <see cref="Hv.HvCpu"/> does.
@@ -157,10 +157,9 @@ internal sealed unsafe class DirectCpu
         return prctl(PR_GET_TSC, &tsc, 0, 0, 0) == 0 ? null : HostFeatureLack.NeedsSetup("needs Linux 6.12 or later", "boot a newer kernel");
     }
 
-    public static readonly bool Enabled = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
 
     /// <summary>
-    /// Takes the UP kernel's kw_run and TLB hooks, or says on stderr why it cannot and returns null. With
+    /// Takes the UP kernel's kw_run and TLB hooks, or leaves why it cannot with the machine (<see cref="Machine.DirectLack"/>) and returns null. With
     /// <paramref name="jit"/>, <paramref name="blocks"/> is the block JIT, installed first: it runs what is new
     /// (see <see cref="OnJit"/>), and everything when null is returned.
     /// </summary>
@@ -181,7 +180,7 @@ internal sealed unsafe class DirectCpu
         blocks = null;
         if ((Zygote.Prepared ? Zygote.PreparedError : WhyNot()?.ToString()) is { } why)
         {
-            Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {why}; the guest's code runs as without it");
+            machine.DirectLack = why;
             return null;
         }
         FuncRef Slot(uint s, string name) => table.Get(s) is FuncRef f && f.Name == name ? f : throw new InvalidOperationException($"the kernel's table has no {name} at slot {s}");
@@ -214,7 +213,7 @@ internal sealed unsafe class DirectCpu
         // (Not for a later CPU: kwemu alone there would not see the code that the others' processors changed.)
         catch (Exception e) when (number == 0 && e is (InvalidOperationException or System.ComponentModel.Win32Exception))
         {
-            Console.Error.WriteLine($"cslinux: CSLINUX_DIRECT: {e.Message}; the guest's code runs as without it");
+            machine.DirectLack = e.Message;
             return null;
         }
     }

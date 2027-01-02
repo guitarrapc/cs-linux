@@ -273,7 +273,8 @@ internal sealed unsafe class NativeCode : IDisposable
         var a = new X64();
         foreach (var r in saved) a.Push(r);
         a.AluImm(X64.Sub, R.Rsp, 8);
-        a.Mov(R.R15, s_win64 ? R.Rcx : R.Rdi);
+        // r15 points StateLayout.Bias bytes into the state (X64.ModRM).
+        a.Lea(R.R15, new Mem(s_win64 ? R.Rcx : R.Rdi, L.Bias));
         a.Mov(R.R11, s_win64 ? R.Rdx : R.Rsi);
         // The bottom frame of guest calls (NativeEmitter.CallOut): a return address no guest
         // return matches, and a host one that leaves.
@@ -327,11 +328,27 @@ internal sealed unsafe class NativeCode : IDisposable
         int flags = a.Length;
         EmitFlagsStub(a);
         Span<int> missAt = stackalloc int[2];
+        Span<int> missLabel = stackalloc int[2];
         for (int w = 0; w < 2; w++)
         {
+            missLabel[w] = a.NewLabel();
+            a.Bind(missLabel[w]);
             missAt[w] = a.Length;
             EmitMissStub(a, w == 1, miss);
         }
+        // The TLB look-ups translated code calls (NativeEmitter.Access): one per size, write and
+        // address register, LookupStride bytes apart.
+        while ((a.Length & (LookupStride - 1)) != 0) a.Byte(0xcc);
+        int lookupAt = a.Length;
+        for (int k = 0; k < LookupSizes.Length; k++)
+            for (int inRcx = 0; inRcx < 2; inRcx++)
+                for (int w = 0; w < 2; w++)
+                {
+                    int at = a.Length;
+                    EmitLookupStub(a, w == 1, LookupSizes[k], inRcx == 1, missLabel[w]);
+                    if (a.Length - at > LookupStride) throw new InvalidOperationException("bbjit: TLB look-up stub too long");
+                    while (a.Length - at < LookupStride) a.Byte(0xcc);
+                }
         int helperAt = a.Length;
         EmitHelperStub(a, helper);
         // SERIALIZE (CPUID.7.0:EDX[14]) where the CPU has it: unlike CPUID it does not leave a
@@ -343,6 +360,11 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Byte(0x0f); a.Byte(0x01); a.Byte(0xe8);
             a.Ret();
         }
+        else if (X86Base.IsSupported && s_iret)
+        {
+            serializeAt = a.Length;
+            EmitIretStub(a);
+        }
         a.CopyTo(_write, _arena);
         if (NativeEmitter.s_insnCount) NativeEmitter.s_stubs = ((long)_arena, a.Code.ToArray());
         if (serializeAt >= 0) _serialize = (nint)(_arena + serializeAt);
@@ -351,6 +373,7 @@ internal sealed unsafe class NativeCode : IDisposable
         Flags = (long)_arena + flags;
         for (int w = 0; w < 2; w++) MissStub[w] = (long)_arena + missAt[w];
         HelperStub = (long)_arena + helperAt;
+        LookupStubs = (long)_arena + lookupAt;
         _used = _stubsEnd = (a.Length + 63) & ~63;
     }
 
@@ -685,8 +708,51 @@ internal sealed unsafe class NativeCode : IDisposable
     private nint _flush, _isb, _serialize;
 
     /// <summary>
+    /// CSLINUX_BBJIT_IRET=0: CPUID where the CPU has no SERIALIZE, as on macOS (Rosetta may run
+    /// the process there).
+    /// </summary>
+    private static readonly bool s_iret = !OperatingSystem.IsMacOS() && Environment.GetEnvironmentVariable("CSLINUX_BBJIT_IRET") != "0";
+
+    /// <summary>
+    /// A serializing instruction for CPUs without SERIALIZE: IRETQ to the next instruction. It is
+    /// one of the serializing instructions a program may run (Intel SDM volume 3, "Serializing
+    /// Instructions"; AMD APM volume 2, "Serializing Instructions"), and a hypervisor does not
+    /// intercept it: about 0.1 us, where CPUID took 10 us on a cloud VM. With a shadow stack IRETQ
+    /// would fault for want of a frame there: CPUID then.
+    /// </summary>
+    private static void EmitIretStub(X64 a)
+    {
+        int cpuid = a.NewLabel();
+        Bytes(0x31, 0xc0); // xor eax, eax
+        Bytes(0xf3, 0x48, 0x0f, 0x1e, 0xc8); // rdsspq rax: the shadow stack; no operation without one
+        a.Test(R.Rax, R.Rax);
+        a.J(CC.NE, cpuid);
+        a.Mov(R.Rax, R.Rsp);
+        Bytes(0x8c, 0xd1); // mov ecx, ss
+        a.Push(R.Rcx);
+        a.Push(R.Rax);
+        Bytes(0x9c); // pushfq
+        Bytes(0x8c, 0xc9); // mov ecx, cs
+        a.Push(R.Rcx);
+        Bytes(0x48, 0x8d, 0x0d, 3, 0, 0, 0); // lea rcx, [rip + 3]: the ret
+        a.Push(R.Rcx);
+        Bytes(0x48, 0xcf); // iretq
+        a.Ret();
+        a.Bind(cpuid);
+        a.Push(R.Rbx);
+        Bytes(0x31, 0xc0, 0x31, 0xc9, 0x0f, 0xa2); // xor eax, eax; xor ecx, ecx; cpuid
+        a.Pop(R.Rbx);
+        a.Ret();
+
+        void Bytes(params ReadOnlySpan<byte> code)
+        {
+            foreach (byte b in code) a.Byte(b);
+        }
+    }
+
+    /// <summary>
     /// Makes this thread see the code another thread added since it last ran any (cross-modifying
-    /// code): ISB on arm64, a serializing CPUID on x64.
+    /// code): ISB on arm64; SERIALIZE, IRETQ or CPUID on x64.
     /// </summary>
     public void Synchronize()
     {
@@ -1187,6 +1253,57 @@ internal sealed unsafe class NativeCode : IDisposable
     /// last byte); gives rdx the guest page's host address (0: none), rcx the offset in it, as a hit
     /// leaves them.
     /// </summary>
+    /// <summary>The sizes of accesses that have look-up stubs (<see cref="LookupStub"/>).</summary>
+    internal static ReadOnlySpan<int> LookupSizes => [1, 2, 4, 8, 16, 32, 64];
+
+    /// <summary>The bytes between look-up stubs.</summary>
+    internal const int LookupStride = 128;
+
+    /// <summary>x64: the first of the TLB look-up stubs (<see cref="LookupStub"/>).</summary>
+    public long LookupStubs { get; private set; }
+
+    /// <summary>
+    /// x64: the stub that looks up an access of bytes (one of <see cref="LookupSizes"/>, else 0) at
+    /// the guest address in rax (inRcx: in rcx, and rax is lost) as the inline sequence does, and
+    /// on a miss goes on into the miss stub: rdx the guest page's host address (0: none), rcx the
+    /// offset in it, r11 lost. Translated code then keeps a call instead of the whole sequence.
+    /// </summary>
+    public long LookupStub(int bytes, bool write, bool inRcx)
+    {
+        int k = LookupSizes.IndexOf(bytes);
+        return k < 0 || LookupStubs == 0 ? 0 : LookupStubs + LookupStride * (4 * k + 2 * (inRcx ? 1 : 0) + (write ? 1 : 0));
+    }
+
+    private static void EmitLookupStub(X64 a, bool write, int bytes, bool inRcx, int missLabel)
+    {
+        int h = write ? 16 : 0;
+        var miss = a.NewLabel();
+        if (inRcx) a.Mov(R.Rax, R.Rcx);
+        if (System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported)
+        {
+            a.Rorx(R.Rcx, R.Rax, 12 - 5);
+        }
+        else
+        {
+            a.Mov(R.Rcx, R.Rax);
+            a.Shift(X64.Shr, R.Rcx, 12 - 5);
+        }
+        a.AluImm(X64.And, R.Rcx, (L.TlbSets - 1) << 5, false);
+        if (bytes > 1) a.Lea(R.Rdx, new Mem(R.Rax, bytes - 1));
+        else a.Mov(R.Rdx, R.Rax);
+        a.Shift(X64.Shr, R.Rdx, 12);
+        a.Alu(X64.Cmp, R.Rdx, new Mem(R.R15, L.Tlb + h, R.Rcx));
+        a.J(CC.NE, miss);
+        a.Load(R.Rdx, new Mem(R.R15, L.Tlb + h + 8, R.Rcx));
+        a.Mov(R.Rcx, R.Rax, false);
+        a.AluImm(X64.And, R.Rcx, 0xfff, false);
+        a.Ret();
+        a.Bind(miss);
+        // The miss stub's inputs: rax the address, rdx the tag, r11 the size and whether it writes.
+        a.MovImm(R.R11, (ulong)(bytes | (write ? 1 << 16 : 0)));
+        a.Jmp(missLabel);
+    }
+
     private static void EmitMissStub(X64 a, bool write, long miss)
     {
         int h = write ? 16 : 0;
@@ -1213,11 +1330,11 @@ internal sealed unsafe class NativeCode : IDisposable
         {
             a.Mov(R.R8, R.R11, false);
             a.Mov(R.Rdx, R.Rax);
-            a.Mov(R.Rcx, R.R15);
+            a.Lea(R.Rcx, new Mem(R.R15, 0));
         }
         else
         {
-            a.Mov(R.Rdi, R.R15);
+            a.Lea(R.Rdi, new Mem(R.R15, 0));
             a.Mov(R.Rsi, R.Rax);
             a.Mov(R.Rdx, R.R11, false);
         }
@@ -1250,11 +1367,11 @@ internal sealed unsafe class NativeCode : IDisposable
             a.Mov(R.R8, R.R11);
             a.Shift(X64.Shr, R.R8, 32);
             a.Mov(R.Rdx, R.R11, false);
-            a.Mov(R.Rcx, R.R15);
+            a.Lea(R.Rcx, new Mem(R.R15, 0));
         }
         else
         {
-            a.Mov(R.Rdi, R.R15);
+            a.Lea(R.Rdi, new Mem(R.R15, 0));
             a.Mov(R.Rsi, R.R11, false);
             a.Mov(R.Rdx, R.R11);
             a.Shift(X64.Shr, R.Rdx, 32);

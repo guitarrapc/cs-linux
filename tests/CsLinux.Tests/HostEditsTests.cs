@@ -408,5 +408,16 @@ public sealed class HostEditsTests : IDisposable
         File.WriteAllText(P("own"), "1");
         other.Own("/own", fs.Stat("/own"));
         Assert.Equal("", Found(other));
+        // But not the host's that gave its name to another file while the guest went on with the one it had open.
+        var open = new P9Server.Fid("/own", P9FileType.File, 0, fs.Stat("/own").Id, new P9Volume(), new P9Volume());
+        if (!open.FileId.IsKnown) return;
+        other.OwnNow(open.Path, open.FileId);
+        Assert.Equal("", Found(other));
+        other.OwnWrite(open);
+        File.WriteAllText(P(".tmp"), "22");
+        File.Move(P(".tmp"), P("own"), overwrite: true);
+        other.OwnNow(open.Path, open.FileId);
+        other.OwnWritten(open);
+        Assert.Equal("v /own", Found(other));
     }
 }

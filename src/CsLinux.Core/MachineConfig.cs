@@ -203,7 +203,7 @@ public sealed class Volume
 /// for as long as the machine runs; the host's owner never changes, and another machine (one
 /// restored from a snapshot too) sees uid 1000 again. A machine remembers the owners of up to
 /// 1,048,576 files, those of uid and gid 1000 not counted. Beyond that a chown fails with ENOSPC,
-/// and a file the guest makes shows uid 1000. A removed file makes room, unless the host
+/// and so does the making of a file by another user than 1000. A removed file makes room, unless the host
 /// removes it from a directory the guest never looked at. Where the host's file system keeps no creation times, every file shows uid
 /// 1000 and a chown does nothing; on one other than NTFS, ReFS and APFS, a file whose creation
 /// time is changed shows uid 1000 again. A change made on the host shows in the guest
@@ -583,6 +583,20 @@ public sealed class MachineConfig
     /// makes it the default of this process's machines.
     /// </summary>
     public MachineSandbox Sandbox { get; set; } = s_sandbox;
+
+    /// <summary>
+    /// Runs the guest's user code on the host's own processor, unchanged, in processes that have
+    /// the guest's pages and little else (docs/speed.md), where the host can: Linux 6.12 or later on
+    /// arm64 with 4 KiB pages (<see cref="HostFeatures"/> answers for <see cref="HostFeatureKind.DirectExecution"/>).
+    /// Elsewhere, and with <see cref="Hypervisor"/> or <see cref="Deterministic"/>, the machine runs as
+    /// without it and says why on the standard error stream; <see cref="Machine.RunsDirectly"/> tells which. Long work in the guest's own code is several times faster than with
+    /// <see cref="Jit"/>; the instructions the guest can run are then the host processor's, and
+    /// machines restored from one snapshot have copies of its memory instead of sharing it. The
+    /// default is off; CSLINUX_DIRECT=1 makes it the default of this process's machines.
+    /// </summary>
+    public bool DirectExecution { get; set; } = s_direct;
+
+    private static readonly bool s_direct = Environment.GetEnvironmentVariable("CSLINUX_DIRECT") == "1";
 
     private static readonly MachineSandbox s_sandbox = Environment.GetEnvironmentVariable("CSLINUX_SANDBOX") switch
     {

@@ -233,6 +233,8 @@ internal static class BootTemplates
             Jit = GuestJit.None,
             BootTemplate = false,
             Sandbox = c.Sandbox,
+            // Whatever the machine it is for asked, and whatever CSLINUX_DIRECT says: the boot is the kernel's work.
+            DirectExecution = false,
         };
         // A guest booted with a network keeps its device; this one reaches nothing.
         if (c.Network.Enabled) config.Network.Permit = static (_, _) => ValueTask.FromResult(false);

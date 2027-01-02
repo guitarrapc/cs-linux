@@ -60,10 +60,25 @@ public class HostFeaturesTests(ITestOutputHelper output)
     [Fact]
     public void DirectExecutionRunsAMachineWhereItIsAvailable()
     {
-        // Only with CSLINUX_DIRECT=1, which this process reads once.
-        if (!Jit.Direct.DirectCpu.Enabled) return;
-        using var vm = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock });
-        Assert.Equal(HostFeatures.Check(HostFeatureKind.DirectExecution).IsAvailable, vm.Direct != null);
+        // Asked for, a host that cannot runs the machine as without it (and says why on stderr).
+        bool can = HostFeatures.Check(HostFeatureKind.DirectExecution).IsAvailable;
+        using var vm = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Sandbox = MachineSandbox.None });
+        Assert.Equal(can, vm.RunsDirectly);
+        Assert.Equal(can, vm.DirectLack is null);
+        // Not asked for, no machine has it, whatever CSLINUX_DIRECT says; nor has one that repeats its runs.
+        using var plain = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = false, Sandbox = MachineSandbox.None });
+        Assert.False(plain.RunsDirectly);
+        Assert.Null(plain.DirectLack);
+        using var repeatable = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Deterministic = true, Sandbox = MachineSandbox.None });
+        Assert.False(repeatable.RunsDirectly);
+        Assert.NotNull(repeatable.DirectLack);
+        // The machine that boots for a template is the kernel's work alone.
+        Assert.False(BootTemplates.MachineOf(new MachineConfig { DirectExecution = true }, null).DirectExecution);
+        // The engine in a process of its own tells its maker.
+        if (!HostFeatures.Check(HostFeatureKind.ProcessSandbox).IsAvailable) return;
+        using var walled = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Sandbox = MachineSandbox.Process });
+        Assert.Equal(can && Sandbox.SeccompFilter.LandlockVersion() >= 6, walled.RunsDirectly);
+        Assert.Equal(walled.RunsDirectly, walled.DirectLack is null);
     }
 
     [Fact]

@@ -74,11 +74,16 @@ snapshot, sees uid 1000 again.
 - This holds as well while several mounts show the same files and work on
   them at once. What the host does to a file at the same moment is not
   held back.
-- With no room left, `chown` fails with `ENOSPC` and changes nothing. A
-  new file is still made, and shows uid and gid 1000.
+- With no room left, a `chown` of one more file fails with `ENOSPC` and
+  changes nothing. So does making a file, directory or symbolic link as
+  any user but 1000 (root too): it would belong to somebody else, and its
+  maker could not even `chmod` it. Files that are there can still be
+  opened, written, removed and given to uid and gid 1000.
 - Where the host's file system keeps no creation times (some network
   ones), the machine cannot tell a file from a later one of the same
   inode number: every file shows uid 1000, and `chown` has no effect.
 - On Windows and macOS, on a file system other than NTFS, ReFS and APFS, a
   program that changes a file's creation time makes it another file here:
-  it shows uid 1000 again.
+  it shows uid 1000 again. On those three a file is known by its number
+  alone, which they are not known to give out again, though Windows does
+  not promise it: if one did, a new file would show a removed one's owner.
