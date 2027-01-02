@@ -73,7 +73,7 @@ public class HostFeaturesTests(ITestOutputHelper output)
         Assert.False(repeatable.RunsDirectly);
         Assert.NotNull(repeatable.DirectLack);
         // The machine that boots for a template is the kernel's work alone.
-        Assert.False(BootTemplates.MakerConfig(new MachineConfig { DirectExecution = true }).DirectExecution);
+        Assert.False(BootTemplates.MachineOf(new MachineConfig { DirectExecution = true }, null).DirectExecution);
         // The engine in a process of its own tells its maker.
         if (!HostFeatures.Check(HostFeatureKind.ProcessSandbox).IsAvailable) return;
         using var walled = new Machine(new MachineConfig { Jit = GuestJit.BasicBlock, DirectExecution = true, Sandbox = MachineSandbox.Process });

@@ -147,6 +147,7 @@ public sealed class MachineSnapshot
     {
         public static ImageIdentity? Of(MachineImage? image)
         {
+            if (image is PendingImage pending) image = pending.Image;
             if (image is null) return null;
             using var fs = image.OpenFileSystem();
             var head = new byte[(int)Math.Min(fs.Length, ImageHeadBytes)];

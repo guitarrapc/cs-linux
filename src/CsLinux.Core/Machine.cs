@@ -107,7 +107,7 @@ public sealed unsafe partial class Machine : IDisposable
         if (_config.Va && !_config.Gpu) throw new ArgumentException("MachineConfig.Va needs Gpu");
         if (_config.Wayland && _config.Display is null) throw new ArgumentException("MachineConfig.Wayland needs a Display");
         // An image is the first disk (/dev/wda), before the configured ones.
-        _disks = _config.Image is { } image ? [new Disk(image.OpenFileSystem(), readOnly: true), .. _config.Disks] : [.. _config.Disks];
+        _disks = _config.Image is { } image ? [new Disk(image.OpenDisk(), readOnly: true), .. _config.Disks] : [.. _config.Disks];
         if (_disks.Count + _config.Volumes.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks, an image's and the volumes included");
         ResolveVolumes();
         ResolveMounts();

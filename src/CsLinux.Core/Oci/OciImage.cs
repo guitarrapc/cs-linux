@@ -24,6 +24,16 @@ public sealed class OciOptions
 
     /// <summary>The client <see cref="OciImage.PullAsync"/> uses; null for a shared one.</summary>
     public HttpClient? HttpClient { get; init; }
+
+    /// <summary>
+    /// The config of the machine the image is for. While an image that is not in the cache is
+    /// downloaded and converted, the base system of a machine of this kind boots, so that the first
+    /// <see cref="Machine"/> made from the config (with <see cref="MachineConfig.Image"/> set to the
+    /// image) starts sooner. Nothing boots for an image of the cache, nor for a config whose machines do not
+    /// start from templates (<see cref="MachineConfig.BootTemplate"/>). Null boots nothing.
+    /// </summary>
+    /// <remarks>Set the options that make another kind of machine (memory, CPUs, network, sandbox) before the call.</remarks>
+    public MachineConfig? BootAhead { get; init; }
 }
 
 /// <summary>What an OCI image says about the programs run from it.</summary>
@@ -120,6 +130,22 @@ public sealed partial class OciImage : MachineImage, IDisposable
     /// stream), so that a machine started after the image left the cache still has it.
     /// </summary>
     internal override Stream OpenFileSystem() => new ReadAtStream(_readAt, Size);
+
+    /// <summary>
+    /// The size of the disk a machine has an image on, unless the image is larger: one size for all,
+    /// because the guest's kernel reads it as it boots, which may be before the image is there
+    /// (<see cref="OciOptions.BootAhead"/>). Zeros follow the file system.
+    /// </summary>
+    internal const long DiskBytes = 64L << 30;
+
+    internal override Stream OpenDisk() => new ReadAtStream(ReadDisk, Math.Max(Size, DiskBytes));
+
+    internal int ReadDisk(Span<byte> buffer, long at)
+    {
+        if (at < Size) return _readAt(buffer[..(int)Math.Min(buffer.Length, Size - at)], at);
+        buffer.Clear();
+        return buffer.Length;
+    }
 
     /// <summary>Writes the converted image, which <see cref="Read"/> opens again.</summary>
     public void WriteTo(Stream output)
@@ -372,6 +398,7 @@ public sealed partial class OciImage : MachineImage, IDisposable
         string dir = CacheDir(options);
         string path = Path.Combine(dir, name + ImageSuffix);
         if (File.Exists(path)) return OpenCacheFile(path, name);
+        using var ahead = options?.BootAhead is { } config ? BootAhead.Start(config) : null;
         var source = from();
         string part = Path.Combine(dir, $"{name}.{Guid.NewGuid():N}.part");
         try
@@ -384,6 +411,8 @@ public sealed partial class OciImage : MachineImage, IDisposable
         {
             File.Delete(part);
         }
+        // The caller's image may be disposed while the machine that booted still reads: it has its own.
+        ahead?.Complete(OpenCacheFile(path, name));
         return OpenCacheFile(path, name);
     }
 
