@@ -245,8 +245,11 @@ config.Image = await OciImage.PullAsync("python:3.13-slim", new OciOptions { Boo
 using var machine = new Machine(config);
 ```
 
-An image that cannot be prepared starts no machine. For this the guest sees
-every OCI image on a disk of 64 GiB (`/dev/wda`), zeros after the image's file system.
+If the image cannot be prepared, your program's machine is never started. The machine that was
+booted ahead for the template may be running by then; it is ended, and no template is kept. For
+this the guest sees an OCI image on a disk of at least 64 GiB (`/dev/wda`): 64 GiB with zeros
+after the image's file system, or the image's own size if that is larger; the machine booted
+ahead is not used then.
 
 On Linux and macOS a machine maps the template's file copy-on-write instead of reading it: the
 file keeps the memory in chunks of whole 64 KiB pages, each mapped privately at its guest
