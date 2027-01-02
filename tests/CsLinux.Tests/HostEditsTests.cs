@@ -300,7 +300,7 @@ public sealed class HostEditsTests : IDisposable
         var vm = Boot(cpus: 2);
         await Sh(vm, $"echo 'web:x:70:70::/:/bin/sh' >> /etc/passwd; chown {user} /m/log");
         // A look that began before the file was open can still do it: the writer has it open first.
-        await Sh(vm, "mkfifo /tmp/go; (exec 3>>/m/log; echo > /tmp/go; read x < /tmp/go; i=0; while [ $i -lt 4000 ]; do echo line-$((i%1000)) >&3; i=$((i+1)); done; echo > /tmp/done) >/dev/null 2>&1 & read x < /tmp/go");
+        await Sh(vm, "(exec 3>>/m/log; echo > /tmp/open; until [ -e /tmp/go ]; do sleep 0.1; done; i=0; while [ $i -lt 4000 ]; do echo line-$((i%1000)) >&3; i=$((i+1)); done; echo > /tmp/done) >/dev/null 2>&1 & until [ -e /tmp/open ]; do sleep 0.1; done");
         var other = await vm.StartProcessAsync(new GuestCommand("sh", "-c", "while :; do chmod 666 /m/log; ls -l /m/log; done >/dev/null") { User = user, Dir = "/" }, Deadline());
         await Sh(vm, "sleep 0.2; echo > /tmp/go; until [ -e /tmp/done ]; do sleep 0.1; done");
         await other.DisposeAsync();
