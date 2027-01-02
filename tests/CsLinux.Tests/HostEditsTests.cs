@@ -338,6 +338,30 @@ public sealed class HostEditsTests : IDisposable
         Assert.Equal(("3\n", "new\n"), (Read("c"), Read("a")));
     }
 
+    /// <summary>However many names came and went, and whatever is in their place: what is opened is the file, or nothing.</summary>
+    [Fact]
+    public async Task AnotherFileIsNeverOpenedInPlaceOfOneWhoseNameIsGone()
+    {
+        var vm = Boot();
+        await Sh(vm, """
+            cd /m; echo original > a; exec 3>>a; ln a b
+            i=0; while [ $i -lt 24 ]; do ln a tmp$i; rm tmp$i; i=$((i+1)); done
+            rm a; echo new > a; echo update > b
+            """);
+        Assert.Equal(("new\n", "update\n"), (Read("a"), Read("b")));
+        // A directory of a name that is gone is a file now.
+        Assert.Equal("original\n", await Sh(vm, "cd /m; echo original > e; exec 3>>e; mkdir d; ln e d/x; ln e f; rm d/x; rmdir d; echo file > d; rm e; cat f"));
+        // No name is left, or the one there was is another file's: by a removal, and by a rename.
+        string gone = await Sh(vm, """
+            cd /m; echo old > g; exec 3>>g; rm g; echo new > g
+            (echo bad > /proc/self/fd/3) 2>/dev/null; cat g
+            echo old > h; exec 4>>h; echo new > i; mv i h
+            (echo bad > /proc/self/fd/4) 2>/dev/null; (ln -L /proc/self/fd/4 j && cat j) 2>/dev/null; cat h
+            """);
+        Assert.Equal("new\nnew\n", gone);
+        Assert.Equal(("new\n", "new\n"), (Read("g"), Read("h")));
+    }
+
     /// <summary>The guest appends to a file while the host writes to the start of it: both see what is there in the end.</summary>
     [Fact]
     public async Task TheGuestReadsWhatIsThereAfterBothWrote()
@@ -378,7 +402,7 @@ public sealed class HostEditsTests : IDisposable
         P9Server.Fid Open(string name)
         {
             var file = fs.Open("/" + name, new P9OpenFlags(Read: true, Write: true, Truncate: false, Append: false));
-            return new("/" + name, P9FileType.File, 0, file.Stat().Id, new P9Volume(), new P9Volume()) { File = file };
+            return new("/" + name, P9FileType.File, 0, P9Server.FileKey.Of(file.Stat()), new P9Volume(), new P9Volume()) { File = file };
         }
         void Write(P9Server.Fid f, string text, Action? meanwhile = null)
         {
@@ -746,7 +770,7 @@ public sealed class HostEditsTests : IDisposable
         other.Own("/own", fs.Stat("/own"));
         Assert.Equal("", Found(other));
         // But not the host's that gave its name to another file while the guest went on with the one it had open.
-        var open = new P9Server.Fid("/own", P9FileType.File, 0, fs.Stat("/own").Id, new P9Volume(), new P9Volume());
+        var open = new P9Server.Fid("/own", P9FileType.File, 0, P9Server.FileKey.Of(fs.Stat("/own")), new P9Volume(), new P9Volume());
         if (!open.FileId.IsKnown || OperatingSystem.IsWindows()) return; // which lets no file take the name of an open one
         other.OwnNow(open.Path, open.FileId);
         Assert.Equal("", Found(other));

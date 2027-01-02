@@ -71,6 +71,11 @@ snapshot, sees uid 1000 again.
   directories (about 64 bytes each). Files of uid and gid 1000 are not
   counted, and a removed file makes room, unless the host removes it from
   a directory the guest never looked at: the machine is not told of that.
+- A hard link is the file's other name while a program has the file open
+  by a name that is removed or replaced: the other one opens the file, and
+  never what has the old name now. Of the links a guest makes, 16,384
+  names are remembered (those of open files first); opening one beyond
+  that can fail with `ESTALE` in that case.
 - This holds as well while several mounts show the same files and work on
   them at once. What the host does to a file at the same moment is not
   held back.
