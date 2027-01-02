@@ -64,7 +64,12 @@ internal sealed unsafe class Zygote
     /// <summary>One that has started. <paramref name="ram"/>: the file of the guest's memory, or -1 for the machine's first CPU, which makes it.</summary>
     public static Zygote Take(int ram)
     {
-        if (Prepared) return s_prepared.TryDequeue(out var ready) ? ready : throw new InvalidOperationException("no stub was started for this CPU");
+        if (Prepared)
+        {
+            // The CPUs after the first start on threads of their own, maybe at the same time: without
+            // the lock two of them could take the same zygote, and so share its mailboxes.
+            lock (s_prepared) return s_prepared.TryDequeue(out var ready) ? ready : throw new InvalidOperationException("no stub was started for this CPU");
+        }
         var z = new Zygote(ram, locked: false);
         z.Started();
         return z;
