@@ -71,6 +71,13 @@ const string Usage = """
                               macOS on Apple silicon (the executable needs the hypervisor
                               entitlement) or Linux on arm64 with KVM (access to /dev/kvm);
                               where there is none, the guest's code runs by --jit
+          --direct            run the guest's own code on this computer's processor, unchanged, in
+                              processes that have the guest's memory and little else; its kernel
+                              runs as always. Several times faster for long work. Linux 6.12 or
+                              later on arm64 with 4 KiB pages (cslinux info says whether here);
+                              elsewhere, and with --hypervisor or --deterministic, it says why not
+                              and the code runs by --jit. The guest then has this processor's
+                              instructions. --direct=none: not even with CSLINUX_DIRECT=1
           --sandbox           run the machine's engine in a process of its own that can open no file,
                               make no connection and start no program (Linux, seccomp and Landlock),
                               a second wall around the guest. Fails where there is no such wall.
@@ -256,6 +263,7 @@ MachineSnapshot? restore = null;
 var displayListen = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6080);
 bool displayWait = false;
 MachineSandbox? sandbox = null;
+bool? direct = null;
 bool sandboxByDefault = false;
 try
 {
@@ -282,6 +290,8 @@ try
             case "--jit=none" or "--no-jit": config.Jit = GuestJit.None; break;
             case "--sandbox" or "--sandbox=process": sandbox = MachineSandbox.Process; break;
             case "--sandbox=none": sandbox = MachineSandbox.None; break;
+            case "--direct": direct = true; break;
+            case "--direct=none": direct = false; break;
             case "--hypervisor": config.Hypervisor = true; break;
             case "--deterministic": config.Deterministic = true; break;
             case "--record": config.Deterministic = true; config.DeterministicRecord = Next(); break;
@@ -384,6 +394,9 @@ catch (Exception e) when (e is ArgumentException or FormatException or IOExcepti
     if (e is ArgumentException or FormatException) Console.Error.WriteLine(Usage);
     return e is ArgumentException or FormatException ? 2 : 1;
 }
+
+// Only when asked (CSLINUX_DIRECT=1 asks for every machine; --direct=none is above it).
+if (direct is { } asked) config.DirectExecution = asked;
 
 // An image's program runs behind the process wall where the system has one, unless told otherwise.
 if (sandbox is { } wall) config.Sandbox = wall;

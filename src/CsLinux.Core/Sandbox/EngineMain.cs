@@ -80,7 +80,7 @@ namespace CsLinux.Sandbox
                 port.Send(EngineWire.Message(EngineWire.Failed, w => { w.Write((int)kind); w.Write(e is SandboxException or ArgumentException or OutOfMemoryException or InvalidDataException ? e.Message : e.ToString()); }));
                 return;
             }
-            port.Send(EngineWire.Message(EngineWire.Ready, []));
+            port.Send(EngineWire.Message(EngineWire.Ready, w => { w.Write(machine.RunsDirectly); w.Write(machine.DirectLack ?? ""); }));
             port.Pump.Run((op, body) =>
             {
                 if (!machine.EngineTake(op, body)) Take(machine, port, op, body);
@@ -94,7 +94,7 @@ namespace CsLinux.Sandbox
             if (new Guid(r.ReadBytes(16)) != typeof(EngineMain).Assembly.ManifestModule.ModuleVersionId)
                 throw new SandboxException("the engine process is of another build of CsLinux");
             ulong bytes = r.ReadUInt64();
-            var config = new MachineConfig { MemoryBytes = bytes, Cpus = r.ReadInt32(), BootTemplate = false, Sandbox = MachineSandbox.None, EnginePort = port };
+            var config = new MachineConfig { MemoryBytes = bytes, Cpus = r.ReadInt32(), BootTemplate = false, Sandbox = MachineSandbox.None, EnginePort = port, DirectExecution = Jit.Direct.Zygote.Prepared };
             config.CpuLimit = r.ReadDouble() is var limit && limit != 0 ? limit : null;
             bool hasCmdline = r.ReadBoolean();
             string cmdline = r.ReadString();

@@ -130,6 +130,9 @@ public sealed unsafe partial class Machine : IDisposable
                 _engine = new CsLinux.Sandbox.EngineProcess(this, _config, snapshot, _disks, SandboxMemoryBytes, _cpus, _net != null);
                 if (snapshot is not null) _vsock.ContinuePorts(snapshot.Vsock.NextPort);
                 if (snapshot is { Vsock.Ready: true }) _vsock.GuestReady(snapshot.Vsock.GuestCid, snapshot.Vsock.MaxPacket);
+                // (The engine was not asked where this host cannot: it would only find the same.)
+                if (_config.DirectExecution && !RunsDirectly) DirectLack ??= CsLinux.Jit.Direct.DirectCpu.WhyNot()?.ToString();
+                SayDirectLack();
             }
             catch
             {
@@ -210,8 +213,10 @@ public sealed unsafe partial class Machine : IDisposable
             if (_config.Deterministic) Console.Error.WriteLine("cslinux: --hypervisor is not deterministic; the guest's code runs as without it");
             else if (smp) _smpHv = _smp!.InstallHv(0, _config.Jit == GuestJit.BasicBlock);
             else _hv = CsLinux.Jit.Hv.HvCpu.Install(this);
+            if (_config.DirectExecution) DirectLack = "MachineConfig.Hypervisor was asked for too";
         }
-        else if (CsLinux.Jit.Direct.DirectCpu.Enabled && !_config.Deterministic)
+        else if (_config.DirectExecution && _det != null) DirectLack = "a deterministic machine counts instructions, which the host's processor does not";
+        else if (_config.DirectExecution)
         {
             if (!smp) _direct = CsLinux.Jit.Direct.DirectCpu.Install(this, _config.Jit == GuestJit.BasicBlock, out _blocks);
             else if (_smp!.InstallDirect(_config.Jit == GuestJit.BasicBlock)) _direct = _smp.Direct;
@@ -236,6 +241,7 @@ public sealed unsafe partial class Machine : IDisposable
         // (All but the kernel's image is still zeros, and with a snapshot that is replaced.)
         _direct?.TakeMemory(snapshot != null ? 0 : imagePages * PageSize);
         if (snapshot != null) ApplySnapshot(snapshot);
+        SayDirectLack();
         }
         catch
         {
@@ -322,7 +328,30 @@ public sealed unsafe partial class Machine : IDisposable
     /// <summary>Whether the guest's code runs in a virtual machine of the host's (<see cref="MachineConfig.Hypervisor"/> took).</summary>
     public bool RunsInHypervisor => _hv != null || _smpHv;
 
-    /// <summary>What runs the guest's code in host processes (CSLINUX_DIRECT=1), or null.</summary>
+    /// <summary>
+    /// Whether the guest's user code runs on the host's own processor, in host processes
+    /// (<see cref="MachineConfig.DirectExecution"/> took). A machine that asked for it and runs
+    /// without says why on the standard error stream, once, when it is made.
+    /// </summary>
+    public bool RunsDirectly => _direct != null || _engineDirect;
+
+    /// <summary>The engine's process (<see cref="MachineSandbox.Process"/>) said that it runs the guest's code so.</summary>
+    private bool _engineDirect;
+
+    /// <summary>Why a machine that asked for <see cref="MachineConfig.DirectExecution"/> runs without it, or null.</summary>
+    internal string? DirectLack { get; set; }
+
+    /// <summary>The engine's answer, in the process that made the machine.</summary>
+    internal void EngineSaidDirect(bool runs, string? lack) => (_engineDirect, DirectLack) = (runs, lack);
+
+    /// <summary>Says why direct execution, asked for, did not take. Not in the engine's process, which tells its maker.</summary>
+    private void SayDirectLack()
+    {
+        if (!_config.DirectExecution || RunsDirectly || _config.EnginePort != null) return;
+        Console.Error.WriteLine($"cslinux: direct execution: {DirectLack ?? "it did not start"}; the guest's code runs as without it");
+    }
+
+    /// <summary>What runs the guest's code in host processes (<see cref="MachineConfig.DirectExecution"/>), or null.</summary>
     internal CsLinux.Jit.Direct.DirectCpu? Direct => _direct;
     /// <summary>Those of the guest CPUs that have started, one each.</summary>
     internal IEnumerable<CsLinux.Jit.Direct.DirectCpu> Directs => _smp != null ? _smp.Directs : _direct != null ? [_direct] : [];
