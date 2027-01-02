@@ -3,6 +3,38 @@ using System.Runtime.InteropServices;
 namespace CsLinux.Jit.Direct;
 
 /// <summary>
+/// Things made ahead, each of which is taken once, the first made first. The CPUs after the first
+/// take their zygotes on threads of their own, maybe at the same time: two that took the same one
+/// would share its mailboxes.
+/// </summary>
+internal sealed class Prepared<T> where T : class
+{
+    private readonly Queue<T> _queue = new();
+
+    public void Add(T item)
+    {
+        lock (_queue) _queue.Enqueue(item);
+    }
+
+    /// <summary>The next one, which no other caller gets; null when all are taken.</summary>
+    public T? Take()
+    {
+        lock (_queue) return _queue.TryDequeue(out var item) ? item : null;
+    }
+
+    /// <summary>Those not taken yet.</summary>
+    public T[] All()
+    {
+        lock (_queue) return [.. _queue];
+    }
+
+    public void Clear()
+    {
+        lock (_queue) _queue.Clear();
+    }
+}
+
+/// <summary>
 /// The process (stub.c) that forks those that run the guest's code for one <see cref="DirectCpu"/>, and the
 /// files it shares with it: the guest's memory, the mailboxes and the attest words.
 /// </summary>
@@ -23,7 +55,7 @@ internal sealed unsafe class Zygote
     /// <summary>Its pidfd, until it has ended; or -1.</summary>
     private int _process = -1;
 
-    private static readonly Queue<Zygote> s_prepared = new();
+    private static readonly Prepared<Zygote> s_prepared = new();
 
     /// <summary>Whether this is an engine's process, whose zygotes were started before it was locked (or could not be: <see cref="PreparedError"/>).</summary>
     public static bool Prepared { get; private set; }
@@ -44,15 +76,15 @@ internal sealed unsafe class Zygote
             {
                 var z = new Zygote(ram, locked: true);
                 ram = z.Ram;
-                s_prepared.Enqueue(z);
+                s_prepared.Add(z);
             }
-            foreach (var z in s_prepared) z.Started();
+            foreach (var z in s_prepared.All()) z.Started();
         }
         catch (InvalidOperationException e)
         {
             PreparedError = e.Message;
             // None may still be starting when the filter comes.
-            foreach (var z in s_prepared)
+            foreach (var z in s_prepared.All())
             {
                 z._started.Wait();
                 z.Kill();
@@ -64,7 +96,7 @@ internal sealed unsafe class Zygote
     /// <summary>One that has started. <paramref name="ram"/>: the file of the guest's memory, or -1 for the machine's first CPU, which makes it.</summary>
     public static Zygote Take(int ram)
     {
-        if (Prepared) return s_prepared.TryDequeue(out var ready) ? ready : throw new InvalidOperationException("no stub was started for this CPU");
+        if (Prepared) return s_prepared.Take() ?? throw new InvalidOperationException("no stub was started for this CPU");
         var z = new Zygote(ram, locked: false);
         z.Started();
         return z;
