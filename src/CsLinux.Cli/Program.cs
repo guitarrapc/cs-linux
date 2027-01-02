@@ -587,8 +587,9 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         await using var p = await machine.StartProcessAsync(command, ct);
         // No thread of the pool may wait for the program: on a host of one or two processors the pool
         // has no other, and all else queued there (the 9P server's connection) waits for its new one.
-        var stdout = p.Stdout.CopyToAsync(Console.OpenStandardOutput());
-        var stderr = p.Stderr.CopyToAsync(Console.OpenStandardError());
+        var output = new CommandOutput(name => Signal(p, name), Stop);
+        var stdout = output.CopyAsync(p.Stdout, RedirectedOutput.Open(1));
+        var stderr = output.CopyAsync(p.Stderr, RedirectedOutput.Open(2));
         if (Console.IsInputRedirected || tty)
         {
             _ = Task.Factory.StartNew(() =>
@@ -624,11 +625,12 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
             p.CloseStdin();
         }
         using var kill = ct.Register(() => Signal(p, "KILL"));
-        using var stopping = stop.Register(() =>
+        using var stopping = stop.Register(Stop);
+        void Stop()
         {
             Signal(p, stopSignal);
             _ = Task.Delay(TimeSpan.FromSeconds(10), ct).ContinueWith(_ => Signal(p, "KILL"), TaskContinuationOptions.OnlyOnRanToCompletion);
-        });
+        }
         var status = await p.Exited.WaitAsync(ct);
         await Task.WhenAll(stdout, stderr);
         // As a container's other processes end with its first, so do the image's; a machine
@@ -640,6 +642,7 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         foreach (var (guest, host) in gets) await Copy.GetAsync(machine, guest, host, ct);
         if (sync) await Sync(machine, ct);
         if (saveSnapshot != null) await SaveSnapshot(machine, saveSnapshot, ct);
+        if (output.Stopped) return CommandOutput.ReaderGoneCode;
         return status.Signal != 0 ? 128 + status.Signal : status.ExitCode;
     }
     catch (Exception e)

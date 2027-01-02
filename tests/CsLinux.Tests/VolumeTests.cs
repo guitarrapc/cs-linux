@@ -83,6 +83,72 @@ public sealed class VolumeTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// A volume inside of a host directory is not hidden by it, whatever order they are written in, and
+    /// takes the image's files, as docker's (node_modules in an application's directory, for one).
+    /// </summary>
+    [Fact]
+    public async Task AVolumeInsideOfAHostDirectoryIsNotHidden()
+    {
+        string layout = Path.Combine(_temp, "layout");
+        TestImages.WriteLayout(layout, new Dictionary<string, object>
+        {
+            ["architecture"] = "arm64", ["os"] = "linux",
+            ["config"] = new Dictionary<string, object> { ["Env"] = new[] { "PATH=/bin" }, ["Cmd"] = new[] { "/bin/sh" } },
+        }, TestImages.Layer(tar =>
+        {
+            TestImages.Dir(tar, "bin");
+            TestImages.File(tar, "bin/busybox", TestImages.BusyBox(), 0x1ED);
+            foreach (var applet in new[] { "sh", "echo", "ls", "stat" }) TestImages.Link(tar, "bin/" + applet, "busybox");
+            TestImages.Dir(tar, "etc");
+            TestImages.File(tar, "etc/passwd", "root:x:0:0:root:/:/bin/sh\n"u8.ToArray());
+            TestImages.Dir(tar, "app");
+            TestImages.File(tar, "app/hidden", []);
+            TestImages.Dir(tar, "app/deps", 0x1C0 /* 0700 */);
+            TestImages.File(tar, "app/deps/lib", []);
+        }));
+        using var image = OciImage.Load(layout, new OciOptions { CacheDirectory = Path.Combine(_temp, "cache") });
+        string host = Directory.CreateDirectory(Path.Combine(_temp, "host")).FullName, inner = Directory.CreateDirectory(Path.Combine(_temp, "inner")).FullName;
+        File.WriteAllText(Path.Combine(host, "main"), "");
+        File.WriteAllText(Path.Combine(inner, "innermost"), "");
+        var config = new MachineConfig { Image = image, ExecTimeout = Timeout };
+        config.Mounts.Add(new Mount(inner, "/app/deps/more"));
+        config.Volumes.Add(new Volume(Path.Combine(_temp, "deps.img"), "/app/deps"));
+        config.Mounts.Add(new Mount(host, "/app"));
+        using var m = new Machine(config);
+        _ = m.RunAsync();
+        Assert.Equal("deps\nmain\n", await ShAsync(m, "ls -A /app"));
+        Assert.Equal("lib\nmore\n", await ShAsync(m, "ls -A /app/deps"));
+        Assert.Equal("700\n", await ShAsync(m, "stat -c %a /app/deps"));
+        Assert.Equal("innermost\n", await ShAsync(m, "ls -A /app/deps/more"));
+        // What the guest writes to the volume stays out of the host directory.
+        await ShAsync(m, "echo x > /app/deps/note");
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(host, "deps")));
+    }
+
+    /// <summary>
+    /// Volumes are filled at a place of the base system's /run, which a mount of the machine may cover, here
+    /// a read-only one: with the volume inside of it, or beside it.
+    /// </summary>
+    [Theory]
+    [InlineData("/run/cs-linux", "/run/cs-linux/vol")]
+    [InlineData("/run/cs-linux", "/srv/a/b/c")]
+    [InlineData("/run/cs-linux/volume-wda", "/run/cs-linux/volume-wda/vol")]
+    public async Task AMountMayCoverThePlaceWhereVolumesAreFilled(string directory, string volume)
+    {
+        string host = Directory.CreateDirectory(Path.Combine(_temp, "covering")).FullName;
+        Directory.CreateDirectory(Path.Combine(host, "vol"));
+        var config = new MachineConfig { ExecTimeout = Timeout };
+        config.Mounts.Add(new Mount(host, directory, readOnly: true));
+        config.Volumes.Add(new Volume(Path.Combine(_temp, "covered.img"), volume));
+        using var m = new Machine(config);
+        _ = m.RunAsync();
+        await ShAsync(m, $"echo x > {volume}/note");
+        Assert.Equal("vol\n", await ShAsync(m, $"ls -A {directory}"));
+        Assert.Contains($" {volume} ext4 rw", await ShAsync(m, "cat /proc/mounts"));
+        Assert.Equal(["vol"], Directory.EnumerateFileSystemEntries(host, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+    }
+
     [Fact]
     public void VolumesAreChecked()
     {

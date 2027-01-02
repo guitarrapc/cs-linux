@@ -41,6 +41,29 @@ public sealed class MountTests : IDisposable
 
     private string NewDir(string name) => Directory.CreateDirectory(Path.Combine(_temp, name)).FullName;
 
+    /// <summary>A directory mounted inside of another is seen there, whichever is written first.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AMountInsideOfAnotherIsNotHidden(bool innerFirst)
+    {
+        string outer = NewDir("outer"), inner = NewDir("inner"), beside = NewDir("beside");
+        File.WriteAllText(Path.Combine(outer, "a"), "");
+        File.WriteAllText(Path.Combine(inner, "b"), "");
+        File.WriteAllText(Path.Combine(beside, "c"), "");
+        // /mnt/outer-2 starts like /mnt/outer and is not inside of it.
+        Mount[] mounts = [new(inner, "/mnt/outer/in/side"), new(beside, "/mnt/outer-2"), new(outer, "/mnt/outer")];
+        if (!innerFirst) Array.Reverse(mounts);
+        var vm = Boot(mounts);
+        Assert.Equal("a\nin\n", await Sh(vm, "ls /mnt/outer"));
+        Assert.Equal("b\n", await Sh(vm, "ls /mnt/outer/in/side"));
+        Assert.Equal("c\n", await Sh(vm, "ls /mnt/outer-2"));
+        await Sh(vm, "echo x > /mnt/outer/in/side/new");
+        Assert.Equal("x\n", File.ReadAllText(Path.Combine(inner, "new")));
+        // As docker's, the mount point is made in the outer directory; what is in it stays the inner one's.
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(outer, "in", "side")));
+    }
+
     [Fact]
     public async Task HostDirMountReadsAndWritesTheHostDirectory()
     {

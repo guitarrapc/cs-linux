@@ -36,18 +36,21 @@ public sealed partial class Machine
     /// path, $4: rw, or ro for one read-only, $5: 1 to leave an empty volume empty). A writable
     /// volume that is empty (a new one has only lost+found, which goes: initdb, for one, wants an
     /// empty directory) takes, as docker's, the files, owner and mode the root has at the path.
+    /// That is done at a place of the base system's. $6 is the step: fill-and-mount; or, for a volume
+    /// inside of another mount, fill before that is made and mount after it, which needs no other place.
     /// </summary>
     private const string MountVolume = """
         set -e
         at=$1$3
-        mkdir -p "$at"
-        if [ "$4" = ro ]; then
+        if [ "$4" = ro ] || [ "$6" = mount ]; then
+            mkdir -p "$at"
             # A read-only device's journal cannot be replayed.
-            mount -t ext4 -o ro,noload "$2" "$at"
+            if [ "$4" = ro ]; then options=ro,noload; else options=rw; fi
+            mount -t ext4 -o "$options" "$2" "$at"
             exit 0
         fi
         new=/run/cs-linux/volume
-        mkdir -p "$new"
+        mkdir -p "$at" "$new"
         mount -t ext4 "$2" "$new"
         if [ -z "$(ls -A "$new" | grep -vx lost+found)" ]; then
             rmdir "$new/lost+found" 2>/dev/null || :
@@ -57,20 +60,17 @@ public sealed partial class Machine
                 chmod "$(stat -c %a "$at")" "$new"
             fi
         fi
-        mount --move "$new" "$at"
+        if [ "$6" = fill ]; then umount "$new"; else mount --move "$new" "$at"; fi
         """;
 
-    private async Task MountVolumesAsync()
+    /// <summary>Runs a step of <see cref="MountVolume"/> for the volume of that index.</summary>
+    private Task RunVolumeScriptAsync(int index, string step)
     {
-        int first = _disks.Count - _volumes.Length;
-        for (int i = 0; i < _volumes.Length; i++)
-        {
-            var (v, _) = _volumes[i];
-            string device = "/dev/wd" + (char)('a' + first + i);
-            await RunFileCommandAsync($"mount the volume {v.Path} at {v.GuestPath}",
-                new GuestCommand("sh", "-c", MountVolume, "sh", ImageRootPrefix, device, v.GuestPath, v.ReadOnly ? "ro" : "rw", v.NoCopy ? "1" : "0")
-                { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token).ConfigureAwait(false);
-        }
+        var (v, _) = _volumes[index];
+        string device = "/dev/wd" + (char)('a' + _disks.Count - _volumes.Length + index);
+        return RunFileCommandAsync($"mount the volume {v.Path} at {v.GuestPath}",
+            new GuestCommand("sh", "-c", MountVolume, "sh", ImageRootPrefix, device, v.GuestPath, v.ReadOnly ? "ro" : "rw", v.NoCopy ? "1" : "0", step)
+            { User = "root", Dir = "/", Scope = GuestScope.System }, null, null, _done.Token);
     }
 
     /// <summary>Whether the machine has volumes (to sync before it stops).</summary>

@@ -424,6 +424,73 @@ public class CliTests
         }
     }
 
+    /// <summary>
+    /// A command whose output nobody reads any more ends as in a shell's pipe: by SIGPIPE, also one that is
+    /// not the first process; as it chooses if it takes the signal; and by force if it ignores it and writes on.
+    /// One that ignores it and writes no more goes on to its end.
+    /// </summary>
+    [Theory]
+    [InlineData("yes", 141, "")]
+    [InlineData("yes | cat; echo not reached >&2", 141, "")]
+    [InlineData("trap 'echo taken >&2; exit 7' PIPE; while :; do echo y; done", 7, "taken\n")]
+    [InlineData("trap '' PIPE; while :; do echo y; done", 141, "")]
+    [InlineData("trap '' PIPE; echo y; read line; echo y; sleep 3; echo done >&2; exit 3", 3, "done\n")]
+    public async Task ACommandEndsWhenNobodyReadsItsOutput(string script, int code, string stderr)
+    {
+        using var cli = new CliRun();
+        using var p = Process.Start(cli.StartInfo("-c", script))!;
+        try
+        {
+            Assert.Equal("y", await p.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(2)));
+            p.StandardOutput.Close();
+            // Only to the command that waits for it: the others may have ended by now.
+            if (script.Contains("read line", StringComparison.Ordinal)) p.StandardInput.Write("go on\n");
+            p.StandardInput.Close();
+            string errors = await p.StandardError.ReadToEndAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            await p.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            Assert.True(p.ExitCode == code && errors == stderr, $"exit code {p.ExitCode}, stderr {errors}");
+        }
+        finally
+        {
+            if (!p.HasExited) p.Kill(entireProcessTree: true);
+        }
+    }
+
+    /// <summary>A reader that takes nothing yet holds up its own stream alone, not the one who starts the copies.</summary>
+    [Fact]
+    public async Task AnOutputNobodyTakesYetDoesNotHoldUpItsCaller()
+    {
+        using var taken = new ManualResetEventSlim();
+        var output = new CommandOutput(_ => { }, () => { });
+        // The command's output is there already, so that reading it does not wait.
+        var blocked = new BlockedStream(taken);
+        var starting = Task.Factory.StartNew(() => output.CopyAsync(new MemoryStream([1, 2, 3]), blocked), TaskCreationOptions.LongRunning);
+        try
+        {
+            var copy = await starting.WaitAsync(TimeSpan.FromSeconds(30));
+            var errors = new MemoryStream();
+            await output.CopyAsync(new MemoryStream([4]), errors).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal([4], errors.ToArray());
+            Assert.False(copy.IsCompleted);
+            taken.Set();
+            await copy.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal([1, 2, 3], blocked.ToArray());
+        }
+        finally
+        {
+            taken.Set();
+        }
+    }
+
+    private sealed class BlockedStream(ManualResetEventSlim taken) : MemoryStream
+    {
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            taken.Wait();
+            base.Write(buffer);
+        }
+    }
+
     /// <summary>What run cannot do it tells, and ends with 2 for a wrong argument or 1 for an image it cannot have.</summary>
     [Fact]
     public void RunRefusesWhatItCannotDo()
