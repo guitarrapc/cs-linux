@@ -6,6 +6,7 @@
 // (ELOOP), whoever made it; on Linux it also checks, after every open, that the descriptor is
 // the file the name names inside the directory (/proc/self/fd), so a link swapped in between
 // the check and the open is refused too.
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -43,6 +44,24 @@ internal sealed partial class HostDirFs : IP9FileSystem
         // (HostDirFs.WindowsAt.cs), equally race-free.
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) _rootFd = OpenRootFd(_root);
         else if (OperatingSystem.IsWindows()) _rootHandle = OpenRootHandleWin(_root);
+        if (OperatingSystem.IsMacOS()) NoteVolumeMac(_rootFd);
+        else if (OperatingSystem.IsWindows()) NoteVolumeWin(_rootHandle);
+    }
+
+    /// <summary>
+    /// Whether each volume met so far is of a kind not known to give the number of a removed file to a new one
+    /// (<see cref="P9FileId.NumberIsEnough"/>). One met inside the share of another volume is not
+    /// asked, and stays that way when it is shared itself: its files keep their ids.
+    /// </summary>
+    private static readonly ConcurrentDictionary<ulong, bool> s_numbersOnce = new();
+
+    private static P9FileId FileId(ulong dev, ulong ino, ulong inoHigh, long born) =>
+        new(dev, ino, inoHigh, s_numbersOnce.GetOrAdd(dev, false) ? P9FileId.NumberIsEnough : born);
+
+    private static void NoteVolume(ulong dev, bool numbersOnce)
+    {
+        if (numbersOnce) s_numbersOnce.TryAdd(dev, true);
+        else s_numbersOnce[dev] = false;
     }
 
     ~HostDirFs()
@@ -553,6 +572,12 @@ internal sealed partial class HostDirFs : IP9FileSystem
                 a.Ino = (ulong)st.Ino;
                 a.Dev = (ulong)st.Dev;
             }
+            if (OperatingSystem.IsWindows())
+            {
+                nint h = Handle.DangerousGetHandle();
+                a.Id = WinId(h, File.GetCreationTimeUtc(Handle).ToFileTimeUtc());
+                a.Nlink = WinLinks(h);
+            }
             return a;
         }
 
@@ -567,6 +592,20 @@ internal sealed partial class HostDirFs : IP9FileSystem
             {
                 throw P9Errno.EBADF.Ex();
             }
+        }
+
+        public void SetAttr(P9SetAttr attr)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                nint h = Handle.DangerousGetHandle();
+                if (attr.Mode is uint m) WinSetMode(h, m);
+                if (attr.ATime is not null || attr.MTime is not null) WinSetTimes(h, attr.ATime, attr.MTime, staysOpen: true);
+                return;
+            }
+            if (attr.Mode is uint mode) File.SetUnixFileMode(Handle, (UnixFileMode)(mode & 0xFFF));
+            if (attr.ATime is DateTime atime) File.SetLastAccessTimeUtc(Handle, atime);
+            if (attr.MTime is DateTime mtime) File.SetLastWriteTimeUtc(Handle, mtime);
         }
 
         /// <summary>Succeeds for a file that is not open for writing, which has nothing to write out.</summary>

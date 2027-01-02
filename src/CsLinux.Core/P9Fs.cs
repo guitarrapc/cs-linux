@@ -29,9 +29,28 @@ internal struct P9Attr
     public DateTime ATime, MTime, CTime;
     /// <summary>Ino and Dev identify the file. A zero Ino has the server derive one from the path.</summary>
     public ulong Ino, Dev;
+    /// <summary>What tells the file from every other one, later ones included; default where the host cannot tell.</summary>
+    public P9FileId Id;
 }
 
 #pragma warning restore CS0649
+
+/// <summary>
+/// A file of the host: its volume, its number there (128 bits on Windows) and the time it was made,
+/// as the host counts it. A host may give a removed file's number to a new file, but not with the
+/// same time. On a volume not known to give a number out again the number is taken to be enough, and
+/// the time is <see cref="NumberIsEnough"/>: on Windows and macOS a program may change it. That is how
+/// these volumes work, not what their makers promise; were a number given out again, the new file
+/// would be taken for the removed one until that is forgotten.
+/// </summary>
+internal readonly record struct P9FileId(ulong Dev, ulong Ino, ulong InoHigh, long Born)
+{
+    /// <summary>Whether this names a file: not where the host's file system keeps no creation times.</summary>
+    public bool IsKnown => Born != 0;
+
+    /// <summary>In place of the time a file was made, where its number alone is taken to tell it from every other one.</summary>
+    public const long NumberIsEnough = 1;
+}
 
 /// <summary>One name in a directory.</summary>
 internal readonly record struct P9DirEntry(string Name, P9FileType Type, ulong Ino = 0, ulong Dev = 0);
@@ -75,7 +94,7 @@ internal interface IP9FileSystem
     void Rename(string from, string to);
     /// <summary>Makes path another name of the regular file at target.</summary>
     void Link(string target, string path);
-    /// <summary>Changes the attributes of a path. The size of a file the guest has open is set through <see cref="IP9File.Truncate"/> instead.</summary>
+    /// <summary>Changes the attributes of a path. A file the guest has open is changed through its <see cref="IP9File"/> instead: its name may be another file's by now.</summary>
     void SetAttr(string path, P9SetAttr attr);
     P9StatFs StatFs();
 }
@@ -88,6 +107,8 @@ internal interface IP9File : IDisposable
     int WriteAt(ReadOnlySpan<byte> data, long offset);
     P9Attr Stat();
     void Truncate(ulong size);
+    /// <summary>Changes the mode and the times, whatever the file was opened for. The size is for <see cref="Truncate"/>.</summary>
+    void SetAttr(P9SetAttr attr);
     void Sync();
 }
 

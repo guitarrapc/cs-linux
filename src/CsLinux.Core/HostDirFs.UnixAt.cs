@@ -48,7 +48,7 @@ internal sealed unsafe partial class HostDirFs
     private static readonly int AT_SYMLINK_NOFOLLOW = s_mac ? 0x20 : 0x100;
     private static readonly int AT_REMOVEDIR = s_mac ? 0x80 : 0x200;
     private const int AT_EMPTY_PATH = 0x1000; // Linux only
-    private const uint STATX_BASIC_STATS = 0x7FF;
+    private const uint STATX_BASIC_STATS = 0x7FF, STATX_BTIME = 0x800;
 
     [DllImport("libc", SetLastError = true)] private static extern int openat(int dirfd, byte* path, int flags, uint mode);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
@@ -65,6 +65,7 @@ internal sealed unsafe partial class HostDirFs
     [DllImport("libc", SetLastError = true)] private static extern nint pwrite(int fd, byte* buf, nuint count, long offset);
     [DllImport("libc", SetLastError = true)] private static extern int fsync(int fd);
     [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);
+    [DllImport("libc", SetLastError = true)] private static extern int futimens(int fd, long* times);
 
     // Linux file status.
     [DllImport("libc", SetLastError = true)] private static extern int statx(int dirfd, byte* path, int flags, uint mask, byte* buf);
@@ -92,6 +93,19 @@ internal sealed unsafe partial class HostDirFs
     private static int MacFstat(int fd, byte* buf) => s_macx64 ? mac_fstat64(fd, buf) : mac_fstat(fd, buf);
     private static nint MacFdopendir(int fd) => s_macx64 ? mac_fdopendir64(fd) : mac_fdopendir(fd);
     private static nint MacReaddir(nint dir) => s_macx64 ? mac_readdir64(dir) : mac_readdir(dir);
+
+    [DllImport("libc", EntryPoint = "fstatfs", SetLastError = true)] private static extern int mac_fstatfs(int fd, byte* buf);
+    [DllImport("libc", EntryPoint = "fstatfs$INODE64", SetLastError = true)] private static extern int mac_fstatfs64(int fd, byte* buf);
+
+    /// <summary>APFS counts its file numbers up, so none is expected twice. (An earlier modification time moves a file's creation time there.)</summary>
+    private static void NoteVolumeMac(int fd)
+    {
+        const int size = 2168, typeName = 72; // struct statfs: f_fstypename, 16 bytes
+        var buf = stackalloc byte[size];
+        bool apfs = (s_macx64 ? mac_fstatfs64(fd, buf) : mac_fstatfs(fd, buf)) == 0
+            && new ReadOnlySpan<byte>(buf + typeName, 16).StartsWith("apfs\0"u8);
+        NoteVolume(StatFd(fd).Dev, apfs);
+    }
 
     private static byte[] Z(ReadOnlySpan<char> s)
     {
@@ -142,6 +156,8 @@ internal sealed unsafe partial class HostDirFs
         public uint Mode, Nlink;
         public ulong Size, Ino, Dev;
         public DateTime ATime, MTime, CTime;
+        /// <summary>When the file was made, in nanoseconds since the Unix epoch, or 0 if its file system does not say.</summary>
+        public long Born;
     }
 
     /// <summary>The status of a name under a directory descriptor, never following a link at the name.</summary>
@@ -150,7 +166,7 @@ internal sealed unsafe partial class HostDirFs
         var buf = stackalloc byte[256];
         int rc;
         fixed (byte* p = Z(name))
-            rc = s_mac ? MacFstatat(dirfd, p, buf, AT_SYMLINK_NOFOLLOW) : statx(dirfd, p, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, buf);
+            rc = s_mac ? MacFstatat(dirfd, p, buf, AT_SYMLINK_NOFOLLOW) : statx(dirfd, p, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, buf);
         if (rc < 0) { r = default; return false; }
         r = s_mac ? FromStat(buf) : FromStatx(buf);
         return true;
@@ -162,7 +178,7 @@ internal sealed unsafe partial class HostDirFs
         var buf = stackalloc byte[256];
         int rc;
         if (s_mac) rc = MacFstat(fd, buf);
-        else fixed (byte* n = Z("")) rc = statx(fd, n, AT_EMPTY_PATH, STATX_BASIC_STATS, buf);
+        else fixed (byte* n = Z("")) rc = statx(fd, n, AT_EMPTY_PATH, STATX_BASIC_STATS | STATX_BTIME, buf);
         if (rc < 0) throw Fail();
         return s_mac ? FromStat(buf) : FromStatx(buf);
     }
@@ -186,11 +202,14 @@ internal sealed unsafe partial class HostDirFs
             ATime = StatxTime(b[64..]),
             CTime = StatxTime(b[96..]),
             MTime = StatxTime(b[112..]),
+            Born = (BinaryPrimitives.ReadUInt32LittleEndian(b) & STATX_BTIME) != 0
+                ? Nanoseconds(BinaryPrimitives.ReadInt64LittleEndian(b[80..]), BinaryPrimitives.ReadUInt32LittleEndian(b[88..])) : 0,
         };
     }
 
     // macOS struct stat (64-bit inode), by offset: st_dev@0 (i32), st_mode@4 (u16), st_nlink@6 (u16),
-    // st_ino@8 (u64), st_atimespec@32, st_mtimespec@48, st_ctimespec@64, st_size@96 (i64).
+    // st_ino@8 (u64), st_atimespec@32, st_mtimespec@48, st_ctimespec@64, st_birthtimespec@80, st_size@96
+    // (i64).
     private static RawStat FromStat(byte* p)
     {
         var b = new ReadOnlySpan<byte>(p, 160);
@@ -208,6 +227,7 @@ internal sealed unsafe partial class HostDirFs
             ATime = TimespecTime(b[32..]),
             MTime = TimespecTime(b[48..]),
             CTime = TimespecTime(b[64..]),
+            Born = Nanoseconds(BinaryPrimitives.ReadInt64LittleEndian(b[80..]), BinaryPrimitives.ReadInt64LittleEndian(b[88..])),
         };
     }
 
@@ -224,7 +244,10 @@ internal sealed unsafe partial class HostDirFs
         CTime = r.CTime,
         Ino = r.Ino,
         Dev = r.Dev,
+        Id = FileId(r.Dev, r.Ino, 0, r.Born),
     };
+
+    private static long Nanoseconds(long sec, long nsec) => unchecked(sec * 1_000_000_000 + nsec);
 
     private static DateTime StatxTime(ReadOnlySpan<byte> ts)
     {
@@ -575,12 +598,8 @@ internal sealed unsafe partial class HostDirFs
             }
             if (attr.ATime is not null || attr.MTime is not null)
             {
-                // UTIME_OMIT differs: macOS -2, Linux (1<<30)-2. The Linux value fed to macOS was taken as
-                // a literal nanosecond count, so the "unchanged" time was overwritten with ~1.07 s.
-                long UTIME_OMIT = s_mac ? -2L : (1L << 30) - 2;
                 long* times = stackalloc long[4];
-                (times[0], times[1]) = attr.ATime is DateTime at ? ToTimespec(at) : (0, UTIME_OMIT);
-                (times[2], times[3]) = attr.MTime is DateTime mt ? ToTimespec(mt) : (0, UTIME_OMIT);
+                Times(attr, times);
                 int rc;
                 fixed (byte* n = Z(name)) rc = utimensat(dirfd, n, times, AT_SYMLINK_NOFOLLOW);
                 if (rc < 0) throw Fail();
@@ -594,6 +613,16 @@ internal sealed unsafe partial class HostDirFs
         int r;
         fixed (byte* n = Z(name)) r = fchmodat(dirfd, n, mode & 0xFFF, 0);
         if (r < 0) throw Fail();
+    }
+
+    /// <summary>The two times of utimensat and futimens; one the request does not change is left as it is.</summary>
+    private static void Times(in P9SetAttr attr, long* times)
+    {
+        // UTIME_OMIT differs: macOS -2, Linux (1<<30)-2. The Linux value fed to macOS was taken as
+        // a literal nanosecond count, so the "unchanged" time was overwritten with ~1.07 s.
+        long UTIME_OMIT = s_mac ? -2L : (1L << 30) - 2;
+        (times[0], times[1]) = attr.ATime is DateTime at ? ToTimespec(at) : (0, UTIME_OMIT);
+        (times[2], times[3]) = attr.MTime is DateTime mt ? ToTimespec(mt) : (0, UTIME_OMIT);
     }
 
     private static (long Sec, long Nsec) ToTimespec(DateTime t)
@@ -647,6 +676,16 @@ internal sealed unsafe partial class HostDirFs
             int d = Fd();
             if (size > long.MaxValue) throw P9Errno.EFBIG.Ex();
             if (ftruncate(d, (long)size) < 0) throw Fail();
+        }
+
+        public void SetAttr(P9SetAttr attr)
+        {
+            int d = Fd();
+            if (attr.Mode is uint mode && fchmod(d, mode & 0xFFF) < 0) throw Fail();
+            if (attr.ATime is null && attr.MTime is null) return;
+            long* times = stackalloc long[4];
+            Times(attr, times);
+            if (futimens(d, times) < 0) throw Fail();
         }
 
         public void Sync()

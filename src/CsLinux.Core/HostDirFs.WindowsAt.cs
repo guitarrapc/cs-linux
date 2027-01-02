@@ -39,7 +39,7 @@ internal sealed unsafe partial class HostDirFs
     // Information classes.
     private const uint FileBasicInformation = 4, FileRenameInformation = 10, FileLinkInformation = 11,
         FileDispositionInformation = 13, FileEndOfFileInformation = 20, FileAttributeTagInformation = 35,
-        FileNetworkOpenInformation = 34, FileFullDirectoryInformation = 2, FileDispositionInformationEx = 64,
+        FileNetworkOpenInformation = 34, FileStandardInformation = 5, FileIdInformation = 59, FileFullDirectoryInformation = 2, FileDispositionInformationEx = 64,
         FileRenameInformationEx = 65;
 
     // NtQueryDirectoryFileEx query flags.
@@ -86,6 +86,7 @@ internal sealed unsafe partial class HostDirFs
     [DllImport("ntdll")] private static extern int NtSetInformationFile(nint handle, out IO_STATUS_BLOCK iosb, void* info, uint len, uint infoClass);
     [DllImport("ntdll")] private static extern int NtQueryDirectoryFileEx(nint handle, nint evt, nint apc, nint apcCtx, out IO_STATUS_BLOCK iosb, void* info, uint len, uint infoClass, uint flags, nint pattern);
     [DllImport("ntdll")] private static extern int NtFsControlFile(nint handle, nint evt, nint apc, nint apcCtx, out IO_STATUS_BLOCK iosb, uint fsctl, void* inBuf, uint inLen, void* outBuf, uint outLen);
+    [DllImport("kernel32", SetLastError = true)] private static extern int GetVolumeInformationByHandleW(nint file, char* volumeName, uint volumeNameSize, uint* serial, uint* maxComponent, uint* flags, char* fsName, uint fsNameSize);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] private static extern nint CreateFileW(string name, uint access, uint share, nint sa, uint disposition, uint flagsAndAttributes, nint template);
 
     private nint OpenRootHandleWin(string real)
@@ -220,7 +221,9 @@ internal sealed unsafe partial class HostDirFs
             ATime = FromFileTime(n[1]),
             MTime = FromFileTime(n[2]),
             CTime = FromFileTime(n[3]),
+            Id = WinId(h, n[0]),
         };
+        if (type == P9FileType.File) a.Nlink = WinLinks(h);
         switch (type)
         {
             case P9FileType.Symlink:
@@ -236,6 +239,34 @@ internal sealed unsafe partial class HostDirFs
                 break;
         }
         return a;
+    }
+
+    /// <summary>What tells the file of a handle, made at born, from every other one; default on a volume that numbers no files.</summary>
+    private static P9FileId WinId(nint h, long born)
+    {
+        ulong* id = stackalloc ulong[3]; // FILE_ID_INFORMATION: the volume's serial number, then the file's number of 128 bits
+        return NtQueryInformationFile(h, out _, id, 24, FileIdInformation) == STATUS_SUCCESS ? FileId(id[0], id[1], id[2], born) : default;
+    }
+
+    /// <summary>
+    /// NTFS counts the uses of a file number in 16 bits of the number, and ReFS has 128 bits of them: none is
+    /// expected twice in a machine's run, though Windows does not promise it.
+    /// </summary>
+    private static void NoteVolumeWin(nint h)
+    {
+        ulong* id = stackalloc ulong[3];
+        if (NtQueryInformationFile(h, out _, id, 24, FileIdInformation) != STATUS_SUCCESS) return;
+        var name = stackalloc char[32];
+        bool once = GetVolumeInformationByHandleW(h, null, 0, null, null, null, name, 32) != 0
+            && new string(name) is ("NTFS" or "ReFS");
+        NoteVolume(id[0], once);
+    }
+
+    /// <summary>How many names the file of a handle has, or 0 if the volume does not say.</summary>
+    private static uint WinLinks(nint h)
+    {
+        ulong* n = stackalloc ulong[3]; // FILE_STANDARD_INFORMATION: allocation, end of file, then the links (uint)
+        return NtQueryInformationFile(h, out _, n, 24, FileStandardInformation) == STATUS_SUCCESS ? (uint)n[2] : 0;
     }
 
     private static DateTime FromFileTime(long ft) => ft <= 0 ? DateTime.UnixEpoch : DateTime.FromFileTimeUtc(ft);
@@ -311,7 +342,11 @@ internal sealed unsafe partial class HostDirFs
         bool ok = false;
         try
         {
-            int st = NtOpenAt(dir, name, access, disposition, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, create && (perm & 0x80) == 0 ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL, out h);
+            uint options = FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, attributes = create && (perm & 0x80) == 0 ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL;
+            // A file open for reading has its mode and times changed through its handle too, where the host lets this user.
+            int st = NtOpenAt(dir, name, access | FILE_WRITE_ATTRIBUTES, disposition, options, attributes, out h);
+            if (st != STATUS_SUCCESS && st != STATUS_OBJECT_NAME_NOT_FOUND && (access & FILE_WRITE_ATTRIBUTES) == 0)
+                st = NtOpenAt(dir, name, access, disposition, options, attributes, out h);
             if (st != STATUS_SUCCESS) throw WinErr(st);
             // Refuse a reparse point at the name: the open took the reparse point itself, not its target.
             if (!create && IsReparse(TagOf(h).Attr)) throw P9Errno.ELOOP.Ex();
@@ -615,7 +650,8 @@ internal sealed unsafe partial class HostDirFs
         if (st != STATUS_SUCCESS) throw WinErr(st);
     }
 
-    private static void WinSetTimes(nint h, DateTime? atime, DateTime? mtime)
+    /// <param name="staysOpen">The handle is one the file is read and written by, which goes on to change its times.</param>
+    private static void WinSetTimes(nint h, DateTime? atime, DateTime? mtime, bool staysOpen = false)
     {
         long* b = stackalloc long[5]; // creation, access, write, change, then attrs=0 (uint in the 5th slot)
         b[0] = 0; // unchanged
@@ -625,5 +661,11 @@ internal sealed unsafe partial class HostDirFs
         b[4] = 0; // FileAttributes 0 = leave attributes unchanged
         int st = NtSetInformationFile(h, out _, b, 40, FileBasicInformation);
         if (st != STATUS_SUCCESS) throw WinErr(st);
+        if (!staysOpen) return;
+        // What is read and written through a handle a time was set by changes that time no more, until
+        // it is set to -2. A volume that does not know this does not stop either.
+        if (b[1] != 0) b[1] = -2;
+        if (b[2] != 0) b[2] = -2;
+        NtSetInformationFile(h, out _, b, 40, FileBasicInformation);
     }
 }

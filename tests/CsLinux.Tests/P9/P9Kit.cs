@@ -328,6 +328,7 @@ internal sealed class MemFs : IP9FileSystem
         public int WriteAt(ReadOnlySpan<byte> d, long offset) => throw P9Errno.EBADF.Ex();
         public P9Attr Stat() => attr;
         public void Truncate(ulong size) => throw P9Errno.EBADF.Ex();
+        public void SetAttr(P9SetAttr a) => throw P9Errno.EROFS.Ex();
         public void Sync() { }
         public void Dispose() { }
     }
@@ -363,13 +364,13 @@ internal class Wrapped(IP9FileSystem fs) : IP9FileSystem
     public P9StatFs StatFs() => StatFsError is { } e ? throw e : fs.StatFs();
     public List<P9DirEntry> ReadDir(string path) => fs.ReadDir(path);
     public virtual IP9File Open(string path, P9OpenFlags flags) => fs.Open(path, flags);
-    public IP9File Create(string path, uint perm) => fs.Create(path, perm);
-    public void Mkdir(string path, uint perm) => fs.Mkdir(path, perm);
-    public void Symlink(string path, string target) => fs.Symlink(path, target);
-    public void Remove(string path, bool dir) => fs.Remove(path, dir);
-    public void Rename(string from, string to) => fs.Rename(from, to);
-    public void Link(string target, string path) => fs.Link(target, path);
-    public void SetAttr(string path, P9SetAttr attr) => fs.SetAttr(path, attr);
+    public virtual IP9File Create(string path, uint perm) => fs.Create(path, perm);
+    public virtual void Mkdir(string path, uint perm) => fs.Mkdir(path, perm);
+    public virtual void Symlink(string path, string target) => fs.Symlink(path, target);
+    public virtual void Remove(string path, bool dir) => fs.Remove(path, dir);
+    public virtual void Rename(string from, string to) => fs.Rename(from, to);
+    public virtual void Link(string target, string path) => fs.Link(target, path);
+    public virtual void SetAttr(string path, P9SetAttr attr) => fs.SetAttr(path, attr);
 }
 
 /// <summary>Counts the files open of the file system it wraps.</summary>
@@ -391,6 +392,7 @@ internal sealed class Counting(IP9FileSystem fs) : Wrapped(fs)
         public int WriteAt(ReadOnlySpan<byte> data, long offset) => f.WriteAt(data, offset);
         public P9Attr Stat() => f.Stat();
         public void Truncate(ulong size) => f.Truncate(size);
+        public void SetAttr(P9SetAttr attr) => f.SetAttr(attr);
         public void Sync() => f.Sync();
 
         public void Dispose()
