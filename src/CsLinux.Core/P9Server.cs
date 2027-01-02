@@ -704,7 +704,8 @@ internal sealed class P9Server
                     r.Check();
                     if (_open >= MaxOpenFiles) throw P9Errno.ENFILE.Ex();
                     string path = Join(f!.Path, name);
-                    using var names = f.Inside.Keep();
+                    // Nobody finds what is made here before its owner is known.
+                    using var names = f.Inside.Take();
                     using var owner = NewOwner(fs, f, gid);
                     IP9File file;
                     bool made = true;
@@ -751,8 +752,8 @@ internal sealed class P9Server
                     string name = r.Name();
                     Fail(err);
                     string path = Join(f!.Path, name);
-                    // Until its owner is known: what is there then is what is made here.
-                    using var names = f.Inside.Keep();
+                    // Nobody finds what is made here, or puts another thing there, before its owner is known.
+                    using var names = f.Inside.Take();
                     uint mode = typ == Tmkdir ? r.U32() : 0;
                     string target = typ == Tsymlink ? r.Text() : "";
                     uint gid = r.U32();
@@ -862,7 +863,7 @@ internal sealed class P9Server
                 {
                     var f = GetFid(r.U32(), out var err);
                     Fail(err);
-                    using var names = f!.File is null ? f.At.Keep() : default;
+                    using var names = f!.At.Keep();
                     var a = Look(fs, f, out var open);
                     uint format = ModeRegular;
                     ulong nlink = 1;
@@ -911,7 +912,9 @@ internal sealed class P9Server
                     if ((valid & SetattrATime) != 0) attr.ATime = (valid & SetattrATimeSet) != 0 ? FromUnix(atimeSec, atimeNsec) : now;
                     if ((valid & SetattrMTime) != 0) attr.MTime = (valid & SetattrMTimeSet) != 0 ? FromUnix(mtimeSec, mtimeNsec) : now;
 
-                    using var names = f!.File is null ? f.At.Keep() : default;
+                    // The owner is changed after the rest, and both are one step to the others.
+                    bool owner = (valid & (SetattrUid | SetattrGid)) != 0;
+                    using var names = owner ? f!.At.Take() : f!.At.Keep();
                     var id = Look(fs, f, out var open).Id;
 
                     void Change()

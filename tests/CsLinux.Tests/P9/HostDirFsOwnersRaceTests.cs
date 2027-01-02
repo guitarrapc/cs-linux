@@ -60,6 +60,7 @@ public sealed class HostDirFsOwnersRaceTests
         {
             Tell("setattr", path);
             base.SetAttr(path, attr);
+            Tell("after setattr", path);
         }
 
         public override void Remove(string path, bool dir)
@@ -81,6 +82,7 @@ public sealed class HostDirFsOwnersRaceTests
             {
                 fs.Tell("setattr", path);
                 f.SetAttr(attr);
+                fs.Tell("after setattr", path);
             }
         }
     }
@@ -203,6 +205,54 @@ public sealed class HostDirFsOwnersRaceTests
         m.Join();
         Assert.Equal((0u, 70u), m.Owner("saved"));
         Assert.Equal((0u, 80u), m.Owner("d"));
+    }
+
+    [Theory]
+    [InlineData("mkdir")]
+    [InlineData("symlink")]
+    [InlineData("create")]
+    public void WhatIsBeingMadeHasItsOwnerForEveryMount(string call)
+    {
+        // B finds the name before A's request is done: it is told its maker, and what it makes of that stays.
+        using var m = new TwoMounts();
+        if (!m.Remembers) return;
+        uint first = 0;
+        m.Meanwhile(call, "/a", b =>
+        {
+            b.Walk(0, 1, "a");
+            first = b.Getattr(1).Gid;
+            b.Ok(T.Tsetattr, Setattr(1, Gid, 0, 80));
+        });
+        switch (call)
+        {
+            case "mkdir": m.A.Ok(T.Tmkdir, 0u, "a", 0x1edu, 70u); break;
+            case "symlink": m.A.Ok(T.Tsymlink, 0u, "a", "b", 70u); break;
+            default: Create(m.A, "a", 70); break;
+        }
+        m.Join();
+        Assert.Equal((70u, 80u), (first, m.Owner("a").Gid));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AChangeOfTheOwnerAndMoreIsOneStep(bool open)
+    {
+        // The mode and the owner are both the first request's or both the second's.
+        using var m = new TwoMounts();
+        if (!m.Remembers) return;
+        File.WriteAllText(m.P("a"), "");
+        foreach (var c in (P9Client[])[m.A, m.B])
+        {
+            c.Walk(0, 1, "a");
+            if (open) c.Ok(T.Tlopen, 1u, ORead);
+        }
+        object[] Change(uint mode, uint gid) => [1u, Gid | Msg.SetMode, mode, 0u, gid, 0UL, 0UL, 0UL, 0UL, 0UL];
+        m.Meanwhile("after setattr", "/a", b => b.Ok(T.Tsetattr, Change(0x1ff, 80)));
+        m.A.Ok(T.Tsetattr, Change(0x124, 70));
+        m.Join();
+        var a = m.B.Getattr(1);
+        Assert.Contains((a.Mode & 0x80, a.Gid), ((uint, uint)[])[(0, 70u), (0x80, 80u)]);
     }
 
     [Theory]
