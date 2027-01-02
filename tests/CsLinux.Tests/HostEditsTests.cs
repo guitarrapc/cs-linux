@@ -256,11 +256,17 @@ public sealed class HostEditsTests : IDisposable
         var vm = Boot(cpus: 2);
         await Sh(vm, """
             cd /m; mkdir n; cp -r /etc n/; mv n m; tar cf t.tar m; mkdir x; tar xf t.tar -C x; find x -exec touch {} +; chmod -R go-w x
-            for i in 1 2 3 4; do
-              (j=0; while [ $j -lt 40 ]; do echo a > p$i; mv p$i q$i; echo b >> q$i; ln q$i r$i; rm q$i r$i; mkdir -p s$i/t; rm -r s$i; j=$((j+1)); done) &
-            done
-            wait; rm -rf m; sleep 0.5
             """);
+        // A command at a time: a slow host (a busy Windows runner) takes minutes for all of it.
+        for (int round = 0; round < 5; round++)
+            await Sh(vm, """
+                cd /m
+                for i in 1 2 3 4; do
+                  (j=0; while [ $j -lt 8 ]; do echo a > p$i; mv p$i q$i; echo b >> q$i; ln q$i r$i; rm q$i r$i; mkdir -p s$i/t; rm -r s$i; j=$((j+1)); done) &
+                done
+                wait
+                """);
+        await Sh(vm, "rm -rf /m/m; sleep 0.5");
         await Sh(vm, "test ! -e /usr/lib/cs-linux/repeat");
         // The host's own change starts it.
         File.WriteAllText(P("t.tar"), "");

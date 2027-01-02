@@ -104,6 +104,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [InlineData("crypto", "9f79161dc29d74d4\n")]
     [InlineData("minmax", "0836d459f488a718\n")]
     [InlineData("fpsr", "5b70db539b308e0f\n")]
+    [InlineData("fpfz", "12ea5bf6a7c9076d\n")]
     [InlineData("flags", "a5e5697c693a8756\n")]
     [InlineData("tbi", "tbi ok 6000\n")]
     [InlineData("tbidata", "tbidata ok 16008\n")]

@@ -968,8 +968,9 @@ internal sealed partial class NativeEmitter
     /// FCMP and FCMPE, SCVTF (and UCVTF from a W register), FCVTZS, FJCVTZS, FABS and FNEG on
     /// scalar singles and doubles as SSE. What the host gives no exact answer for goes to SimdFp
     /// from a cold path: a NaN compared, a conversion out of range (the host's "integer
-    /// indefinite"), FJCVTZS of anything but an int32 exactly (or -0), and conversions that round
-    /// unless FPCR's rounding mode is the default.
+    /// indefinite"), FJCVTZS of anything but an int32 exactly (or -0), conversions that round
+    /// unless FPCR's rounding mode is the default, and every operand under FPCR.FZ, which makes a
+    /// denormal one zero.
     /// </summary>
     private bool FpCompareConvert(uint w, int rd, int rn, int rm)
     {
@@ -983,6 +984,7 @@ internal sealed partial class NativeEmitter
             // FCMP, FCMPE (register or #0.0): NZCV less 1000, equal 0110, greater 0010; a NaN (unordered) to SimdFp.
             var (slow, done) = Cold(w);
             Begin();
+            NoFlushToZero(slow);
             LoadS(X0, rn);
             if ((w & 8) != 0) P(X1, X1, 0xef);
             else LoadS(X1, rm);
@@ -1033,6 +1035,7 @@ internal sealed partial class NativeEmitter
             // 0x80..0) to SimdFp, which saturates.
             var (slow, done) = Cold(w);
             Begin();
+            NoFlushToZero(slow);
             LoadS(X0, rn);
             a.SseWide(pre, (int)R.Rax, X0, sf, 0x2c);
             if (sf)
@@ -1055,6 +1058,7 @@ internal sealed partial class NativeEmitter
             // A NaN, an infinity, -0 or a magnitude past 2^63 to SimdFp.
             var (slow, done) = Cold(w);
             Begin();
+            NoFlushToZero(slow);
             LoadS(X0, rn);
             a.MovqFromXmm(R.R11, X0);
             a.MovImm(R.Rdx, 0x8000000000000000);
