@@ -28,6 +28,8 @@ internal sealed class P9Server
     /// open there: each open file may be a descriptor of the host. One more is answered ENFILE.
     /// </summary>
     internal const int MaxFids = 1 << 16, MaxOpenFiles = 1024;
+    /// <summary>The names made by hard links that a session remembers.</summary>
+    internal const int LinksKept = 16384;
 
     /// <summary>
     /// The uid and gid a file of the host shows: the distribution images' user, so that the guest's
@@ -420,8 +422,18 @@ internal sealed class P9Server
 
     // --- A session ----------------------------------------------------------------
 
+    /// <summary>
+    /// Which file something is: by its id, or where the host tells none by its inode number, which no other file gets
+    /// while this one is open. Default if there is neither.
+    /// </summary>
+    internal readonly record struct FileKey(P9FileId Id, ulong Dev, ulong Ino)
+    {
+        public bool IsKnown => Id.IsKnown || Ino != 0;
+        public static FileKey Of(in P9Attr a) => a.Id.IsKnown ? new(a.Id, 0, 0) : new(default, a.Dev, a.Ino);
+    }
+
     /// <summary>The guest's handle on a path.</summary>
-    internal sealed class Fid(string path, P9FileType type, uint uid, in P9FileId id, P9Volume at, P9Volume inside)
+    internal sealed class Fid(string path, P9FileType type, uint uid, in FileKey key, P9Volume at, P9Volume inside)
     {
         /// <summary>The guest user the fid acts for (access=client: each has its own attach, and walks from there).</summary>
         public readonly uint Uid = uid;
@@ -432,7 +444,13 @@ internal sealed class P9Server
         /// <summary>The open file of a fid opened as a regular file.</summary>
         public IP9File? File;
         /// <summary>The file the fid was walked to, or opened as: that one's owner is kept until <see cref="File"/> is closed.</summary>
-        public P9FileId FileId = id;
+        public FileKey Key = key;
+        public P9FileId FileId => Key.Id;
+        /// <summary>
+        /// Whether this stands for its file, by whatever name that has now, and not for what is at <see cref="Path"/>: it is a
+        /// copy of a fid the file is open by, which the guest's kernel takes for any name of the file, or the name was replaced.
+        /// </summary>
+        public bool OfFile;
         /// <summary>The listing taken when the directory was read from its start, "." and ".." included.</summary>
         public List<P9DirEntry>? Dir;
         /// <summary>What <see cref="ShareWatch"/> knows of the open file, once the guest wrote to it.</summary>
@@ -510,11 +528,12 @@ internal sealed class P9Server
         }
 
         /// <summary>Makes file the open file of f, in place of the one it has.</summary>
-        private void SetFile(Fid f, IP9File file, in P9FileId id)
+        private void SetFile(Fid f, IP9File file, in P9Attr a)
         {
             CloseFileQuietly(f);
             f.File = file;
-            f.FileId = id;
+            var id = a.Id;
+            f.Key = FileKey.Of(a);
             f.Named = true;
             server._owners.Opened(id);
             _open++;
@@ -576,11 +595,11 @@ internal sealed class P9Server
 
 
         /// <summary>Binds n to a path, in place of the fid it names now (whose open file is closed).</summary>
-        private void NewFid(uint n, string path, P9FileType type, uint uid, in P9FileId id, P9Volume at, P9Volume inside)
+        private void NewFid(uint n, string path, P9FileType type, uint uid, in FileKey key, P9Volume at, P9Volume inside, bool ofFile = false)
         {
             if (_fids.TryGetValue(n, out var old)) CloseFileQuietly(old);
             else if (_fids.Count >= MaxFids) throw P9Errno.ENFILE.Ex();
-            _fids[n] = new Fid(path, type, uid, id, at, inside);
+            _fids[n] = new Fid(path, type, uid, key, at, inside) { OfFile = ofFile };
         }
 
         private Fid? GetFid(uint n, out P9Errno err)
@@ -658,7 +677,7 @@ internal sealed class P9Server
                 else if (name != _export.Name) throw P9Errno.ENOENT.Ex();
                 var a = _export.Fs.Stat("/");
                 if (a.Type != P9FileType.Dir) throw P9Errno.ENOTDIR.Ex();
-                NewFid(n, "/", P9FileType.Dir, uid, a.Id, _export.Inside(a), _export.Inside(a));
+                NewFid(n, "/", P9FileType.Dir, uid, FileKey.Of(a), _export.Inside(a), _export.Inside(a));
                 w.Qid(QidOf("/", a));
                 if (uid != RepeatUid) _export.Watch?.Visit("/");
                 return;
@@ -709,7 +728,7 @@ internal sealed class P9Server
                     Fail(err);
                     string path = f!.Path;
                     var ftype = f.Type;
-                    var id = f.FileId;
+                    var key = f.Key;
                     P9Volume at = f.At, inside = f.Inside;
                     var qids = new List<Qid>(count);
                     for (int i = 0; i < count; i++)
@@ -726,7 +745,7 @@ internal sealed class P9Server
                         }
                         path = next;
                         ftype = a.Type;
-                        id = a.Id;
+                        key = FileKey.Of(a);
                         inside = _export.Inside(a);
                         qids.Add(QidOf(path, a));
                         if (f.Uid != RepeatUid) watch?.Seen(path, a);
@@ -734,7 +753,7 @@ internal sealed class P9Server
                     if (qids.Count == count)
                     {
                         // A fid replaced here (newfid in use, or walked in place) closes its open file.
-                        NewFid(newfid, path, ftype, f.Uid, id, at, inside);
+                        NewFid(newfid, path, ftype, f.Uid, key, at, inside, ofFile: count == 0 && (f.OfFile || f.File is not null));
                         if (ftype == P9FileType.Dir && f.Uid != RepeatUid) watch?.Visit(path);
                     }
                     w.U16((ushort)qids.Count);
@@ -789,7 +808,7 @@ internal sealed class P9Server
                     r.Check();
                     // Until the owner is known to be that of an open file.
                     using var names = f!.At.Keep();
-                    var a = ByAnotherName(f, StatOrNull(f.Path)) ?? throw P9Errno.ENOENT.Ex();
+                    var a = Find(f);
                     // A fid is a directory from its walk on, or never: a name that changed
                     // between the two was changed on the host.
                     if ((a.Type == P9FileType.Dir) != (f.Type == P9FileType.Dir)) throw P9Errno.ESTALE.Ex();
@@ -797,19 +816,28 @@ internal sealed class P9Server
                     if (a.Type == P9FileType.File)
                     {
                         if (_open >= MaxOpenFiles && f.File is null) throw P9Errno.ENFILE.Ex();
-                        var file = fs.Open(f.Path, OpenFlags(flags));
+                        var how = OpenFlags(flags);
+                        // Of a file that has to be a certain one nothing is cut off before it is known to be that.
+                        bool cut = f.OfFile && how.Truncate;
+                        var file = fs.Open(f.Path, cut ? how with { Truncate = false, Write = true } : how);
                         P9Attr opened;
                         try
                         {
                             // The file itself: the host may have changed what the name is.
                             opened = file.Stat();
+                            if (f.OfFile && f.Key.IsKnown && FileKey.Of(opened) != f.Key) throw P9Errno.ESTALE.Ex();
+                            if (cut)
+                            {
+                                file.Truncate(0);
+                                opened = file.Stat();
+                            }
                         }
                         catch (Exception)
                         {
                             try { file.Dispose(); } catch (Exception) { }
                             throw;
                         }
-                        SetFile(f, file, opened.Id);
+                        SetFile(f, file, opened);
                         if ((flags & OpenTruncate) != 0)
                         {
                             SizeSet(opened.Id, null);
@@ -872,7 +900,7 @@ internal sealed class P9Server
                     f.Type = P9FileType.File;
                     f.At = f.Inside;
                     f.Dir = null;
-                    SetFile(f, file, a.Id);
+                    SetFile(f, file, a);
                     if (!made && (flags & OpenTruncate) != 0) watch?.Truncated(f, a);
                     w.Qid(QidOf(path, a));
                     w.U32(0);
@@ -914,10 +942,11 @@ internal sealed class P9Server
                     r.Check();
                     if (f!.Type != P9FileType.File) throw P9Errno.EPERM.Ex();
                     using var names = d!.Inside.Keep();
-                    ByAnotherName(f, StatOrNull(f.Path));
+                    var key = FileKey.Of(Find(f));
                     watch?.Before(f.Path);
                     fs.Link(f.Path, Join(d.Path, name));
-                    Linked(f.FileId, f.Path, Join(d.Path, name));
+                    Linked(key, f.Path);
+                    Linked(key, Join(d.Path, name));
                     watch?.OwnNow(f.Path);
                     watch?.OwnNow(Join(d.Path, name));
                     return;
@@ -980,6 +1009,7 @@ internal sealed class P9Server
                     fs.Rename(from, to);
                     server._owners.Removed(replaced);
                     Unnamed(to);
+                    Replaced(to);
                     MoveFids(from, to);
                     watch?.OwnMove(from, to);
                     return;
@@ -1258,71 +1288,127 @@ internal sealed class P9Server
                 Unnamed(f.Path);
                 throw;
             }
-            catch (Exception e) when (P9Errors.Of(e) == P9Errno.ENOENT && f.Uid != RepeatUid && OpenFid(f.FileId) is { } file)
+            // A directory on the way to a name that is gone can be something else now.
+            catch (Exception e) when (P9Errors.Of(e) is P9Errno.ENOENT or P9Errno.ENOTDIR && f.Uid != RepeatUid && OpenFid(f) is { } file)
             {
                 open = file;
                 return file.File!.Stat();
             }
-            if (a.Id == f.FileId || f.Uid == RepeatUid) return a;
-            open = OpenFid(f.FileId);
-            return open is null ? a : open.File!.Stat();
-        }
-
-        /// <summary>The names the guest gave files by hard links, for the files of late.</summary>
-        private readonly Dictionary<P9FileId, List<string>> _links = [];
-        private const int LinksKept = 1024;
-
-        private void Linked(in P9FileId id, string name, string other)
-        {
-            if (!id.IsKnown) return;
-            if (!_links.TryGetValue(id, out var names))
-            {
-                if (_links.Count >= LinksKept) _links.Clear();
-                _links[id] = names = [];
-            }
-            if (names.Count >= 16) names.RemoveAt(0);
-            if (!names.Contains(name)) names.Add(name);
-            names.Add(other);
+            if (FileKey.Of(a) == f.Key || f.Uid == RepeatUid) return a;
+            open = OpenFid(f);
+            if (open is not null) return open.File!.Stat();
+            return f.OfFile ? Find(f) : a;
         }
 
         /// <summary>
-        /// Gives f another name of its file, if the one it has is gone, or another file's. To the guest's kernel a fid of a
-        /// file that is open stands for all the file's names: an open of one can come by a fid of one that it removed.
+        /// The names of files the guest made hard links of, as long as it did not remove them: its kernel has a name it
+        /// made by a link without asking for a fid of it. Both ways.
         /// </summary>
-        /// <param name="a">What is at the name f has, or null.</param>
-        private P9Attr? ByAnotherName(Fid f, P9Attr? a)
+        private readonly Dictionary<FileKey, HashSet<string>> _links = [];
+        private readonly Dictionary<string, FileKey> _linked = new(StringComparer.Ordinal);
+
+        private void Linked(in FileKey key, string name)
         {
-            if (f.Type != P9FileType.File || !f.FileId.IsKnown || a?.Id == f.FileId || f.Uid == RepeatUid || !_links.TryGetValue(f.FileId, out var names)) return a;
-            foreach (var name in names)
+            if (!key.IsKnown || (_linked.TryGetValue(name, out var was) && was == key)) return;
+            Unlinked(name);
+            if (_linked.Count >= LinksKept)
             {
-                if (StatOrNull(name) is not { } other || other.Id != f.FileId) continue;
-                f.Path = name;
-                f.Named = false;
-                return other;
+                // Those of files that are open are needed. If these alone are too many, the new name is not known:
+                // an open of it by a fid of one that is gone fails then.
+                var open = new HashSet<FileKey>();
+                foreach (var f in _fids.Values) if (f.File is not null || f.OfFile) open.Add(f.Key);
+                foreach (var (n, of) in _linked) if (!open.Contains(of)) Unlinked(n);
+                if (_linked.Count >= LinksKept) return;
             }
-            return a;
+            _linked[name] = key;
+            if (!_links.TryGetValue(key, out var names)) _links[key] = names = new(StringComparer.Ordinal);
+            names.Add(name);
         }
 
-        private P9Attr? StatOrNull(string path)
+        /// <summary>A name is gone, or another file's.</summary>
+        private void Unlinked(string name)
         {
-            try { return _export!.Fs.Stat(path); }
-            catch (Exception e) when (P9Errors.Of(e) == P9Errno.ENOENT) { return null; }
+            if (!_linked.Remove(name, out var key)) return;
+            var names = _links[key];
+            names.Remove(name);
+            if (names.Count == 0) _links.Remove(key);
         }
 
-        /// <summary>A fid of this session that a file is open by, or null if there is none.</summary>
-        private Fid? OpenFid(in P9FileId id)
+        /// <summary>A name was given to another file: the fids the guest's kernel has by it are for a program that has the old one open.</summary>
+        private void Replaced(string name)
         {
-            if (!id.IsKnown || _open == 0) return null;
-            foreach (var f in _fids.Values)
+            Unlinked(name);
+            foreach (var f in _fids.Values) if (f.Type == P9FileType.File && f.Path == name) f.OfFile = true;
+        }
+
+        /// <summary>
+        /// The attributes of the file f is to be opened or linked by, at its path. A fid that stands for its file
+        /// (<see cref="Fid.OfFile"/>) is given another name of that if its own is gone or another file's, and if none is
+        /// known, the request fails: it is never done to another file.
+        /// </summary>
+        private P9Attr Find(Fid f)
+        {
+            var fs = _export!.Fs;
+            if (!(f.OfFile || f.File is not null) || !f.Key.IsKnown) return fs.Stat(f.Path);
+            P9Attr a;
+            try
             {
-                if (f.File is not null && f.FileId == id) return f;
+                a = fs.Stat(f.Path);
+                if (FileKey.Of(a) == f.Key) return a;
+            }
+            catch (Exception)
+            {
+                if (ByAnotherName(f) is { } other) return other;
+                throw;
+            }
+            return ByAnotherName(f) ?? throw P9Errno.ESTALE.Ex();
+        }
+
+        private P9Attr? ByAnotherName(Fid f)
+        {
+            if (_links.TryGetValue(f.Key, out var names))
+            {
+                foreach (var name in names) if (At(name) is { } a) return a;
+            }
+            // Names the guest looked up have fids of their own, maybe of another of its users.
+            foreach (var o in _fids.Values)
+            {
+                if (o.Key == f.Key && o.Path != f.Path && At(o.Path) is { } a) return a;
+            }
+            return null;
+
+            P9Attr? At(string name)
+            {
+                try
+                {
+                    var a = _export!.Fs.Stat(name);
+                    if (FileKey.Of(a) != f.Key) return null;
+                    f.Path = name;
+                    f.Named = false;
+                    return a;
+                }
+                catch (Exception)
+                {
+                    return null; // the name is not there any more, whatever the reason: it is not for the guest to know
+                }
+            }
+        }
+
+        /// <summary>A fid of this session that the file of f is open by, or null if there is none.</summary>
+        private Fid? OpenFid(Fid f)
+        {
+            // An inode number alone is that of a later file, maybe, unless f is of an open one.
+            if (_open == 0 || !f.Key.IsKnown || !(f.FileId.IsKnown || f.OfFile)) return null;
+            foreach (var o in _fids.Values)
+            {
+                if (o.File is not null && o.Key == f.Key) return o;
             }
             return null;
         }
 
         /// <summary>
         /// The owner of what f's user makes in the directory f, or null if there is no room to remember it:
-        /// it would be another user's, and its maker could not even change its mode.
+        /// it would show another owner than it was made with.
         /// </summary>
         private P9Owners.NewFile? NewOwner(IP9FileSystem fs, Fid f, uint gid)
         {
@@ -1353,6 +1439,7 @@ internal sealed class P9Server
             var id = LastName(fs, path);
             fs.Remove(path, dir);
             Unnamed(path);
+            Unlinked(path);
             server._owners.Removed(id);
             _export!.Watch?.Own(path, null);
         }
@@ -1397,12 +1484,18 @@ internal sealed class P9Server
             {
                 if (Under(f.Path, from)) f.Path = to + f.Path[from.Length..];
             }
-            foreach (var names in _links.Values)
+            if (_linked.TryGetValue(from, out var key))
             {
-                for (int i = 0; i < names.Count; i++)
-                {
-                    if (Under(names[i], from)) names[i] = to + names[i][from.Length..];
-                }
+                Unlinked(from);
+                Linked(key, to);
+                return;
+            }
+            List<(string, FileKey)>? below = null;
+            foreach (var (name, of) in _linked) if (Under(name, from)) (below ??= []).Add((name, of));
+            foreach (var (name, of) in below ?? [])
+            {
+                Unlinked(name);
+                Linked(of, to + name[from.Length..]);
             }
         }
 
@@ -1454,6 +1547,7 @@ internal sealed class P9Server
                     if (c is not { Kind: RepeatKind.Remove or RepeatKind.RemoveDirectory } || c.Path != path) break;
                     c.Done = true;
                     Unnamed(path);
+                    Unlinked(path);
                     TakenByHost(f.Inside, c.Before);
                     return;
                 }
@@ -1467,6 +1561,7 @@ internal sealed class P9Server
                     if (c is not { Kind: RepeatKind.Move, From: { } was } || was != from || c.Path != Join(d!.Path, name)) break;
                     c.Done = true;
                     Unnamed(c.Path);
+                    Replaced(c.Path);
                     TakenByHost(d.Inside, c.Before);
                     MoveFids(from, c.Path);
                     return;
