@@ -653,7 +653,10 @@ public sealed class HostEditsTests : IDisposable
         var w = await Watcher.Start(vm, "/m");
         for (int i = 0; i < 300; i++) File.WriteAllText(P($"f{i}"), "x");
         var made = await w.Until("w /m f299");
-        for (int i = 0; i < 300; i++) Assert.Contains($"n /m f{i}|", made);
+        // macOS tells them in its own order.
+        for (var t = Stopwatch.StartNew(); made.Split('|').Count(l => l.StartsWith("w ")) < 300 && t.Elapsed < TimeSpan.FromMinutes(1);) made += "|" + await w.After(TimeSpan.FromMilliseconds(100));
+        string[] lines = made.Split('|');
+        for (int i = 0; i < 300; i++) Assert.True(lines.Contains($"n /m f{i}"), $"f{i}: {string.Join('|', lines.Where(l => l.EndsWith($" f{i}")))}");
         for (int i = 0; i < 300; i++) File.Delete(P($"f{i}"));
         // On a busy host each takes a while; none is left out.
         string gone = "";
@@ -677,7 +680,9 @@ public sealed class HostEditsTests : IDisposable
         var fs = new HostDirFs(_root);
         using var share = new ShareWatch(fs, _ => Task.CompletedTask, inOrder: false);
         string Found(string name, HostChange also = HostChange.None)
-            => string.Join('|', share.Find([new("/" + name, (first, all | also))]).Select(r => $"{(char)r.Kind} {r.Path}"));
+            => Of(name, all | also);
+        string Of(string name, HostChange told)
+            => string.Join('|', share.Find([new("/" + name, (first, told))]).Select(r => $"{(char)r.Kind} {r.Path}"));
 
         File.WriteAllText(P("f"), "1");
         File.WriteAllText(P("listed"), "1");
@@ -689,6 +694,13 @@ public sealed class HostEditsTests : IDisposable
         Assert.Equal("", Found("f"));
         File.AppendAllText(P("listed"), "2");
         Assert.Equal("w /listed", Found("listed"));
+        // What is told of a new file can be told in two parts: the first waits once.
+        File.WriteAllText(P("parts"), "1");
+        Assert.Equal("", Of("parts", first));
+        Assert.Equal("c /parts", Of("parts", all));
+        File.WriteAllText(P("unseen"), "1");
+        Assert.Equal("", Of("unseen", first));
+        Assert.Equal("w /unseen", Of("unseen", first));
         // An editor's save, and removals.
         File.WriteAllText(P(".tmp"), "333");
         File.Move(P(".tmp"), P("f"), overwrite: true);
