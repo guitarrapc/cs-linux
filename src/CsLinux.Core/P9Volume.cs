@@ -14,14 +14,14 @@ internal sealed class P9Volume
 {
     private readonly ReaderWriterLockSlim _names = new();
 
-    /// <summary>Until the end of this no request removes or replaces a name. Any number may hold it, to find files or make new ones.</summary>
+    /// <summary>Until the end of this no request makes, removes or replaces a name, or gives a file to another owner. Any number may hold it, to find files.</summary>
     public Held Keep()
     {
         _names.EnterReadLock();
         return new(_names, taking: false);
     }
 
-    /// <summary>For a request that removes or replaces a name: until the end of this no other one holds names of the volume.</summary>
+    /// <summary>For a request that makes, removes or replaces a name, or changes an owner: until the end of this no other one holds names of the volume.</summary>
     public Held Take()
     {
         _names.EnterWriteLock();
