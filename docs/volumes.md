@@ -82,10 +82,10 @@ snapshot, sees uid 1000 again.
 - With no room left, a `chown` of one more file fails with `ENOSPC` and
   changes nothing. So does making a file, directory or symbolic link,
   unless both its uid and its gid are 1000 (so for root, and for uid 1000
-  in a directory whose setgid bit gives another group): it would belong to
-  somebody else, and its maker could not even `chmod` it. Files that are
-  there can still be opened, written, removed and given to uid and gid
-  1000, which makes room.
+  in a directory whose setgid bit gives another group). It would show uid
+  and gid 1000: another user could not even `chmod` what it made, and for
+  uid 1000 the group would be lost. Files that are there can still be
+  opened, written, removed and given to uid and gid 1000, which makes room.
 - Where the host's file system keeps no creation times (some network
   ones), the machine cannot tell a file from a later one of the same
   inode number: every file shows uid 1000, and `chown` has no effect.
