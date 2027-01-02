@@ -1102,7 +1102,7 @@ internal sealed class P9Server
 
         /// <summary>
         /// The owner of what f's user makes in the directory f, or null if there is no room to remember it:
-        /// it would be another user's, and its maker could not even change its mode.
+        /// it would show another owner than it was made with.
         /// </summary>
         private P9Owners.NewFile? NewOwner(IP9FileSystem fs, Fid f, uint gid)
         {
