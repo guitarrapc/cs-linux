@@ -39,7 +39,7 @@ internal sealed unsafe partial class HostDirFs
     // Information classes.
     private const uint FileBasicInformation = 4, FileRenameInformation = 10, FileLinkInformation = 11,
         FileDispositionInformation = 13, FileEndOfFileInformation = 20, FileAttributeTagInformation = 35,
-        FileNetworkOpenInformation = 34, FileStandardInformation = 5, FileIdInformation = 59, FileFullDirectoryInformation = 2, FileDispositionInformationEx = 64,
+        FileNetworkOpenInformation = 34, FileStandardInformation = 5, FileIdInformation = 59, FileFullDirectoryInformation = 2, FileIdExtdDirectoryInformation = 60, FileDispositionInformationEx = 64,
         FileRenameInformationEx = 65;
 
     // NtQueryDirectoryFileEx query flags.
@@ -52,6 +52,7 @@ internal sealed unsafe partial class HostDirFs
 
     // NTSTATUS values this code tests for or maps.
     private const int STATUS_SUCCESS = 0;
+    private const int STATUS_BUFFER_OVERFLOW = unchecked((int)0x80000005);
     private const int STATUS_NO_MORE_FILES = unchecked((int)0x80000006);
     private const int STATUS_OBJECT_NAME_NOT_FOUND = unchecked((int)0xC0000034);
     private const int STATUS_OBJECT_PATH_NOT_FOUND = unchecked((int)0xC000003A);
@@ -223,6 +224,7 @@ internal sealed unsafe partial class HostDirFs
             CTime = FromFileTime(n[3]),
             Id = WinId(h, n[0]),
         };
+        (a.Ino, a.Dev) = WinInode(a.Id);
         if (type == P9FileType.File) a.Nlink = WinLinks(h);
         switch (type)
         {
@@ -248,6 +250,18 @@ internal sealed unsafe partial class HostDirFs
         return NtQueryInformationFile(h, out _, id, 24, FileIdInformation) == STATUS_SUCCESS ? FileId(id[0], id[1], id[2], born) : default;
     }
 
+    /// <summary>The volumes whose listings have the files' numbers.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, bool> s_listsNumbers = new();
+
+    /// <summary>
+    /// The inode of a file in the guest: its number on the host, so that the guest's kernel knows the file (and keeps the
+    /// watches of a directory) under another name. None, which has the server make one of the path, where a listing would not have it.
+    /// </summary>
+    private static (ulong Ino, ulong Dev) WinInode(in P9FileId id)
+        => id.IsKnown && s_listsNumbers.ContainsKey(id.Dev) ? (WinNumber(id.Ino, id.InoHigh), id.Dev) : default;
+
+    private static ulong WinNumber(ulong low, ulong high) => low ^ high * 0x9e3779b97f4a7c15;
+
     /// <summary>
     /// NTFS counts the uses of a file number in 16 bits of the number, and ReFS has 128 bits of them: none is
     /// expected twice in a machine's run, though Windows does not promise it.
@@ -260,6 +274,10 @@ internal sealed unsafe partial class HostDirFs
         bool once = GetVolumeInformationByHandleW(h, null, 0, null, null, null, name, 32) != 0
             && new string(name) is ("NTFS" or "ReFS");
         NoteVolume(id[0], once);
+        // Whether a listing has the same numbers: a program compares them with those of a stat.
+        byte* buf = stackalloc byte[1024];
+        int st = NtQueryDirectoryFileEx(h, 0, 0, 0, out _, buf, 1024, FileIdExtdDirectoryInformation, SL_RESTART_SCAN, 0);
+        if (st is STATUS_SUCCESS or STATUS_BUFFER_OVERFLOW) s_listsNumbers.TryAdd(id[0], true);
     }
 
     /// <summary>How many names the file of a handle has, or 0 if the volume does not say.</summary>
@@ -292,9 +310,12 @@ internal sealed unsafe partial class HostDirFs
             // Restart the scan on the first query: the root uses the one long-lived _rootHandle, so its
             // enumeration cursor is left at the end by the previous readdir and must be reset each call.
             bool restart = true;
+            // The volume of the whole share: what leads to another one is a reparse point, which shows as a link.
+            bool numbers = WinId(dir, P9FileId.NumberIsEnough) is var own && s_listsNumbers.ContainsKey(own.Dev);
+            int nameAt = numbers ? 88 : 68;
             while (true)
             {
-                int st = NtQueryDirectoryFileEx(dir, 0, 0, 0, out _, buf, 65536, FileFullDirectoryInformation, restart ? SL_RESTART_SCAN : 0u, 0);
+                int st = NtQueryDirectoryFileEx(dir, 0, 0, 0, out _, buf, 65536, numbers ? FileIdExtdDirectoryInformation : FileFullDirectoryInformation, restart ? SL_RESTART_SCAN : 0u, 0);
                 restart = false;
                 if (st == STATUS_NO_MORE_FILES) break;
                 if (st != STATUS_SUCCESS) throw WinErr(st);
@@ -305,8 +326,8 @@ internal sealed unsafe partial class HostDirFs
                     uint nextOff = BinaryPrimitives.ReadUInt32LittleEndian(new ReadOnlySpan<byte>(e, 4));
                     uint fileAttrs = BinaryPrimitives.ReadUInt32LittleEndian(new ReadOnlySpan<byte>(e + 56, 4));
                     uint nameLen = BinaryPrimitives.ReadUInt32LittleEndian(new ReadOnlySpan<byte>(e + 60, 4));
-                    string entry = new string((char*)(e + 68), 0, (int)(nameLen / 2));
-                    WinAddEntry(list, entry, fileAttrs);
+                    string entry = new string((char*)(e + nameAt), 0, (int)(nameLen / 2));
+                    WinAddEntry(list, entry, fileAttrs, numbers ? WinNumber(*(ulong*)(e + 72), *(ulong*)(e + 80)) : 0, own.Dev);
                     if (nextOff == 0) break;
                     off += (int)nextOff;
                 }
@@ -316,12 +337,12 @@ internal sealed unsafe partial class HostDirFs
         finally { if (ownDir) NtClose(dir); }
     }
 
-    private static void WinAddEntry(List<P9DirEntry> list, string entry, uint attrs)
+    private static void WinAddEntry(List<P9DirEntry> list, string entry, uint attrs, ulong ino, ulong dev)
     {
         if (entry is "." or "..") return;
         if (entry.Contains('\uFFFD') || !KeptAsNamed(entry) || P9Server.NameErrno(entry) != P9Errno.None) return;
         P9FileType type = IsReparse(attrs) ? P9FileType.Symlink : IsDir(attrs) ? P9FileType.Dir : P9FileType.File;
-        list.Add(new P9DirEntry(entry, type, 0, 0));
+        list.Add(new P9DirEntry(entry, type, ino, ino == 0 ? 0 : dev));
     }
 
     private IP9File WinOpen(string path, P9OpenFlags flags)
