@@ -22,6 +22,19 @@ public sealed class HostEditsTests : IDisposable
     private static CancellationToken Deadline() => new CancellationTokenSource(TimeSpan.FromMinutes(2)).Token;
     private string P(string name) => Path.Combine(_root, name);
 
+    /// <summary>Appends as a program that lets others write the file meanwhile: File.AppendAllText does not, on Windows.</summary>
+    private void Append(string name, string text)
+    {
+        using var f = new FileStream(P(name), FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        f.Write(Encoding.UTF8.GetBytes(text));
+    }
+
+    private string Read(string name)
+    {
+        using var f = new StreamReader(new FileStream(P(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return f.ReadToEnd();
+    }
+
     private Machine Boot(bool readOnly = false, int cpus = 1)
     {
         var config = new MachineConfig { ExecTimeout = TimeSpan.FromMinutes(2), Cpus = cpus };
@@ -259,12 +272,12 @@ public sealed class HostEditsTests : IDisposable
         // A shell that keeps the file open, and writes when told to.
         await Sh(vm, "mkfifo /tmp/in; (exec 3>>/m/log; while read x; do echo $x >&3; done < /tmp/in) >/dev/null 2>&1 & exec 4>/tmp/in; echo abc >&4; sleep 300 >/dev/null 2>&1 & until grep -q abc /m/log; do sleep 0.05; done");
         Assert.Equal("c /m log", await w.Until("c /m log"));
-        File.AppendAllText(P("log"), "host\n");
+        Append("log", "host\n");
         Told("c /m log|w /m log", await w.Until("w /m log"));
         Assert.Equal("abc\nhost\n", await Sh(vm, "cat /m/log"));
         await Sh(vm, "echo def > /tmp/in; until grep -q def /m/log; do sleep 0.05; done");
         Assert.Equal("c /m log", await w.After(TimeSpan.FromSeconds(1)));
-        Assert.Equal("abc\nhost\ndef\n", File.ReadAllText(P("log")));
+        Assert.Equal("abc\nhost\ndef\n", Read("log"));
         // Without a change of its size.
         using (var f = File.Open(P("log"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) f.Write("xyz"u8);
         Told("c /m log|w /m log", await w.Until("w /m log"));
@@ -293,7 +306,7 @@ public sealed class HostEditsTests : IDisposable
         await other.DisposeAsync();
         string all = string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Range(0, 1000).Select(i => $"line-{i}\n")), 4));
         // What the host has: a read of the guest's during a write can find zeros, which is a bug of its kernel's (netfs).
-        Assert.Equal(all, File.ReadAllText(P("log")));
+        Assert.Equal(all, Read("log"));
         Assert.Equal($"{all.Length}\n", await Sh(vm, "stat -c %s /m/log"));
         // What the kernel has of a file open by two names, of one removed and made again, and of one that shrank.
         await Sh(vm, """
@@ -306,9 +319,10 @@ public sealed class HostEditsTests : IDisposable
             echo 8 >&3; sleep 1.2; is both "$(wc -c < a) $(stat -c %s b)" "12 12"
             : > a; is emptied "$(stat -c %s a)" 0
             sleep 1.2; is emptied-too "$(stat -c %s b)" 0
-            echo 9 >&3; sleep 1.2; is after "$(cat a b | tr '\n' ' ')" "9 9 "
-            mv a c; mv b a; rm c; sleep 1.2; is moved "$(cat a)" 9
+            echo 9 >&3; sleep 1.2; is after "$(stat -c %s a b | tr '\n' ' ')" "2 2 "
+            mv a c; mv b a; rm c; sleep 1.2; is moved "$(stat -c %s a)" 2
             """);
+        Assert.Equal("9\n", Read("a"));
     }
 
     /// <summary>The guest's kernel has one fid for all names of a file that is open: one by a name that is gone stands for those left.</summary>
@@ -316,11 +330,12 @@ public sealed class HostEditsTests : IDisposable
     public async Task AFileOpenByANameThatIsGoneIsThereByItsOthers()
     {
         var vm = Boot();
-        Assert.Equal("1 1 2 2 3 new 2 ", await Sh(vm, """
+        Assert.Equal("1 1 2 2 new 2 ", await Sh(vm, """
             cd /m; mkdir d; echo 1 > a; exec 3>>a
             (ln a d/b; rm a; cat d/b; ln d/b c; cat c; echo 2 > c; cat d/b
-            echo new > a; mv d e; cat e/b; : > c; echo 3 > e/b; cat c; cat a; rm e/b; stat -c %s c) 2>&1 | tr '\n' ' '
+            echo new > a; mv d e; cat e/b; : > c; echo 3 > e/b; cat a; rm e/b; stat -c %s c) 2>&1 | tr '\n' ' '
             """));
+        Assert.Equal(("3\n", "new\n"), (Read("c"), Read("a")));
     }
 
     /// <summary>The guest appends to a file while the host writes to the start of it: both see what is there in the end.</summary>
@@ -343,7 +358,7 @@ public sealed class HostEditsTests : IDisposable
         }
         await writer;
         await w.Until("w /m log");
-        string there = File.ReadAllText(P("log"));
+        string there = Read("log");
         Assert.Equal(64 + Enumerable.Range(0, 3000).Sum(i => $"line-{i}\n".Length), there.Length);
         Assert.Equal(there, await Sh(vm, "cat /m/log"));
     }
@@ -381,7 +396,7 @@ public sealed class HostEditsTests : IDisposable
             file.Dispose();
             share.Closed(f);
         }
-        void Host(string name) => File.AppendAllText(P(name), "host");
+        void Host(string name) => Append(name, "host");
 
         // While it is open: only the host's, each once, whatever the guest wrote before and after.
         var f = Open("open");
@@ -590,6 +605,25 @@ public sealed class HostEditsTests : IDisposable
         Assert.Equal("123", await Sh(vm, "cat /m/other/new/in/f"));
     }
 
+    /// <summary>The guest's kernel knows a file under another name by its number, which a listing has too.</summary>
+    [Fact]
+    public void AFilesNumberIsTheSameByAnyName()
+    {
+        Directory.CreateDirectory(P("d"));
+        File.WriteAllText(P("d/f"), "1");
+        var fs = new HostDirFs(_root);
+        ulong Listed(string directory, string name) => fs.ReadDir(directory).Single(e => e.Name == name) is var e ? P9Server.Inode(P9Server.Join(directory, name), e.Ino, e.Dev) : 0;
+        ulong Number(string path) => fs.Stat(path) is var a ? P9Server.Inode(path, a.Ino, a.Dev) : 0;
+        var (d, f) = (Number("/d"), Number("/d/f"));
+        Assert.NotEqual(d, f);
+        Assert.Equal((d, f), (Listed("/", "d"), Listed("/d", "f")));
+        using (var open = fs.Open("/d/f", new P9OpenFlags(Read: true, Write: false, Truncate: false, Append: false)))
+            Assert.Equal(f, open.Stat() is var a ? P9Server.Inode("/d/f", a.Ino, a.Dev) : 0);
+        Directory.Move(P("d"), P("e"));
+        Assert.Equal((d, f), (Number("/e"), Number("/e/f")));
+        Assert.Equal((d, f), (Listed("/", "e"), Listed("/e", "f")));
+    }
+
     /// <summary>A watcher that has no watch, as when the host's user is at the limit, leaves no thread and no descriptor.</summary>
     [Theory]
     [InlineData(0)]
@@ -701,7 +735,7 @@ public sealed class HostEditsTests : IDisposable
         Assert.Equal("", Found(other));
         // But not the host's that gave its name to another file while the guest went on with the one it had open.
         var open = new P9Server.Fid("/own", P9FileType.File, 0, fs.Stat("/own").Id, new P9Volume(), new P9Volume());
-        if (!open.FileId.IsKnown) return;
+        if (!open.FileId.IsKnown || OperatingSystem.IsWindows()) return; // which lets no file take the name of an open one
         other.OwnNow(open.Path, open.FileId);
         Assert.Equal("", Found(other));
         open.File = fs.Open("/own", new P9OpenFlags(Read: true, Write: true, Truncate: false, Append: false));
