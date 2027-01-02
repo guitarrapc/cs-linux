@@ -16,6 +16,14 @@ public sealed class FidsOfOpenFilesTests : IDisposable
 
     private string P(string name) => Path.Join(_root, name);
 
+    /// <summary>What the host has in a file, also while a fid has it open (Windows).</summary>
+    private string Read(string name)
+    {
+        using var f = new FileStream(P(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var r = new StreamReader(f);
+        return r.ReadToEnd();
+    }
+
     /// <summary>A host directory, maybe of a file system that keeps no creation times, and what the host does once after a look at a file.</summary>
     /// <summary>How the host tells its files apart: by an id, by an inode number alone, or not at all.</summary>
     public enum Tells { Ids, Inodes, Nothing }
@@ -92,12 +100,12 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         c.Fails(P9Errno.ESTALE, T.Tlopen, 2u, Msg.ORdwr | OTrunc);
         c.Fails(P9Errno.ESTALE, T.Tlink, 0u, 2u, "b");
         c.Fails(P9Errno.ESTALE, T.Tlink, 0u, 1u, "b");
-        Assert.Equal("new", File.ReadAllText(P("a")));
+        Assert.Equal("new", Read(("a")));
         // The name itself is the new file.
         c.Walk(0, 3, "a");
         c.Ok(T.Tlopen, 3u, Msg.ORdwr | OTrunc);
         c.Ok(T.Tclunk, 3u);
-        Assert.Equal("", File.ReadAllText(P("a")));
+        Assert.Equal("", Read(("a")));
     }
 
     [Theory]
@@ -118,7 +126,7 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         c.Ok(T.Trenameat, 0u, "n", 0u, "a");
         c.Walk(1, 3);
         c.Fails(P9Errno.ESTALE, T.Tlopen, 3u, Msg.ORdwr | OTrunc);
-        Assert.Equal("new", File.ReadAllText(P("a")));
+        Assert.Equal("new", Read(("a")));
     }
 
     /// <summary>Nothing is cut off a file that the host puts there between the look at the name and its opening.</summary>
@@ -136,7 +144,7 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         c.Walk(1, 2);
         fs.AfterStat = () => File.Move(P("n"), P("a"), true);
         c.Fails(P9Errno.ESTALE, T.Tlopen, 2u, Msg.ORdwr | OTrunc);
-        Assert.Equal("new", File.ReadAllText(P("a")));
+        Assert.Equal("new", Read(("a")));
     }
 
     /// <summary>However many links there are, a name is found or the open fails.</summary>
@@ -163,7 +171,7 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         c.Ok(T.Tlopen, 2u, Msg.ORdwr | OTrunc);
         c.Ok(T.Tclunk, 1u);
         c.Ok(T.Tclunk, 2u);
-        Assert.Equal(("new", ""), (File.ReadAllText(P("a")), File.ReadAllText(P("b"))));
+        Assert.Equal(("new", ""), (Read(("a")), Read(("b"))));
     }
 
     /// <summary>
@@ -185,16 +193,16 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         c.Fails(P9Errno.ESTALE, T.Tlink, 0u, 3u, "b");
         c.Fails(P9Errno.ESTALE, T.Tsetattr, Msg.SetattrBody(3, 1, 0x180, 0, default, default));
         c.Fails(P9Errno.ESTALE, T.Tgetattr, 3u, 0x7ffUL);
-        Assert.Equal("old", File.ReadAllText(P("a")));
+        Assert.Equal("old", Read(("a")));
         Assert.False(File.Exists(P("b")));
         // By the name, and through the open file.
         c.Ok(T.Tlink, 0u, 1u, "b");
         c.Ok(T.Tsetattr, Msg.SetattrBody(2, 8, 0, 1, default, default));
         c.Ok(T.Tclunk, 2u);
-        Assert.Equal("o", File.ReadAllText(P("b")));
+        Assert.Equal("o", Read(("b")));
         c.Walk(0, 4, "b");
         c.Ok(T.Tlopen, 4u, Msg.ORdwr | OTrunc);
         c.Ok(T.Tclunk, 4u);
-        Assert.Equal("", File.ReadAllText(P("a")));
+        Assert.Equal("", Read(("a")));
     }
 }
