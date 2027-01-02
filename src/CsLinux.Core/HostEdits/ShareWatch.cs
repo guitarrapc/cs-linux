@@ -101,6 +101,8 @@ internal sealed class ShareWatch : IDisposable
     /// <summary>The files the guest has open and wrote to, by what they are, or by their path where the host does not tell files apart.</summary>
     private readonly Dictionary<(P9FileId, string), Writing> _writing = [];
     private readonly Dictionary<string, (HostChange First, HostChange All)> _pending = new(StringComparer.Ordinal);
+    /// <summary>Names told as changed that wait once for the word that they are new, where changes are not told in order.</summary>
+    private readonly HashSet<string> _waited = new(StringComparer.Ordinal);
     private bool _pumping, _dropped, _stopped;
 
     /// <summary>
@@ -501,6 +503,13 @@ internal sealed class ShareWatch : IDisposable
                     w.Host = HostChange.None;
                     if (w.Fids.Any(f => f.Path == path)) (isKnown, before) = (true, w.Left);
                 }
+                if (!_inOrder && !isKnown && before is null && now is not null && (all & HostChange.Appeared) == 0 && _waited.Add(path))
+                {
+                    // macOS tells a new file's content first: this may be it, with the rest in the next batch.
+                    _pending[path] = _pending.TryGetValue(path, out var p) ? (first, p.All | all) : (first, all);
+                    continue;
+                }
+                _waited.Remove(path);
                 // Unknown to the guest: what the host said first tells whether something was there.
                 // Where that says nothing, a file the guest was told of was there, and any other that was made of late is new to it.
                 bool existed = isKnown ? before is not null
