@@ -38,6 +38,14 @@ internal sealed partial class NativeEmitter
         _a.J(CC.NE, slow);
     }
 
+    /// <summary>To slow if FPCR flushes denormal operands to zero (FZ): what rounds nothing minds no other mode. rcx holds the V file's address.</summary>
+    private void NoFlushToZero(int slow)
+    {
+        _a.Load(R.Rax, new Mem(R.Rcx, -20), 4);
+        _a.TestImm(R.Rax, 1 << 24, false);
+        _a.J(CC.NE, slow);
+    }
+
     /// <summary>x = Vv, or for a 64-bit form its low half twice: the upper elements raise no other flags.</summary>
     private void LoadFp(int x, int v, bool q)
     {
@@ -654,6 +662,7 @@ internal sealed partial class NativeEmitter
             // FCVTZS, FCVTZU (to integer, toward zero) of singles.
             var (slow, done) = Cold(w);
             Begin();
+            NoFlushToZero(slow);
             LoadFp(X1, rn, q);
             if (u)
             {
