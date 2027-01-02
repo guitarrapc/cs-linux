@@ -50,9 +50,9 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         }
     }
 
-    private (P9Client, Host) Mount(bool ids)
+    private (P9Client, Host) Mount(bool ids, int links = 16384)
     {
-        var server = new T(new P9Owners(P9Owners.DefaultCapacity));
+        var server = new T(new P9Owners(P9Owners.DefaultCapacity)) { LinksKept = links };
         var fs = new Host(_root, ids);
         var c = new P9Client(server);
         c.Attach(server.Add(fs, false));
@@ -130,24 +130,25 @@ public sealed class FidsOfOpenFilesTests : IDisposable
     public void ManyLinksOfOtherFilesDoNotPushOutThoseOfAnOpenOne()
     {
         File.WriteAllText(P("a"), "old");
-        var (c, fs) = Mount(ids: true);
+        var (c, fs) = Mount(ids: true, links: 100);
         using var _ = c;
         if (!fs.Stat("/a").Id.IsKnown) return;
         c.Walk(0, 1, "a");
         c.Ok(T.Tlopen, 1u, ORead);
         c.Ok(T.Tlink, 0u, 1u, "b");
-        // Some hosts give a file no more than 1,024 names.
-        for (int i = 0, n = 0; n < T.LinksKept + 100; i++)
+        for (int i = 0; i < 5; i++)
         {
             File.WriteAllText(P($"f{i}"), "");
             c.Walk(0, 2, $"f{i}");
-            for (int j = 0; j < 1000; j++, n++) c.Ok(T.Tlink, 0u, 2u, $"f{i}-{j}");
+            for (int j = 0; j < 40; j++) c.Ok(T.Tlink, 0u, 2u, $"f{i}-{j}");
             c.Ok(T.Tclunk, 2u);
         }
         c.Ok(T.Tunlinkat, 0u, "a", 0u);
         File.WriteAllText(P("a"), "new");
         c.Walk(1, 2);
         c.Ok(T.Tlopen, 2u, Msg.ORdwr | OTrunc);
+        c.Ok(T.Tclunk, 1u);
+        c.Ok(T.Tclunk, 2u);
         Assert.Equal(("new", ""), (File.ReadAllText(P("a")), File.ReadAllText(P("b"))));
     }
 }

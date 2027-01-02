@@ -29,7 +29,7 @@ internal sealed class P9Server
     /// </summary>
     internal const int MaxFids = 1 << 16, MaxOpenFiles = 1024;
     /// <summary>The names made by hard links that a session remembers.</summary>
-    internal const int LinksKept = 16384;
+    internal int LinksKept { get; init; } = 16384;
 
     /// <summary>
     /// The uid and gid a file of the host shows: the distribution images' user, so that the guest's
@@ -1311,14 +1311,14 @@ internal sealed class P9Server
         {
             if (!key.IsKnown || (_linked.TryGetValue(name, out var was) && was == key)) return;
             Unlinked(name);
-            if (_linked.Count >= LinksKept)
+            if (_linked.Count >= server.LinksKept)
             {
                 // Those of files that are open are needed. If these alone are too many, the new name is not known:
                 // an open of it by a fid of one that is gone fails then.
                 var open = new HashSet<FileKey>();
                 foreach (var f in _fids.Values) if (f.File is not null || f.OfFile) open.Add(f.Key);
                 foreach (var (n, of) in _linked) if (!open.Contains(of)) Unlinked(n);
-                if (_linked.Count >= LinksKept) return;
+                if (_linked.Count >= server.LinksKept) return;
             }
             _linked[name] = key;
             if (!_links.TryGetValue(key, out var names)) _links[key] = names = new(StringComparer.Ordinal);
