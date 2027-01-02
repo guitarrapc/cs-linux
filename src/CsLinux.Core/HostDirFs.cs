@@ -236,7 +236,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
         return a;
     }
 
-    /// <summary>The host's inode and device of what is at a host path (0 where the host tells none: Windows).</summary>
+    /// <summary>The host's inode and device of what is at a host path (0 where .NET tells none: Windows).</summary>
     private static (ulong Ino, ulong Dev) Identity(string local)
     {
         if (OperatingSystem.IsWindows() || Posix.LStat(local, out var st) != 0) return (0, 0);
@@ -576,6 +576,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
             {
                 nint h = Handle.DangerousGetHandle();
                 a.Id = WinId(h, File.GetCreationTimeUtc(Handle).ToFileTimeUtc());
+                (a.Ino, a.Dev) = WinInode(a.Id);
                 a.Nlink = WinLinks(h);
             }
             return a;

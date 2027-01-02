@@ -85,6 +85,15 @@ public sealed class ImageMachineTests : OciTestBase
             wget -T 5 -qO- http://203.0.113.9/
             """));
         Assert.Equal("from the image\n", System.IO.File.ReadAllText(Path.Combine(host, "from-guest")));
+
+        // What the host changes reaches a watch in the image's root as in the base's (HostEditsTests).
+        await using var watch = await vm.StartProcessAsync(new GuestCommand("busybox", "inotifyd", "-", "/data/shared:cwn"), Deadline());
+        await vm.ExecAsync(new GuestCommand("sh", "-c", "while ! ls -l /proc/[0-9]*/fd 2>/dev/null | busybox grep -q inotify; do sleep 0.05; done; sleep 0.2"), Deadline());
+        System.IO.File.WriteAllText(Path.Combine(host, "from-host"), "changed\n");
+        var events = new byte[4096];
+        int n = 0;
+        while (!Encoding.UTF8.GetString(events, 0, n).Contains("w\t/data/shared\tfrom-host")) n += await watch.Stdout.ReadAsync(events.AsMemory(n), Deadline());
+        Assert.Equal("changed\n", await Sh(vm, "cat /data/shared/from-host"));
     }
 
     /// <summary>A published port stops listening at its disposal, before the machine's.</summary>

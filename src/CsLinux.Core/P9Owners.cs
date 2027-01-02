@@ -13,8 +13,9 @@ namespace CsLinux;
 ///
 /// An owner is kept as long as its file can be asked for: while it has a name, or is open. Of the
 /// files that have neither, the last <see cref="RemovedKept"/> stay, since the host may have moved
-/// another file to the name the guest removed: one of them that is met again was not gone. A file
-/// the host removes is not noticed, and its owner stays.
+/// another file to the name the guest removed: one of them that is met again was not gone. Files
+/// that went from their names on the host may be elsewhere in the mount, so they stay until the
+/// room is needed. Those the host removes where the guest never looked are not noticed.
 ///
 /// Each method is one step to the other threads. What a request finds out of a file before it calls
 /// one (that a name is its last, or names it at all) holds only while no other request takes names
@@ -74,6 +75,8 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
         public int Count;
         /// <summary>Whether the last name of the file is gone.</summary>
         public bool Nameless;
+        /// <summary>Whether that was the host's doing.</summary>
+        public bool ByHost;
     }
 
     private readonly object _lock = new();
@@ -81,6 +84,8 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
     private readonly Dictionary<P9FileId, OpenFile> _open = [];
     /// <summary>The gone files, the oldest first; a file met again since is still in it, and its entry says so.</summary>
     private readonly Queue<P9FileId> _gone = new();
+    /// <summary>As <see cref="_gone"/>, for the files the host took from their names.</summary>
+    private readonly Queue<P9FileId> _goneByHost = new();
     /// <summary>How many files are being made that room is kept for.</summary>
     private int _promised;
 
@@ -195,17 +200,17 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
         {
             if (!_open.TryGetValue(id, out var open) || --open.Count > 0) return;
             _open.Remove(id);
-            if (open.Nameless) Gone(id);
+            if (open.Nameless) Gone(id, open.ByHost);
         }
     }
 
-    /// <summary>Told of a file whose last name is gone.</summary>
-    public void Removed(in P9FileId id)
+    /// <summary>Told of a file whose last name is gone, or was taken from it by the host.</summary>
+    public void Removed(in P9FileId id, bool byHost = false)
     {
         lock (_lock)
         {
-            if (_open.TryGetValue(id, out var open)) open.Nameless = true;
-            else Gone(id);
+            if (_open.TryGetValue(id, out var open)) (open.Nameless, open.ByHost) = (true, byHost);
+            else Gone(id, byHost);
         }
     }
 
@@ -230,7 +235,8 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
 
     private bool Room()
     {
-        while (_owners.Count + _promised >= capacity && _gone.Count > 0) ForgetOldest();
+        while (_owners.Count + _promised >= capacity && _gone.Count > 0) ForgetOldest(_gone);
+        while (_owners.Count + _promised >= capacity && _goneByHost.Count > 0) ForgetOldest(_goneByHost);
         return _owners.Count + _promised < capacity;
     }
 
@@ -240,17 +246,18 @@ internal sealed class P9Owners(int capacity = P9Owners.DefaultCapacity)
         if (_open.TryGetValue(id, out var open)) open.Nameless = false;
     }
 
-    private void Gone(in P9FileId id)
+    private void Gone(in P9FileId id, bool byHost)
     {
         if (!_owners.TryGetValue(id, out var owner) || owner.Gone) return;
         _owners[id] = owner with { Gone = true };
-        _gone.Enqueue(id);
-        if (_gone.Count > RemovedKept) ForgetOldest();
+        (byHost ? _goneByHost : _gone).Enqueue(id);
+        if (_gone.Count > RemovedKept) ForgetOldest(_gone);
+        if (_goneByHost.Count > capacity) ForgetOldest(_goneByHost);
     }
 
-    private void ForgetOldest()
+    private void ForgetOldest(Queue<P9FileId> gone)
     {
-        var id = _gone.Dequeue();
+        var id = gone.Dequeue();
         if (_owners.TryGetValue(id, out var owner) && owner is { Gone: true, Pending: 0 }) _owners.Remove(id);
     }
 }

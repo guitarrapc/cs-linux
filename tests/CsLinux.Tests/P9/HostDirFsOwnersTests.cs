@@ -457,6 +457,22 @@ public sealed class HostDirFsOwnersTests
     }
 
     [Fact]
+    public void WhatTheHostTookFromItsNameStaysUntilRoomIsNeeded()
+    {
+        // The host may have put it where the guest has not looked yet.
+        var owners = new P9Owners(capacity: 3000);
+        for (ulong i = 1; i <= 3000; i++)
+        {
+            owners.Set(new P9FileId(1, i, 0, 1), 70, 70);
+            owners.Removed(new P9FileId(1, i, 0, 1), byHost: true);
+        }
+        Assert.Equal((70u, 70u), owners.Of(new P9FileId(1, 1, 0, 1), byName: true));
+        Assert.True(owners.Set(new P9FileId(2, 1, 0, 1), 70, 70));
+        Assert.Equal((70u, 70u), owners.Of(new P9FileId(1, 1, 0, 1), byName: true));
+        Assert.Equal((T.DefaultOwner, T.DefaultOwner), owners.Of(new P9FileId(1, 2, 0, 1), byName: true));
+    }
+
+    [Fact]
     public void AnOwnerThatIsOnItsWayHasItsRoom()
     {
         var owners = new P9Owners(capacity: 1);

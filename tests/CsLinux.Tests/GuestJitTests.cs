@@ -104,6 +104,7 @@ public sealed class GuestJitTests(ITestOutputHelper output)
     [InlineData("crypto", "9f79161dc29d74d4\n")]
     [InlineData("minmax", "0836d459f488a718\n")]
     [InlineData("fpsr", "5b70db539b308e0f\n")]
+    [InlineData("fpfz", "12ea5bf6a7c9076d\n")]
     [InlineData("flags", "a5e5697c693a8756\n")]
     [InlineData("tbi", "tbi ok 6000\n")]
     [InlineData("tbidata", "tbidata ok 16008\n")]
@@ -176,6 +177,8 @@ public sealed class GuestJitTests(ITestOutputHelper output)
         code.Add(0xf1000421); // subs x1, x1, #1
         code.Add(0x54000001 | (uint)(loop - code.Count & 0x7ffff) << 5); // b.ne loop
         code.AddRange(GuestElf.WriteX0AndExit);
+        // More programs than CPUs, so that some move from one to another.
+        int programs = cpus == 1 ? 1 : 16 * cpus;
         string dir = Directory.CreateTempSubdirectory("cslinux-counter-").FullName;
         try
         {
@@ -185,11 +188,11 @@ public sealed class GuestJitTests(ITestOutputHelper output)
             config.Mounts.Add(new Mount(dir, "/c", readOnly: true));
             using var m = new Machine(config);
             _ = m.RunAsync();
-            string run = string.Join(" & ", Enumerable.Repeat("/tmp/counter | od -An -tx8 -N8", cpus));
+            string run = string.Join(" & ", Enumerable.Repeat("/tmp/counter | od -An -tx8 -N8", programs));
             var r = await m.ExecAsync(new GuestCommand("sh", "-c", $"cp /c/counter /tmp/counter; chmod +x /tmp/counter; ({run}; wait)"));
             Assert.Equal(0, r.ExitCode);
             var lines = r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            Assert.Equal(cpus, lines.Length);
+            Assert.Equal(programs, lines.Length);
             return lines.Select(l => Convert.ToUInt64(l, 16)).Aggregate((a, b) => a | b);
         }
         finally

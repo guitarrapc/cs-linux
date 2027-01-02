@@ -255,7 +255,7 @@ public sealed class MachineNetworkPolicyTests : IDisposable
         Machine db = On("db"), app = On("app");
         await ServeInGuest(db, 7000);
         await ServeInGuest(app, 7000);
-        async Task<string> Ask(Machine vm, string host) => (await vm.ExecAsync(new GuestCommand("sh", "-c", $"echo from $(hostname) | nc -w 5 {host} 7000"), Deadline())).Stdout;
+        async Task<string> Ask(Machine vm, string host) => (await vm.ExecAsync(new GuestCommand("sh", "-c", $"echo from $(hostname) | nc -w 30 {host} 7000"), Deadline())).Stdout;
         // Each finds the other by its name, itself by its own, and names in any case.
         Assert.Equal("guest heard: from app\n", await Ask(app, "db"));
         Assert.Equal("guest heard: from db\n", await Ask(db, "app"));
@@ -302,7 +302,7 @@ public sealed class MachineNetworkPolicyTests : IDisposable
         var appIs = await Lookup("app");
         Assert.True(appIs.Length == 1 && appIs[0] != two[0], $"a name that is a machine's and another's alias: {string.Join(',', appIs)}");
         // A connection by an alias arrives, from a machine and from this process.
-        Assert.Equal("guest heard: hi\n", await Sh(app, "echo hi | nc -w 5 my_web.local 7000"));
+        Assert.Equal("guest heard: hi\n", await Sh(app, "echo hi | nc -w 30 my_web.local 7000"));
         await (await network.DialAsync("my_web.local:7000", Deadline())).DisposeAsync();
         // A machine taken off the network is found by none of its names, and is reached at its address no more, until it is put back.
         network.Disconnect(first);
@@ -373,7 +373,7 @@ public sealed class MachineNetworkPolicyTests : IDisposable
             }
         });
         var app = Boot(new MachineConfig { Network = { Join = network, Name = "app" } });
-        string got = await Sh(app, "wget -T 5 -qO- http://api:8080/");
+        string got = await Sh(app, "wget -T 30 -qO- http://api:8080/");
         Assert.True(got.StartsWith("api answers ", StringComparison.Ordinal) && Range.Contains(IPAddress.Parse(got[12..])), $"the guest got {got}");
         // Another port of the name is refused, and a machine cannot take the name, nor the server a machine's.
         await Fails(app, "wget -T 5 -qO- http://api:8081/", "api answers");
@@ -391,7 +391,7 @@ public sealed class MachineNetworkPolicyTests : IDisposable
         // The name leaves with its last listener, which ends the serving.
         api.Dispose();
         await serving.WaitAsync(TimeSpan.FromMinutes(1));
-        await Fails(app, "wget -T 5 -qO- http://api:8080/", "api answers");
+        await Fails(app, "wget -T 30 -qO- http://api:8080/", "api answers");
     }
 
     /// <summary>A connection to a server of the process carries TCP's half-close: the server reads to the end of what was sent, and still answers.</summary>

@@ -69,8 +69,18 @@ snapshot, sees uid 1000 again.
   while the file has a name or is open.
 - A machine remembers up to 1,048,576 files, over all its host
   directories (about 64 bytes each). Files of uid and gid 1000 are not
-  counted, and a file the guest removes makes room. A file the host
-  removes does not: the machine is not told of it.
+  counted, and a removed file makes room, unless the host removes it from
+  a directory the guest never looked at: the machine is not told of that.
+- A hard link is the file's other name while a program has the file open
+  by a name that is removed or replaced: the other one opens the file, and
+  never what has the old name now. Of the links a guest makes, 16,384
+  names are remembered (those of open files first); opening one beyond
+  that can fail with `ESTALE` in that case.
+  Where the host tells no file from another (neither an id nor an inode
+  number, as on some Windows volumes), such an open always fails with
+  `ESTALE`, also for a hard link made while the file is open: what has a
+  name cannot be known to be the file. Opening a name the guest looked up
+  itself works as ever.
 - This holds as well while several mounts show the same files and work on
   them at once. What the host does to a file at the same moment is not
   held back.

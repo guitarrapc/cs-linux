@@ -232,7 +232,11 @@ public sealed unsafe partial class Machine : IDisposable
             // kwemu's (which still runs every instruction it has no form for). One CPU only.
             _blocks = CsLinux.Jit.Block.BlockCpu.InstallInterpreter(this);
         }
-        if (smp) _smp!.LimitCpu0();
+        if (smp)
+        {
+            _smp!.KeepCounter0InStep();
+            _smp.LimitCpu0();
+        }
         else if (_tasks.Use is { } use)
         {
             use.Elsewhere = _hv is { } hv ? hv.TakeProcessorTime : _direct is { } direct ? direct.TakeProcessorTime : null;
@@ -566,6 +570,7 @@ public sealed unsafe partial class Machine : IDisposable
         _kernel?.Interrupt();
         _smp?.Interrupt();
         _p9Listener?.Dispose();
+        foreach (var w in _shareWatches) w.Dispose();
         ClosePublished();
         _programListener?.Dispose();
         _gl?.Dispose();
