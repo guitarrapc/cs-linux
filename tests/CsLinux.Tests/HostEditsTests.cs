@@ -251,6 +251,208 @@ public sealed class HostEditsTests : IDisposable
     }
 
     [Fact]
+    public async Task TheHostsChangesOfAFileTheGuestWritesToAreTold()
+    {
+        File.WriteAllText(P("log"), "");
+        var vm = Boot();
+        var w = await Watcher.Start(vm, "/m");
+        // A shell that keeps the file open, and writes when told to.
+        await Sh(vm, "mkfifo /tmp/in; (exec 3>>/m/log; while read x; do echo $x >&3; done < /tmp/in) >/dev/null 2>&1 & exec 4>/tmp/in; echo abc >&4; sleep 300 >/dev/null 2>&1 & until grep -q abc /m/log; do sleep 0.05; done");
+        Assert.Equal("c /m log", await w.Until("c /m log"));
+        File.AppendAllText(P("log"), "host\n");
+        Told("c /m log|w /m log", await w.Until("w /m log"));
+        Assert.Equal("abc\nhost\n", await Sh(vm, "cat /m/log"));
+        await Sh(vm, "echo def > /tmp/in; until grep -q def /m/log; do sleep 0.05; done");
+        Assert.Equal("c /m log", await w.After(TimeSpan.FromSeconds(1)));
+        Assert.Equal("abc\nhost\ndef\n", File.ReadAllText(P("log")));
+        // Without a change of its size.
+        using (var f = File.Open(P("log"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) f.Write("xyz"u8);
+        Told("c /m log|w /m log", await w.Until("w /m log"));
+        Assert.Equal("xyz\nhost\ndef\n", await Sh(vm, "cat /m/log"));
+        await Sh(vm, "pkill sleep; usleep 300000");
+        Assert.Equal("w /m log", await w.After(TimeSpan.FromSeconds(1)));
+    }
+
+    /// <summary>
+    /// The answer to one program's look at a file can reach its kernel after another's write, and is older: it must not
+    /// make the file shorter again, or the next append goes over the last one.
+    /// </summary>
+    [Theory]
+    [InlineData("root")]
+    [InlineData("web")]
+    public async Task NoAppendIsLostWhileAnotherProgramLooksAtTheFile(string user)
+    {
+        File.WriteAllText(P("log"), "");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(P("log"), (UnixFileMode)0x1B6);
+        var vm = Boot(cpus: 2);
+        await Sh(vm, $"echo 'web:x:70:70::/:/bin/sh' >> /etc/passwd; chown {user} /m/log");
+        // A look that began before the file was open can still do it: the writer has it open first.
+        await Sh(vm, "mkfifo /tmp/go; (exec 3>>/m/log; echo > /tmp/go; read x < /tmp/go; i=0; while [ $i -lt 4000 ]; do echo line-$((i%1000)) >&3; i=$((i+1)); done; echo > /tmp/done) >/dev/null 2>&1 & read x < /tmp/go");
+        var other = await vm.StartProcessAsync(new GuestCommand("sh", "-c", "while :; do chmod 666 /m/log; ls -l /m/log; done >/dev/null") { User = user, Dir = "/" }, Deadline());
+        await Sh(vm, "sleep 0.2; echo > /tmp/go; until [ -e /tmp/done ]; do sleep 0.1; done");
+        await other.DisposeAsync();
+        string all = string.Concat(Enumerable.Repeat(string.Concat(Enumerable.Range(0, 1000).Select(i => $"line-{i}\n")), 4));
+        // What the host has: a read of the guest's during a write can find zeros, which is a bug of its kernel's (netfs).
+        Assert.Equal(all, File.ReadAllText(P("log")));
+        Assert.Equal($"{all.Length}\n", await Sh(vm, "stat -c %s /m/log"));
+        // What the kernel has of a file open by two names, of one removed and made again, and of one that shrank.
+        await Sh(vm, """
+            is() { [ "$2" = "$3" ] || { echo "$1: $2, not $3" >&2; exit 1; }; }
+            cd /m; echo 12345 > a; exec 3>>a
+            ln a b; is linked "$(cat b)" 12345
+            echo 6 >&3; sleep 1.2; is written "$(wc -c < b)" 8
+            echo 7 >> b; sleep 1.2; is other "$(wc -c < a)" 10
+            rm a; ln b a; is again "$(wc -c < a)" 10
+            echo 8 >&3; sleep 1.2; is both "$(wc -c < a) $(stat -c %s b)" "12 12"
+            : > a; is emptied "$(stat -c %s a)" 0
+            sleep 1.2; is emptied-too "$(stat -c %s b)" 0
+            echo 9 >&3; sleep 1.2; is after "$(cat a b | tr '\n' ' ')" "9 9 "
+            mv a c; mv b a; rm c; sleep 1.2; is moved "$(cat a)" 9
+            """);
+    }
+
+    /// <summary>The guest's kernel has one fid for all names of a file that is open: one by a name that is gone stands for those left.</summary>
+    [Fact]
+    public async Task AFileOpenByANameThatIsGoneIsThereByItsOthers()
+    {
+        var vm = Boot();
+        Assert.Equal("1 1 2 2 3 new 2 ", await Sh(vm, """
+            cd /m; mkdir d; echo 1 > a; exec 3>>a
+            (ln a d/b; rm a; cat d/b; ln d/b c; cat c; echo 2 > c; cat d/b
+            echo new > a; mv d e; cat e/b; : > c; echo 3 > e/b; cat c; cat a; rm e/b; stat -c %s c) 2>&1 | tr '\n' ' '
+            """));
+    }
+
+    /// <summary>The guest appends to a file while the host writes to the start of it: both see what is there in the end.</summary>
+    [Fact]
+    public async Task TheGuestReadsWhatIsThereAfterBothWrote()
+    {
+        File.WriteAllText(P("log"), new string('.', 64));
+        var vm = Boot(cpus: 2);
+        var w = await Watcher.Start(vm, "/m");
+        var writer = Sh(vm, "exec 3>>/m/log; i=0; while [ $i -lt 3000 ]; do echo line-$i >&3; i=$((i+1)); done; exec 3>&-");
+        using (var f = File.Open(P("log"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            for (int i = 0; !writer.IsCompleted; i++)
+            {
+                f.Position = i % 64;
+                f.WriteByte((byte)('a' + i % 26));
+                f.Flush();
+                await Task.Delay(5);
+            }
+        }
+        await writer;
+        await w.Until("w /m log");
+        string there = File.ReadAllText(P("log"));
+        Assert.Equal(64 + Enumerable.Range(0, 3000).Sum(i => $"line-{i}\n".Length), there.Length);
+        Assert.Equal(there, await Sh(vm, "cat /m/log"));
+    }
+
+    /// <summary>What the host changes is told whatever the guest does to the file before it is looked at, and the guest's own is not.</summary>
+    [Fact]
+    public void AnOpenFilesChangesAreKnownForWhoseTheyAre()
+    {
+        var fs = new HostDirFs(_root);
+        const HostChange content = HostChange.Content;
+        string[] names = ["open", "closed", "moved", "mode", "late", "first"];
+        foreach (var n in names) File.WriteAllText(P(n), "0");
+        using var share = new ShareWatch(fs, _ => Task.CompletedTask);
+        foreach (var n in names) share.Seen("/" + n, fs.Stat("/" + n));
+        string Found(string name, HostChange told = content)
+            => string.Join('|', share.Find([new("/" + name, (told, told))]).Select(r => $"{(char)r.Kind} {r.Path}"));
+        P9Server.Fid Open(string name)
+        {
+            var file = fs.Open("/" + name, new P9OpenFlags(Read: true, Write: true, Truncate: false, Append: false));
+            return new("/" + name, P9FileType.File, 0, file.Stat().Id, new P9Volume(), new P9Volume()) { File = file };
+        }
+        void Write(P9Server.Fid f, string text, Action? meanwhile = null)
+        {
+            ulong at = f.File!.Stat().Size;
+            share.Writes(f);
+            f.File.WriteAt(Encoding.UTF8.GetBytes(text), (long)at);
+            meanwhile?.Invoke();
+            share.Wrote(f, at + (ulong)text.Length);
+        }
+        void Close(P9Server.Fid f)
+        {
+            var file = f.File!;
+            f.File = null;
+            share.Closing(f, file);
+            file.Dispose();
+            share.Closed(f);
+        }
+        void Host(string name) => File.AppendAllText(P(name), "host");
+
+        // While it is open: only the host's, each once, whatever the guest wrote before and after.
+        var f = Open("open");
+        Write(f, "1");
+        Assert.Equal("", Found("open"));
+        Host("open");
+        Assert.Equal("w /open", Found("open"));
+        Assert.Equal("", Found("open"));
+        Write(f, "2");
+        Assert.Equal("", Found("open"));
+        Host("open");
+        Write(f, "3");
+        Assert.Equal("w /open", Found("open"));
+        Assert.Equal("", Found("open"));
+        Write(f, "4", meanwhile: () => Host("open"));
+        Assert.Equal("w /open", Found("open"));
+        // A write is being done: whose the change is shows after it.
+        Write(f, "5", meanwhile: () => Assert.Equal("", Found("open")));
+        Assert.Equal("", Found("open"));
+        // Another fid of the same file writes too.
+        var g = Open("open");
+        Write(g, "6");
+        Write(f, "7");
+        Close(g);
+        Assert.Equal("", Found("open"));
+        Host("open");
+        Close(f);
+        Assert.Equal("w /open", Found("open"));
+        Assert.Equal("", Found("open"));
+
+        // The host's comes before the guest's close, its rename, its chmod and its first write.
+        f = Open("closed");
+        Write(f, "1");
+        Host("closed");
+        Close(f);
+        Assert.Equal("w /closed", Found("closed"));
+        Host("moved");
+        share.Before("/moved");
+        fs.Rename("/moved", "/to");
+        share.OwnMove("/moved", "/to");
+        Assert.Equal("", Found("moved"));
+        Assert.Equal("w /to", Found("to", HostChange.Appeared));
+        Assert.Equal("", Found("to"));
+        Host("mode");
+        share.Before("/mode");
+        fs.SetAttr("/mode", new P9SetAttr { Mode = 0x100 });
+        share.OwnNow("/mode");
+        Assert.Equal("w /mode", Found("mode", HostChange.Content | HostChange.Attributes));
+        Assert.Equal("", Found("mode", HostChange.Content | HostChange.Attributes));
+        Host("first");
+        f = Open("first");
+        Write(f, "1");
+        Assert.Equal("w /first", Found("first"));
+        Close(f);
+        Assert.Equal("", Found("first"));
+
+        // Hosts that set a file's times late do so by themselves.
+        f = Open("late");
+        for (int i = 0; i < 5; i++)
+        {
+            Write(f, "1");
+            Thread.Sleep(300);
+            Assert.Equal("", Found("late"));
+        }
+        Close(f);
+        Assert.Equal("", Found("late"));
+        if (!OperatingSystem.IsWindows()) return;
+        File.SetAttributes(P("mode"), FileAttributes.Normal); // for the directory's removal
+    }
+
+    [Fact]
     public async Task NothingRunsInTheGuestForItsOwnChanges()
     {
         var vm = Boot(cpus: 2);
@@ -325,6 +527,89 @@ public sealed class HostEditsTests : IDisposable
         File.WriteAllText(P("f"), "333");
         await w.Until("w /m f");
         Assert.Equal("333", await Sh(again, "cat /m/f"));
+    }
+
+    /// <summary>The directories the guest came by stay watched by the names a move on the host gives them, and by no others.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADirectoryTheHostMovesIsStillWatched(bool tree)
+    {
+        if (!tree && !OperatingSystem.IsLinux()) return;
+        Directory.CreateDirectory(P("old/in"));
+        Directory.CreateDirectory(P("other"));
+        var fs = new HostDirFs(_root);
+        var told = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        void Changed(string directory, string name, HostChange change) => told.Enqueue(P9Server.Join(directory, name));
+        using HostWatcher w = tree ? new TreeWatcher(fs) { Changed = Changed, Dropped = () => { } } : new InotifyWatcher(fs) { Changed = Changed, Dropped = () => { } };
+        foreach (var d in (string[])["/", "/old", "/old/in", "/other"]) w.Watch(d);
+        async Task Told(string name)
+        {
+            File.WriteAllText(P(name), "1");
+            for (var t = Stopwatch.StartNew(); !told.Contains("/" + name); await Task.Delay(10))
+                Assert.True(t.Elapsed < TimeSpan.FromSeconds(20), $"{name} not told, but {string.Join(' ', told)}");
+        }
+        await Told("old/in/a");
+        // In its directory, to another one, and back in the place of one that is gone.
+        Directory.Move(P("old"), P("new"));
+        await Told("new/b");
+        await Told("new/in/c");
+        Directory.Move(P("new"), P("other/new"));
+        await Told("other/new/d");
+        await Told("other/new/in/e");
+        Directory.CreateDirectory(P("old"));
+        Directory.Delete(P("old"));
+        Directory.Move(P("other/new"), P("old"));
+        await Told("old/in/f");
+        // A new directory by a name one had is another one, which the guest did not come by.
+        Directory.CreateDirectory(P("new/in"));
+        File.WriteAllText(P("new/in/g"), "1");
+        await Told("h");
+        Assert.DoesNotContain("/new/in/g", told);
+    }
+
+    [Fact]
+    public async Task TheGuestIsToldOfWhatIsInADirectoryTheHostMoved()
+    {
+        Directory.CreateDirectory(P("old/in"));
+        Directory.CreateDirectory(P("other"));
+        File.WriteAllText(P("old/in/f"), "1");
+        var vm = Boot();
+        var w = await Watcher.Start(vm, "/m", "/m/old", "/m/old/in");
+        await Sh(vm, "cat /m/old/in/f; ls /m/other");
+        // busybox names a watch by the path it was asked for.
+        Directory.Move(P("old"), P("new"));
+        await w.Until("y /m new");
+        File.AppendAllText(P("new/in/f"), "2");
+        await w.Until("w /m/old/in f");
+        Directory.Move(P("new"), P("other/new"));
+        await Sh(vm, "until [ -e /m/other/new/in/f ] && [ ! -e /m/new ]; do sleep 0.1; done");
+        await w.After(TimeSpan.FromSeconds(1));
+        File.AppendAllText(P("other/new/in/f"), "3");
+        await w.Until("w /m/old/in f");
+        Assert.Equal("123", await Sh(vm, "cat /m/other/new/in/f"));
+    }
+
+    /// <summary>A watcher that has no watch, as when the host's user is at the limit, leaves no thread and no descriptor.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void AWatcherThatEndsLeavesNothing(int watches)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Directory.CreateDirectory(P("a"));
+        Directory.CreateDirectory(P("b"));
+        int left = watches;
+        var w = new InotifyWatcher(new HostDirFs(_root)) { Changed = (_, _, _) => { }, Dropped = () => { }, Added = wd => left-- > 0 ? wd : -28 };
+        foreach (var d in (string[])["/", "/a", "/b"]) w.Watch(d);
+        Assert.Equal((watches, watches == 0), (w.Count, w.IsIdle));
+        // The last watch goes as well.
+        if (watches == 2) foreach (var d in (string[])["/", "/a"]) w.Forget(d);
+        w.Dispose();
+        Assert.True(SpinWait.SpinUntil(() => w.IsIdle, TimeSpan.FromSeconds(10)));
+        w.Watch("/b");
+        Assert.True(w.IsIdle);
     }
 
     [Fact]
@@ -419,11 +704,15 @@ public sealed class HostEditsTests : IDisposable
         if (!open.FileId.IsKnown) return;
         other.OwnNow(open.Path, open.FileId);
         Assert.Equal("", Found(other));
-        other.OwnWrite(open);
+        open.File = fs.Open("/own", new P9OpenFlags(Read: true, Write: true, Truncate: false, Append: false));
+        other.Writes(open);
+        other.Wrote(open, 0);
         File.WriteAllText(P(".tmp"), "22");
         File.Move(P(".tmp"), P("own"), overwrite: true);
         other.OwnNow(open.Path, open.FileId);
-        other.OwnWritten(open);
+        other.Closing(open, open.File);
+        open.File.Dispose();
+        other.Closed(open);
         Assert.Equal("v /own", Found(other));
     }
 }

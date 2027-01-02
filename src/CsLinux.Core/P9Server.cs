@@ -55,7 +55,7 @@ internal sealed class P9Server
     private const byte DirentDir = 4, DirentRegular = 8, DirentSymlink = 10;
     private const uint UnlinkRemoveDir = 0x200;
     internal const uint OpenAccessMask = 3, OpenWriteOnly = 1, OpenExclusive = 0x80, OpenTruncate = 0x200, OpenAppend = 0x400; // 0o200, 0o1000, 0o2000
-    private const ulong GetattrBasic = 0x7ff;
+    private const ulong GetattrBasic = 0x7ff, GetattrSize = 0x200;
     private const uint FsMagic = 0x01021997;
     private const uint SetattrMode = 1, SetattrUid = 2, SetattrGid = 4, SetattrSize = 8, SetattrATime = 16, SetattrMTime = 32, SetattrATimeSet = 128, SetattrMTimeSet = 256;
     private const byte LockUnlocked = 2;
@@ -435,8 +435,10 @@ internal sealed class P9Server
         public P9FileId FileId = id;
         /// <summary>The listing taken when the directory was read from its start, "." and ".." included.</summary>
         public List<P9DirEntry>? Dir;
-        /// <summary>The guest wrote to the open file.</summary>
-        public bool Wrote;
+        /// <summary>What <see cref="ShareWatch"/> knows of the open file, once the guest wrote to it.</summary>
+        public ShareWatch.Writing? Writing;
+        /// <summary>Of an open file: whether the guest's kernel still has it by <see cref="Path"/>, and has not removed or replaced that name.</summary>
+        public bool Named = true;
     }
 
     /// <summary>The state of one connection.</summary>
@@ -449,6 +451,23 @@ internal sealed class P9Server
         private readonly Dictionary<uint, Fid> _fids = [];
         /// <summary>The fids with an open file.</summary>
         private int _open;
+        /// <summary>The files open in this session whose size the guest's kernel can know.</summary>
+        private readonly Dictionary<P9FileId, Sized> _sizes = [];
+        /// <summary>The sizes the kernel has of files that are not open, by name: where <see cref="Sized"/> starts. Forgotten when there are many.</summary>
+        private readonly Dictionary<string, (P9FileId Id, ulong Size)> _closedSizes = new(StringComparer.Ordinal);
+        private const int ClosedSizesKept = 4096;
+
+        /// <summary>
+        /// A file the guest has open, and the size its kernel has for it: as last told, or as its own writes made it
+        /// since. Null if that is not known.
+        /// </summary>
+        private sealed class Sized
+        {
+            public ulong? Size;
+            /// <summary>It was open by several names, each of which may be an inode of its own to the kernel.</summary>
+            public bool Mixed;
+            public readonly List<Fid> Fids = [];
+        }
 
         /// <summary>Closes the session's open files as it ends: no client is left to tell a file's failure to close.</summary>
         public void CloseFiles()
@@ -468,26 +487,21 @@ internal sealed class P9Server
             f.File = null;
             _open--;
             server._owners.Closed(f.FileId);
+            if (_sizes.TryGetValue(f.FileId, out var sized) && sized.Fids.Remove(f) && sized.Fids.Count == 0)
+            {
+                _sizes.Remove(f.FileId);
+                if (f.Named && !sized.Mixed && sized.Size is { } size) KeepClosedSize(f.Path, f.FileId, size);
+            }
+            var written = f.Writing is null ? null : _export?.Watch;
+            written?.Closing(f, file);
             try
             {
                 file.Dispose();
             }
             finally
             {
-                if (f.Wrote)
-                {
-                    f.Wrote = false;
-                    _export?.Watch?.OwnWritten(f);
-                }
+                written?.Closed(f);
             }
-        }
-
-        /// <summary>The open file of f is about to be written to.</summary>
-        private void Writes(Fid f)
-        {
-            if (f.Wrote || _export!.Watch is null) return;
-            f.Wrote = true;
-            _export.Watch.OwnWrite(f);
         }
 
         private void CloseFileQuietly(Fid f)
@@ -501,9 +515,65 @@ internal sealed class P9Server
             CloseFileQuietly(f);
             f.File = file;
             f.FileId = id;
+            f.Named = true;
             server._owners.Opened(id);
             _open++;
+            if (!id.IsKnown) return;
+            if (!_sizes.TryGetValue(id, out var sized)) _sizes[id] = sized = new Sized { Size = _closedSizes.Remove(f.Path, out var known) && known.Id == id ? known.Size : null };
+            sized.Mixed |= sized.Fids.Count > 0 && sized.Fids[0].Path != f.Path;
+            sized.Fids.Add(f);
         }
+
+        /// <summary>
+        /// Whether the guest's kernel has the right size of a file already, and is not to be told it. Its programs can write
+        /// to the file while another asks for its attributes: an answer from before a write, which the kernel takes
+        /// after it, would make the file shorter to it, and the next append would go over the last one.
+        /// (One from before the file was opened still can: to a file that is not open the size is always told.)
+        /// </summary>
+        private bool KnowsSize(Fid f, in P9Attr a)
+        {
+            if (!a.Id.IsKnown || a.Type != P9FileType.File) return false;
+            if (!_sizes.TryGetValue(a.Id, out var s))
+            {
+                KeepClosedSize(f.Path, a.Id, a.Size);
+                return false;
+            }
+            // A name it came by anew, or another name of the file, may be another inode to it, which has no size yet.
+            if (s.Mixed) return false;
+            foreach (var o in s.Fids) if (!o.Named || o.Path != f.Path) return false;
+            if (s.Size == a.Size) return true;
+            s.Size = a.Size;
+            return false;
+        }
+
+        /// <summary>The guest's kernel wrote to a file up to end.</summary>
+        private void SizeWritten(in P9FileId id, ulong end)
+        {
+            if (id.IsKnown && _sizes.TryGetValue(id, out var s) && s.Size < end) s.Size = end;
+        }
+
+        /// <summary>The guest's kernel gave a file another size, or is to be told its size again (null).</summary>
+        private void SizeSet(in P9FileId id, ulong? size)
+        {
+            if (_sizes.TryGetValue(id, out var s)) s.Size = size;
+        }
+
+        private void KeepClosedSize(string path, in P9FileId id, ulong size)
+        {
+            if (_closedSizes.Count >= ClosedSizesKept) _closedSizes.Clear();
+            _closedSizes[path] = (id, size);
+        }
+
+        /// <summary>The guest's kernel dropped a name, and those below it.</summary>
+        private void Unnamed(string path)
+        {
+            _closedSizes.Clear();
+            foreach (var s in _sizes.Values)
+            {
+                foreach (var f in s.Fids) if (Under(f.Path, path)) f.Named = false;
+            }
+        }
+
 
         /// <summary>Binds n to a path, in place of the fid it names now (whose open file is closed).</summary>
         private void NewFid(uint n, string path, P9FileType type, uint uid, in P9FileId id, P9Volume at, P9Volume inside)
@@ -719,7 +789,7 @@ internal sealed class P9Server
                     r.Check();
                     // Until the owner is known to be that of an open file.
                     using var names = f!.At.Keep();
-                    var a = fs.Stat(f.Path);
+                    var a = ByAnotherName(f, StatOrNull(f.Path)) ?? throw P9Errno.ENOENT.Ex();
                     // A fid is a directory from its walk on, or never: a name that changed
                     // between the two was changed on the host.
                     if ((a.Type == P9FileType.Dir) != (f.Type == P9FileType.Dir)) throw P9Errno.ESTALE.Ex();
@@ -742,7 +812,8 @@ internal sealed class P9Server
                         SetFile(f, file, opened.Id);
                         if ((flags & OpenTruncate) != 0)
                         {
-                            Writes(f);
+                            SizeSet(opened.Id, null);
+                            watch?.Truncated(f, opened);
                             a = opened;
                         }
                     }
@@ -761,7 +832,8 @@ internal sealed class P9Server
                     r.Check();
                     if (_open >= MaxOpenFiles) throw P9Errno.ENFILE.Ex();
                     string path = Join(f!.Path, name);
-                    using var names = f.Inside.Keep();
+                    // Nobody finds what is made here before its owner is known.
+                    using var names = f.Inside.Take();
                     using var owner = NewOwner(fs, f, gid);
                     IP9File file;
                     bool made = true;
@@ -801,6 +873,7 @@ internal sealed class P9Server
                     f.At = f.Inside;
                     f.Dir = null;
                     SetFile(f, file, a.Id);
+                    if (!made && (flags & OpenTruncate) != 0) watch?.Truncated(f, a);
                     w.Qid(QidOf(path, a));
                     w.U32(0);
                     return;
@@ -812,8 +885,8 @@ internal sealed class P9Server
                     string name = r.Name();
                     Fail(err);
                     string path = Join(f!.Path, name);
-                    // Until its owner is known: what is there then is what is made here.
-                    using var names = f.Inside.Keep();
+                    // Nobody finds what is made here, or puts another thing there, before its owner is known.
+                    using var names = f.Inside.Take();
                     uint mode = typ == Tmkdir ? r.U32() : 0;
                     string target = typ == Tsymlink ? r.Text() : "";
                     uint gid = r.U32();
@@ -841,7 +914,10 @@ internal sealed class P9Server
                     r.Check();
                     if (f!.Type != P9FileType.File) throw P9Errno.EPERM.Ex();
                     using var names = d!.Inside.Keep();
+                    ByAnotherName(f, StatOrNull(f.Path));
+                    watch?.Before(f.Path);
                     fs.Link(f.Path, Join(d.Path, name));
+                    Linked(f.FileId, f.Path, Join(d.Path, name));
                     watch?.OwnNow(f.Path);
                     watch?.OwnNow(Join(d.Path, name));
                     return;
@@ -900,8 +976,10 @@ internal sealed class P9Server
                     var replaced = LastName(fs, to);
                     // A new spelling of the same name, where the host ignores case, replaces nothing.
                     if (replaced.IsKnown && LastName(fs, from) == replaced) replaced = default;
+                    watch?.Before(from);
                     fs.Rename(from, to);
                     server._owners.Removed(replaced);
+                    Unnamed(to);
                     MoveFids(from, to);
                     watch?.OwnMove(from, to);
                     return;
@@ -923,7 +1001,7 @@ internal sealed class P9Server
                 {
                     var f = GetFid(r.U32(), out var err);
                     Fail(err);
-                    using var names = f!.File is null ? f.At.Keep() : default;
+                    using var names = f!.At.Keep();
                     var a = Look(f, out var open);
                     uint format = ModeRegular;
                     ulong nlink = 1;
@@ -935,7 +1013,7 @@ internal sealed class P9Server
                     if (a.Nlink != 0) nlink = a.Nlink;
                     var atime = a.ATime == default ? a.MTime : a.ATime;
                     var ctime = a.CTime == default ? a.MTime : a.CTime;
-                    w.U64(GetattrBasic);
+                    w.U64(KnowsSize(f, a) ? GetattrBasic & ~GetattrSize : GetattrBasic);
                     w.Qid(QidOf(f.Path, a));
                     w.U32(format | a.Mode & 0xFFF);
                     var (uid, gid) = server._owners.Of(a.Id, byName: open is null);
@@ -972,7 +1050,9 @@ internal sealed class P9Server
                     if ((valid & SetattrATime) != 0) attr.ATime = (valid & SetattrATimeSet) != 0 ? FromUnix(atimeSec, atimeNsec) : now;
                     if ((valid & SetattrMTime) != 0) attr.MTime = (valid & SetattrMTimeSet) != 0 ? FromUnix(mtimeSec, mtimeNsec) : now;
 
-                    using var names = f!.File is null ? f.At.Keep() : default;
+                    // The owner is changed after the rest, and both are one step to the others.
+                    bool owner = (valid & (SetattrUid | SetattrGid)) != 0;
+                    using var names = owner ? f!.At.Take() : f!.At.Keep();
                     var id = Look(f, out var open).Id;
 
                     void Change()
@@ -980,6 +1060,8 @@ internal sealed class P9Server
                         if (attr.IsEmpty) return;
                         if (open is null)
                         {
+                            _closedSizes.Remove(f.Path);
+                            watch?.Before(f.Path);
                             fs.SetAttr(f.Path, attr);
                             watch?.OwnNow(f.Path);
                             return;
@@ -987,13 +1069,29 @@ internal sealed class P9Server
                         // All of it through the open file: its name may be gone, or another file's by now.
                         if (attr.Size is ulong sz)
                         {
-                            Writes(open);
-                            open.File!.Truncate(sz);
+                            watch?.Writes(open);
+                            bool done = false;
+                            try
+                            {
+                                open.File!.Truncate(sz);
+                                done = true;
+                            }
+                            finally
+                            {
+                                SizeSet(open.FileId, done ? sz : null);
+                                watch?.Wrote(open, null, done ? sz : null);
+                            }
                         }
                         attr.Size = null;
                         if (attr.IsEmpty) return;
-                        open.File!.SetAttr(attr);
-                        if (!open.Wrote) watch?.OwnNow(open.Path, open.FileId);
+                        if (open.Writing is null) watch?.Before(open.Path);
+                        else watch!.Writes(open);
+                        try { open.File!.SetAttr(attr); }
+                        finally
+                        {
+                            if (open.Writing is null) watch?.OwnNow(open.Path, open.FileId);
+                            else watch!.Wrote(open, null);
+                        }
                     }
 
                     // The host's owner stays: whom the guest gave the file to is the machine's to know.
@@ -1088,8 +1186,16 @@ internal sealed class P9Server
                     r.Check();
                     if (f!.File is null) throw (f.Type == P9FileType.Dir ? P9Errno.EISDIR : P9Errno.EBADF).Ex();
                     if (offset > long.MaxValue) throw P9Errno.EINVAL.Ex();
-                    Writes(f);
-                    int n = f.File.WriteAt(data, (long)offset);
+                    watch?.Writes(f);
+                    int n = -1;
+                    try { n = f.File.WriteAt(data, (long)offset); }
+                    finally
+                    {
+                        // The kernel has the size a write would give from before it sends it.
+                        if (n == data.Length) SizeWritten(f.FileId, offset + (ulong)n);
+                        else SizeSet(f.FileId, null);
+                        watch?.Wrote(f, n < 0 ? null : n == 0 ? 0 : offset + (ulong)n);
+                    }
                     w.U32((uint)n);
                     return;
                 }
@@ -1145,6 +1251,12 @@ internal sealed class P9Server
             try
             {
                 a = Look(f.Path, f.Uid);
+                if (f.Type == P9FileType.Dir && a.Id != f.FileId) Unnamed(f.Path); // the kernel drops a name that is another's now
+            }
+            catch (Exception) when (f.Type == P9FileType.Dir)
+            {
+                Unnamed(f.Path);
+                throw;
             }
             catch (Exception e) when (P9Errors.Of(e) == P9Errno.ENOENT && f.Uid != RepeatUid && OpenFid(f.FileId) is { } file)
             {
@@ -1154,6 +1266,47 @@ internal sealed class P9Server
             if (a.Id == f.FileId || f.Uid == RepeatUid) return a;
             open = OpenFid(f.FileId);
             return open is null ? a : open.File!.Stat();
+        }
+
+        /// <summary>The names the guest gave files by hard links, for the files of late.</summary>
+        private readonly Dictionary<P9FileId, List<string>> _links = [];
+        private const int LinksKept = 1024;
+
+        private void Linked(in P9FileId id, string name, string other)
+        {
+            if (!id.IsKnown) return;
+            if (!_links.TryGetValue(id, out var names))
+            {
+                if (_links.Count >= LinksKept) _links.Clear();
+                _links[id] = names = [];
+            }
+            if (names.Count >= 16) names.RemoveAt(0);
+            if (!names.Contains(name)) names.Add(name);
+            names.Add(other);
+        }
+
+        /// <summary>
+        /// Gives f another name of its file, if the one it has is gone, or another file's. To the guest's kernel a fid of a
+        /// file that is open stands for all the file's names: an open of one can come by a fid of one that it removed.
+        /// </summary>
+        /// <param name="a">What is at the name f has, or null.</param>
+        private P9Attr? ByAnotherName(Fid f, P9Attr? a)
+        {
+            if (f.Type != P9FileType.File || !f.FileId.IsKnown || a?.Id == f.FileId || f.Uid == RepeatUid || !_links.TryGetValue(f.FileId, out var names)) return a;
+            foreach (var name in names)
+            {
+                if (StatOrNull(name) is not { } other || other.Id != f.FileId) continue;
+                f.Path = name;
+                f.Named = false;
+                return other;
+            }
+            return a;
+        }
+
+        private P9Attr? StatOrNull(string path)
+        {
+            try { return _export!.Fs.Stat(path); }
+            catch (Exception e) when (P9Errors.Of(e) == P9Errno.ENOENT) { return null; }
         }
 
         /// <summary>A fid of this session that a file is open by, or null if there is none.</summary>
@@ -1199,6 +1352,7 @@ internal sealed class P9Server
             using var names = volume.Take();
             var id = LastName(fs, path);
             fs.Remove(path, dir);
+            Unnamed(path);
             server._owners.Removed(id);
             _export!.Watch?.Own(path, null);
         }
@@ -1242,6 +1396,13 @@ internal sealed class P9Server
             foreach (var f in _fids.Values)
             {
                 if (Under(f.Path, from)) f.Path = to + f.Path[from.Length..];
+            }
+            foreach (var names in _links.Values)
+            {
+                for (int i = 0; i < names.Count; i++)
+                {
+                    if (Under(names[i], from)) names[i] = to + names[i][from.Length..];
+                }
             }
         }
 
@@ -1292,6 +1453,7 @@ internal sealed class P9Server
                     r.Check();
                     if (c is not { Kind: RepeatKind.Remove or RepeatKind.RemoveDirectory } || c.Path != path) break;
                     c.Done = true;
+                    Unnamed(path);
                     TakenByHost(f.Inside, c.Before);
                     return;
                 }
@@ -1304,19 +1466,25 @@ internal sealed class P9Server
                     r.Check();
                     if (c is not { Kind: RepeatKind.Move, From: { } was } || was != from || c.Path != Join(d!.Path, name)) break;
                     c.Done = true;
+                    Unnamed(c.Path);
                     TakenByHost(d.Inside, c.Before);
                     MoveFids(from, c.Path);
                     return;
                 }
                 case Tsetattr:
                     if (c is not { Kind: RepeatKind.Write or RepeatKind.Attributes or RepeatKind.MakeFile } || c.Path != f.Path) break;
-                    if ((r.U32() & (c.Kind == RepeatKind.Attributes ? SetattrMode : SetattrSize)) != 0) c.Done = true;
+                {
+                    uint valid = r.U32();
+                    if ((valid & (c.Kind == RepeatKind.Attributes ? SetattrMode : SetattrSize)) != 0) c.Done = true;
+                    if ((valid & SetattrSize) != 0) SizeSet(f.FileId, null);
                     return;
+                }
                 case Twrite:
                 {
-                    r.U64();
+                    ulong offset = r.U64();
                     uint count = r.U32();
                     r.Check();
+                    SizeWritten(f.FileId, offset + count);
                     if (c is not { Kind: RepeatKind.Write } || c.Path != f.Path) break;
                     c.Done = true;
                     w.U32(count);

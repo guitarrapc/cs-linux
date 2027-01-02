@@ -90,22 +90,50 @@ internal sealed class ShareWatch : IDisposable
     /// guest's is looked at before it is known for one.
     /// </summary>
     public object Gate => _lock;
-    /// <summary>What a name held after its last change by the guest, or by the host if that was told. Null: nothing.</summary>
-    private readonly Dictionary<string, (P9Attr? Attr, long At)> _known = new(StringComparer.Ordinal);
+    /// <summary>
+    /// What a name held after its last change by the guest, or by the host if that was told. Null: nothing. Host: what the
+    /// host changed before the guest's last change and was not told yet.
+    /// </summary>
+    private readonly Dictionary<string, (P9Attr? Attr, long At, HostChange Host)> _known = new(StringComparer.Ordinal);
     private int _sweepAt = KnownKept;
     /// <summary>What the guest was last told of a name: it knows the file by that, also once it is gone.</summary>
     private readonly Dictionary<string, P9Attr> _seen = new(StringComparer.Ordinal);
-    /// <summary>The files the guest has open and wrote to: their changes are its own until it closes them.</summary>
-    private readonly HashSet<P9Server.Fid> _writing = [];
+    /// <summary>The files the guest has open and wrote to, by what they are, or by their path where the host does not tell files apart.</summary>
+    private readonly Dictionary<(P9FileId, string), Writing> _writing = [];
     private readonly Dictionary<string, (HostChange First, HostChange All)> _pending = new(StringComparer.Ordinal);
     private bool _pumping, _dropped, _stopped;
+
+    /// <summary>
+    /// A file the guest has open and wrote to. The host may write to it as well, so it is looked at before and after
+    /// each write of the guest's: what differs from how the guest left it is the host's doing. Only a change the host makes
+    /// while a write of the guest's is being done, and that leaves the size the write would, is taken for the guest's.
+    /// </summary>
+    internal sealed class Writing
+    {
+        /// <summary>The file as the guest left it, or as it was when the host's last change was told.</summary>
+        public P9Attr Left;
+        /// <summary>What the host changed since, and was not told yet.</summary>
+        public HostChange Host;
+        /// <summary>A write of the guest's is being done: whose a change is shows after it.</summary>
+        public bool Busy;
+        public readonly List<P9Server.Fid> Fids = [];
+        public required (P9FileId, string) Key { get; init; }
+
+        /// <summary>Takes note of how the file is now, before the guest changes it.</summary>
+        public void Look(P9Attr? now)
+        {
+            if (now is not { } n) return;
+            Host |= Changed(Left, n);
+            Left = n;
+        }
+    }
 
     /// <param name="inOrder"><see cref="HostWatcher.InOrder"/>, or what a test has instead.</param>
     public ShareWatch(HostDirFs fs, Func<IReadOnlyList<Repeat>, Task> tell, bool? inOrder = null)
     {
         _fs = fs;
         _tell = tell;
-        _watcher = OperatingSystem.IsLinux() ? new InotifyWatcher(fs) { Changed = OnChanged, Dropped = OnDropped } : new TreeWatcher(fs.Root) { Changed = OnChanged, Dropped = OnDropped };
+        _watcher = OperatingSystem.IsLinux() ? new InotifyWatcher(fs) { Changed = OnChanged, Dropped = OnDropped } : new TreeWatcher(fs) { Changed = OnChanged, Dropped = OnDropped };
         _inOrder = inOrder ?? _watcher.InOrder;
     }
 
@@ -148,13 +176,32 @@ internal sealed class ShareWatch : IDisposable
         lock (_lock) Know(path, attr);
     }
 
+    /// <summary>
+    /// The guest is about to change what is at a path, or to move it: what the host changed there before is kept,
+    /// to be told all the same.
+    /// </summary>
+    public void Before(string path)
+    {
+        P9Attr? now = StatOrNull(path);
+        if (now is not { } n) return;
+        lock (_lock)
+        {
+            if (_writing.TryGetValue(Key(path, n.Id), out var w)) w.Look(now);
+            else if (Untold(path, n) is var host and not HostChange.None) Know(path, now, host);
+        }
+    }
+
     /// <summary>The guest changed what is at a path, which the host may have changed again since.</summary>
     /// <param name="id">The file it changed, if that was by an open file: what else has the name by now is the host's doing, and still to be told.</param>
     public void OwnNow(string path, in P9FileId id = default)
     {
         var now = StatOrNull(path);
         if (id.IsKnown && now?.Id != id) return;
-        lock (_lock) Know(path, now);
+        lock (_lock)
+        {
+            if (now is { } n && _writing.TryGetValue(Key(path, n.Id), out var w)) w.Left = n;
+            Know(path, now, HostOf(path, now));
+        }
     }
 
     /// <summary>The guest moved a path.</summary>
@@ -168,29 +215,126 @@ internal sealed class ShareWatch : IDisposable
                 foreach (var (p, k) in _known.Where(k => k.Value.Attr is not null && k.Key != from && P9Server.Under(k.Key, from)).ToList())
                 {
                     Know(p, null);
-                    Know(to + p[from.Length..], k.Attr);
+                    Know(to + p[from.Length..], k.Attr, k.Host);
                 }
             }
+            var host = HostOf(from, now);
             Know(from, null);
-            Know(to, now);
+            Know(to, now, host);
         }
     }
 
-    public void OwnWrite(P9Server.Fid file)
-    {
-        lock (_lock) _writing.Add(file);
-    }
-
-    /// <summary>The guest closed a file it wrote to: only now has every host the times it leaves.</summary>
-    public void OwnWritten(P9Server.Fid file)
+    /// <summary>The guest is about to write to an open file, or to truncate it. <see cref="Wrote"/> follows.</summary>
+    public void Writes(P9Server.Fid f)
     {
         lock (_lock)
         {
-            if (_writing.Remove(file)) OwnNow(file.Path, file.FileId);
+            P9Attr? now = StatOrNull(f.File);
+            if (f.Writing is null)
+            {
+                var w = WritingOf(f, out bool made);
+                if (made && now is { } n)
+                {
+                    w.Left = n;
+                    w.Host = Untold(f.Path, n);
+                }
+            }
+            f.Writing!.Look(now);
+            f.Writing.Busy = true;
         }
     }
 
-    private void Know(string path, P9Attr? attr)
+    /// <summary>The guest wrote to an open file.</summary>
+    /// <param name="end">Where the write ended, which is the file's size then, unless it was larger. Null if the write failed.</param>
+    /// <param name="size">The size a truncation gave it.</param>
+    public void Wrote(P9Server.Fid f, ulong? end, ulong? size = null)
+    {
+        lock (_lock)
+        {
+            var w = f.Writing!;
+            w.Busy = false;
+            if (StatOrNull(f.File) is not { } now) return;
+            if (end is { } e) size = Math.Max(w.Left.Size, e);
+            if (size is { } s && s != now.Size) w.Host |= HostChange.Content;
+            w.Left = now;
+            if (_known.TryGetValue(f.Path, out var k) && k.Attr is { } a && SameFile(a, now) != false) Know(f.Path, now, k.Host);
+        }
+    }
+
+    /// <summary>The guest opened a file and truncated it by that: what the host wrote before is gone.</summary>
+    public void Truncated(P9Server.Fid f, in P9Attr now)
+    {
+        lock (_lock)
+        {
+            var w = WritingOf(f, out _);
+            w.Left = now;
+            w.Host &= ~HostChange.Content;
+        }
+    }
+
+    /// <summary>The guest closes a file it wrote to, which changes its times on some hosts. <see cref="Closed"/> follows.</summary>
+    public void Closing(P9Server.Fid f, IP9File file)
+    {
+        lock (_lock)
+        {
+            f.Writing!.Look(StatOrNull(file));
+            f.Writing.Busy = true;
+        }
+    }
+
+    public void Closed(P9Server.Fid f)
+    {
+        lock (_lock)
+        {
+            var w = f.Writing!;
+            f.Writing = null;
+            w.Busy = false;
+            w.Fids.Remove(f);
+            if (w.Fids.Count == 0) _writing.Remove(w.Key);
+            if (StatOrNull(f.Path) is not { } now || (f.FileId.IsKnown && now.Id != f.FileId)) return;
+            if (!OperatingSystem.IsWindows() || now.Size != w.Left.Size) w.Host |= Changed(w.Left, now);
+            w.Left = now;
+            // If it is still open by another fid, both know of what the host did, and the first to be asked tells it.
+            Know(f.Path, now, w.Fids.Count == 0 ? w.Host : HostChange.None);
+        }
+    }
+
+    private static (P9FileId, string) Key(string path, in P9FileId id) => id.IsKnown ? (id, "") : (default, path);
+
+    private Writing WritingOf(P9Server.Fid f, out bool made)
+    {
+        made = false;
+        if (f.Writing is { } known) return known;
+        var key = Key(f.Path, f.FileId);
+        if (!_writing.TryGetValue(key, out var w))
+        {
+            made = true;
+            _writing[key] = w = new Writing { Key = key };
+        }
+        w.Fids.Add(f);
+        return f.Writing = w;
+    }
+
+    /// <summary>What differs between two looks at one file. A directory's time and size are of what is in it.</summary>
+    private static HostChange Changed(in P9Attr a, in P9Attr b)
+        => (b.Type == P9FileType.File && (a.Size != b.Size || a.MTime != b.MTime) ? HostChange.Content : HostChange.None)
+            | (a.Mode != b.Mode ? HostChange.Attributes : HostChange.None);
+
+    /// <summary>What the host changed of a file, and was not told yet, by what the guest knows of it.</summary>
+    private HostChange Untold(string path, in P9Attr now)
+    {
+        bool isKnown = _known.TryGetValue(path, out var k);
+        P9Attr? last = isKnown ? k.Attr : _seen.TryGetValue(path, out var seen) ? seen : null;
+        if (last is { } l && l.MTime != default) // a name of a listing says no more than which file it is
+            return SameFile(l, now) == false ? HostChange.None : k.Host | Changed(l, now);
+        return !isKnown && _pending.TryGetValue(path, out var p) ? p.All & (HostChange.Content | HostChange.Attributes) : HostChange.None;
+    }
+
+    /// <summary>What is kept of a name as the host's change, if it is still the same file.</summary>
+    private HostChange HostOf(string path, P9Attr? now)
+        => _known.TryGetValue(path, out var k) && k.Attr is { } a && now is { } n && SameFile(a, n) != false ? k.Host : HostChange.None;
+
+    private void Know(string path, P9Attr? attr, HostChange host = HostChange.None)
     {
         long now = Environment.TickCount64;
         if (_known.Count >= _sweepAt)
@@ -205,7 +349,13 @@ internal sealed class ShareWatch : IDisposable
             }
             _sweepAt = Math.Max(KnownKept, _known.Count * 2);
         }
-        _known[path] = (attr, now);
+        _known[path] = (attr, now, host);
+    }
+
+    private static P9Attr? StatOrNull(IP9File? file)
+    {
+        try { return file?.Stat(); }
+        catch (Exception) { return null; }
     }
 
     private P9Attr? StatOrNull(string path)
@@ -282,20 +432,30 @@ internal sealed class ShareWatch : IDisposable
     {
         var untold = new List<KeyValuePair<string, (HostChange First, HostChange All)>>();
         var told = batch.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
-        var names = new List<(string Path, P9Attr? Before)>();
+        var names = new List<(string Path, P9Attr? Before, HostChange Host)>();
         lock (_lock)
         {
             bool IsAsked(string path) => path != "/" && !told.Contains(path);
+            foreach (var w in _writing.Values)
+            {
+                foreach (var f in w.Fids)
+                {
+                    // One whose name is gone, or another file's, is asked for by what the name was.
+                    if (!IsAsked(f.Path) || StatOrNull(f.Path) is not { } now || (f.FileId.IsKnown && now.Id != f.FileId)) continue;
+                    untold.Add(new(f.Path, (HostChange.Content | HostChange.Attributes, HostChange.Content | HostChange.Attributes)));
+                    told.Add(f.Path);
+                }
+            }
             foreach (var (path, k) in _known)
             {
-                if (IsAsked(path)) names.Add((path, k.Attr));
+                if (IsAsked(path)) names.Add((path, k.Attr, k.Host));
             }
             foreach (var (path, seen) in _seen)
             {
-                if (IsAsked(path) && !_known.ContainsKey(path)) names.Add((path, seen));
+                if (IsAsked(path) && !_known.ContainsKey(path)) names.Add((path, seen, HostChange.None));
             }
         }
-        foreach (var (path, before) in names)
+        foreach (var (path, before, host) in names)
         {
             var change = HostChange.None;
             P9Attr? now = StatOrNull(path);
@@ -307,8 +467,7 @@ internal sealed class ShareWatch : IDisposable
             else if (SameFile(b, n) == false) change = HostChange.Appeared;
             else if (b.MTime != default) // a name of a listing says no more than which file it is
             {
-                if (b.Type == P9FileType.File && (b.Size != n.Size || b.MTime != n.MTime)) change |= HostChange.Content;
-                if (b.Mode != n.Mode) change |= HostChange.Attributes;
+                change = host | Changed(b, n);
             }
             if (change != HostChange.None) untold.Add(new(path, (change, change)));
         }
@@ -321,20 +480,35 @@ internal sealed class ShareWatch : IDisposable
         var made = new List<(string Path, P9Attr Now, P9Attr? Before, bool Replaced)>();
         var removed = new List<(string Path, P9Attr Before)>();
         var result = new List<Repeat>();
-        foreach (var (path, (first, all)) in batch)
+        foreach (var (path, (first, told)) in batch)
         {
+            var all = told;
             lock (_lock)
             {
                 P9Attr? now = StatOrNull(path);
                 bool isKnown = _known.TryGetValue(path, out var k);
                 P9Attr? before = isKnown ? k.Attr : _seen.TryGetValue(path, out var seen) ? seen : null;
-                if (now is { } w && _writing.Any(f => f.Path == path && Same(w, f.File))) continue;
+                var host = k.Host;
+                Writing? w = now is { } open && _writing.TryGetValue(Key(path, open.Id), out var writing) ? writing : null;
+                if (w is not null)
+                {
+                    if (w.Busy && w.Host == HostChange.None)
+                    {
+                        _pending[path] = _pending.TryGetValue(path, out var p) ? (first, p.All | all) : (first, all);
+                        continue;
+                    }
+                    host |= w.Host;
+                    w.Host = HostChange.None;
+                    if (w.Fids.Any(f => f.Path == path)) (isKnown, before) = (true, w.Left);
+                }
                 // Unknown to the guest: what the host said first tells whether something was there.
                 // Where that says nothing, a file the guest was told of was there, and any other that was made of late is new to it.
-                bool existed = isKnown ? k.Attr is not null
+                bool existed = isKnown ? before is not null
                     : !_inOrder ? before is not null || (all & HostChange.Appeared) == 0
                     : (first & HostChange.Appeared) == 0 || (before is { } b && now is { } n && SameFile(b, n) == false);
                 Know(path, now);
+                bool isLeft = w is not null && now is { } l && (Changed(w.Left, l) & HostChange.Content) == 0;
+                if (w is { Busy: false }) w.Left = now!.Value;
                 if (now is not { } a)
                 {
                     if (!existed) continue; // came and went
@@ -358,8 +532,13 @@ internal sealed class ShareWatch : IDisposable
                     else made.Add((path, a, before, true));
                     continue;
                 }
-                bool content = !isKnown || before is not { } c || c.Size != a.Size || c.MTime != a.MTime;
-                bool attributes = !isKnown || before is not { } d || d.Mode != a.Mode || (content && a.Type != P9FileType.Dir); // a directory's time is of what is in it
+                var differs = !isKnown || before is not { } b0 ? HostChange.Content | HostChange.Attributes : Changed(b0, a);
+                // By another name than the guest has it open by, it is still as the guest left it.
+                if (isLeft) differs &= ~HostChange.Content;
+                all |= host;
+                differs |= host;
+                bool content = (differs & HostChange.Content) != 0;
+                bool attributes = (differs & HostChange.Attributes) != 0 || (content && a.Type != P9FileType.Dir);
                 if (a.Type == P9FileType.File && (all & HostChange.Content) != 0 && content)
                     result.Add(new Repeat(this, RepeatKind.Write, path) { Now = a });
                 else if (a.Type != P9FileType.Symlink && (all & HostChange.Attributes) != 0 && attributes
@@ -440,13 +619,6 @@ internal sealed class ShareWatch : IDisposable
     internal bool IsGone(string path) => StatOrNull(path) is null;
 
     private static int Depth(string path) => path.AsSpan().Count('/');
-
-    /// <summary>Whether an open file is the one looked up. One that is being closed is taken for it: what it is then is known next.</summary>
-    private static bool Same(in P9Attr a, IP9File? file)
-    {
-        try { return file is null || SameFile(a, file.Stat()) != false; }
-        catch (IOException) { return false; }
-    }
 
     /// <summary>Whether two looks at a name found the same file; null if the host does not tell files apart.</summary>
     private static bool? SameFile(in P9Attr a, in P9Attr b)
