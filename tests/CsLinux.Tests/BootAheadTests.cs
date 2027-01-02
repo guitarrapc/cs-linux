@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using CsLinux.Oci;
 using CsLinux.Tests.Oci;
 using Xunit;
@@ -51,6 +53,30 @@ public sealed class BootAheadTests : OciTestBase
         Assert.True(second.StartedFromTemplate);
         Assert.Equal("new\n", await Sh(second, "cat /data/replaced"));
         Assert.Single(Templates());
+    }
+
+    /// <summary>The snapshot of the boot is large, and nothing keeps it once its one machine has it: that one's is mapped from the template's file.</summary>
+    [Fact]
+    public async Task WhatBootedAheadIsLetGoOnceItIsTaken()
+    {
+        var config = Config();
+        using var image = OciImage.Load(LayoutOf(Dir, TestImage()), Ahead(config));
+        config.Image = image;
+        var made = Made(config);
+        using var m = Boot(image, config);
+        Assert.True(m.StartedFromTemplate);
+        Assert.False(BootTemplates.Expects(config));
+        // The timer of the entry would end a minute after the boot.
+        for (var t = Stopwatch.StartNew(); made.IsAlive; await Task.Delay(50))
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            Assert.True(t.Elapsed < TimeSpan.FromSeconds(20), "the snapshot is still held");
+        }
+        Assert.Equal("new\n", await Sh(m, "cat /data/replaced"));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference Made(MachineConfig config) => new(BootTemplates.Awaited(config)!.GetAwaiter().GetResult());
     }
 
     [Fact]

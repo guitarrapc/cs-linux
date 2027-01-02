@@ -105,36 +105,54 @@ internal static class BootTemplates
     }
 
     /// <summary>The templates machines that booted before their image was there are to become (<see cref="BootAhead"/>), by path.</summary>
-    private static readonly Dictionary<string, Task<MachineSnapshot>> s_ahead = [];
+    private static readonly Dictionary<string, (Task<MachineSnapshot> Made, long Number, Timer Expiry)> s_ahead = [];
+    private static long s_expected;
 
     /// <summary>Says that <paramref name="made"/> will be the template at a path: a machine of the kind waits for it instead of making its own.</summary>
     internal static void Expect(string path, Task<MachineSnapshot> made)
     {
         // One no machine asks for within a while is let go, with its memory.
-        lock (s_lock) s_ahead[path] = made;
-        _ = Task.Delay(AheadKept).ContinueWith(_ => Forget(path, made), TaskScheduler.Default);
+        lock (s_lock)
+        {
+            // The timer holds the number only, and ends with the entry: a snapshot that was taken is its taker's alone.
+            Forget(path);
+            var expiry = new Timer(static e => Expire(((string, long))e!), (path, ++s_expected), AheadKept, Timeout.InfiniteTimeSpan);
+            s_ahead[path] = (made, s_expected, expiry);
+        }
     }
 
     /// <summary>Whether a template booted ahead waits for a machine of the config; for tests.</summary>
-    internal static bool Expects(MachineConfig config)
+    internal static bool Expects(MachineConfig config) => Awaited(config) is not null;
+
+    /// <summary>What a machine of the config would wait for.</summary>
+    internal static Task<MachineSnapshot>? Awaited(MachineConfig config)
     {
         string? path = KindOf(config)?.PathFor(config.Image);
-        lock (s_lock) return path != null && s_ahead.ContainsKey(path);
+        lock (s_lock) return path != null && s_ahead.TryGetValue(path, out var ahead) ? ahead.Made : null;
     }
 
     private static readonly TimeSpan AheadKept = TimeSpan.FromMinutes(1);
 
-    private static void Forget(string path, Task<MachineSnapshot> made)
+    private static void Expire((string Path, long Number) e)
     {
         lock (s_lock)
-            if (s_ahead.TryGetValue(path, out var now) && now == made) s_ahead.Remove(path);
+            if (s_ahead.TryGetValue(e.Path, out var now) && now.Number == e.Number) Forget(e.Path);
+    }
+
+    /// <summary>The caller holds the lock.</summary>
+    private static void Forget(string path)
+    {
+        if (s_ahead.Remove(path, out var gone)) gone.Expiry.Dispose();
     }
 
     private static MachineSnapshot? FromAhead(string path)
     {
         Task<MachineSnapshot>? made;
         lock (s_lock)
-            if (!s_ahead.TryGetValue(path, out made)) return null;
+        {
+            if (!s_ahead.TryGetValue(path, out var ahead)) return null;
+            made = ahead.Made;
+        }
         var sw = Stopwatch.StartNew();
         try
         {
@@ -150,7 +168,8 @@ internal static class BootTemplates
         }
         finally
         {
-            Forget(path, made);
+            lock (s_lock)
+                if (s_ahead.TryGetValue(path, out var now) && now.Made == made) Forget(path);
         }
     }
 
