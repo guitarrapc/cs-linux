@@ -36,34 +36,31 @@ public sealed partial class Machine
     /// path, $4: rw, or ro for one read-only, $5: 1 to leave an empty volume empty). A writable
     /// volume that is empty (a new one has only lost+found, which goes: initdb, for one, wants an
     /// empty directory) takes, as docker's, the files, owner and mode the root has at the path.
-    /// One inside of another mount does so before that is mounted ($6: stage), and goes to its
-    /// path after it (place); for the others it is one step (mount).
+    /// That is done at a place of the base system's. $6 is the step: fill-and-mount; or, for a volume
+    /// inside of another mount, fill before that is made and mount after it, which needs no other place.
     /// </summary>
     private const string MountVolume = """
         set -e
         at=$1$3
-        new=/run/cs-linux/volume-${2##*/}
-        if [ "$6" != place ]; then
-            mkdir -p "$at" "$new"
-            if [ "$4" = ro ]; then
-                # A read-only device's journal cannot be replayed.
-                mount -t ext4 -o ro,noload "$2" "$new"
-            else
-                mount -t ext4 "$2" "$new"
-                if [ -z "$(ls -A "$new" | grep -vx lost+found)" ]; then
-                    rmdir "$new/lost+found" 2>/dev/null || :
-                    if [ "$5" != 1 ]; then
-                        cp -a "$at/." "$new/"
-                        chown "$(stat -c %u:%g "$at")" "$new"
-                        chmod "$(stat -c %a "$at")" "$new"
-                    fi
-                fi
+        if [ "$4" = ro ] || [ "$6" = mount ]; then
+            mkdir -p "$at"
+            # A read-only device's journal cannot be replayed.
+            if [ "$4" = ro ]; then options=ro,noload; else options=rw; fi
+            mount -t ext4 -o "$options" "$2" "$at"
+            exit 0
+        fi
+        new=/run/cs-linux/volume
+        mkdir -p "$at" "$new"
+        mount -t ext4 "$2" "$new"
+        if [ -z "$(ls -A "$new" | grep -vx lost+found)" ]; then
+            rmdir "$new/lost+found" 2>/dev/null || :
+            if [ "$5" != 1 ]; then
+                cp -a "$at/." "$new/"
+                chown "$(stat -c %u:%g "$at")" "$new"
+                chmod "$(stat -c %a "$at")" "$new"
             fi
         fi
-        if [ "$6" != stage ]; then
-            mkdir -p "$at"
-            mount --move "$new" "$at"
-        fi
+        if [ "$6" = fill ]; then umount "$new"; else mount --move "$new" "$at"; fi
         """;
 
     /// <summary>Runs a step of <see cref="MountVolume"/> for the volume of that index.</summary>

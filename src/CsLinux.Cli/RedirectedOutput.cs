@@ -109,14 +109,14 @@ internal sealed partial class RedirectedOutput : Stream
 /// Carries a command's output to cslinux's own, and ends the command when nobody takes it: as a
 /// shell's pipe does, with SIGPIPE at the first output that finds no reader. The signal is the
 /// host's stand-in for a failed write, which the guest does not see, so a program that ignores it
-/// (Python, Node.js) and goes on writing is stopped as Ctrl-C stops it. One that writes nothing
+/// (Python, Node.js) is stopped as Ctrl-C stops it at the first output after <see cref="Patience"/>. One that writes nothing
 /// more goes on to its own end.
 /// </summary>
 /// <param name="signal">Sends the command a signal, by its name.</param>
 /// <param name="stop">Stops the command: its stop signal, then SIGKILL.</param>
 internal sealed class CommandOutput(Action<string> signal, Action stop)
 {
-    /// <summary>How long a command may go on writing after the SIGPIPE.</summary>
+    /// <summary>How long after the SIGPIPE a command may still write.</summary>
     internal static readonly TimeSpan Patience = TimeSpan.FromSeconds(2);
 
     /// <summary>The exit code of a command SIGPIPE ended (128 + 13).</summary>
@@ -131,14 +131,18 @@ internal sealed class CommandOutput(Action<string> signal, Action stop)
     /// <summary>
     /// Copies until the command's stream ends; what nobody takes is dropped, so that the command is
     /// never held up. An error other than a gone reader (a full disk) ends the command the same way
-    /// and is thrown at the end.
+    /// and is thrown at the end. A write waits for as long as the output's reader takes nothing, so each
+    /// stream has a thread of its own: neither the caller, the other stream nor the pool waits with it.
     /// </summary>
-    public async Task CopyAsync(Stream from, Stream to)
+    public Task CopyAsync(Stream from, Stream to)
+        => Task.Factory.StartNew(() => Copy(from, to), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private void Copy(Stream from, Stream to)
     {
         var buffer = new byte[81920];
         IOException? error = null;
         int n;
-        while ((n = await from.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+        while ((n = from.Read(buffer)) > 0)
         {
             try
             {

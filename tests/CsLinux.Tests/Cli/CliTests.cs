@@ -443,7 +443,8 @@ public class CliTests
         {
             Assert.Equal("y", await p.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(2)));
             p.StandardOutput.Close();
-            p.StandardInput.Write("go on\n");
+            // Only to the command that waits for it: the others may have ended by now.
+            if (script.Contains("read line", StringComparison.Ordinal)) p.StandardInput.Write("go on\n");
             p.StandardInput.Close();
             string errors = await p.StandardError.ReadToEndAsync().WaitAsync(TimeSpan.FromMinutes(1));
             await p.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
@@ -452,6 +453,41 @@ public class CliTests
         finally
         {
             if (!p.HasExited) p.Kill(entireProcessTree: true);
+        }
+    }
+
+    /// <summary>A reader that takes nothing yet holds up its own stream alone, not the one who starts the copies.</summary>
+    [Fact]
+    public async Task AnOutputNobodyTakesYetDoesNotHoldUpItsCaller()
+    {
+        using var taken = new ManualResetEventSlim();
+        var output = new CommandOutput(_ => { }, () => { });
+        // The command's output is there already, so that reading it does not wait.
+        var blocked = new BlockedStream(taken);
+        var starting = Task.Factory.StartNew(() => output.CopyAsync(new MemoryStream([1, 2, 3]), blocked), TaskCreationOptions.LongRunning);
+        try
+        {
+            var copy = await starting.WaitAsync(TimeSpan.FromSeconds(30));
+            var errors = new MemoryStream();
+            await output.CopyAsync(new MemoryStream([4]), errors).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal([4], errors.ToArray());
+            Assert.False(copy.IsCompleted);
+            taken.Set();
+            await copy.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal([1, 2, 3], blocked.ToArray());
+        }
+        finally
+        {
+            taken.Set();
+        }
+    }
+
+    private sealed class BlockedStream(ManualResetEventSlim taken) : MemoryStream
+    {
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            taken.Wait();
+            base.Write(buffer);
         }
     }
 

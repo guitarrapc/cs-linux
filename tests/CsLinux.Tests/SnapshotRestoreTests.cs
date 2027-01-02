@@ -169,9 +169,14 @@ public sealed class SnapshotRestoreTests : IDisposable
         Assert.Equal("first\nfirst\n", await Output(vm, "cat /work/name /gone/name"));
     }
 
-    /// <summary>A volume inside of a host directory is still there after a restore, which mounts the directory anew.</summary>
-    [Fact]
-    public async Task RestoreKeepsAVolumeInsideOfADirectory()
+    /// <summary>
+    /// A volume inside of a host directory is still there after a restore, which mounts the directory anew, and
+    /// as it was saved: one that is empty is not given the root's files and mode again, as a new one is.
+    /// </summary>
+    [Theory]
+    [InlineData("echo kept > /work/vol/note", "755\nnote\n")]
+    [InlineData("chmod 700 /work/vol", "700\n")]
+    public async Task RestoreKeepsAVolumeInsideOfADirectory(string change, string expected)
     {
         string first = Directory.CreateDirectory(Path.Combine(_temp, "outer")).FullName;
         string disk = Path.Combine(_temp, "inner.img");
@@ -182,15 +187,17 @@ public sealed class SnapshotRestoreTests : IDisposable
             c.Mounts.Add(new Mount(first, "/work"));
             return c;
         }
+        const string Look = "stat -c %a /work/vol; ls -A /work/vol";
         var vm = Boot(Config(disk));
-        await Output(vm, "echo kept > /work/vol/note; sync");
+        Assert.Equal(expected, await Output(vm, $"{change}; sync; {Look}"));
         var snap = await Snap(vm);
         // The restored machine has the disk as it was saved, in a file of its own.
         vm.Dispose();
         string copy = Path.Combine(_temp, "copy.img");
         File.Copy(disk, copy);
         var restored = Restore(snap, Config(copy));
-        Assert.Equal("kept\n", await Output(restored, "cat /work/vol/note"));
+        Assert.Equal(expected, await Output(restored, Look));
+        Assert.Contains(" /work/vol ext4 ", await Output(restored, "cat /proc/mounts"));
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(first, "vol")));
     }
 

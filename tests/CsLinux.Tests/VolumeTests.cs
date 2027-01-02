@@ -126,6 +126,29 @@ public sealed class VolumeTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(host, "deps")));
     }
 
+    /// <summary>
+    /// Volumes are filled at a place of the base system's /run, which a mount of the machine may cover, here
+    /// a read-only one: with the volume inside of it, or beside it.
+    /// </summary>
+    [Theory]
+    [InlineData("/run/cs-linux", "/run/cs-linux/vol")]
+    [InlineData("/run/cs-linux", "/srv/a/b/c")]
+    [InlineData("/run/cs-linux/volume-wda", "/run/cs-linux/volume-wda/vol")]
+    public async Task AMountMayCoverThePlaceWhereVolumesAreFilled(string directory, string volume)
+    {
+        string host = Directory.CreateDirectory(Path.Combine(_temp, "covering")).FullName;
+        Directory.CreateDirectory(Path.Combine(host, "vol"));
+        var config = new MachineConfig { ExecTimeout = Timeout };
+        config.Mounts.Add(new Mount(host, directory, readOnly: true));
+        config.Volumes.Add(new Volume(Path.Combine(_temp, "covered.img"), volume));
+        using var m = new Machine(config);
+        _ = m.RunAsync();
+        await ShAsync(m, $"echo x > {volume}/note");
+        Assert.Equal("vol\n", await ShAsync(m, $"ls -A {directory}"));
+        Assert.Contains($" {volume} ext4 rw", await ShAsync(m, "cat /proc/mounts"));
+        Assert.Equal(["vol"], Directory.EnumerateFileSystemEntries(host, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+    }
+
     [Fact]
     public void VolumesAreChecked()
     {

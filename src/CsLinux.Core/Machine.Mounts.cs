@@ -36,7 +36,8 @@ public sealed partial class Machine
 
     /// <summary>
     /// How deep a cleaned guest path is. Mounts are made in this order, whatever order they are written in: a
-    /// path comes after every path it is inside of, whose mount would else hide it. Others keep their order.
+    /// path comes after every path it is inside of, whose mount would else hide it. Paths as deep as each
+    /// other keep their order.
     /// </summary>
     private static int Depth(string guestPath) => guestPath.Count(c => c == '/');
 
@@ -92,21 +93,32 @@ public sealed partial class Machine
     /// <param name="saved">The snapshot the machine was restored from: it has its volumes mounted as they were saved.</param>
     private async Task MountAllAsync(MachineSnapshot? saved)
     {
-        var volumes = Enumerable.Range(0, _volumes.Length);
-        // A saved volume inside of a host directory went with the saved directory's mount, or the config's hides it.
-        if (saved is not null)
-            volumes = volumes.Where(i => saved.Mounts.Concat(_mounts.Select(m => m.Mount.GuestPath)).Any(outer => IsInside(_volumes[i].Volume.GuestPath, outer)));
-        var staged = new HashSet<int>();
-        foreach (int i in volumes)
-        {
-            // What an empty volume takes is the root's, not what is mounted over it: such a volume is filled first.
-            string path = _volumes[i].Volume.GuestPath;
-            if (!_mounts.Any(m => IsInside(path, m.Mount.GuestPath)) && !_volumes.Any(v => IsInside(path, v.Volume.GuestPath))) continue;
-            await RunVolumeScriptAsync(i, "stage").ConfigureAwait(false);
-            staged.Add(i);
-        }
+        bool IsNested(string path) => _mounts.Any(m => IsInside(path, m.Mount.GuestPath)) || _volumes.Any(v => IsInside(path, v.Volume.GuestPath));
         var places = new List<(string GuestPath, Func<Task> Mount)>();
-        foreach (int i in volumes) places.Add((_volumes[i].Volume.GuestPath, () => RunVolumeScriptAsync(i, staged.Contains(i) ? "place" : "mount")));
+        if (saved is null)
+        {
+            // What an empty volume takes is the root's, not what is mounted over it: all are filled before anything
+            // is mounted that could hide the root's files, or the place where they are filled.
+            var nested = Enumerable.Range(0, _volumes.Length).ToLookup(i => IsNested(_volumes[i].Volume.GuestPath));
+            foreach (int i in nested[true])
+            {
+                if (!_volumes[i].Volume.ReadOnly) await RunVolumeScriptAsync(i, "fill").ConfigureAwait(false);
+                places.Add((_volumes[i].Volume.GuestPath, () => RunVolumeScriptAsync(i, "mount")));
+            }
+            foreach (int i in nested[false]) await RunVolumeScriptAsync(i, "fill-and-mount").ConfigureAwait(false);
+        }
+        else
+        {
+            // A saved volume inside of a host directory went with the saved directory's mount, or the config's hides it:
+            // it is mounted again, as it is. Filling it is a new volume's.
+            string[] directories = [.. saved.Mounts, .. _mounts.Select(m => m.Mount.GuestPath)];
+            for (int n = 0; n < _volumes.Length; n++)
+            {
+                int i = n;
+                string path = _volumes[i].Volume.GuestPath;
+                if (directories.Any(d => IsInside(path, d))) places.Add((path, () => RunVolumeScriptAsync(i, "mount")));
+            }
+        }
         if (_mounts.Length > 0)
         {
             var mountShare = ServeShares();
