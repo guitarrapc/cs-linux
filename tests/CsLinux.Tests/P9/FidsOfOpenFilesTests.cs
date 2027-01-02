@@ -24,10 +24,13 @@ public sealed class FidsOfOpenFilesTests : IDisposable
         return r.ReadToEnd();
     }
 
-    /// <summary>A host directory, maybe of a file system that keeps no creation times, and what the host does once after a look at a file.</summary>
     /// <summary>How the host tells its files apart: by an id, by an inode number alone, or not at all.</summary>
     public enum Tells { Ids, Inodes, Nothing }
 
+    /// <summary>
+    /// A host directory, maybe of a file system that keeps no creation times (<see cref="Tells.Inodes"/>) or gives no
+    /// inode numbers either (<see cref="Tells.Nothing"/>), and what the host does once after a look at a file.
+    /// </summary>
     private sealed class Host(string root, Tells tells) : Wrapped(new HostDirFs(root))
     {
         public Action? AfterStat;
