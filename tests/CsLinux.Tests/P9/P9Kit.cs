@@ -328,6 +328,7 @@ internal sealed class MemFs : IP9FileSystem
         public int WriteAt(ReadOnlySpan<byte> d, long offset) => throw P9Errno.EBADF.Ex();
         public P9Attr Stat() => attr;
         public void Truncate(ulong size) => throw P9Errno.EBADF.Ex();
+        public void SetAttr(P9SetAttr a) => throw P9Errno.EROFS.Ex();
         public void Sync() { }
         public void Dispose() { }
     }
@@ -391,6 +392,7 @@ internal sealed class Counting(IP9FileSystem fs) : Wrapped(fs)
         public int WriteAt(ReadOnlySpan<byte> data, long offset) => f.WriteAt(data, offset);
         public P9Attr Stat() => f.Stat();
         public void Truncate(ulong size) => f.Truncate(size);
+        public void SetAttr(P9SetAttr attr) => f.SetAttr(attr);
         public void Sync() => f.Sync();
 
         public void Dispose()

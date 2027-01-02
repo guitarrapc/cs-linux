@@ -143,8 +143,8 @@ internal static class BootTemplates
         return h.ToString("x32");
     }
 
-    /// <summary>Boots a machine of the config's kind, with nothing of its own, and saves it once its base system is up.</summary>
-    private static async Task<MachineSnapshot> MakeAsync(MachineConfig c)
+    /// <summary>The machine that boots to make the template of <paramref name="c"/>'s kind.</summary>
+    internal static MachineConfig MakerConfig(MachineConfig c)
     {
         var config = new MachineConfig
         {
@@ -159,9 +159,18 @@ internal static class BootTemplates
             Jit = GuestJit.None,
             BootTemplate = false,
             Sandbox = c.Sandbox,
+            // Whatever the machine it is for asked, and whatever CSLINUX_DIRECT says: the boot is the kernel's work.
+            DirectExecution = false,
         };
         // A guest booted with a network keeps its device; this one reaches nothing.
         if (c.Network.Enabled) config.Network.Permit = static (_, _) => ValueTask.FromResult(false);
+        return config;
+    }
+
+    /// <summary>Boots a machine of the config's kind, with nothing of its own, and saves it once its base system is up.</summary>
+    private static async Task<MachineSnapshot> MakeAsync(MachineConfig c)
+    {
+        var config = MakerConfig(c);
         using var machine = new Machine(config);
         var run = machine.RunAsync();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));

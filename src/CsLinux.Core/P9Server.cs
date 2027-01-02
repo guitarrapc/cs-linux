@@ -421,7 +421,7 @@ internal sealed class P9Server
     // --- A session ----------------------------------------------------------------
 
     /// <summary>The guest's handle on a path.</summary>
-    internal sealed class Fid(string path, P9FileType type, uint uid, P9Volume at, P9Volume inside)
+    internal sealed class Fid(string path, P9FileType type, uint uid, in P9FileId id, P9Volume at, P9Volume inside)
     {
         /// <summary>The guest user the fid acts for (access=client: each has its own attach, and walks from there).</summary>
         public readonly uint Uid = uid;
@@ -431,8 +431,8 @@ internal sealed class P9Server
         public P9Volume At = at, Inside = inside;
         /// <summary>The open file of a fid opened as a regular file.</summary>
         public IP9File? File;
-        /// <summary>What <see cref="File"/> was opened as, whose owner is kept until it is closed.</summary>
-        public P9FileId FileId;
+        /// <summary>The file the fid was walked to, or opened as: that one's owner is kept until <see cref="File"/> is closed.</summary>
+        public P9FileId FileId = id;
         /// <summary>The listing taken when the directory was read from its start, "." and ".." included.</summary>
         public List<P9DirEntry>? Dir;
         /// <summary>The guest wrote to the open file.</summary>
@@ -506,11 +506,11 @@ internal sealed class P9Server
         }
 
         /// <summary>Binds n to a path, in place of the fid it names now (whose open file is closed).</summary>
-        private void NewFid(uint n, string path, P9FileType type, uint uid, P9Volume at, P9Volume inside)
+        private void NewFid(uint n, string path, P9FileType type, uint uid, in P9FileId id, P9Volume at, P9Volume inside)
         {
             if (_fids.TryGetValue(n, out var old)) CloseFileQuietly(old);
             else if (_fids.Count >= MaxFids) throw P9Errno.ENFILE.Ex();
-            _fids[n] = new Fid(path, type, uid, at, inside);
+            _fids[n] = new Fid(path, type, uid, id, at, inside);
         }
 
         private Fid? GetFid(uint n, out P9Errno err)
@@ -588,7 +588,7 @@ internal sealed class P9Server
                 else if (name != _export.Name) throw P9Errno.ENOENT.Ex();
                 var a = _export.Fs.Stat("/");
                 if (a.Type != P9FileType.Dir) throw P9Errno.ENOTDIR.Ex();
-                NewFid(n, "/", P9FileType.Dir, uid, _export.Inside(a), _export.Inside(a));
+                NewFid(n, "/", P9FileType.Dir, uid, a.Id, _export.Inside(a), _export.Inside(a));
                 w.Qid(QidOf("/", a));
                 if (uid != RepeatUid) _export.Watch?.Visit("/");
                 return;
@@ -639,6 +639,7 @@ internal sealed class P9Server
                     Fail(err);
                     string path = f!.Path;
                     var ftype = f.Type;
+                    var id = f.FileId;
                     P9Volume at = f.At, inside = f.Inside;
                     var qids = new List<Qid>(count);
                     for (int i = 0; i < count; i++)
@@ -655,6 +656,7 @@ internal sealed class P9Server
                         }
                         path = next;
                         ftype = a.Type;
+                        id = a.Id;
                         inside = _export.Inside(a);
                         qids.Add(QidOf(path, a));
                         if (f.Uid != RepeatUid) watch?.Seen(path, a);
@@ -662,7 +664,7 @@ internal sealed class P9Server
                     if (qids.Count == count)
                     {
                         // A fid replaced here (newfid in use, or walked in place) closes its open file.
-                        NewFid(newfid, path, ftype, f.Uid, at, inside);
+                        NewFid(newfid, path, ftype, f.Uid, id, at, inside);
                         if (ftype == P9FileType.Dir && f.Uid != RepeatUid) watch?.Visit(path);
                     }
                     w.U16((ushort)qids.Count);
@@ -760,10 +762,12 @@ internal sealed class P9Server
                     if (_open >= MaxOpenFiles) throw P9Errno.ENFILE.Ex();
                     string path = Join(f!.Path, name);
                     using var names = f.Inside.Keep();
+                    using var owner = NewOwner(fs, f, gid);
                     IP9File file;
                     bool made = true;
                     try
                     {
+                        if (owner is null) throw NoRoom(fs, path);
                         file = fs.Create(path, mode & 0xFFF);
                     }
                     catch (Exception e) when ((flags & OpenExclusive) == 0 && P9Errors.Of(e) == P9Errno.EEXIST)
@@ -789,8 +793,7 @@ internal sealed class P9Server
                     }
                     if (made)
                     {
-                        // With no room to remember its owner, a file made has the default one.
-                        server._owners.Set(a.Id, f.Uid, gid);
+                        owner!.Is(a.Id);
                         watch?.Own(path, a);
                     }
                     f.Path = path;
@@ -811,23 +814,15 @@ internal sealed class P9Server
                     string path = Join(f!.Path, name);
                     // Until its owner is known: what is there then is what is made here.
                     using var names = f.Inside.Keep();
-                    uint gid;
-                    if (typ == Tmkdir)
-                    {
-                        uint mode = r.U32();
-                        gid = r.U32();
-                        r.Check();
-                        fs.Mkdir(path, mode & 0xFFF);
-                    }
-                    else
-                    {
-                        string target = r.Text();
-                        gid = r.U32();
-                        r.Check();
-                        fs.Symlink(path, target);
-                    }
+                    uint mode = typ == Tmkdir ? r.U32() : 0;
+                    string target = typ == Tsymlink ? r.Text() : "";
+                    uint gid = r.U32();
+                    r.Check();
+                    using var owner = NewOwner(fs, f, gid) ?? throw NoRoom(fs, path);
+                    if (typ == Tmkdir) fs.Mkdir(path, mode & 0xFFF);
+                    else fs.Symlink(path, target);
                     var a = fs.Stat(path);
-                    server._owners.Set(a.Id, f.Uid, gid);
+                    owner.Is(a.Id);
                     watch?.Own(path, a);
                     w.Qid(QidOf(path, a));
                     return;
@@ -929,7 +924,7 @@ internal sealed class P9Server
                     var f = GetFid(r.U32(), out var err);
                     Fail(err);
                     using var names = f!.File is null ? f.At.Keep() : default;
-                    var a = f.File is not null ? f.File.Stat() : Look(f.Path, f.Uid);
+                    var a = Look(f, out var open);
                     uint format = ModeRegular;
                     ulong nlink = 1;
                     switch (a.Type)
@@ -943,7 +938,7 @@ internal sealed class P9Server
                     w.U64(GetattrBasic);
                     w.Qid(QidOf(f.Path, a));
                     w.U32(format | a.Mode & 0xFFF);
-                    var (uid, gid) = server._owners.Of(a.Id, byName: f.File is null);
+                    var (uid, gid) = server._owners.Of(a.Id, byName: open is null);
                     w.U32(uid);
                     w.U32(gid);
                     w.U64(nlink);
@@ -977,21 +972,28 @@ internal sealed class P9Server
                     if ((valid & SetattrATime) != 0) attr.ATime = (valid & SetattrATimeSet) != 0 ? FromUnix(atimeSec, atimeNsec) : now;
                     if ((valid & SetattrMTime) != 0) attr.MTime = (valid & SetattrMTimeSet) != 0 ? FromUnix(mtimeSec, mtimeNsec) : now;
 
+                    using var names = f!.File is null ? f.At.Keep() : default;
+                    var id = Look(f, out var open).Id;
+
                     void Change()
                     {
-                        if (f!.File is not null && attr.Size is ulong sz)
-                        {
-                            // An open file's size is set through its handle, which works after the
-                            // name is gone.
-                            Writes(f);
-                            f.File.Truncate(sz);
-                            attr.Size = null;
-                        }
-                        if (!attr.IsEmpty)
+                        if (attr.IsEmpty) return;
+                        if (open is null)
                         {
                             fs.SetAttr(f.Path, attr);
-                            if (!f.Wrote) watch?.OwnNow(f.Path);
+                            watch?.OwnNow(f.Path);
+                            return;
                         }
+                        // All of it through the open file: its name may be gone, or another file's by now.
+                        if (attr.Size is ulong sz)
+                        {
+                            Writes(open);
+                            open.File!.Truncate(sz);
+                        }
+                        attr.Size = null;
+                        if (attr.IsEmpty) return;
+                        open.File!.SetAttr(attr);
+                        if (!open.Wrote) watch?.OwnNow(open.Path, open.FileId);
                     }
 
                     // The host's owner stays: whom the guest gave the file to is the machine's to know.
@@ -1002,8 +1004,6 @@ internal sealed class P9Server
                         Change();
                         return;
                     }
-                    using var names = f!.File is null ? f.At.Keep() : default;
-                    var id = (f.File is not null ? f.File.Stat() : fs.Stat(f.Path)).Id;
                     if (!server._owners.Set(id, newUid, newGid, Change)) throw P9Errno.ENOSPC.Ex();
                     return;
                 }
@@ -1130,6 +1130,67 @@ internal sealed class P9Server
             }
             // Device nodes, extended attributes (the guest mounts with noxattr) and anything unknown.
             throw P9Errno.EOPNOTSUPP.Ex();
+        }
+
+        /// <summary>
+        /// The attributes of the file of f, and the fid it is open by, if it is. A fid that is not open
+        /// itself may have a name that is gone, or another file's, by now: the guest's kernel uses any fid
+        /// of a file it has, also for a program that has the file open still.
+        /// </summary>
+        private P9Attr Look(Fid f, out Fid? open)
+        {
+            open = f.File is null ? null : f;
+            if (open is not null) return open.File!.Stat();
+            P9Attr a;
+            try
+            {
+                a = Look(f.Path, f.Uid);
+            }
+            catch (Exception e) when (P9Errors.Of(e) == P9Errno.ENOENT && f.Uid != RepeatUid && OpenFid(f.FileId) is { } file)
+            {
+                open = file;
+                return file.File!.Stat();
+            }
+            if (a.Id == f.FileId || f.Uid == RepeatUid) return a;
+            open = OpenFid(f.FileId);
+            return open is null ? a : open.File!.Stat();
+        }
+
+        /// <summary>A fid of this session that a file is open by, or null if there is none.</summary>
+        private Fid? OpenFid(in P9FileId id)
+        {
+            if (!id.IsKnown || _open == 0) return null;
+            foreach (var f in _fids.Values)
+            {
+                if (f.File is not null && f.FileId == id) return f;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The owner of what f's user makes in the directory f, or null if there is no room to remember it:
+        /// it would be another user's, and its maker could not even change its mode.
+        /// </summary>
+        private P9Owners.NewFile? NewOwner(IP9FileSystem fs, Fid f, uint gid)
+        {
+            var owner = server._owners.Expect(f.Uid, gid);
+            // Where no owner is remembered anyway, the default one is as good as it gets.
+            if (owner is null && !fs.Stat(f.Path).Id.IsKnown) return server._owners.Expect(DefaultOwner, DefaultOwner);
+            return owner;
+        }
+
+        /// <summary>Why nothing is made at path without room for its owner: a name that exists comes first, as it does on a full disk.</summary>
+        private static P9Exception NoRoom(IP9FileSystem fs, string path)
+        {
+            try
+            {
+                fs.Stat(path);
+                return P9Errno.EEXIST.Ex();
+            }
+            catch (Exception e) when (P9Errors.Of(e) == P9Errno.ENOENT)
+            {
+                return P9Errno.ENOSPC.Ex();
+            }
         }
 
         /// <summary>Removes a name, and forgets the owner of the file if that was its last one.</summary>

@@ -149,9 +149,12 @@ internal sealed class ShareWatch : IDisposable
     }
 
     /// <summary>The guest changed what is at a path, which the host may have changed again since.</summary>
-    public void OwnNow(string path)
+    /// <param name="id">The file it changed, if that was by an open file: what else has the name by now is the host's doing, and still to be told.</param>
+    public void OwnNow(string path, in P9FileId id = default)
     {
-        lock (_lock) Know(path, StatOrNull(path));
+        var now = StatOrNull(path);
+        if (id.IsKnown && now?.Id != id) return;
+        lock (_lock) Know(path, now);
     }
 
     /// <summary>The guest moved a path.</summary>
@@ -183,7 +186,7 @@ internal sealed class ShareWatch : IDisposable
     {
         lock (_lock)
         {
-            if (_writing.Remove(file)) Know(file.Path, StatOrNull(file.Path));
+            if (_writing.Remove(file)) OwnNow(file.Path, file.FileId);
         }
     }
 

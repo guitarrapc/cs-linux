@@ -49,7 +49,7 @@ internal sealed partial class HostDirFs : IP9FileSystem
     }
 
     /// <summary>
-    /// Whether each volume met so far never gives the number of a removed file to a new one
+    /// Whether each volume met so far is of a kind not known to give the number of a removed file to a new one
     /// (<see cref="P9FileId.NumberIsEnough"/>). One met inside the share of another volume is not
     /// asked, and stays that way when it is shared itself: its files keep their ids.
     /// </summary>
@@ -592,6 +592,20 @@ internal sealed partial class HostDirFs : IP9FileSystem
             {
                 throw P9Errno.EBADF.Ex();
             }
+        }
+
+        public void SetAttr(P9SetAttr attr)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                nint h = Handle.DangerousGetHandle();
+                if (attr.Mode is uint m) WinSetMode(h, m);
+                if (attr.ATime is not null || attr.MTime is not null) WinSetTimes(h, attr.ATime, attr.MTime, staysOpen: true);
+                return;
+            }
+            if (attr.Mode is uint mode) File.SetUnixFileMode(Handle, (UnixFileMode)(mode & 0xFFF));
+            if (attr.ATime is DateTime atime) File.SetLastAccessTimeUtc(Handle, atime);
+            if (attr.MTime is DateTime mtime) File.SetLastWriteTimeUtc(Handle, mtime);
         }
 
         /// <summary>Succeeds for a file that is not open for writing, which has nothing to write out.</summary>

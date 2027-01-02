@@ -248,7 +248,10 @@ internal sealed unsafe partial class HostDirFs
         return NtQueryInformationFile(h, out _, id, 24, FileIdInformation) == STATUS_SUCCESS ? FileId(id[0], id[1], id[2], born) : default;
     }
 
-    /// <summary>NTFS counts the uses of a file number in the number, and ReFS never gives one twice.</summary>
+    /// <summary>
+    /// NTFS counts the uses of a file number in 16 bits of the number, and ReFS has 128 bits of them: none is
+    /// expected twice in a machine's run, though Windows does not promise it.
+    /// </summary>
     private static void NoteVolumeWin(nint h)
     {
         ulong* id = stackalloc ulong[3];
@@ -339,7 +342,11 @@ internal sealed unsafe partial class HostDirFs
         bool ok = false;
         try
         {
-            int st = NtOpenAt(dir, name, access, disposition, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, create && (perm & 0x80) == 0 ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL, out h);
+            uint options = FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, attributes = create && (perm & 0x80) == 0 ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL;
+            // A file open for reading has its mode and times changed through its handle too, where the host lets this user.
+            int st = NtOpenAt(dir, name, access | FILE_WRITE_ATTRIBUTES, disposition, options, attributes, out h);
+            if (st != STATUS_SUCCESS && st != STATUS_OBJECT_NAME_NOT_FOUND && (access & FILE_WRITE_ATTRIBUTES) == 0)
+                st = NtOpenAt(dir, name, access, disposition, options, attributes, out h);
             if (st != STATUS_SUCCESS) throw WinErr(st);
             // Refuse a reparse point at the name: the open took the reparse point itself, not its target.
             if (!create && IsReparse(TagOf(h).Attr)) throw P9Errno.ELOOP.Ex();
@@ -643,7 +650,8 @@ internal sealed unsafe partial class HostDirFs
         if (st != STATUS_SUCCESS) throw WinErr(st);
     }
 
-    private static void WinSetTimes(nint h, DateTime? atime, DateTime? mtime)
+    /// <param name="staysOpen">The handle is one the file is read and written by, which goes on to change its times.</param>
+    private static void WinSetTimes(nint h, DateTime? atime, DateTime? mtime, bool staysOpen = false)
     {
         long* b = stackalloc long[5]; // creation, access, write, change, then attrs=0 (uint in the 5th slot)
         b[0] = 0; // unchanged
@@ -653,5 +661,11 @@ internal sealed unsafe partial class HostDirFs
         b[4] = 0; // FileAttributes 0 = leave attributes unchanged
         int st = NtSetInformationFile(h, out _, b, 40, FileBasicInformation);
         if (st != STATUS_SUCCESS) throw WinErr(st);
+        if (!staysOpen) return;
+        // What is read and written through a handle a time was set by changes that time no more, until
+        // it is set to -2. A volume that does not know this does not stop either.
+        if (b[1] != 0) b[1] = -2;
+        if (b[2] != 0) b[2] = -2;
+        NtSetInformationFile(h, out _, b, 40, FileBasicInformation);
     }
 }
